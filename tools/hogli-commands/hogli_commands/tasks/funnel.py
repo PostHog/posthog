@@ -45,7 +45,7 @@ PROBE_AUTHORIZATION = "Bearer pha_hogli-tasks-funnel-probe"
 
 TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
-GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbox)"
+GATE_STEP = "Proxy not serving 8011, recreate it: hogli up -d (devbox: run on the box)"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
 LEND_HOURS = 12
 PUBLIC_STEP = "Funnel relays not public yet: retry hogli tasks:funnel up"
