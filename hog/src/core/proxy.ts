@@ -25,8 +25,14 @@ function bypassed(list: string, url: URL): boolean {
 }
 
 function proxyOrigin(value: string): string | undefined {
-    const origin = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`)?.origin
-    return origin && origin !== 'null' ? origin : undefined
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`
+    const origin = URL.parse(url)?.origin
+    // A / ? # or \ that isn't percent-encoded in the user info ends the host early, so the origin would
+    // be made of the user name or password. The proxy host always follows the last @.
+    const at = url.lastIndexOf('@')
+    const afterUserInfo =
+        at === -1 ? origin : URL.parse(url.slice(0, url.indexOf('//') + 2) + url.slice(at + 1))?.origin
+    return origin && origin !== 'null' && origin === afterUserInfo ? origin : undefined
 }
 
 // Bun's fetch picks the proxy, so this follows Bun's rules: the lowercase variable wins, an https URL

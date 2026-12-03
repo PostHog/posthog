@@ -39,6 +39,18 @@ describe('proxyFor', () => {
             US,
             VIA('HTTPS_PROXY', 'http://proxy:3128'),
         ],
+        [
+            'a password with an unencoded #, without an origin made of the credentials',
+            { HTTPS_PROXY: 'http://admin:1234#xyz@proxy:3128' },
+            US,
+            VIA('HTTPS_PROXY', undefined),
+        ],
+        [
+            'user info with an unencoded @ and #, without an origin made of the password',
+            { HTTPS_PROXY: 'http://a@b:12#d@proxy:3128' },
+            US,
+            VIA('HTTPS_PROXY', undefined),
+        ],
         ['a SOCKS proxy, without an origin', { HTTPS_PROXY: 'socks5://proxy:1080' }, US, VIA('HTTPS_PROXY', undefined)],
         ['a proxy set to empty quotes, as unset', { HTTPS_PROXY: "''" }, US, undefined],
         ['NO_PROXY naming the host', { HTTPS_PROXY: 'http://proxy:3128', NO_PROXY: 'us.posthog.com' }, US, undefined],
