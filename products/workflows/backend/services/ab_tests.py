@@ -97,13 +97,12 @@ def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, A
     if not steps:
         return
     step_ids = {action.get("id") for action in actions}
-    wired = Counter(
-        (edge.get("from"), edge.get("index"))
-        for edge in edges
-        if edge.get("type") == "branch" and edge.get("to") in step_ids
-    )
+    branches = [edge for edge in edges if edge.get("type") == "branch"]
+    wired = Counter((edge.get("from"), edge.get("index")) for edge in branches)
+    dangling = {(edge.get("from"), edge.get("index")) for edge in branches if edge.get("to") not in step_ids}
     for step in steps:
-        missing = [str(index) for index in range(AB_TEST_ARM_COUNT) if wired[(step.get("id"), index)] != 1]
+        arms = [(step.get("id"), index) for index in range(AB_TEST_ARM_COUNT)]
+        missing = [str(arm[1]) for arm in arms if wired[arm] != 1 or arm in dangling]
         if missing:
             raise serializers.ValidationError(
                 {

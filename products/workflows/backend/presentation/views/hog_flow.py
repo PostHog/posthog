@@ -37,6 +37,7 @@ from rest_framework.serializers import BaseSerializer
 
 from posthog.schema import ProductKey
 
+from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_expr
@@ -1498,32 +1499,34 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
-def _compile_ab_test_goal(goal: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
-    for entry in goal["events"]:
-        if not isinstance(entry.get("filters"), dict):
-            entry["filters"] = {}
-        for key in ("events", "actions"):
-            selectors = entry["filters"].get(key, [])
-            if not isinstance(selectors, list):
-                raise serializers.ValidationError({"config": {"goal": f"A goal event's {key} must be a list."}})
-            # A selector compiles to match-all unless it names a typed event or action, or has properties.
-            entry["filters"][key] = [
-                selector
-                for selector in selectors
-                if isinstance(selector, dict)
-                and (
-                    selector.get("properties") or (selector.get("type") in ("events", "actions") and selector.get("id"))
-                )
-            ]
-    entry_count = len(goal["events"])
-    # Compiling drops entries left with no selectors, and empties a person-updates one.
-    _compile_conversion(goal, context, strict)
-    goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
-    # The web builder autosaves goal events before they're picked, so only a strict save refuses an empty one.
-    if strict and len(goal["events"]) != entry_count:
+def _always_true(expr: ast.Expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        # The property compiler writes a dropped filter as the constant 1.
+        return isinstance(expr.value, (bool, int)) and bool(expr.value)
+    if isinstance(expr, ast.Or):
+        return any(_always_true(part) for part in expr.exprs)
+    if isinstance(expr, ast.And):
+        return all(_always_true(part) for part in expr.exprs)
+    return False
+
+
+def _compile_ab_test_goal(goal: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Compile a strictly saved A/B goal, and refuse one that would count every event as a conversion."""
+    compiled = deepcopy(goal)
+    _compile_conversion(compiled, context, strict=True)
+    team = context["get_team"]()
+    # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
+    parts = [entry["filters"] for entry in compiled["events"]]
+    if goal.get("filters"):
+        parts.append({"properties": compiled["filters"]})
+    # Compiling drops an entry that names no event or action, which would match everything.
+    if len(compiled["events"]) != len(goal.get("events") or []) or any(
+        _always_true(compile_filters_expr(part, team)) for part in parts
+    ):
         raise serializers.ValidationError(
-            {"config": {"goal": "Each goal event needs an event or action, or a property to match on."}}
+            {"config": {"goal": "This goal matches every event. Pick an event or action, or a property to match on."}}
         )
+    return compiled
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
@@ -2552,9 +2555,11 @@ class HogFlowActionSerializer(serializers.Serializer):
                 data["config"]["goal"] = goal.validated_data
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
-                _compile_ab_test_goal(data["config"]["goal"], self.context, strict)
+            # The web builder saves a goal as it's authored, and only a strict save must be complete and specific.
             if strict:
                 refuse_empty_conversion_goal(data["config"])
+                if data["config"].get("goal") is not None:
+                    data["config"]["goal"] = _compile_ab_test_goal(data["config"]["goal"], self.context)
             return data
 
         trigger_is_function = False

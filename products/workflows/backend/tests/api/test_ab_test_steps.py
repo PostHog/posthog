@@ -11,7 +11,12 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
-PAID_PLAN = {"key": "plan", "value": "paid", "operator": "exact", "type": "event"}
+ALL_EVENTS_PAID = {
+    "id": None,
+    "type": "events",
+    "properties": [{"key": "plan", "value": "paid", "operator": "exact", "type": "event"}],
+}
+PAID_PERSON = {"key": "plan", "value": "paid", "operator": "exact", "type": "person"}
 
 
 def _flag(enabled: bool):
@@ -90,6 +95,11 @@ class TestABTestSteps(APIBaseTest):
                 "one 'branch' edge per arm",
             ),
             ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
+            (
+                "arm_edge_to_missing_step_beside_a_valid_one",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
+                "fix index 1",
+            ),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
     )
@@ -105,39 +115,56 @@ class TestABTestSteps(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("events_not_a_list_in_a_web_draft", {"events": 1}, False, "must be a list"),
-            ("filters_false", False, True, "Expected an object of filters"),
-            ("filters_not_an_object", "invalid", True, "Expected an object of filters"),
-            ("filters_empty_list", [], True, "Each goal event needs"),
-            ("filters_empty_list_in_a_web_draft", [], False, []),
-            ("only_an_empty_selector", {"events": [{}]}, True, "Each goal event needs"),
-            ("only_a_selector_with_no_type", {"events": [{"id": "signed_up"}]}, True, "Each goal event needs"),
-            ("named_event_or_an_empty_selector", {"events": [SIGNED_UP, {}]}, True, [["signed_up"]]),
-            ("any_event_with_a_property", {"events": [{"properties": [PAID_PLAN]}]}, True, [[None]]),
-            ("person_updates", {"source": "person-updates", "events": [SIGNED_UP]}, True, "Each goal event needs"),
+            ("an_event", {"events": [{"filters": {"events": [SIGNED_UP]}}]}, None),
+            ("all_events_with_a_property", {"events": [{"filters": {"events": [ALL_EVENTS_PAID]}}]}, None),
+            ("a_person_property", {"filters": [PAID_PERSON]}, None),
+            ("no_events_key", {}, "needs a goal"),
+            ("events_not_a_list", {"events": [{"filters": {"events": 1}}]}, "Expected a list"),
+            ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
+            ("filters_empty_list", {"events": [{"filters": []}]}, "matches every event"),
+            ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
+            (
+                "a_selector_with_no_type",
+                {"events": [{"filters": {"events": [{"id": "signed_up"}]}}]},
+                "matches every event",
+            ),
+            (
+                "an_event_or_an_empty_selector",
+                {"events": [{"filters": {"events": [SIGNED_UP, {}]}}]},
+                "matches every event",
+            ),
+            (
+                "all_events_with_an_empty_property",
+                {"events": [{"filters": {"events": [{**ALL_EVENTS_PAID, "properties": [{}]}]}}]},
+                "matches every event",
+            ),
+            (
+                "person_updates",
+                {"events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP]}}]},
+                "matches every event",
+            ),
         ]
     )
-    def test_saving_keeps_only_goal_selectors_that_match_something(
-        self, _name: str, filters: Any, strict: bool, expected: str | list
+    def test_a_draft_keeps_the_goal_as_authored_and_a_strict_save_refuses_a_vague_one(
+        self, _name: str, goal: dict, strict_error: str | None
     ):
-        graph = _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": filters}]}))
+        graph = _with(lambda g, c: c.update(metric="conversion", goal=goal))
         with _flag(True):
-            response = self.client.post(
+            draft = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows",
                 {"name": "A/B flow", "status": "draft", **graph},
                 format="json",
-                **({"HTTP_X_POSTHOG_CLIENT": "mcp"} if strict else {}),
             )
+            strict = self._create(graph)
 
-        if isinstance(expected, str):
-            assert response.status_code == 400, response.json()
-            assert expected in str(response.json())
+        assert draft.status_code == 201, draft.json()
+        stored = HogFlow.objects.get(id=draft.json()["id"]).actions[1]["config"]["goal"]
+        assert stored.get("events") == goal.get("events")
+        if strict_error is None:
+            assert strict.status_code == 201, strict.json()
         else:
-            assert response.status_code == 201, response.json()
-            goal = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
-            assert [
-                [selector.get("id") for selector in entry["filters"]["events"]] for entry in goal["events"]
-            ] == expected
+            assert strict.status_code == 400, strict.json()
+            assert strict_error in str(strict.json())
 
     def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self):
         with _flag(True):
