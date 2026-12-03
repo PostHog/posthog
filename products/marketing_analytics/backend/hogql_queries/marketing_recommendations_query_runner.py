@@ -94,6 +94,12 @@ class GoogleAdsSessions:
     with_keyword: int
 
 
+@frozen
+class BelowAverageKeywords:
+    ctr: tuple[str, ...] = ()
+    relevance: tuple[str, ...] = ()
+
+
 ROW_LIMIT = 50000
 # Steps name a few flagged ads per campaign. The rest only add rows, and some carry no finding worth naming.
 FLAGGED_ADS_PER_CAMPAIGN = 20
@@ -1067,8 +1073,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 cost=spend[row[1]][0],
                 impressions=spend[row[1]][1],
                 ad_strengths=strengths.get(row[1], ()),
-                below_average_ctr_keywords=ratings.get(row[1], ((), ()))[0],
-                below_average_relevance_keywords=ratings.get(row[1], ((), ()))[1],
+                below_average_ctr_keywords=ratings.get(row[1], BelowAverageKeywords()).ctr,
+                below_average_relevance_keywords=ratings.get(row[1], BelowAverageKeywords()).relevance,
             )
             for row in self._select(
                 """
@@ -1084,7 +1090,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
 
     def _below_average_keywords(
         self, source: MarketingAnalyticsRecommendationsSource
-    ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+    ) -> dict[str, BelowAverageKeywords]:
         table = source.keywordTable
         if not table or not self._readable(table):
             return {}
@@ -1103,7 +1109,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
             below_average=ast.Constant(value=BELOW_AVERAGE),
         )
-        return {row[0]: (tuple(row[1]), tuple(row[2])) for row in rows}
+        return {row[0]: BelowAverageKeywords(ctr=tuple(row[1]), relevance=tuple(row[2])) for row in rows}
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
         if not source.adTable or not self._readable(source.adTable):
