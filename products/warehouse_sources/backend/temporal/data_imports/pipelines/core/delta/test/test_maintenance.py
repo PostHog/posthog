@@ -3,6 +3,7 @@ import json
 import time
 import datetime as dt
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1192,6 +1193,7 @@ class TestVacuumIfDue:
         with (
             patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)) as vacuum,
             patch(f"{_MAINTENANCE_MODULE}.posthoganalytics") as ph,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
             patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
         ):
             decision = await maintenance.vacuum_if_due(watermarks, _CADENCE)
@@ -1230,12 +1232,15 @@ class TestVacuumIfDue:
         table = MagicMock()
         table.version = MagicMock(side_effect=[150, 152])
         maintenance = _make_maintenance(table)
+        logger = make_logger()
+        maintenance._logger = logger
         handle = MagicMock()
         handle.pk_index_gc.side_effect = error
         with (
             patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
             patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
             patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
+            patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
             patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
         ):
             decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
@@ -1244,8 +1249,36 @@ class TestVacuumIfDue:
         assert decision.watermarks.version == 152
         handle.pk_index_gc.assert_called_once()
         assert capture.called is captured
-        warnings = [call.args[0] for call in maintenance._logger.awarning.call_args_list]
+        warnings = [call.args[0] for call in logger.awarning.call_args_list]
         assert any(message.startswith("pk_index_gc: failed") for message in warnings) is warned
+
+    @pytest.mark.asyncio
+    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum(self) -> None:
+        table = MagicMock()
+        table.version = MagicMock(side_effect=[150, 152])
+        maintenance = _make_maintenance(table)
+        logger = make_logger()
+        maintenance._logger = logger
+        release = threading.Event()
+        handle = MagicMock()
+        handle.pk_index_gc.side_effect = lambda **_: release.wait(10)
+        try:
+            with (
+                patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
+                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+                patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
+                patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
+                patch(f"{_MAINTENANCE_MODULE}.PK_INDEX_GC_TIMEOUT_SECONDS", 0.05),
+                patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
+            ):
+                decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+        finally:
+            release.set()
+
+        assert decision is not None and decision.watermarks.version == 152
+        capture.assert_not_called()
+        warnings = [call.args[0] for call in logger.awarning.call_args_list]
+        assert any(message.startswith("pk_index_gc: still running") for message in warnings)
 
     @pytest.mark.asyncio
     async def test_no_table(self):
@@ -1554,13 +1587,34 @@ class TestPkIndexGcOnARealTable:
 
             table = deltalake.DeltaTable(root)
             maintenance = _make_maintenance(table)
-            maintenance._table.get_table_uri = AsyncMock(return_value=root)
-            with patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"):
+            with (
+                patch.object(maintenance._table, "get_table_uri", AsyncMock(return_value=root)),
+                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+            ):
                 decision = await maintenance.vacuum_if_due(_watermarks(0, 6, 1), _CADENCE)
 
             assert decision is not None and decision.reason is not None
             assert len(list(segments_dir.iterdir())) == 1
             assert deltalake.DeltaTable(root).to_pyarrow_table().num_rows == 2
+
+    @pytest.mark.asyncio
+    async def test_vacuum_opens_no_deltalite_handle_on_a_table_never_indexed(self):
+        with tempfile.TemporaryDirectory() as root:
+            deltalake.write_deltalake(root, pa.table({"id": pa.array([1, 2], pa.int64())}))
+            table = deltalake.DeltaTable(root)
+            maintenance = _make_maintenance(table)
+            logger = make_logger()
+            maintenance._logger = logger
+            with (
+                patch.object(maintenance._table, "get_table_uri", AsyncMock(return_value=root)),
+                patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
+                patch.object(deltalite.DeltaLiteTable, "open", side_effect=AssertionError("opened")) as open_handle,
+            ):
+                decision = await maintenance.vacuum_if_due(_watermarks(0, 6, 1), _CADENCE)
+
+            assert decision is not None and decision.reason is not None
+            open_handle.assert_not_called()
+            logger.awarning.assert_not_awaited()
 
 
 class TestVacuumOnARealTable:

@@ -221,6 +221,16 @@ def _record_pk_index_metrics(stats: Any, mode: PkIndexMode, *, team_id: Any, sch
         DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL.inc(false_positives)
 
 
+def _shadow_compared_files(stats: Any, mode: PkIndexMode) -> dict[str, int]:
+    """In shadow mode, the files that the index decided and the upsert also read to check the decision.
+    Zero false negatives proves something only when this count is above zero."""
+    if mode != "shadow":
+        return {}
+    return {
+        "pk_index_shadow_compared_files": _stat_int(stats, "files_index_hit") + _stat_int(stats, "files_index_skipped")
+    }
+
+
 def upsert_parallelism_kwargs(governor_kwargs: dict[str, int]) -> dict[str, int]:
     """The parallelism knobs of one upsert: the governor's values, else the configured partitions."""
     return {
@@ -492,7 +502,10 @@ class DeltaWriter:
             )
             max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES
             # Passed only to turn the cache off, so a deltalite build without the argument keeps working.
-            probe_cache_kwargs = {} if settings.DATA_WAREHOUSE_DELTALITE_PROBE_CACHE else {"use_probe_cache": False}
+            # A probe-cache hit skips the persisted index, so shadow mode turns the cache off to compare
+            # every candidate file with the index.
+            use_probe_cache = settings.DATA_WAREHOUSE_DELTALITE_PROBE_CACHE and pk_index != "shadow"
+            probe_cache_kwargs = {} if use_probe_cache else {"use_probe_cache": False}
             async with governor.admit(source_bytes=data.nbytes, n_partitions=n_partitions, rewrite=rewrite) as adm:
 
                 def _run_upsert(table: Any, upsert_kwargs: dict[str, int]) -> Any:
@@ -596,6 +609,7 @@ class DeltaWriter:
                 row_group_cap_bytes=max_row_group_bytes,
                 max_parallel_partitions=upsert_parallelism_kwargs(adm.upsert_kwargs)["max_parallel_partitions"],
                 pk_index_mode=pk_index,
+                **_shadow_compared_files(stats, pk_index),
                 **_deltalite_write_stats(stats),
             )
             DELTALITE_WRITE_TOTAL.labels(outcome="written").inc()

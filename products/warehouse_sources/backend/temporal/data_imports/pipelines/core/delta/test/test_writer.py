@@ -1480,8 +1480,9 @@ class TestDeltaliteWritePath:
     async def test_every_upsert_of_a_sync_takes_its_pk_index_mode_and_partitions(
         self, _name: str, flag_result: Any, partitions: int, expected_mode: str, expected_partitions: int
     ):
+        logger = make_logger()
         helper = DeltaTableRef(
-            resource_name="t", job=MagicMock(id="job-1", team_id=2, schema_id="sch-1"), logger=make_logger()
+            resource_name="t", job=MagicMock(id="job-1", team_id=2, schema_id="sch-1"), logger=logger
         )
         flag = MagicMock(side_effect=flag_result) if isinstance(flag_result, Exception) else MagicMock()
         flag.return_value = flag_result
@@ -1498,7 +1499,10 @@ class TestDeltaliteWritePath:
             expected_partitions
         ] * 3
         assert "match_across_partitions" not in fake_table.upsert.call_args.kwargs
-        assert helper.logger.ainfo.call_args.kwargs["pk_index_mode"] == expected_mode
+        # Shadow mode compares every file with the index, so a probe-cache hit must not decide it.
+        assert fake_table.upsert.call_args.kwargs.get("use_probe_cache", True) is (expected_mode != "shadow")
+        assert ("pk_index_shadow_compared_files" in logger.ainfo.call_args.kwargs) is (expected_mode == "shadow")
+        assert logger.ainfo.call_args.kwargs["pk_index_mode"] == expected_mode
 
     @parameterized.expand([("false_negatives", 2), ("no_false_negatives", 0)])
     @pytest.mark.asyncio
@@ -1526,16 +1530,18 @@ class TestDeltaliteWritePath:
             pk_index_shadow_false_positives=1,
             pk_index_fallbacks={"ordinal": 3},
         )
+        logger = make_logger()
         helper = DeltaTableRef(
-            resource_name="t", job=MagicMock(id=f"job-{_name}", team_id=2, schema_id=schema_id), logger=make_logger()
+            resource_name="t", job=MagicMock(id=f"job-{_name}", team_id=2, schema_id=schema_id), logger=logger
         )
         with patch.object(pk_index, "team_flag_variant", return_value="shadow"):
             await self._upsert_through_fake_deltalite(helper, stats)
 
-        log_kwargs = helper.logger.ainfo.call_args.kwargs
+        log_kwargs = logger.ainfo.call_args.kwargs
         assert log_kwargs["pk_index_shadow_false_negatives"] == false_negatives
         assert log_kwargs["pk_index_fallbacks_ordinal"] == 3
         assert log_kwargs["files_index_skipped"] == 7
+        assert log_kwargs["pk_index_shadow_compared_files"] == 8
         assert sample("files_total", {"mode": "shadow", "decision": "skipped"}) == before["skipped"] + 7
         assert sample("fallbacks_total", {"reason": "ordinal"}) == before["fallback"] + 3
         assert sample("write_failures_total", {"mode": "shadow"}) == before["write_failed"] + 1

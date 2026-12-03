@@ -654,6 +654,12 @@ class PipelineV3(Generic[ResumableData]):
         """Drop the rows a history lane staged before a reset. Only a laned run has history lanes."""
         return None
 
+    def _compaction_primary_keys(self) -> list[str] | None:
+        """The keys a compaction of this run's table indexes. A `_cdc` history table is never upserted."""
+        if self._maintains_companion_table():
+            return None
+        return upsert_primary_keys(self._schema.sync_type, self._resource.primary_keys)
+
     def _maintains_companion_table(self) -> bool:
         """Whether this run's own table is a `_cdc` history table, keyed under its own watermark.
 
@@ -1026,15 +1032,11 @@ class PipelineV3(Generic[ResumableData]):
             # Defensive pre-write compaction so a sync that arrived at a fragmented Delta
             # target cleans up before adding more small files; see DeltaMaintenance.run_scheduled.
             if not is_fresh_sync and not await self._first_batch_restores_table(should_resume):
-                maintains_companion = self._maintains_companion_table()
-                primary_keys = (
-                    None
-                    if maintains_companion
-                    else upsert_primary_keys(self._schema.sync_type, self._resource.primary_keys)
-                )
-                await DeltaMaintenance(self._delta_table_ref, primary_keys=primary_keys).run_scheduled(
+                await DeltaMaintenance(
+                    self._delta_table_ref, primary_keys=self._compaction_primary_keys()
+                ).run_scheduled(
                     self._schema,
-                    is_cdc_companion=maintains_companion,
+                    is_cdc_companion=self._maintains_companion_table(),
                 )
 
             if not is_fresh_sync and not should_resume:

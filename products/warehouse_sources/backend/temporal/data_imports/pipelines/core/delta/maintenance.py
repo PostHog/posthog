@@ -123,6 +123,10 @@ COMPACT_MAX_BINS_PER_COMMIT = 16
 # A writer writes its index segment before its commit, so a younger unreferenced segment can still
 # belong to a commit in flight.
 PK_INDEX_GC_MIN_AGE_HOURS = 24
+# deltalite's GC has no work limit, so maintenance stops waiting for it after this long.
+PK_INDEX_GC_TIMEOUT_SECONDS = 120
+# deltalite's `pkindex::FORMAT_DIR`, relative to the table root.
+PK_INDEX_SEGMENT_DIR = "_deltalite_pk_index/v1"
 
 RebuildCompactOutcome = Literal["compacted", "skipped", "failed"]
 
@@ -198,6 +202,17 @@ def _sample_compression_ratio(table: deltalake.DeltaTable) -> float | None:
             decoded += row_group.total_byte_size
             stored += sum(row_group.column(column).total_compressed_size for column in range(row_group.num_columns))
     return decoded / stored if stored else None
+
+
+def _has_pk_index_segments(table: deltalake.DeltaTable) -> bool:
+    """Whether the table holds primary-key index segments. One listing of the segment directory, so a
+    table that was never indexed costs no deltalite snapshot. A listing failure answers True."""
+    try:
+        handler = DeltaStorageHandler.from_table(table._table, table._storage_options, {})
+        selector = pa_fs.FileSelector(PK_INDEX_SEGMENT_DIR, allow_not_found=True, recursive=False)
+        return bool(handler.get_file_info_selector(selector))
+    except Exception:  # noqa: BLE001 - the GC that follows reports a real storage failure
+        return True
 
 
 def _peak_rss_mb() -> float:
@@ -733,28 +748,33 @@ class DeltaMaintenance:
 
     async def _pk_index_gc(self, table: deltalake.DeltaTable) -> None:
         """Delete the primary-key index segments that no live file names. Never raises: a failure
-        leaves the segments for the next vacuum to collect."""
+        or a timeout leaves the segments for the next vacuum to collect.
+
+        A table without segments costs one listing. GC runs in every mode, so segments from before a
+        rollback to `off` still go. It opens its own handle, outside the write cache: a GC that passes
+        the timeout keeps running in its thread, and must not hold a handle that the next upsert needs.
+        """
         try:
             import deltalite  # noqa: PLC0415 - keeps deltalite off the import path of processes that never use it
         except ImportError:
             return
+        if not await asyncio.to_thread(_has_pk_index_segments, table):
+            return
         try:
             uri = await self._table.get_table_uri()
             storage_options = self._table.get_storage_options()
-            identity = _delta_table_identity(table, self._table)
 
             def _run() -> dict[str, Any]:
-                if identity is None:
-                    return deltalite.DeltaLiteTable.open(uri, storage_options).pk_index_gc(
-                        min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
-                    )
-                table_id, table_version = identity
-                with get_handle_cache().lease(
-                    uri, storage_options=storage_options, table_id=table_id, table_version=table_version
-                ) as handle:
-                    return handle.pk_index_gc(min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS)
+                return deltalite.DeltaLiteTable.open(uri, storage_options).pk_index_gc(
+                    min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
+                )
 
-            gc_stats = await asyncio.to_thread(_run)
+            gc_stats = await asyncio.wait_for(asyncio.to_thread(_run), timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
+        except TimeoutError:
+            await self._logger.awarning(
+                f"pk_index_gc: still running after {PK_INDEX_GC_TIMEOUT_SECONDS}s, the next vacuum continues it"
+            )
+            return
         except deltalite.DeltaLiteUnsupportedTableError as e:
             # deltalite never wrote an index for a table it refuses, so there is nothing to collect.
             await self._logger.ainfo(f"pk_index_gc: skipped, deltalite does not support this table: {e}")
