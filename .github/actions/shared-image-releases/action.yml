@@ -39,9 +39,9 @@ inputs:
         required: true
 outputs:
     channels:
-        description: Whether the policy has configured publication channels
+        description: Whether the policy has configured publication channels for the build repository
     bindings:
-        description: JSON resolved publication bindings keyed by image and channel for inspect
+        description: JSON resolved publication bindings for the build repository, keyed by image and channel, for inspect
 runs:
     using: node24
     main: dist/index.js
