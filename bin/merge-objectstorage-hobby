@@ -82,7 +82,15 @@ echo "Copying $VOLUME into objectstorage..."
 stop_source
 trap stop_source EXIT
 
-# The old server's flags. Its identities live on the volume, so it accepts the install keys.
+# SeaweedFS does not lock its data directory, so a second server on this volume corrupts it. An
+# objectstorage container from before the upgrade still mounts it.
+VOLUME_USERS=$(docker ps -q --filter "volume=$VOLUME")
+if [ -n "$VOLUME_USERS" ]; then
+    echo "❌ A running container still mounts $VOLUME. Finish the upgrade so objectstorage is recreated, then run this again." >&2
+    exit 1
+fi
+
+# The old server's flags.
 docker run -d \
     --name "$SOURCE_CONTAINER" \
     --network "$NETWORK" \
@@ -104,14 +112,26 @@ if [ "$ready" != true ]; then
     exit 1
 fi
 
+# Installs that last ran the old objectstorage before keys were generated per install hold only
+# the dev key on this volume, so register the install key on it. The keys reach weed shell
+# through the environment, not through process arguments.
+export OBJECT_STORAGE_ACCESS_KEY_ID="$KEY"
+export OBJECT_STORAGE_SECRET_ACCESS_KEY="$SECRET"
+docker exec -e OBJECT_STORAGE_ACCESS_KEY_ID -e OBJECT_STORAGE_SECRET_ACCESS_KEY "$SOURCE_CONTAINER" sh -c \
+    'printf "s3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\n" "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" | /usr/bin/weed shell -master=localhost:19001' >/dev/null
+if ! docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" | grep -qF -- "\"$KEY\""; then
+    echo "❌ Could not register the install key on the old objectstorage volume. Nothing was copied." >&2
+    exit 1
+fi
+# The S3 gateway loads identity changes from the filer shortly after they apply.
+sleep 5
+
 # The copy tool reads its source from OBJECT_STORAGE_* and its destination from
 # SESSION_RECORDING_V2_S3_*. Both are exported and passed by name with -e, so the keys stay out
 # of the docker compose arguments, which every account on the host can read. NODE_ENV=development
 # clears the tool's guard against running outside development; both endpoints are on the
 # stack's own network. general-storage is the whole posthog bucket apart from recordings and the
 # query cache, which PostHog rebuilds.
-export OBJECT_STORAGE_ACCESS_KEY_ID="$KEY"
-export OBJECT_STORAGE_SECRET_ACCESS_KEY="$SECRET"
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
 
