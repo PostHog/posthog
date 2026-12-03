@@ -300,7 +300,6 @@ export function rankCandidate(query: string, candidate: RankCandidate, strict = 
     ]
 }
 
-// The server matched words the browser cannot find, so the result ranks as a folder or type match.
 // Below MatchTier.Exact. An ID match's name need not hold the query, so `rankCandidate` would miss it.
 const ID_MATCH_TIER = -1
 
@@ -310,6 +309,7 @@ export function idMatchRank(serverRank: RankKey, candidate: RankCandidate): Rank
     return rank
 }
 
+// The server matched words the browser cannot find, so the result ranks as a folder or type match.
 export function serverOnlyRank(serverRank: RankKey, candidate: RankCandidate): RankKey {
     const frecency = candidate.frecency ?? 0
     return [

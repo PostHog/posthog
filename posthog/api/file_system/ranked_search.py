@@ -26,6 +26,7 @@ MIN_NAME_ORDER_TOKEN_LENGTH = 3
 CANDIDATE_FIELDS = ("id", "path", "type", "ref", "created_at")
 # Keep in step with `match_id` in posthog/api/search.py and ID_MATCH_TYPES in searchItems.tsx.
 ID_MATCH_TYPES = ("experiment", "feature_flag", "cohort")
+ID_MATCH_LIMIT = 10
 
 EQUAL, STARTS_WITH, WORD_STARTS_WITH, CONTAINS, ACRONYM, NO_MATCH = range(6)
 
@@ -214,7 +215,12 @@ class FileSystemRankedSearch:
         entry_id = integer_id_query(self.query)
         if entry_id is None:
             return []
-        entries = list(queryset.filter(type__in=ID_MATCH_TYPES, ref=str(entry_id)))
+        # `(type, ref)` is not unique, so the limit bounds the work however many rows share an ID.
+        entries = list(
+            queryset.filter(type__in=ID_MATCH_TYPES, ref=str(entry_id))
+            .exclude(shortcut=True)
+            .order_by("-created_at")[:ID_MATCH_LIMIT]
+        )
         frecency = self.frecency(entries)
         ranked = [
             RankedEntry(

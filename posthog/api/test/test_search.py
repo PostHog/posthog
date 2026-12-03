@@ -314,6 +314,7 @@ class TestSearch(APIBaseTest):
             ("own experiment with a leading #", "experiment", "#own", True),
             ("another project's experiment", "experiment", "other_project", False),
             ("number past the integer primary key range", "experiment", "99999999999", False),
+            ("more digits than Python converts to an int", "experiment", "9" * 5000, False),
             ("own feature flag", "feature_flag", "own", True),
             ("own cohort", "cohort", "own", True),
         ]
@@ -336,6 +337,19 @@ class TestSearch(APIBaseTest):
         assert response.status_code == 200
         result_ids = [result["result_id"] for result in response.json()["results"]]
         assert result_ids == ([str(own.id)] if expect_match else [])
+
+    def test_id_match_sorts_above_text_matches_that_outrank_it(self) -> None:
+        def create_experiment(name: str, key: str) -> Experiment:
+            flag = FeatureFlag.objects.create(team=self.team, key=key, created_by=self.user)
+            return Experiment.objects.create(team=self.team, name=name, feature_flag=flag)
+
+        by_id = create_experiment("Checkout redesign", "checkout-redesign")
+        by_name = create_experiment(f"{by_id.id}0 {by_id.id}1 {by_id.id}2", "prefix-matches")
+
+        response = self.client.get("/api/projects/@current/search", {"q": str(by_id.id), "entities": "experiment"})
+
+        assert response.status_code == 200
+        assert [result["result_id"] for result in response.json()["results"]] == [str(by_id.id), str(by_name.id)]
 
     def test_build_search_vector_requires_search_fields(self):
         with pytest.raises(ValueError, match="search_fields cannot be empty"):

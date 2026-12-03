@@ -9,9 +9,8 @@ from django.db.models import (
     BigIntegerField,
     Case,
     CharField,
-    Expression,
     F,
-    FloatField,
+    IntegerField,
     Model,
     OuterRef,
     Q,
@@ -315,7 +314,8 @@ def search_entities(
     # happens here when facade-searched entities were the only ones requested.
     if entities or not requested_facades:
         if query:
-            qs = qs.order_by(F("rank").desc())
+            # `ts_rank` sums every prefix match, so it has no ceiling an ID match could sit above.
+            qs = qs.order_by(F("_id_match").desc(), F("rank").desc())
         else:
             qs = qs.order_by("type", F("_sort_name").asc(nulls_first=True))
 
@@ -351,13 +351,14 @@ def search_entities(
         # Every input arrives in the database order, so a stable sort on the leading key keeps it.
         merged = [*union_results, *facade_results]
         if query:
-            merged.sort(key=lambda result: result["rank"], reverse=True)
+            merged.sort(key=lambda result: (result.get("_id_match", 0), result["rank"]), reverse=True)
         else:
             merged.sort(key=lambda result: result["type"])
         results = merged[offset : offset + limit]
 
     for result in results:
         result.pop("_sort_name", None)
+        result.pop("_id_match", None)
         result.pop("_pk", None)
         result.pop("_created_by_id", None)
     return results, counts or None, total_count
@@ -407,8 +408,8 @@ def class_queryset(
 ):
     """Builds a queryset for the class.
 
-    With `match_id`, a query that is a bare integer also matches the row with that primary key, ranked
-    above every text match, so a user can paste an ID from a URL or an API response.
+    With `match_id`, a query that is a bare integer also matches the row with that primary key, flagged
+    by `_id_match` so it sorts above every text match, so a user can paste an ID from a URL or an API response.
     """
     entity_type = entity_type or class_to_entity_name(klass)
     values = ["type", "result_id", "extra_fields", "_sort_name", "_pk", "_created_by_id"]
@@ -483,23 +484,21 @@ def class_queryset(
             words = re.findall(r"[^\W_]+", query)
             if words:
                 qs = qs.filter(reduce(operator.or_, (Q(Contains(Lower("name"), Lower(Value(word)))) for word in words)))
-        rank: Expression | None = build_rank(search_fields, query, config="simple")
         exact_id = integer_id_query(query) if match_id else None
-        if exact_id is not None:
-            rank = Case(When(pk=exact_id, then=Value(EXACT_ID_RANK)), default=rank, output_field=FloatField())
-        qs = qs.annotate(rank=rank)
-        qs = qs.filter(rank__gt=0.05)
-        values.append("rank")
+        id_match = (
+            Case(When(pk=exact_id, then=Value(1)), default=Value(0), output_field=IntegerField())
+            if exact_id is not None
+            else Value(0, output_field=IntegerField())
+        )
+        qs = qs.annotate(rank=build_rank(search_fields, query, config="simple"), _id_match=id_match)
+        qs = qs.filter(Q(rank__gt=0.05) | Q(_id_match=1))
+        values.extend(["rank", "_id_match"])
         qs.annotate(rank=F("rank"))
 
     # specify fields to fetch
     qs = qs.values(*values)
 
     return qs, entity_type
-
-
-# `ts_rank` with the default weights stays below 1, so an exact ID match sorts above every text match.
-EXACT_ID_RANK = 1.0
 
 
 def class_to_entity_name(klass: type[Model]):
