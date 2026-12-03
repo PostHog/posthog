@@ -2259,9 +2259,8 @@ class TestErrorTracking(APIBaseTest):
         self.assertEqual(response.json()["results"][0]["symbol_set_ref"], symbol_set.ref)
 
         # a symbol set that is not a UUID is rejected, not a 500
-        data = {"symbol_set": "not-a-uuid"}
         response = self.client.post(
-            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data=data
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data={"symbol_set": "not-a-uuid"}
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["attr"], "symbol_set")
