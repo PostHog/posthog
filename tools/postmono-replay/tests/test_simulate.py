@@ -1,9 +1,11 @@
 import statistics
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from case_paths import UnsafeOutput
 from oracle import Mutation
 from simulate import (
     BaseTree,
@@ -14,6 +16,7 @@ from simulate import (
     RealisticDiffs,
     Shrinker,
     SimulationReport,
+    SimulationRunner,
     StartRule,
     companion_kind,
     is_backend_product_python,
@@ -293,3 +296,16 @@ def test_realistic_diffs_name_product_tests_the_selector_runs_in_a_django_segmen
     assert len(shaped) >= len(specs) * 0.01
     tests = {m.path for spec in shaped for m in spec.mutations if is_backend_product_python(m.path)}
     assert tests == {"products/signals/backend/emission/test_emitter.py"}
+
+
+def test_a_failure_case_is_not_written_through_a_symlink(tmp_path: Path) -> None:
+    failures = tmp_path / "failures"
+    failures.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("the operator's file\n")
+    (failures / "case.json").symlink_to(outside)
+    runner = SimulationRunner(None, None, failures, tmp_path, shrink=False)
+
+    with pytest.raises(UnsafeOutput, match="is a symlink"):
+        runner.write_failure({"id": "case"})
+    assert outside.read_text() == "the operator's file\n"

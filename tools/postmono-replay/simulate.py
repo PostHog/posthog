@@ -73,6 +73,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from case_paths import replace_file
 from oracle import (
     QUARANTINE_FILE,
     REPO_ROOT,
@@ -1550,7 +1551,7 @@ class SimulationRunner:
     def write_failure(self, case: dict[str, Any]) -> Path:
         self.failures_dir.mkdir(parents=True, exist_ok=True)
         path = self.failures_dir / f"{case['id']}.json"
-        path.write_text(json.dumps(case, indent=4) + "\n")
+        replace_file(path, json.dumps(case, indent=4) + "\n")
         return path
 
 

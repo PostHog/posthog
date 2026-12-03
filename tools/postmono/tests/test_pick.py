@@ -533,6 +533,57 @@ def test_diff_file_reads_git_quoted_paths(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("command", ["check", "pick"])
+def test_a_unit_with_the_id_of_a_suite_writes_no_plan(command: str, tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    shutil.copytree(MODEL_REPO, root)
+    (root / "libs/core").mkdir()
+    (root / "libs/core/api.py").write_text("core\n")
+    (tmp_path / "diff.txt").write_text("M\tlibs/core/api.py\n")
+    out = tmp_path / "plan.json"
+    argv = ["check", "--root", str(root)]
+    if command == "pick":
+        argv = ["pick", "--root", str(root), "--diff-file", str(tmp_path / "diff.txt"), "--stage", "review"]
+        argv += ["--out", str(out)]
+    assert Cli().run(argv) == EXIT_NO_PLAN
+    assert not out.exists()
+
+
+def committed_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    shutil.copytree(MODEL_REPO, root)
+    git(root, "init", "--quiet")
+    git(root, "add", ".")
+    git(root, "commit", "--quiet", "-m", "base")
+    (root / "apps/alpha/api.py").write_text("changed\n")
+    git(root, "commit", "--quiet", "-am", "head")
+    return root
+
+
+@pytest.mark.parametrize("option", ["--base", "--head"])
+def test_a_revision_that_reads_as_a_git_option_writes_no_plan_and_no_file(option: str, tmp_path: Path) -> None:
+    root = committed_repo(tmp_path)
+    planted = tmp_path / "planted"
+    revisions = {"--base": "HEAD~1", "--head": "HEAD", option: f"--output={planted}"}
+    out = tmp_path / "plan.json"
+    argv = ["pick", "--root", str(root), f"--base={revisions['--base']}", f"--head={revisions['--head']}"]
+    assert Cli().run([*argv, "--stage", "review", "--out", str(out)]) == EXIT_NO_PLAN
+    assert not planted.exists()
+    assert not out.exists()
+
+
+def test_require_stamps_with_another_commit_checked_out_writes_no_plan(tmp_path: Path) -> None:
+    root = committed_repo(tmp_path)
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "--quiet", "HEAD~1")
+    write_evidence(tmp_path / "evidence", {"base": git(root, "rev-parse", "HEAD"), "head": head})
+    out = tmp_path / "plan.json"
+    argv = ["pick", "--root", str(root), "--evidence-dir", str(tmp_path / "evidence"), "--base", "HEAD"]
+    argv += ["--head", head, "--require-stamps", "--stage", "review", "--out", str(out)]
+    assert Cli().run(argv) == EXIT_NO_PLAN
+    assert not out.exists()
+
+
 def test_check_with_root_refuses_an_inputs_unit_with_no_directory(tmp_path: Path) -> None:
     text = (MODEL_REPO / "postmono.toml").read_text()
     config = tmp_path / "postmono.toml"

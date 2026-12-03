@@ -218,6 +218,8 @@ def test_the_gate_fails_when_a_gate_tier_has_no_case(
     [
         ("evidence", "../escaped.json", "not a plain file or directory name"),
         ("units", "../escaped", "not a plain file or directory name"),
+        ("evidence", "c:escaped.json", "not a plain file or directory name"),
+        ("units", "unit:stream", "not a plain file or directory name"),
         ("diff", "D\t../escaped.py", "no relative path inside the repo"),
         ("diff", "M\t/tmp/escaped.py", "no relative path inside the repo"),
     ],
@@ -234,6 +236,17 @@ def test_a_case_naming_a_path_outside_its_scratch_directory_is_refused(
     path.write_text(json.dumps(case))
     with pytest.raises(ValueError, match=message):
         Case(path)
+
+
+@pytest.mark.parametrize("path", ["posthog/a\nb.py", "posthog/a\rb.py"], ids=["line-feed", "carriage-return"])
+def test_a_recorded_path_with_a_line_break_reaches_the_planner_whole(tmp_path: Path, path: str) -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    case["diff"].append(f"A\t{path}")
+    (tmp_path / "model_file.json").write_text(json.dumps(case))
+
+    report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run([Case(tmp_path / "model_file.json")])
+
+    assert [run["error"] for run in report["cases"][0]["runs"] if "error" in run] == []
 
 
 def test_a_unit_glob_outside_the_repo_is_refused(tmp_path: Path) -> None:

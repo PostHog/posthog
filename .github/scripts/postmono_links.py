@@ -14,8 +14,8 @@ the chain ends at. A change to any of them reaches the link, so the evidence lis
 The file carries a `head` stamp, the commit checked out at --root, when git can resolve it. The reader does not
 know the diff's base, so it writes no `base` stamp.
 
-A failed `git ls-files` exits nonzero and writes nothing, and PostMono widens the plan for missing evidence. The file
-is written to a temporary name and then renamed, so a failed write never leaves a partial file at --out.
+A failed `git ls-files`, or a product manifest that is no regular file inside --root, exits nonzero and writes
+nothing, and PostMono widens the plan for missing evidence. The file is written to a temporary name and then renamed, so a failed write never leaves a partial file at --out.
 """
 
 import os
@@ -32,6 +32,10 @@ PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
 TEST_SCRIPT = "backend:test"
 
 
+class ManifestError(Exception):
+    pass
+
+
 class LinkReader:
     def __init__(self, root: Path) -> None:
         self.root = str(root.absolute())
@@ -41,7 +45,12 @@ class LinkReader:
         """The dashed product names whose package has a backend test script, as getAllProducts names them."""
         products: set[str] = set()
         for package_file in sorted(Path(self.root, PRODUCTS_DIR).glob("*/package.json")):
-            package = json.loads(package_file.read_text())
+            # A checkout can commit the manifest as a symlink to a device or a FIFO outside the tree, where a read
+            # would block.
+            real = Path(os.path.realpath(package_file))
+            if not real.is_relative_to(self.real_root) or not real.is_file():
+                raise ManifestError(f"{package_file} is no regular file inside {self.root}")
+            package = json.loads(real.read_text())
             name = package.get("name", "")
             if name.startswith(PRODUCT_PACKAGE_PREFIX) and TEST_SCRIPT in package.get("scripts", {}):
                 products.add(name.removeprefix(PRODUCT_PACKAGE_PREFIX))

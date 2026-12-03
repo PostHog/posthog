@@ -37,6 +37,8 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from case_paths import replace_file
+
 GRAPH_FILE = "hoglint-evidence.json"
 SNAPSHOT_DIR = Path(__file__).resolve().parent / "snapshots"
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -108,11 +110,7 @@ class GraphSnapshots:
             raise SnapshotError(f"graph snapshot {path} is a symlink, so pack does not write or reuse it")
         if not path.exists():
             self.directory.mkdir(parents=True, exist_ok=True)
-            try:
-                with path.open("x") as file:
-                    file.write(json.dumps(snapshot, indent=4, ensure_ascii=False) + "\n")
-            except FileExistsError as error:
-                raise SnapshotError(f"graph snapshot {path} appeared while pack wrote it") from error
+            replace_file(path, json.dumps(snapshot, indent=4, ensure_ascii=False) + "\n")
         reference = {
             "snapshot": digest,
             "watched": {unit: entry["watched"] for unit, entry in units.items() if entry["watched"]},
@@ -174,7 +172,7 @@ def main() -> None:
         packed = graph.packed(data)
         if packed is data:
             continue
-        path.write_text(json.dumps(packed, ensure_ascii=False) + "\n")
+        replace_file(path, json.dumps(packed, ensure_ascii=False) + "\n")
         sys.stdout.write(f"{path}: graph -> {packed['graph_evidence']['snapshot']}\n")
 
 

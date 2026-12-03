@@ -177,6 +177,8 @@ class SafetyFloor:
             for stage in sorted(self.named_stages() - planned_stages)
         ]
         units: list[str] = case_data["units"]
+        # A plan keys units and suites in one targets table, so a unit named like a suite hides one of the two.
+        violations += [f"unit {unit} has the id of a suite" for unit in units if unit in self.suites]
         diff = [tuple(line.split("\t", 1)) for line in case_data["diff"]]
         skips = case_data["facts"].get("skips", {})
         operator_skips = set(skips) if isinstance(skips, dict) else set()

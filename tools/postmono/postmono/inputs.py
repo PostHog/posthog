@@ -125,10 +125,7 @@ class Revisions:
 
 
 class RevisionReader:
-    def resolve(self, root: Path, base: str, head: str) -> Revisions:
-        return Revisions(base=self._sha(root, base), head=self._sha(root, head))
-
-    def _sha(self, root: Path, revision: str) -> str:
+    def sha(self, root: Path, revision: str) -> str:
         command = ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"]
         try:
             return subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout.strip()
@@ -195,6 +192,7 @@ class Inventory:
     @classmethod
     def scan(cls, root: Path, config: Config) -> "Inventory":
         units: dict[str, Unit] = {}
+        suite_ids = {suite.id for suite in config.suites}
         for pattern in config.unit_globs:
             for directory in sorted(root.glob(pattern)):
                 if not directory.is_dir():
@@ -202,6 +200,9 @@ class Inventory:
                 unit = Unit(id=directory.name, directory=directory.relative_to(root).as_posix())
                 if unit.id in units:
                     raise ConfigError(f"two unit directories share the id {unit.id!r}")
+                # A plan keys units and suites in one targets table, so the suite's entry would replace the unit's.
+                if unit.id in suite_ids:
+                    raise ConfigError(f"the unit directory {unit.directory!r} has the id of suite {unit.id!r}")
                 units[unit.id] = unit
         return cls(list(units.values()))
 
@@ -513,7 +514,14 @@ class EvidenceReader:
         if status == "not_run":
             # not_run stands for an ok answer that sees cascades and names nothing, so a cascade stays waivable after a
             # full pass. A file that says otherwise contradicts its status, and dropping those fields would trust an
-            # answer the producer did not give.
+            # answer the producer did not give. A field of the wrong type, such as `units: null`, is no answer either.
+            try:
+                fields = EvidenceFields(data, file)
+                fields.strings("full_run")
+                fields.string_lists("subset")
+                fields.strings("units")
+            except MalformedEvidence as error:
+                return SelectorEvidence(True, "failed", f"malformed: {error}", (), False, {}, frozenset())
             contradicting = [key for key in ("full_run", "subset", "units") if data.get(key)]
             if data.get("sees_cascades", True) is not True:
                 contradicting.append("sees_cascades")

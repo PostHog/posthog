@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from case_paths import is_plain_name
+from case_paths import is_plain_name, replace_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO = "PostHog/posthog"
@@ -68,6 +68,9 @@ MASTER_REF = "refs/postmono-record/master"
 # git command in the checkout would run the revision's hooks. A replace ref could make a reviewed SHA stand for other
 # content, so git reads no replace refs.
 GIT = ("git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null")
+# A file in the private git directory of each worktree the tools add. Only a worktree that carries it is reset or
+# cleaned, so a linked worktree that someone else added at the same path keeps its changes.
+SCRATCH_MARK = "postmono-scratch"
 # The only variables of the operator's environment that code from the checkout gets, so that it cannot read tokens
 # held in environment variables. It still runs as the operator, so files under HOME stay readable to it. LC_*
 # variables pass too.
@@ -369,23 +372,35 @@ class Checkout:
             return None
         return [Path(line).resolve() for line in shown.stdout.splitlines()]
 
+    def _add_worktree(self, sha: str) -> None:
+        run([*GIT, "worktree", "add", "--detach", str(self.path), sha], cwd=self.repo_root)
+        git_dir = run([*GIT, "rev-parse", "--path-format=absolute", "--git-dir"], cwd=self.path).strip()
+        (Path(git_dir) / SCRATCH_MARK).write_text("added by tools/postmono-replay\n")
+
     def _refuse_foreign_worktree(self) -> None:
-        """Refuses a path that is not a linked worktree of repo_root with its top level at this path.
+        """Refuses a path that is not a linked worktree that the tools added to repo_root, with its top level at this
+        path.
 
         The forced checkout and clean that follow would otherwise run on another checkout: an enclosing repo, a
-        separate clone placed at this path, or the main worktree of repo_root.
+        separate clone placed at this path, the main worktree of repo_root, a linked worktree that someone else added,
+        or a symlink to any of them.
         """
         shown = self._git_dirs(self.path)
         source = self._git_dirs(self.repo_root)
         ours = (
-            shown is not None
+            not self.path.is_symlink()
+            and shown is not None
             and source is not None
             and shown[0] == self.path.resolve()
             and shown[2] == source[2]
             and shown[1] != shown[2]
+            and (shown[1] / SCRATCH_MARK).is_file()
         )
         if not ours:
-            raise RecordError(f"{self.path} is not a worktree this tool added to {self.repo_root}, so it is not reused")
+            raise RecordError(
+                f"{self.path} is not a worktree this tool added to {self.repo_root}, so it is not reused. "
+                "Remove it with `git worktree remove`, or pick another --workdir"
+            )
 
     def _remove_node_modules(self) -> None:
         """Removes a node_modules that the revision commits, as a directory or as a symlink.
@@ -403,7 +418,7 @@ class Checkout:
         # Fetching by SHA without --depth: a depth would mark the shared object store shallow for every worktree.
         run([*GIT, "fetch", "--no-tags", "origin", sha], cwd=self.repo_root)
         if not self.path.exists():
-            run([*GIT, "worktree", "add", "--detach", str(self.path), sha], cwd=self.repo_root)
+            self._add_worktree(sha)
         else:
             self._refuse_foreign_worktree()
             run([*GIT, "checkout", "--force", "--detach", sha], cwd=self.path)
@@ -839,7 +854,7 @@ class Recorder:
         }
         self.out.mkdir(parents=True, exist_ok=True)
         path = self.out / f"{case['id']}.json"
-        path.write_text(json.dumps(case, indent=4) + "\n")
+        replace_file(path, json.dumps(case, indent=4) + "\n")
         shutil.rmtree(artifacts, ignore_errors=True)
         return path
 

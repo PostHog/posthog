@@ -77,6 +77,28 @@ TRACEBACK = "Traceback (most recent call last)"
 # The subdirectories of a materialized case.
 REPO_DIR = "repo"
 EVIDENCE_DIR = "evidence"
+GIT_ESCAPES = {"\a": "a", "\b": "b", "\t": "t", "\n": "n", "\v": "v", "\f": "f", "\r": "r", '"': '"', "\\": "\\"}
+
+
+def diff_line(line: str) -> str:
+    """A case diff line as git writes it without `-z`, the form the planner reads from a diff file.
+
+    The recorder keeps each path as git's `-z` output gives it, so a path may hold a line feed or a carriage return.
+    Written raw, the planner would split it into two lines or refuse it. Quoted the way git quotes it, the planner
+    decodes the same path. A path that already starts with a quote was quoted by hand and is kept as written.
+    """
+    status, _, file = line.partition("\t")
+    if file.startswith('"') or not any(ord(char) < 32 or ord(char) == 127 for char in file):
+        return line
+    escaped = ""
+    for char in file:
+        if char in GIT_ESCAPES:
+            escaped += "\\" + GIT_ESCAPES[char]
+        elif ord(char) < 32 or ord(char) == 127:
+            escaped += f"\\{ord(char):03o}"
+        else:
+            escaped += char
+    return f'{status}\t"{escaped}"'
 
 
 @dataclass(frozen=True)
@@ -199,7 +221,7 @@ class Case:
         for name, content in self.data.get("evidence", {}).items():
             if content is not None:
                 (evidence / name).write_text(json.dumps(content))
-        (workdir / "diff.txt").write_text("".join(line + "\n" for line in self.data["diff"]))
+        (workdir / "diff.txt").write_text("".join(diff_line(line) + "\n" for line in self.data["diff"]))
 
 
 def refused_on_purpose(returncode: int, wrote_plan: bool, stderr: str) -> bool:

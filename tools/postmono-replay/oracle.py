@@ -236,7 +236,7 @@ class ScratchTree(Checkout):
 
     def ensure(self) -> None:
         if not self.path.exists():
-            run([*GIT, "worktree", "add", "--detach", str(self.path), self.base], cwd=self.repo_root)
+            self._add_worktree(self.base)
         # Another checkout at this path would take the reset and clean below.
         self._refuse_foreign_worktree()
         # turbo-discover.js prefers ./node_modules/.bin/turbo over the caching shim on PATH. An earlier `git worktree

@@ -268,6 +268,14 @@ def test_floor_flags_plans_that_agreement_with_the_old_planner_would_not(
     assert any(expected in violation for violation in violations), violations
 
 
+def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    case["units"].append("django")
+    plans = {(stage, full_pass): plan(EVERYTHING) for stage in STAGES for full_pass in (False, True)}
+
+    assert "unit django has the id of a suite" in SafetyFloor().check(case, plans)
+
+
 @pytest.mark.parametrize(
     "diff,plans,options",
     [

@@ -74,6 +74,18 @@ def test_a_carriage_return_in_a_link_name_is_kept(tmp_path: Path) -> None:
     assert "products/alpha/GUIDE\r.md" in links
 
 
+def test_a_product_manifest_outside_the_root_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    make_repo(root)
+    write_package(tmp_path, "@posthog/products-gamma", {"backend:test": "pytest"})
+    (root / "products/gamma").mkdir()
+    os.symlink(tmp_path / "package.json", root / "products/gamma/package.json")
+
+    with pytest.raises(postmono_links.ManifestError, match="is no regular file inside"):
+        postmono_links.LinkReader(root).evidence(["products/"])
+
+
 def test_evidence_is_stamped_with_the_checked_out_commit(tmp_path: Path) -> None:
     make_repo(tmp_path)
     git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]

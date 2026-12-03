@@ -501,10 +501,24 @@ def test_checkout_removes_files_an_earlier_run_left(upstream: Path, tmp_path: Pa
     assert not (checkout.path / leftover).exists()
 
 
-@pytest.mark.parametrize("layout", ["inside-another-repo", "separate-clone", "main-worktree"])
+@pytest.mark.parametrize(
+    "layout", ["inside-another-repo", "separate-clone", "main-worktree", "linked-worktree", "symlink-to-own-worktree"]
+)
 def test_checkout_refuses_to_reuse_a_checkout_it_did_not_add(upstream: Path, tmp_path: Path, layout: str) -> None:
     base = git(upstream, "rev-parse", "HEAD")
-    if layout == "inside-another-repo":
+    if layout == "linked-worktree":
+        local = clone(upstream)
+        workdir = tmp_path / "work"
+        other = workdir / "wt"
+        git(local, "worktree", "add", "--quiet", "--detach", str(other), base)
+    elif layout == "symlink-to-own-worktree":
+        local = clone(upstream)
+        own = Checkout(tmp_path / "own", repo_root=local)
+        own.at(base)
+        workdir, other = tmp_path / "work", own.path
+        workdir.mkdir()
+        (workdir / "wt").symlink_to(own.path)
+    elif layout == "inside-another-repo":
         local = clone(upstream)
         (local / "nested" / "wt").mkdir(parents=True)
         workdir, other = local / "nested", local

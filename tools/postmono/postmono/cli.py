@@ -113,8 +113,14 @@ class Cli:
         if args.base is not None:
             if args.head is None:
                 raise InputError("--base needs --head")
-            changes = ChangeReader().from_git(root, args.base, args.head)
-            revisions = RevisionReader().resolve(root, args.base, args.head)
+            # Resolved first, so git diff only ever gets full SHAs and never a value it would read as an option.
+            revision_reader = RevisionReader()
+            base, head = revision_reader.sha(root, args.base), revision_reader.sha(root, args.head)
+            # Units come from the directories under --root, so a checkout of another commit would plan another tree.
+            if args.require_stamps and revision_reader.sha(root, "HEAD") != head:
+                raise InputError(f"--root has not checked out --head {head}, so its units are another tree's")
+            changes = ChangeReader().from_git(root, base, head)
+            revisions = Revisions(base=base, head=head)
         else:
             changes = ChangeReader().from_file(args.diff_file)
         facts = FactsReader().from_file(args.facts) if args.facts else FactsReader().for_stage(args.stage)
