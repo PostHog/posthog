@@ -33588,6 +33588,11 @@ export namespace Schemas {
       Low: 'low',
     } as const;
 
+    export interface ConfigId {
+      /** Email channel ID. */
+      config_id: string;
+    }
+
     /**
      * * `boolean` - boolean
      * * `number` - number
@@ -44947,6 +44952,141 @@ export namespace Schemas {
     }
 
     /**
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     */
+    export type EmailChannelKindEnum = typeof EmailChannelKindEnum[keyof typeof EmailChannelKindEnum];
+
+
+    export const EmailChannelKindEnum = {
+      Support: 'support',
+      CustomerCommunication: 'customer_communication',
+    } as const;
+
+    export interface EmailDnsRecord {
+      /** DNS record type. */
+      record_type?: string;
+      /** DNS record hostname. */
+      name?: string;
+      /** DNS record value. */
+      value?: string;
+      /** Mailgun verification status. */
+      valid?: string;
+    }
+
+    export interface EmailDnsRecords {
+      /** DNS records required for outbound sending. */
+      sending_dns_records?: EmailDnsRecord[];
+    }
+
+    /**
+     * * `pending_confirmation` - Pending confirmation
+     * * `active` - Active
+     * * `confirmation_expired` - Confirmation expired
+     */
+    export type EmailChannelConnectionStatusEnum = typeof EmailChannelConnectionStatusEnum[keyof typeof EmailChannelConnectionStatusEnum];
+
+
+    export const EmailChannelConnectionStatusEnum = {
+      PendingConfirmation: 'pending_confirmation',
+      Active: 'active',
+      ConfirmationExpired: 'confirmation_expired',
+    } as const;
+
+    export interface EmailChannelConfig {
+      /** Email channel ID. */
+      readonly id: string;
+      /** Whether the channel handles support or customer communication.
+       *
+       * * `support` - Support
+       * * `customer_communication` - Customer communication */
+      readonly kind: EmailChannelKindEnum;
+      /**
+         * User who owns a customer communication channel, or null for support.
+         * @nullable
+         */
+      readonly owner_id: number | null;
+      /** Sender and forwarding source email address. */
+      readonly from_email: string;
+      /** Outbound sender display name. */
+      readonly from_name: string;
+      /** Sender name for replies a person writes, with `{author_first_name}`. Blank uses the display name. */
+      readonly sender_name_template: string;
+      /**
+         * PostHog address to configure as a forwarding destination.
+         * @nullable
+         */
+      readonly forwarding_address: string | null;
+      /** Sending domain registered with Mailgun. */
+      readonly domain: string;
+      /** Whether Mailgun verified the domain. */
+      readonly domain_verified: boolean;
+      /** DNS records required to verify the sending domain. */
+      readonly dns_records: EmailDnsRecords | null;
+      /** Exact sender address trusted to supply the customer in X-PostHog-Requester or Reply-To. */
+      readonly trusted_relay_sender: string;
+      /** Whether this support channel is the team's fallback sender. */
+      readonly is_default: boolean;
+      /** Whether forwarding setup is pending, active, or expired.
+       *
+       * * `pending_confirmation` - Pending confirmation
+       * * `active` - Active
+       * * `confirmation_expired` - Confirmation expired */
+      readonly connection_status: EmailChannelConnectionStatusEnum;
+      /**
+         * When the pending forwarding setup expires.
+         * @nullable
+         */
+      readonly setup_expires_at: string | null;
+      /** Whether an authenticated forwarding confirmation is ready for the owner. */
+      readonly confirmation_available: boolean;
+    }
+
+    export interface EmailChannelError {
+      /** Reason the request failed. */
+      readonly error: string;
+    }
+
+    export interface EmailChannelOperationResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+    }
+
+    export interface EmailConfirmForwardingResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+      /** Authenticated Google forwarding confirmation URL. Opening it does not verify forwarding to PostHog. */
+      readonly confirmation_url: string;
+    }
+
+    export interface EmailConnect {
+      /** Email address that receives forwarded mail and sends replies. */
+      from_email: string;
+      /**
+         * Display name used for outbound email.
+         * @maxLength 255
+         */
+      from_name: string;
+      /** Whether the address handles support or customer communication.
+       *
+       * * `support` - Support
+       * * `customer_communication` - Customer communication */
+      kind?: EmailChannelKindEnum;
+      /**
+         * Organization member who owns a customer communication channel. Must be omitted for support.
+         * @nullable
+         */
+      owner_id?: number | null;
+    }
+
+    export interface EmailConnectResponse {
+      /** Whether the channel was connected. */
+      readonly ok: boolean;
+      /** Connected email channel. */
+      readonly config: EmailChannelConfig;
+    }
+
+    /**
      * * `queued` - Queued
      * * `failed` - Failed
      * * `sent` - Sent
@@ -45364,6 +45504,13 @@ export namespace Schemas {
       Complained: 'complained',
     } as const;
 
+    export interface EmailSendTestResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+      /** Address that received the test email. */
+      readonly sent_to: string;
+    }
+
     /**
      * What the project needs to do for the daily tier check to raise its allowance one step.
      */
@@ -45471,6 +45618,33 @@ export namespace Schemas {
       readonly email_sending_suspension_reason: string;
     }
 
+    export interface EmailSetDisplayName {
+      /** Email channel ID. */
+      config_id: string;
+      /**
+         * Display name used for outbound email.
+         * @maxLength 255
+         */
+      from_name: string;
+    }
+
+    export interface EmailSetSenderNameTemplate {
+      /** Email channel ID. */
+      config_id: string;
+      /**
+         * Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.
+         * @maxLength 255
+         */
+      sender_name_template: string;
+    }
+
+    export interface EmailSetTrustedRelay {
+      /** Email channel ID. */
+      config_id: string;
+      /** Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery. */
+      trusted_relay_sender: string;
+    }
+
     /**
      * * `minute` - Minute
      * * `hour` - Hour
@@ -45507,6 +45681,11 @@ export namespace Schemas {
          * @nullable
          */
       reason: string | null;
+    }
+
+    export interface EmailStatusResponse {
+      /** Connected email channels. */
+      readonly configs: readonly EmailChannelConfig[];
     }
 
     /**
@@ -45625,6 +45804,13 @@ export namespace Schemas {
          * @maxLength 500
          */
       utm_content?: string;
+    }
+
+    export interface EmailVerifyDomainResponse {
+      /** Whether Mailgun verified the domain. */
+      readonly domain_verified: boolean;
+      /** DNS records required to verify the domain. */
+      readonly dns_records: EmailDnsRecords;
     }
 
     export type EmbeddingStatusEnum = typeof EmbeddingStatusEnum[keyof typeof EmbeddingStatusEnum];
@@ -149198,6 +149384,25 @@ export namespace Schemas {
      */
     offset?: number;
     };
+
+    export type ConversationsEmailStatusRetrieveParams = {
+    /**
+     * Email channel kind to return. Defaults to support channels.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     * @minLength 1
+     */
+    kind?: ConversationsEmailStatusRetrieveKind;
+    };
+
+    export type ConversationsEmailStatusRetrieveKind = typeof ConversationsEmailStatusRetrieveKind[keyof typeof ConversationsEmailStatusRetrieveKind];
+
+
+    export const ConversationsEmailStatusRetrieveKind = {
+      Support: 'support',
+      CustomerCommunication: 'customer_communication',
+    } as const;
 
     export type ConversationsMacrosListParams = {
     /**
