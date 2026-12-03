@@ -89,6 +89,8 @@ class TestReencryptEncryptedFields(BaseTest):
         json_wrapped_pk = self._integration(
             {"access_token": _token(PRIMARY_KEY, json.dumps({"t": _token(OLD_KEY, "j")}))}
         )
+        compact = json.dumps({"t": _token(PRIMARY_KEY, "c")}, separators=(",", ":"))
+        compact_pk = self._integration({"access_token": _token(OLD_KEY, compact)})
         credential = DataWarehouseCredential.objects.create(team=self.team, access_key="x", access_secret="y")
         self._set_raw(DataWarehouseCredential, "access_key", credential.pk, _token(OLD_KEY, "k"))
 
@@ -108,8 +110,9 @@ class TestReencryptEncryptedFields(BaseTest):
             _open(PRIMARY_KEY, self._get_raw(Integration, "sensitive_config", json_wrapped_pk)["access_token"])
         )
         assert _open(PRIMARY_KEY, json_wrapped["t"]) == "j"
-        assert "before: primary=0 key1=3" in output
-        assert "after: primary=3 key1=0" in output
+        assert _open(PRIMARY_KEY, self._get_raw(Integration, "sensitive_config", compact_pk)["access_token"]) == compact
+        assert "before: primary=0 key1=4" in output
+        assert "after: primary=4 key1=0" in output
 
     def test_live_run_leaves_a_row_on_the_primary_key_untouched(self):
         raw = {"access_token": _token(PRIMARY_KEY)}

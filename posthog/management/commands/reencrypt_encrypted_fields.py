@@ -216,12 +216,11 @@ class Command(BaseCommand):
 
     def _rewrap_token(self, token: str) -> str:
         opened = self._open(token)
-        if opened is None:
+        if opened is None or self._leaf_bucket(token) in NOTHING_TO_REWRAP:
             return token
         plaintext = opened[1]
         inner = self._inner(plaintext)
-        if inner is not None:
-            rotated = self._rotate(inner)
+        if inner is not None and (rotated := self._rotate(inner)) != inner:
             plaintext = (rotated if isinstance(rotated, str) else json.dumps(rotated)).encode("utf-8")
         return self.fernets[0].encrypt(plaintext).decode("utf-8")
 
