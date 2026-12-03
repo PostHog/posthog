@@ -92,6 +92,7 @@ interface AnnotationsOverlayCSSProperties extends React.CSSProperties {
     '--annotations-overlay-chart-area-left': `${string}px`
     '--annotations-overlay-chart-area-height': `${string}px`
     '--annotations-overlay-chart-width': `${string}px`
+    '--annotations-overlay-plot-height': `${string}px`
 }
 
 export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
@@ -103,6 +104,7 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     annotationsScope,
 }: AnnotationsOverlayProps): JSX.Element {
     const { insightProps } = useValues(insightLogic)
+    const showReferenceLines = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
     const { tickIntervalPx, firstTickLeftPx, getDataPointX } = useAnnotationsPositioning(geometry)
 
     // Memoize ticks by value to prevent unnecessary kea selector cascades.
@@ -205,10 +207,20 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
                         '--annotations-overlay-chart-area-left': `${chartAreaLeft}px`,
                         '--annotations-overlay-chart-area-height': `${geometry.plotBottom}px`,
                         '--annotations-overlay-chart-width': `${chartWidth}px`,
+                        '--annotations-overlay-plot-height': `${geometry.plotBottom - geometry.plotTop}px`,
                     } as AnnotationsOverlayCSSProperties
                 }
                 ref={overlayRef}
             >
+                {showReferenceLines &&
+                    clusters.map((cluster) => (
+                        <div
+                            key={`line-${cluster.date.toISOString()}`}
+                            className="AnnotationsReferenceLine"
+                            // eslint-disable-next-line react/forbid-dom-props
+                            style={{ marginLeft: cluster.leftPx }}
+                        />
+                    ))}
                 {/* Tick badges are only targets for adding an annotation. */}
                 {(readOnly ? [] : tickDates).map((date, index) => {
                     const leftPx = index * tickIntervalPx + firstTickLeftPx - chartAreaLeft

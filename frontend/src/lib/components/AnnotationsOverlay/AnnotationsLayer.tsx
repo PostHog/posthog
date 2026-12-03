@@ -59,6 +59,7 @@ export function AnnotationsLayer({
             xTicks: visibleXLabels.map((v) => ({ value: v.index })),
             pointsX: labels.map((label) => scales.x(label, seriesKey) ?? 0),
             plotLeft: dimensions.plotLeft,
+            plotTop: dimensions.plotTop,
             plotBottom: dimensions.plotTop + dimensions.plotHeight,
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
@@ -75,6 +76,7 @@ export function AnnotationsLayer({
             // labels — only the x positions matter, not the labels themselves.
             pointsX: labels.map((label) => scales.x(label, previousSeriesKey) ?? 0),
             plotLeft: dimensions.plotLeft,
+            plotTop: dimensions.plotTop,
             plotBottom: dimensions.plotTop + dimensions.plotHeight,
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
