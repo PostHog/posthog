@@ -685,26 +685,28 @@ def compare_one_row(
     """Compares one Django row with a `get` of its id on `shadow`, counts the outcome with the kind of the row, and returns it.
 
     It skips the flag gate, the sample, the row limiter and the token bucket, so the caller must check the flags.
-    A row with a lossy number counts `excluded_lossy_number` and calls no service. An outcome other than `match` is
-    logged with names only. A failure to snapshot either side raises and counts nothing, so the caller counts it.
+    The read uses `scope` narrowed to the kind of the row. A row with a lossy number counts `excluded_lossy_number`
+    and calls no service. An outcome other than `match` is logged with names only. A failure to snapshot either
+    side raises and counts nothing, so the caller counts it.
     """
     kinds = frozenset({record.kind})
     expected = _expected(record)
     sample = _Sample(
         operation=operation,
         team_id=record.team_id,
+        scope=scope,
         kinds=kinds,
         every_kind_required=True,
         expected=expected,
         ordered=True,
-        repeat=lambda backend: backend.get(scope, team_id=record.team_id, id=record.id),
+        repeat=lambda backend, shadow_scope, _ids: backend.get(shadow_scope, team_id=record.team_id, id=record.id),
     )
     if _lossy_kinds(expected, kinds):
         _count_each(kinds, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
         return ShadowOutcome.EXCLUDED_LOSSY_NUMBER
     try:
         with metrics.measure_duration():
-            answer = sample.repeat(shadow)
+            answer = sample.repeat(shadow, _narrowed_scope(scope, kinds), ())
     except Exception as error:
         if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
             answer = NOT_FOUND

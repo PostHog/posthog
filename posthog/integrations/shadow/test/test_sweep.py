@@ -21,7 +21,7 @@ from structlog.testing import capture_logs
 
 from posthog.integrations import rollout
 from posthog.integrations.backend.fake_backend import FakeBackend
-from posthog.integrations.backend.protocol import StorageBackend
+from posthog.integrations.backend.protocol import KindScope, RowScope, SourceRows, StorageBackend
 from posthog.integrations.backend.service_transport import IntegrationKindForbidden, IntegrationServiceUnavailable
 from posthog.integrations.contracts import FrozenIntegrationRecord
 from posthog.integrations.references import IntegrationReference
@@ -70,11 +70,13 @@ class _RecordingBackend:
     def __init__(self, backend: StorageBackend) -> None:
         self.backend = backend
         self.calls: list[tuple[int, int]] = []
+        self.scopes: list[RowScope] = []
         self.error: Exception | None = None
         self.on_get: Callable[[], None] | None = None
 
-    def get(self, scope: Any, *, team_id: int, id: int) -> Any:
+    def get(self, scope: RowScope, *, team_id: int, id: int) -> Any:
         self.calls.append((team_id, id))
+        self.scopes.append(scope)
         if self.on_get is not None:
             self.on_get()
         if self.error is not None:
@@ -261,6 +263,7 @@ class TestShadowReadSweep(BaseTest):
         enqueued, logs = self._run_chain(kind="stripe")
 
         assert self.shadow.calls == [(self.team.id, source.id)]
+        assert self.shadow.scopes == [RowScope(kinds=(KindScope(kind="stripe"),), source_rows=SourceRows.INCLUDE)]
         assert _sample("stripe", "match") - before == 1
         assert self._finished(logs)["outcomes"] == {"match": 1}
         assert len(enqueued) == 1
