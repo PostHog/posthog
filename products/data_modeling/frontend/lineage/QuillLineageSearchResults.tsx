@@ -8,7 +8,7 @@ import { DataModelingNode } from '~/types'
 import { LineageSearchMode, searchResultCountLabel, searchResultWindow } from './lineageSearch'
 import { QuillNodeTypeTag } from './QuillNodeTypeTag'
 
-export interface LineageSearchResultsProps {
+interface LineageSearchResultsProps {
     results: DataModelingNode[]
     selectedResultId?: string
     anchorResultId?: string

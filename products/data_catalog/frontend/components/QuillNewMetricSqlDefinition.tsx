@@ -8,13 +8,12 @@ import { dataCatalogNewMetricSceneLogic } from '../dataCatalogNewMetricSceneLogi
 import { QuillMetricFormField } from './QuillMetricFormField'
 import { QuillSqlTestResult } from './QuillSqlTestResult'
 
-export const NEW_METRIC_SQL_QUERY_KEY = 'data-catalog-new-metric'
+const NEW_METRIC_SQL_QUERY_KEY = 'data-catalog-new-metric'
 
 // The banner below the editor moves the page, so wait for a longer pause in typing than the editor default.
-export const SQL_VALIDATION_DEBOUNCE_MS = 600
+const SQL_VALIDATION_DEBOUNCE_MS = 600
 
-export const SQL_PLACEHOLDER =
-    '-- e.g. SELECT count(DISTINCT person_id) FROM events WHERE timestamp > now() - INTERVAL 30 DAY'
+const SQL_PLACEHOLDER = '-- e.g. SELECT count(DISTINCT person_id) FROM events WHERE timestamp > now() - INTERVAL 30 DAY'
 
 function SqlErrorCallout({ message }: { message: string }): JSX.Element {
     return (

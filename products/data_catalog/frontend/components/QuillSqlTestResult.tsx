@@ -21,7 +21,7 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 import type { SqlPreview } from '../dataCatalogNewMetricSceneLogic'
 import { QuillResultCell } from './QuillResultCell'
 
-export interface SqlTestResultProps {
+interface SqlTestResultProps {
     preview: SqlPreview
     unit: string
     stale: boolean

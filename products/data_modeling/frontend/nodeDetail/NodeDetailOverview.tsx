@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import type { ReactNode } from 'react'
 
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
 import { inheritedCadence, SyncFrequencyValue } from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
@@ -9,13 +8,15 @@ import { SERVING_ENGINE } from '../suspension'
 import { modelScheduleLabel } from './modelScheduleLabel'
 import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
 import { QuillModelHealthSummary } from './QuillModelHealthSummary'
+import { QuillModelMetadata } from './QuillModelMetadata'
 import { QuillModelTableSummary } from './QuillModelTableSummary'
 import { QuillModelViewSummary } from './QuillModelViewSummary'
 
-export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: ReactNode }): JSX.Element | null {
+export function NodeDetailOverview({ id }: { id: string }): JSX.Element | null {
     const sceneLogic = nodeDetailSceneLogic({ id })
     const {
         node,
+        modelMetadata,
         savedQuery: sceneSavedQuery,
         isMaterialized,
         savedQueryError,
@@ -26,6 +27,7 @@ export function NodeDetailOverview({ id, metadata }: { id: string; metadata?: Re
         tableDetailsError,
     } = useValues(sceneLogic)
     const { loadTableDetails } = useActions(sceneLogic)
+    const metadata = modelMetadata && <QuillModelMetadata {...modelMetadata} />
     const materializationLogic = materializationJobsLogic({
         viewId: node?.saved_query_id ?? '',
         kind: node?.type === 'endpoint' ? 'endpoint' : 'view',

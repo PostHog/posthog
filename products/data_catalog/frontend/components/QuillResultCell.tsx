@@ -3,7 +3,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 import { JSONViewer } from 'lib/components/JSONViewer'
 
 // A trends row carries whole series (`data`, `days`, `filter`), so long values collapse to keep each row one line.
-export const INLINE_VALUE_MAX_LENGTH = 60
+const INLINE_VALUE_MAX_LENGTH = 60
 
 export function QuillResultCell({ value }: { value: unknown }): JSX.Element | null {
     if (value == null) {

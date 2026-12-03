@@ -5,14 +5,14 @@ import { DataModelingNodeType } from '~/types'
 
 import { NODE_TYPE_TAG_SETTINGS, QUILL_NODE_TYPE_COLORS } from './nodeStyles'
 
-export const LEGEND_ENTRIES: { type: DataModelingNodeType; description: string }[] = [
+const LEGEND_ENTRIES: { type: DataModelingNodeType; description: string }[] = [
     { type: 'view', description: 'A virtual table based on a SQL query' },
     { type: 'matview', description: 'A persisted view with improved query performance' },
     { type: 'endpoint', description: 'A materialized endpoint for API access' },
     { type: 'metric', description: 'A governed metric from the data catalog' },
 ]
 
-export interface NodeTypeLegendProps {
+interface NodeTypeLegendProps {
     collapsed: boolean
     onToggleCollapse: () => void
 }

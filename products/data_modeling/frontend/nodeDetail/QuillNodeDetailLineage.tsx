@@ -29,12 +29,12 @@ import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
 import { DATA_WAREHOUSE_ICON_COLOR } from './quillNodeDetailBadges'
 import { QuillNodeDetailLineageToolbar } from './QuillNodeDetailLineageToolbar'
 
-export function nodeLineageUrl(node: DataModelingNode): string {
+function nodeLineageUrl(node: DataModelingNode): string {
     return lineageNodeUrl(node, 'lineage')
 }
 
 // Without a cap, a two-node graph scales up to fill the panel and the cards look oversized
-export const LINEAGE_FIT_VIEW_OPTIONS = { maxZoom: 1 }
+const LINEAGE_FIT_VIEW_OPTIONS = { maxZoom: 1 }
 
 export function QuillNodeDetailLineage({ id }: { id: string }): JSX.Element {
     const {
