@@ -26,11 +26,13 @@ from posthog.integrations.mirror.digests import MAX_DIGEST_ROWS, DigestClient, D
 from posthog.integrations.mirror.reconcile import (
     Category,
     ReconcileReport,
+    confirm_integration_kinds,
     confirm_integrations_kind,
     confirm_kind,
     django_digest,
     known_kinds,
     reconcile_enrolled_integration_kinds,
+    reconcile_integration_kinds,
     reconcile_integrations_kind,
     scan_kind,
 )
@@ -231,11 +233,11 @@ class TestDigestClient(SimpleTestCase):
 
 
 @contextmanager
-def _captured_registry() -> Iterator[CollectorRegistry]:
+def _captured_registry() -> Iterator[tuple[CollectorRegistry, Any]]:
     registry = CollectorRegistry()
     with patch("posthog.integrations.mirror.reconcile.pushed_metrics_registry") as pushed:
         pushed.return_value.__enter__.return_value = registry
-        yield registry
+        yield registry, pushed
 
 
 class TestReconcile(BaseTest):
@@ -511,42 +513,83 @@ class TestReconcile(BaseTest):
 
         with (
             patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
-            patch.object(confirm_integrations_kind, "apply_async") as confirm,
+            patch.object(confirm_integration_kinds, "apply_async") as confirm,
         ):
-            reconcile_integrations_kind.apply(kwargs={"kind": "slack", "repair": True, "settle_seconds": 45})
+            reconcile_integration_kinds.apply(kwargs={"kinds": ["slack"], "repair": True, "settle_seconds": 45})
 
         assert confirm.call_args.kwargs == {
             "kwargs": {
-                "kind": "slack",
-                "candidates": [missing_row.id] if missing_row else [],
-                "counts": {"match": 1},
+                "scans": {"slack": {"candidates": [missing_row.id] if missing_row else [], "counts": {"match": 1}}},
                 "repair": True,
                 "force": False,
+                "push": False,
             },
             "countdown": countdown,
         }
 
-    def test_tasks_push_the_counts(self) -> None:
+    @parameterized.expand([("hourly_run", True), ("command_run", False)])
+    def test_one_run_pushes_every_kind_into_one_group(self, _name: str, push: bool) -> None:
         self._mirror(self._row())
         self._row()
+        self._mirror(self._row(kind="github"))
 
         with (
-            _captured_registry() as registry,
+            _captured_registry() as (registry, pushed),
             patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
         ):
-            reconcile_integrations_kind.apply(kwargs={"kind": "slack"})
+            reconcile_integration_kinds.apply(kwargs={"kinds": ["github", "slack"], "push": push})
 
-        def sample(category: Category) -> float | None:
+        def sample(kind: str, category: Category) -> float | None:
             return registry.get_sample_value(
-                "integrations_mirror_reconcile_rows", {"kind": "slack", "category": category.value}
+                "integrations_mirror_reconcile_rows", {"kind": kind, "category": category.value}
             )
 
-        assert (sample(Category.MATCH), sample(Category.MISSING_IN_SERVICE), sample(Category.CONTENT)) == (1, 1, 0)
+        if not push:
+            assert pushed.call_count == 0
+            return
+        assert [call.args for call in pushed.call_args_list] == [("integrations_mirror_reconcile",)]
+        assert (
+            sample("slack", Category.MATCH),
+            sample("slack", Category.MISSING_IN_SERVICE),
+            sample("github", Category.MATCH),
+        ) == (1, 1, 1)
+
+    def test_a_failed_scan_leaves_out_only_its_kind(self) -> None:
+        self._mirror(self._row())
+        real_scan = scan_kind
+
+        def scan(kind: str) -> Any:
+            if kind == "github":
+                raise IntegrationServiceError("unavailable", "down")
+            return real_scan(kind, client=self.service)
+
+        with (
+            _captured_registry() as (registry, _pushed),
+            patch("posthog.integrations.mirror.reconcile.scan_kind", side_effect=scan),
+        ):
+            reconcile_integration_kinds.apply(kwargs={"kinds": ["github", "slack"], "push": True})
+
+        assert (
+            registry.get_sample_value(
+                "integrations_mirror_reconcile_rows", {"kind": "slack", "category": Category.MATCH.value}
+            )
+            == 1
+        )
+        assert (
+            registry.get_sample_value(
+                "integrations_mirror_reconcile_rows", {"kind": "github", "category": Category.MATCH.value}
+            )
+            is None
+        )
 
     @parameterized.expand(
         [
-            ("kind", reconcile_integrations_kind, {"kind": "slack"}),
-            ("confirm", confirm_integrations_kind, {"kind": "slack", "candidates": [1], "counts": {}}),
+            ("kinds", reconcile_integration_kinds, {"kinds": ["slack"]}),
+            (
+                "confirm",
+                confirm_integration_kinds,
+                {"scans": {"slack": {"candidates": [1], "counts": {}}}, "push": True},
+            ),
             ("hourly", reconcile_enrolled_integration_kinds, {}),
         ]
     )
@@ -556,22 +599,45 @@ class TestReconcile(BaseTest):
         with (
             override_settings(CREDENTIALS_SERVICE_URL=""),
             patch("posthog.integrations.mirror.reconcile.DigestClient") as client,
-            patch.object(reconcile_integrations_kind, "apply_async") as queued,
+            patch("posthog.integrations.mirror.reconcile.pushed_metrics_registry") as pushed,
+            patch.object(reconcile_integration_kinds, "delay") as queued,
         ):
             task.apply(kwargs=kwargs)
 
-        assert (client.call_count, queued.call_count) == (0, 0)
+        assert (client.call_count, pushed.call_count, queued.call_count) == (0, 0, 0)
+
+    @parameterized.expand(
+        [
+            ("scan", reconcile_integrations_kind, {"kind": "slack"}),
+            (
+                "confirm",
+                confirm_integrations_kind,
+                {"kind": "slack", "candidates": [1], "counts": {"match": 1}, "repair": False, "force": False},
+            ),
+        ]
+    )
+    def test_messages_of_the_per_kind_run_do_nothing(self, _name: str, task: Any, kwargs: dict[str, Any]) -> None:
+        self._row()
+
+        with (
+            patch("posthog.integrations.mirror.reconcile.DigestClient") as client,
+            patch("posthog.integrations.mirror.reconcile.pushed_metrics_registry") as pushed,
+        ):
+            result = task.apply(kwargs=kwargs)
+
+        assert result.successful(), result.traceback
+        assert (client.call_count, pushed.call_count) == (0, 0)
 
     @parameterized.expand(
         [
             ("definitions_not_loaded", None, ["hubspot", "slack"]),
             ("payload_kinds", [{"true": '{"kinds": ["slack", "salesforce"]}', "b": {"kinds": ["github"]}}], None),
-            ("payload_all_kinds", [{"true": {"kinds": ["*"]}}], None),
+            ("payload_all_kinds", [{"true": {"kinds": ["*"]}}], ["github", "hubspot", "linear", "slack"]),
             ("flag_inactive", [], []),
         ]
     )
     def test_hourly_task_reconciles_each_enrolled_kind(
-        self, name: str, payloads: list[dict[str, Any]] | None, expected: list[str] | None
+        self, _name: str, payloads: list[dict[str, Any]] | None, expected: list[str] | None
     ) -> None:
         other = self._other_team()
         third = self._other_team()
@@ -587,21 +653,15 @@ class TestReconcile(BaseTest):
                 for payload in payloads or [{}]
             ]
         if expected is None:
-            expected = sorted(known_kinds()) if name == "payload_all_kinds" else ["github", "salesforce", "slack"]
+            expected = ["github", "salesforce", "slack"]
 
         with (
-            override_settings(PROM_PUSHGATEWAY_ADDRESS="pushgateway.test:9091"),
             patch("posthog.integrations.rollout.posthoganalytics.feature_flag_definitions", return_value=definitions),
-            patch.object(reconcile_integrations_kind, "apply_async") as queued,
-            patch("posthog.integrations.mirror.reconcile.delete_from_gateway") as deleted,
+            patch.object(reconcile_integration_kinds, "delay") as queued,
         ):
             reconcile_enrolled_integration_kinds.apply()
 
-        assert [(call.kwargs["kwargs"]["kind"], call.kwargs["countdown"]) for call in queued.call_args_list] == [
-            (kind, index * 30) for index, kind in enumerate(expected)
-        ]
-        deleted_jobs = {call.kwargs["job"] for call in deleted.call_args_list}
-        assert deleted_jobs == {f"integrations_mirror_reconcile_{kind}" for kind in set(known_kinds()) - set(expected)}
+        assert queued.call_args.kwargs == {"kinds": expected, "push": True}
 
 
 class TestReconcileCommand(SimpleTestCase):
@@ -615,7 +675,7 @@ class TestReconcileCommand(SimpleTestCase):
     def test_refuses(self, _name: str, arguments: list[str], url: str, message: str) -> None:
         with (
             override_settings(CREDENTIALS_SERVICE_URL=url),
-            patch.object(reconcile_integrations_kind, "delay") as delay,
+            patch.object(reconcile_integration_kinds, "delay") as delay,
         ):
             with self.assertRaisesMessage(CommandError, message):
                 call_command("reconcile_integrations_with_service", "--kind", "slack", *arguments)
@@ -636,11 +696,11 @@ class TestReconcileCommand(SimpleTestCase):
     def test_enqueues_the_task(self, _name: str, arguments: list[str], expected: dict[str, Any]) -> None:
         with (
             override_settings(CREDENTIALS_SERVICE_URL=URL),
-            patch.object(reconcile_integrations_kind, "delay") as delay,
+            patch.object(reconcile_integration_kinds, "delay") as delay,
         ):
             call_command("reconcile_integrations_with_service", "--kind", "slack", *arguments)
 
-        assert delay.call_args.kwargs == {"kind": "slack", **expected}
+        assert delay.call_args.kwargs == {"kinds": ["slack"], **expected}
 
     def test_accepts_a_kind_that_a_product_registers(self) -> None:
         registered = sorted(set(known_kinds()) - {kind.value for kind in IntegrationKind})
@@ -648,8 +708,8 @@ class TestReconcileCommand(SimpleTestCase):
 
         with (
             override_settings(CREDENTIALS_SERVICE_URL=URL),
-            patch.object(reconcile_integrations_kind, "delay") as delay,
+            patch.object(reconcile_integration_kinds, "delay") as delay,
         ):
             call_command("reconcile_integrations_with_service", "--kind", registered[0])
 
-        assert delay.call_args.kwargs["kind"] == registered[0]
+        assert delay.call_args.kwargs["kinds"] == [registered[0]]
