@@ -211,6 +211,7 @@ def _undescribed_efforts(runtime_adapter: str, model: str) -> tuple[str, ...]:
 
 def takes_reasoning_effort(runtime_adapter: str, model: str, effort: str) -> bool:
     listed = listed_model(model)
+    # A gateway outage leaves every model unlisted, and refusing efforts then would fail each run that names one.
     if listed is None:
         return effort in _undescribed_efforts(runtime_adapter, model)
     if _runtime_adapter(listed) != runtime_adapter:
