@@ -10,10 +10,9 @@ import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonSwitch } from '@
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { pluralize } from 'lib/utils/strings'
 
-import { PlatformAlertDestinationForm } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationForm'
-import { PlatformAlertDestinationList } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationList'
-import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
-
+import { ErrorTrackingAlertDestinationForm } from './ErrorTrackingAlertDestinationForm'
+import { ErrorTrackingAlertDestinationList } from './ErrorTrackingAlertDestinationList'
+import { errorTrackingAlertDestinationsLogic } from './errorTrackingAlertDestinationsLogic'
 import { ErrorTrackingAlertEditorLogicProps, errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
 import {
@@ -22,8 +21,6 @@ import {
     ALERT_TRIGGER_LABELS,
     ALERT_TRIGGERS,
     AlertEditorView,
-    ERROR_TRACKING_DESTINATION_TYPES,
-    ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
     MAX_ALERT_NAME_LENGTH,
 } from './errorTrackingAlertForm'
@@ -40,7 +37,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
     const { setTrigger } = useActions(logic)
     const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
-        platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
+        errorTrackingAlertDestinationsLogic({ projectId: props.projectId, alertId: alert?.id })
     )
     const formId = useId()
     const busy = saving || savingDestinations || deletingDestinationIds.size > 0
@@ -55,11 +52,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
               : 'New alert'
           : ALERT_EDITOR_PAGE_TITLES[view]
     const cooldownMinutes = alertForm.cooldownMinutes ?? 0
-    const notificationProps = {
-        alertId: alert?.id,
-        sourceKind: ERROR_TRACKING_SOURCE,
-        typeOptions: ERROR_TRACKING_DESTINATION_TYPES,
-    }
+    const notificationProps = { projectId: props.projectId, alertId: alert?.id }
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
 
@@ -166,7 +159,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                             {...(saving ? { inert: '' } : {})}
                         >
                             <h3 className="text-sm font-semibold mb-0">Destinations</h3>
-                            <PlatformAlertDestinationList {...notificationProps} />
+                            <ErrorTrackingAlertDestinationList {...notificationProps} />
                             <LemonButton
                                 type="secondary"
                                 fullWidth
@@ -224,8 +217,8 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                         {...(saving ? { inert: '' } : {})}
                     >
                         <p className="text-xs text-muted-alt m-0">{ALERT_DESTINATION_DESCRIPTION}</p>
-                        {createdAlertId && <PlatformAlertDestinationList {...notificationProps} />}
-                        <PlatformAlertDestinationForm
+                        {createdAlertId && <ErrorTrackingAlertDestinationList {...notificationProps} />}
+                        <ErrorTrackingAlertDestinationForm
                             {...notificationProps}
                             onDestinationQueued={() => setPage('overview')}
                         />

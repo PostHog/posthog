@@ -6,12 +6,6 @@ import { useEffect, useState } from 'react'
 import type { LemonSegmentedButtonOption, LemonSelectOptions } from '@posthog/lemon-ui'
 import { LemonCheckbox, LemonInput, LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import {
-    AlertNotificationDestinationView,
-    AlertPagerDutyRegion,
-    AlertPagerDutySeverity,
-    PendingAlertNotificationDestinationView,
-} from 'lib/components/AlertDestinations/alertDestinationTypes'
 import { NextScheduledRun, ProjectTimezoneNotice } from 'lib/components/ScheduledRunStatus'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 
@@ -33,7 +27,13 @@ import {
     AlertEvaluationHistoryPoint,
     AlertEvaluationThreshold,
 } from './AlertEvaluationHistoryChart'
-import { AlertNotificationDestinationEditor } from './AlertNotificationDestinationEditor'
+import {
+    AlertNotificationDestinationEditor,
+    AlertNotificationDestinationView,
+    AlertPagerDutyRegion,
+    AlertPagerDutySeverity,
+    PendingAlertNotificationDestinationView,
+} from './AlertNotificationDestinationEditor'
 import { AlertPreviewCard } from './AlertPreviewCard'
 import { QuietHoursFields } from './QuietHoursFields'
 

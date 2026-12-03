@@ -1,25 +1,14 @@
 import { AnyPropertyFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
-import { DESTINATION_TYPE_OPTIONS } from 'products/alerts_platform/frontend/destinations/platformAlertDestinations'
 import {
     ErrorTrackingPlatformAlertConfigurationCreateApi,
     ErrorTrackingPlatformAlertTriggerApi,
     GroupingModeEnumApi,
     PlatformAlertConfigurationApi,
     PlatformAlertConfigurationSourceKindEnumApi,
-    PlatformAlertDestinationTypeEnumApi,
 } from 'products/alerts_platform/frontend/generated/api.schemas'
 
 export const ERROR_TRACKING_SOURCE = PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking
-const SUPPORTED_DESTINATION_TYPES = new Set<PlatformAlertDestinationTypeEnumApi>([
-    PlatformAlertDestinationTypeEnumApi.Slack,
-    PlatformAlertDestinationTypeEnumApi.Teams,
-    PlatformAlertDestinationTypeEnumApi.Discord,
-    PlatformAlertDestinationTypeEnumApi.Webhook,
-])
-export const ERROR_TRACKING_DESTINATION_TYPES = DESTINATION_TYPE_OPTIONS.filter(({ value }) =>
-    SUPPORTED_DESTINATION_TYPES.has(value)
-)
 
 export const ALERTS_INTRO =
     'Existing notifications stay under Alerting. These alerts do not support issue spikes, PagerDuty, or incident.io.'

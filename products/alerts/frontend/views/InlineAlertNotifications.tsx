@@ -2,19 +2,19 @@ import { useActions, useValues } from 'kea'
 import { ReactNode, useEffect, useState } from 'react'
 
 import api from 'lib/api'
-import {
-    AlertNotificationDestinationView,
-    AlertNotificationUrlInput,
-    PendingAlertNotificationDestinationView,
-    pagerDutyPendingDetail,
-} from 'lib/components/AlertDestinations/alertDestinationTypes'
-import { destinationMessageAction } from 'lib/components/AlertDestinations/destinationMessageAction'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { urls } from 'scenes/urls'
 
 import { IntegrationType } from '~/types'
 
-import { AlertNotificationDestinationEditor } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import {
+    AlertNotificationDestinationEditor,
+    AlertNotificationDestinationView,
+    AlertNotificationUrlInput,
+    PendingAlertNotificationDestinationView,
+    pagerDutyPendingDetail,
+} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { destinationMessageAction } from 'products/alerts/frontend/components/destinationMessageAction'
 import type { AlertDestinationListItemApi } from 'products/alerts/frontend/generated/api.schemas'
 import {
     ALERT_NOTIFICATION_TYPE_DISCORD,

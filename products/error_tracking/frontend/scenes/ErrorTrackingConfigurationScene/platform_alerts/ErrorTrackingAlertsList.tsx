@@ -6,11 +6,10 @@ import { LemonBanner, LemonButton, LemonMenu, LemonSwitch, LemonTable, LemonTabl
 import { urls } from 'scenes/urls'
 
 import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend/generated/api.schemas'
-import { PlatformAlertDestinationIcons } from 'products/alerts_platform/frontend/PlatformAlertDestinationIcons'
-import { configurationStatus } from 'products/alerts_platform/frontend/platformAlertFormat'
-import { PlatformAlertStatusTag } from 'products/alerts_platform/frontend/PlatformAlertStatusTag'
 
+import { ErrorTrackingAlertDestinationIcons } from './ErrorTrackingAlertDestinationIcons'
 import { ALERT_TRIGGER_LABELS, ALERTS_INTRO, alertTriggers } from './errorTrackingAlertForm'
+import { ErrorTrackingAlertStatus } from './ErrorTrackingAlertStatus'
 import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
 
 export interface ErrorTrackingAlertsListProps {
@@ -58,12 +57,12 @@ export function ErrorTrackingAlertsList({
         },
         {
             title: 'Status',
-            render: (_, alert) => <PlatformAlertStatusTag status={configurationStatus(alert)} />,
+            render: (_, alert) => <ErrorTrackingAlertStatus alert={alert} />,
         },
         {
             title: 'Destinations',
             render: (_, alert) => (
-                <PlatformAlertDestinationIcons types={alert.destination_types} enabled={alert.enabled} />
+                <ErrorTrackingAlertDestinationIcons types={alert.destination_types} enabled={alert.enabled} />
             ),
         },
         {

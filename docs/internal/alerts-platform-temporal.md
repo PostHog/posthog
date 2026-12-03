@@ -60,7 +60,8 @@ It manages platform alerts separately from the existing **Alerting** setup, whic
 New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
 The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
 The first version supports Slack, Microsoft Teams, Discord, and webhook destinations. Email and in-app destinations are not available in this settings editor.
-Destination listing and creation use separate frontend views. Both use the same keyed platform destination logic, so navigation preserves pending destinations and partial-save retry state.
+Error tracking owns its alert components and destination state. They use the generated platform API client and types, without importing platform frontend views or controllers.
+Destination listing and creation share keyed Error tracking logic, so navigation preserves pending destinations and partial-save retry state.
 The Alerts list shows the types of enabled destinations configured directly on each alert.
 New alerts are enabled by default. Enable or disable an alert from the list.
 The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.

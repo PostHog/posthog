@@ -6,12 +6,12 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { ErrorTrackingIssueFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
-import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
 import { ErrorTrackingPlatformAlertConfigurationCreateApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
+import { ERROR_TRACKING_DESTINATION_TYPES } from './errorTrackingAlertDestinations'
+import { errorTrackingAlertDestinationsLogic } from './errorTrackingAlertDestinationsLogic'
 import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ISSUE_ALERT } from './errorTrackingAlertFixture'
-import { ERROR_TRACKING_DESTINATION_TYPES, ERROR_TRACKING_SOURCE } from './errorTrackingAlertForm'
 import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
 
 describe('Error tracking alert creation', () => {
@@ -21,6 +21,7 @@ describe('Error tracking alert creation', () => {
         let hasSavedDestination = false
         useMocks({
             get: {
+                '/api/projects/:team_id/integrations/': { results: [] },
                 '/api/projects/:team_id/platform_alerts/': () => [
                     200,
                     {
@@ -45,7 +46,16 @@ describe('Error tracking alert creation', () => {
                         return [400, { detail: 'Could not connect' }]
                     }
                     hasSavedDestination = true
-                    return [201, {}]
+                    return [
+                        201,
+                        {
+                            id: `0192a5b0-0000-7000-8000-00000000000${destinationRequests.length}`,
+                            type: 'webhook',
+                            enabled: true,
+                            event_kinds: [],
+                            webhook_url: new URL(webhook_url).origin,
+                        },
+                    ]
                 },
             },
         })
@@ -59,7 +69,7 @@ describe('Error tracking alert creation', () => {
         const projectId = String(teamLogic.values.currentTeamId)
         const list = errorTrackingPlatformAlertsLogic({ projectId })
         const editor = errorTrackingAlertEditorLogic({ projectId, alert: null })
-        const destinations = platformAlertDestinationsLogic({ sourceKind: ERROR_TRACKING_SOURCE })
+        const destinations = errorTrackingAlertDestinationsLogic({ projectId })
         const cleanup = [list.mount(), editor.mount(), destinations.mount()]
 
         try {

@@ -3,12 +3,11 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner } from '@posthog/lemon-ui'
 
 import {
+    AlertNotificationDestinationEditor,
     AlertNotificationDestinationView,
     AlertNotificationUrlInput,
     PendingAlertNotificationDestinationView,
-} from 'lib/components/AlertDestinations/alertDestinationTypes'
-
-import { AlertNotificationDestinationEditor } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 import { WarehouseAlertDestinationTypeEnumApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { NOTIFICATION_TYPE_OPTIONS, describeNotification } from './warehouseAlertNotificationFormat'

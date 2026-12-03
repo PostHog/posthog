@@ -1,6 +1,6 @@
 import { LemonDialog } from '@posthog/lemon-ui'
 
-import type { AlertNotificationDestinationMessageAction } from './alertDestinationTypes'
+import type { AlertNotificationDestinationMessageAction } from './AlertNotificationDestinationEditor'
 
 export interface DestinationMessageActionProps {
     messageCustomized: boolean

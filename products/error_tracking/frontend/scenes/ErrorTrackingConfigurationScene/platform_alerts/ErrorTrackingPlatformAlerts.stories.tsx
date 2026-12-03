@@ -52,6 +52,26 @@ export const LoadFailed: Story = {
     },
 }
 
+export const QueuedDestination: Story = {
+    parameters: {
+        msw: { mocks: { get: { [ALERTS_ENDPOINT]: enabledAndDisabled } } },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByText('New alert'))
+        const body = within(canvasElement.ownerDocument.body)
+        const dialog = within(await body.findByRole('dialog'))
+        await userEvent.click(dialog.getByRole('button', { name: 'Add destination' }))
+        await userEvent.click(dialog.getByRole('button', { name: 'Notification type' }))
+        await userEvent.click(body.getByText('Webhook', { exact: true }))
+        await userEvent.type(dialog.getByLabelText('Destination URL'), 'https://example.com/alerts')
+        await userEvent.click(dialog.getByRole('button', { name: 'Add' }))
+        await expect(await dialog.findByText('Pending')).toBeVisible()
+        await expect(dialog.getByText('https://example.com')).toBeVisible()
+    },
+}
+
 export const NewAlertQuill: Story = {
     decorators: [
         (Story) => (
@@ -72,5 +92,22 @@ export const NewAlertQuill: Story = {
         await userEvent.click(canvas.getByText('New alert'))
         const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
         await expect(dialog).toBeVisible()
+    },
+}
+
+export const DestinationFormQuill: Story = {
+    ...NewAlertQuill,
+    parameters: {
+        msw: { mocks: { get: { [ALERTS_ENDPOINT]: { count: 0, next: null, previous: null, results: [] } } } },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    play: async (context) => {
+        await NewAlertQuill.play?.(context)
+        const body = within(context.canvasElement.ownerDocument.body)
+        const dialog = within(await body.findByRole('dialog'))
+        await userEvent.click(dialog.getByRole('button', { name: 'Add destination' }))
+        await userEvent.click(dialog.getByRole('combobox', { name: 'Notification type' }))
+        await userEvent.click(body.getByText('Webhook', { exact: true }))
+        await expect(await dialog.findByLabelText('Destination URL')).toBeVisible()
     },
 }

@@ -2,10 +2,6 @@ import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path,
 import { loaders } from 'kea-loaders'
 
 import { ApiError } from 'lib/api'
-import type {
-    AlertPagerDutyRegion,
-    AlertPagerDutySeverity,
-} from 'lib/components/AlertDestinations/alertDestinationTypes'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { projectLogic } from 'scenes/projectLogic'
@@ -13,6 +9,10 @@ import { urls } from 'scenes/urls'
 
 import { IntegrationType } from '~/types'
 
+import type {
+    AlertPagerDutyRegion,
+    AlertPagerDutySeverity,
+} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 import {
     alertsDestinationsCreate,
     alertsDestinationsCustomizeCreate,

@@ -1,10 +1,10 @@
 import { useValues } from 'kea'
 
-import { AlertNotificationDestinationView } from 'lib/components/AlertDestinations/alertDestinationTypes'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
+import { AlertNotificationDestinationView } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 import { AlertDestinationEntry } from 'products/alerts_platform/frontend/destinations/platformAlertDestinations'
 import { PlatformAlertNotifications } from 'products/alerts_platform/frontend/destinations/PlatformAlertNotifications'
 

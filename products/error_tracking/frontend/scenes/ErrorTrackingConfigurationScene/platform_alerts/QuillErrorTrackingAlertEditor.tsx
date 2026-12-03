@@ -29,10 +29,7 @@ import {
 import { closesIntoLemonPopover } from 'lib/components/QuillSurface/closesIntoLemonPopover'
 import { pluralize } from 'lib/utils/strings'
 
-import { PlatformAlertDestinationForm } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationForm'
-import { PlatformAlertDestinationList } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationList'
-import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
-
+import { errorTrackingAlertDestinationsLogic } from './errorTrackingAlertDestinationsLogic'
 import { ErrorTrackingAlertEditorProps } from './ErrorTrackingAlertEditor'
 import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
@@ -42,11 +39,11 @@ import {
     ALERT_TRIGGER_LABELS,
     ALERT_TRIGGERS,
     AlertEditorView,
-    ERROR_TRACKING_DESTINATION_TYPES,
-    ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
     MAX_ALERT_NAME_LENGTH,
 } from './errorTrackingAlertForm'
+import { QuillErrorTrackingAlertDestinationForm } from './QuillErrorTrackingAlertDestinationForm'
+import { QuillErrorTrackingAlertDestinationList } from './QuillErrorTrackingAlertDestinationList'
 
 export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAlertEditorProps): JSX.Element {
     const { alert } = props
@@ -55,7 +52,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
         useValues(logic)
     const { setAlertFormValue, setTrigger } = useActions(logic)
     const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
-        platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
+        errorTrackingAlertDestinationsLogic({ projectId: props.projectId, alertId: alert?.id })
     )
     const formId = useId()
     const busy = saving || savingDestinations || deletingDestinationIds.size > 0
@@ -70,11 +67,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
               : 'New alert'
           : ALERT_EDITOR_PAGE_TITLES[view]
     const cooldownMinutes = alertForm.cooldownMinutes ?? 0
-    const notificationProps = {
-        alertId: alert?.id,
-        sourceKind: ERROR_TRACKING_SOURCE,
-        typeOptions: ERROR_TRACKING_DESTINATION_TYPES,
-    }
+    const notificationProps = { projectId: props.projectId, alertId: alert?.id }
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
@@ -168,7 +161,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     <Text size="sm" weight="semibold" render={<h3 className="mb-0" />}>
                                         Destinations
                                     </Text>
-                                    <PlatformAlertDestinationList {...notificationProps} />
+                                    <QuillErrorTrackingAlertDestinationList {...notificationProps} />
                                     <Button
                                         variant="outline"
                                         size="lg"
@@ -250,8 +243,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                     {ALERT_DESTINATION_DESCRIPTION}
                                 </Text>
-                                {createdAlertId && <PlatformAlertDestinationList {...notificationProps} />}
-                                <PlatformAlertDestinationForm
+                                {createdAlertId && <QuillErrorTrackingAlertDestinationList {...notificationProps} />}
+                                <QuillErrorTrackingAlertDestinationForm
                                     {...notificationProps}
                                     onDestinationQueued={() => setPage('overview')}
                                 />

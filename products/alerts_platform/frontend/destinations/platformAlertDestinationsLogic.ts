@@ -6,18 +6,18 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { ApiError } from 'lib/api'
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
+import { teamLogic } from 'scenes/teamLogic'
+
+import { IntegrationType } from '~/types'
+
 import {
     AlertNotificationUrlInput,
     AlertPagerDutyRegion,
     AlertPagerDutySeverity,
     PAGERDUTY_ROUTING_KEY_PATTERN,
     pagerDutyRoutingKeyError,
-} from 'lib/components/AlertDestinations/alertDestinationTypes'
-import { integrationsLogic } from 'lib/integrations/integrationsLogic'
-import { teamLogic } from 'scenes/teamLogic'
-
-import { IntegrationType } from '~/types'
-
+} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 import {
     PlatformAlertCreateDestinationApi,
     PlatformAlertDestinationTypeEnumApi,
