@@ -353,6 +353,8 @@ class TestPostSignedMessage:
         "message_type, method, path",
         [
             ("ai_reload_outcome", "PUT", f"/internal/accounts/{ORG_ID}/reloads/low-balance-1"),
+            ("ai_reservations_revoked", "POST", f"/internal/accounts/{ORG_ID}/revocations"),
+            ("ai_credit_available", "POST", f"/internal/accounts/{ORG_ID}/credit-available"),
         ],
     )
     @patch("posthog.llm.gateway_internal_client.settings")
