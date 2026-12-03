@@ -11255,6 +11255,7 @@ export namespace Schemas {
       S3Compatible: 's3-compatible',
       Snowflake: 'snowflake',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       YoutubeAnalytics: 'youtube-analytics',
       TwitterAds: 'twitter-ads',
     } as const;
@@ -35194,6 +35195,7 @@ export namespace Schemas {
      * * `sitemap` - Sitemap
      * * `same_origin` - Same origin crawl
      * * `github_repo` - GitHub repository
+     * * `notion` - Notion workspace
      */
     export type CrawlModeEnum = typeof CrawlModeEnum[keyof typeof CrawlModeEnum];
 
@@ -35203,6 +35205,7 @@ export namespace Schemas {
       Sitemap: 'sitemap',
       SameOrigin: 'same_origin',
       GithubRepo: 'github_repo',
+      Notion: 'notion',
     } as const;
 
     export interface CreateAppInput {
@@ -70931,6 +70934,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -70990,6 +70994,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -71049,6 +71054,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -71219,6 +71225,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -126918,6 +126925,11 @@ export namespace Schemas {
       report_id: string;
     }
 
+    export interface SignalReportErrorTrackingIssueResponse {
+      /** Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report references the issue when its signals came from the issue, when a scout cited the issue as evidence, or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list means no report references the issue. */
+      report_ids: string[];
+    }
+
     /**
      * * `positive` - positive
      * * `negative` - negative
@@ -155855,6 +155867,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -155925,6 +155938,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -159759,6 +159773,13 @@ export namespace Schemas {
       /** Member's email address. */
       email: string;
     }};
+
+    export type SignalsReportsForErrorTrackingIssueParams = {
+    /**
+     * Id of an error tracking issue in this project.
+     */
+    issue_id: string;
+    };
 
     export type SignalsReportsForMeRetrieveParams = {
     /**

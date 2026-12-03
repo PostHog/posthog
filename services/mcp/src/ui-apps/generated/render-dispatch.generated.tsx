@@ -30,7 +30,6 @@ import {
     type FeatureFlagTestingData,
 } from 'products/feature_flags/mcp/apps'
 import { InsightActorsView, type InsightActorsData } from 'products/product_analytics/mcp/apps'
-import { SessionRecordingView, type SessionRecordingData } from 'products/replay/mcp/apps'
 import {
     InlineScanView,
     VisionObservationListView,
@@ -38,6 +37,7 @@ import {
     type VisionObservationData,
     type VisionObservationListData,
 } from 'products/replay_vision/mcp/apps'
+import { SessionRecordingView, type SessionRecordingData } from 'products/session_replay/mcp/apps'
 import {
     SurveyListView,
     SurveyStatsView,

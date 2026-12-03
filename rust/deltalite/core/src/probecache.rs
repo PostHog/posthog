@@ -7,25 +7,23 @@
 //! written, so the keys a file holds can be kept for as long as the process lives.
 //!
 //! Each entry is the sorted, deduplicated 64-bit hashes of the file's matchable PK tuples
-//! (no NULL component), encoded exactly as [`crate::pkset::PkSet`] encodes them. A file is
+//! (no NULL component), hashed exactly as [`crate::pkset::PkSet`] hashes them (with
+//! [`crate::pkhash::KeyHasher`], the same hash the persisted PK index uses). A file is
 //! a candidate when its hashes and the batch's hashes have a common value. A matching key
 //! always gives equal hashes, so the cache never skips a file that holds a key. A hash
 //! collision can only add a file to the rewrite set, and a rewrite of a file without
 //! matches copies every row unchanged, so the table content stays correct.
 //!
 //! Entries are keyed by the table URL plus the URL-decoded file path, and carry a
-//! signature of the PK columns and their types. A PK type change after schema evolution
-//! changes the encoding, so an entry with another signature counts as a miss. An upsert
-//! evicts the entries of the files it removes after its commit lands; files that another
-//! writer removes are never asked for again and age out of the LRU order.
+//! signature of the PK columns and their types (`pkhash::cache_signature`). A PK
+//! type change after schema evolution that changes the hashes changes the signature, so
+//! an entry with another signature counts as a miss. An upsert evicts the entries of the
+//! files it removes after its commit lands; files that another writer removes are never
+//! asked for again and age out of the LRU order.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-
-use arrow_schema::DataType;
 
 /// Environment variable for the byte cap of the process-wide cache; `0` turns it off.
 pub const PROBE_CACHE_BYTES_ENV: &str = "DELTALITE_PROBE_CACHE_BYTES";
@@ -262,8 +260,24 @@ impl ProbeCache {
         }
     }
 
-    /// Reserve `bytes` more for in-flight collection. Never waits: when the pool is full
-    /// the collector gives up and its file is simply not cached.
+    /// A collector for the key hashes of one file; `None` when the cache is off.
+    pub(crate) fn collector(self: &Arc<Self>) -> Option<KeyCollector> {
+        self.enabled().then(|| KeyCollector::new(self.clone()))
+    }
+}
+
+/// A byte pool that in-flight key collection reserves from. The probe cache is one; the
+/// PK index has its own (`crate::pkindex::write`), so that the hashes of an index entry
+/// are not dropped by the cache's smaller caps.
+pub(crate) trait HashPool: Send + Sync {
+    /// Reserve `bytes` more. Never waits: when the pool is full the collector gives up.
+    fn try_reserve(&self, bytes: usize) -> bool;
+    fn release(&self, bytes: usize);
+    /// Largest set of hashes, in bytes, one collector may keep.
+    fn max_entry_bytes(&self) -> usize;
+}
+
+impl HashPool for ProbeCache {
     fn try_reserve(&self, bytes: usize) -> bool {
         let limit = self.max_bytes() / 4;
         self.collecting
@@ -278,28 +292,31 @@ impl ProbeCache {
         self.collecting.fetch_sub(bytes, Ordering::AcqRel);
     }
 
-    /// A collector for the key hashes of one file; `None` when the cache is off.
-    pub(crate) fn collector(self: &Arc<Self>) -> Option<KeyCollector> {
-        self.enabled().then(|| KeyCollector {
-            cache: self.clone(),
-            hashes: Vec::new(),
-            reserved: 0,
-            abandoned: false,
-        })
+    fn max_entry_bytes(&self) -> usize {
+        ProbeCache::max_entry_bytes(self)
     }
 }
 
 /// Collects the key hashes of one file while it is read or written. It holds a share of
-/// the cache's in-flight pool for the hashes it keeps, and gives up (keeping nothing)
-/// once the file would make an entry larger than the cache accepts, or the pool is full.
+/// its pool for the hashes it keeps, and gives up (keeping nothing) once the file would
+/// make an entry larger than the pool accepts, or the pool is full.
 pub(crate) struct KeyCollector {
-    cache: Arc<ProbeCache>,
+    pool: Arc<dyn HashPool>,
     hashes: Vec<u64>,
     reserved: usize,
     abandoned: bool,
 }
 
 impl KeyCollector {
+    pub(crate) fn new(pool: Arc<dyn HashPool>) -> Self {
+        Self {
+            pool,
+            hashes: Vec::new(),
+            reserved: 0,
+            abandoned: false,
+        }
+    }
+
     /// The buffer to append the hashes of `additional` more rows to, or `None` when the
     /// collector gave up.
     pub(crate) fn reserve(&mut self, additional: usize) -> Option<&mut Vec<u64>> {
@@ -307,7 +324,7 @@ impl KeyCollector {
             return None;
         }
         let need_len = self.hashes.len() + additional;
-        let max_entry = self.cache.max_entry_bytes();
+        let max_entry = self.pool.max_entry_bytes();
         if need_len * 8 > max_entry {
             self.abandon();
             return None;
@@ -322,7 +339,7 @@ impl KeyCollector {
             let target_bytes = target_len * 8;
             if target_bytes > self.reserved {
                 let step = target_bytes - self.reserved;
-                if !self.cache.try_reserve(step) {
+                if !self.pool.try_reserve(step) {
                     self.abandon();
                     return None;
                 }
@@ -336,7 +353,7 @@ impl KeyCollector {
     fn abandon(&mut self) {
         self.abandoned = true;
         self.hashes = Vec::new();
-        self.cache.release(self.reserved);
+        self.pool.release(self.reserved);
         self.reserved = 0;
     }
 
@@ -347,44 +364,64 @@ impl KeyCollector {
         }
         let reserved = std::mem::take(&mut self.reserved);
         Some(CollectedKeys {
-            cache: self.cache.clone(),
+            share: PoolShare {
+                pool: self.pool.clone(),
+                bytes: reserved,
+            },
             hashes: std::mem::take(&mut self.hashes),
-            reserved,
         })
     }
 
-    /// Store what was collected as the entry for `key`. Does nothing if it gave up.
-    pub(crate) fn store(self, key: String, signature: u64) {
+    /// Store what was collected in `cache` as the entry for `key`. Does nothing if it
+    /// gave up.
+    pub(crate) fn store(self, cache: &ProbeCache, key: String, signature: u64) {
         if let Some(keys) = self.finish() {
-            keys.store(key, signature);
+            keys.store(cache, key, signature);
         }
     }
 }
 
 impl Drop for KeyCollector {
     fn drop(&mut self) {
-        self.cache.release(self.reserved);
+        self.pool.release(self.reserved);
+    }
+}
+
+/// Bytes reserved from a [`HashPool`], released on drop.
+pub(crate) struct PoolShare {
+    pool: Arc<dyn HashPool>,
+    bytes: usize,
+}
+
+impl PoolShare {
+    /// Reserve `bytes` from `pool`, or `None` when the pool cannot hold them.
+    pub(crate) fn reserve(pool: Arc<dyn HashPool>, bytes: usize) -> Option<Self> {
+        pool.try_reserve(bytes).then(|| Self { pool, bytes })
+    }
+}
+
+impl Drop for PoolShare {
+    fn drop(&mut self) {
+        self.pool.release(self.bytes);
     }
 }
 
 /// The finished key hashes of one file, waiting to be stored (for a written file, until
 /// its commit lands).
 pub(crate) struct CollectedKeys {
-    cache: Arc<ProbeCache>,
+    share: PoolShare,
     hashes: Vec<u64>,
-    reserved: usize,
 }
 
 impl CollectedKeys {
-    pub(crate) fn store(mut self, key: String, signature: u64) {
-        let hashes = std::mem::take(&mut self.hashes);
-        self.cache.insert(key, signature, hashes);
+    pub(crate) fn store(self, cache: &ProbeCache, key: String, signature: u64) {
+        let (hashes, _share) = self.into_parts();
+        cache.insert(key, signature, hashes);
     }
-}
 
-impl Drop for CollectedKeys {
-    fn drop(&mut self) {
-        self.cache.release(self.reserved);
+    /// The hashes and the pool share that accounts for them.
+    pub(crate) fn into_parts(self) -> (Vec<u64>, PoolShare) {
+        (self.hashes, self.share)
     }
 }
 
@@ -408,29 +445,6 @@ pub(crate) fn file_key(table_url: &str, decoded_path: &str) -> String {
     key.push('\n');
     key.push_str(decoded_path);
     key
-}
-
-/// Signature of the key encoding: the PK columns, their table types, and the partition
-/// column (a PK on the partition column takes its value from the file's path).
-pub(crate) fn key_signature(
-    primary_keys: &[String],
-    pk_types: &[DataType],
-    partition_col: Option<&str>,
-) -> u64 {
-    let mut h = DefaultHasher::new();
-    primary_keys.hash(&mut h);
-    for t in pk_types {
-        format!("{t:?}").hash(&mut h);
-    }
-    partition_col.hash(&mut h);
-    h.finish()
-}
-
-/// Hash of one row-encoded PK tuple.
-pub(crate) fn hash_key(encoded: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    h.write(encoded);
-    h.finish()
 }
 
 /// Whether two sorted slices share a value.
@@ -535,7 +549,7 @@ mod tests {
         drop(b);
         drop(late);
         assert!(c.collecting.load(Ordering::Acquire) > 0);
-        kept.store("t\na".into(), 0);
+        kept.store(&c, "t\na".into(), 0);
         assert_eq!(c.collecting.load(Ordering::Acquire), 0);
         assert_eq!(c.get("t\na", 0).as_deref(), Some(&[7u64][..]));
     }
