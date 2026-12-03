@@ -428,7 +428,7 @@ describe('nodeDetailSceneLogic', () => {
 
         expect(screen.queryByText('column_10')).toBeNull()
         expect(screen.getByText('column_11')).toBeTruthy()
-        expect(screen.getByText('11-11 of 11 columns')).toBeTruthy()
+        expect(screen.getByText('11 of 11 columns')).toBeTruthy()
     })
 
     it.each([
