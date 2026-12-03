@@ -89,19 +89,34 @@ def _last_good(product: Product) -> tuple[GatewayModel, ...]:
         return ()
 
 
-def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
-    cache_key = f"{_CACHE_KEY_PREFIX}:{product}"
+def _cached(cache_key: str) -> tuple[GatewayModel, ...] | None:
+    try:
+        return cache.get(cache_key)
+    except Exception:
+        logger.exception("tasks_llm_gateway_models_cache_read_failed", cache_key=cache_key)
+        return None
 
+
+def _fetch(product: Product) -> tuple[GatewayModel, ...]:
     from posthog.llm.gateway_client import build_openai_client  # noqa: PLC0415 — keeps the LLM SDKs off startup paths
 
+    # The SDK's own retry sleeps for as long as a `Retry-After` header asks, up to a minute.
+    models = build_openai_client(ai_product=product).with_options(timeout=_FETCH_TIMEOUT_SECONDS, max_retries=0).models
     try:
-        cached = cache.get(cache_key)
-        if cached is not None:
-            return cached
+        page = models.list()
+    except Exception:
+        page = models.list()
+    return tuple(_gateway_model(row) for row in page.data if getattr(row, "allowed", None) is not False)
 
-        client = build_openai_client(ai_product=product)
-        page = client.with_options(timeout=_FETCH_TIMEOUT_SECONDS, max_retries=1).models.list()
-        models = tuple(_gateway_model(row) for row in page.data if getattr(row, "allowed", None) is not False)
+
+def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
+    cache_key = f"{_CACHE_KEY_PREFIX}:{product}"
+    cached = _cached(cache_key)
+    if cached is not None:
+        return cached
+
+    try:
+        models = _fetch(product)
     except Exception:
         logger.exception("tasks_llm_gateway_models_fetch_failed", gateway_product=product)
         fallback = _last_good(product)

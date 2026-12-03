@@ -114,6 +114,14 @@ def test_a_cache_that_refuses_writes_does_not_fail_the_listing() -> None:
         assert [model.id for model in list_gateway_models(_PRODUCT)] == ["gpt-6.2-sol"]
 
 
+def test_asks_the_gateway_when_the_cache_cannot_be_read() -> None:
+    with (
+        patch(_BUILD_CLIENT, return_value=_client([_BARE_ROW])),
+        patch.object(cache, "get", side_effect=RuntimeError("cache down")),
+    ):
+        assert [model.id for model in list_gateway_models(_PRODUCT)] == ["gpt-6.2-sol"]
+
+
 def test_serves_the_last_listing_when_the_gateway_fails() -> None:
     with patch(_BUILD_CLIENT, autospec=True, return_value=_client([_BARE_ROW])):
         served = list_gateway_models(_PRODUCT)
@@ -135,10 +143,10 @@ def test_serves_nothing_when_the_gateway_has_never_answered() -> None:
         pytest.param(2, [], id="still_failing_on_the_second_attempt"),
     ],
 )
-def test_retries_a_failed_fetch_once(failures: int, expected: list[str]) -> None:
+def test_retries_a_failed_fetch_once_without_the_wait_the_gateway_asks_for(failures: int, expected: list[str]) -> None:
     responses = iter(
         [
-            *(httpx.Response(503, headers={"retry-after-ms": "1"}) for _ in range(failures)),
+            *(httpx.Response(503, headers={"retry-after": "60"}) for _ in range(failures)),
             httpx.Response(200, json={"object": "list", "data": [{**_BARE_ROW, "object": "model", "created": 0}]}),
         ]
     )
@@ -148,5 +156,5 @@ def test_retries_a_failed_fetch_once(failures: int, expected: list[str]) -> None
         http_client=httpx.Client(transport=httpx.MockTransport(lambda _request: next(responses))),
     )
 
-    with patch(_BUILD_CLIENT, return_value=client):
+    with patch(_BUILD_CLIENT, return_value=client), patch("time.sleep", side_effect=AssertionError("waited")):
         assert [model.id for model in list_gateway_models(_PRODUCT)] == expected
