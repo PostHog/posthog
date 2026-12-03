@@ -12,7 +12,7 @@ from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.workflows.backend.facade.contracts import WorkflowActor, WorkflowSummary
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
-from products.workflows.backend.services.broadcast_shape import has_broadcast_shape
+from products.workflows.backend.services.broadcast_shape import has_broadcast_shape, joins_in_order
 from products.workflows.backend.services.hog_flow_activity import log_workflow_activity
 from products.workflows.backend.services.hog_flow_reads import annotate_broadcast_shape
 from products.workflows.backend.services.hog_flow_writes import field_values
@@ -30,12 +30,6 @@ def is_convertible_to_broadcast(flow: HogFlow) -> bool:
     if flow.exit_condition != HogFlow.ExitCondition.ONLY_AT_END or flow.draft is not None:
         return False
     return has_broadcast_shape(flow.actions, flow.edges, message_types=("function_email",))
-
-
-def _joins_in_order(flow: HogFlow, trigger_id: object, email_id: object, exit_id: object) -> bool:
-    """Whether the only edges run trigger to email and email to exit."""
-    paths = {(edge.get("from"), edge.get("to")) for edge in flow.edges or [] if isinstance(edge, dict)}
-    return paths == {(trigger_id, email_id), (email_id, exit_id)}
 
 
 def _json_path(path: str) -> models.Func:
@@ -108,7 +102,7 @@ def list_broadcast_conversion_candidates(*, team_id: int, subject: Subject | Non
         if not page:
             break
         offset += len(page)
-        page = [flow for flow in page if _joins_in_order(flow, flow._trigger_id, flow._email_id, flow._exit_id)]
+        page = [flow for flow in page if joins_in_order(flow.edges, flow._trigger_id, flow._email_id, flow._exit_id)]
         if subject is not None:
             # Converting needs editor access, so a workflow the caller can only view is not offered.
             allowed = authorization.check(

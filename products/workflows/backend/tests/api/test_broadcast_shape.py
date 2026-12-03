@@ -8,6 +8,7 @@ from rest_framework import status
 
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.workflows.backend.models import HogFlow
+from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
 from products.workflows.backend.tests.api.test_hog_flow import (
     _email_function_template,
@@ -146,6 +147,17 @@ class TestBroadcastShapeAPI(APIBaseTest):
                 format="json",
             )
         )
+        for trigger_config in (
+            {"type": "event", "filters": {"events": [{"id": "$pageview", "type": "events"}]}},
+            {"type": "batch", "filters": {"properties": [], "audience_type": "accounts"}},
+        ):
+            self._assert_refused(
+                self.client.patch(
+                    self._url(flow.id),
+                    {"actions": [{**TRIGGER, "config": trigger_config}, EMAIL, EXIT], "edges": EDGES},
+                    format="json",
+                )
+            )
         renamed = self.client.patch(
             self._url(flow.id),
             {
@@ -243,3 +255,16 @@ class TestBroadcastShapeAPI(APIBaseTest):
         )
         flow.refresh_from_db()
         assert len(flow.actions) == 3
+
+    def test_restoring_a_revision_with_extra_steps_into_the_draft_is_refused(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, EXIT], EDGES)
+        HogFlowRevision.objects.unscoped().create(
+            team=self.team,
+            hog_flow=flow,
+            version=1,
+            content={"actions": [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], "edges": TWO_EMAIL_EDGES},
+        )
+
+        self._assert_refused(self.client.post(self._url(flow.id, "/revisions/1/restore"), {}, format="json"))
+        flow.refresh_from_db()
+        assert flow.draft is None
