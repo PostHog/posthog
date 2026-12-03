@@ -138,6 +138,8 @@ const JvmBundled = z.object({
     conflicts: z.array(z.object({ key: z.string(), paths: z.array(z.string()) })),
     fileCount: z.number(),
     maxFiles: z.number(),
+    sourceBytes: z.number(),
+    maxSourceBytes: z.number(),
     bundle: Container.extend({ id: z.string() }).nullable(),
 })
 const JvmRead = z.union([

@@ -27,9 +27,11 @@
 //                      | null]}, failed for every slice of a dSYM bundle that failed, and null for a
 //                      native file that a dSYM which fits replaces
 //   jvm_bundle         {"skipped":[{"path","reason"}],"conflicts":[{"key","paths"}],"fileCount":3,
-//                      "maxFiles":100000,"bundle":{"id","contentHash","size","path"} | null}, null
-//                      when no file is left or more than maxFiles are. It writes `<id>.jvmbundle`
-//                      into `output`, or nothing when `output` is null
+//                      "maxFiles":100000,"sourceBytes":4096,"maxSourceBytes":2147483648,
+//                      "bundle":{"id","contentHash","size","path"} | null}, null when no file is
+//                      left, or before any file is read when more than maxFiles are or their
+//                      sizes add up to more than maxSourceBytes. It writes `<id>.jvmbundle` into
+//                      `output`, or nothing when `output` is null
 //   jvm_read           {"id","contentHash","size"} | {"invalid":"reason"}
 // Each architecture of a fat Mach-O is a binary with an id of its own. `pack_native` reads each
 // list in `sources` when it packs the binaries that use it, keeps it only until they are packed,

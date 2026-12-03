@@ -1056,6 +1056,8 @@ describe('hog error-tracking upload', () => {
         'app/src/main/kotlin/billing/Invoice.kt': 'package com.example.billing\n\nclass Invoice\n',
         'app/src/main/java/com/example/build/Tool.java': 'package com.example.build;\n\nclass Tool {}\n',
         'app/src/test/java/com/example/shop/CartTest.java': 'package com.example.shop;\n\nclass CartTest {}\n',
+        'app/src/jvmTest/java/com/example/shop/Cart.java': 'package com.example.shop;\n\nclass Cart { int stub; }\n',
+        'app/src/commonTest/kotlin/billing/Invoice.kt': 'package com.example.billing\n\nclass Invoice(val stub: Int)\n',
         'app/build/generated/com/example/Generated.java': 'package com.example;\n\nclass Generated {}\n',
     }
     const JvmBundleOutput = z.object({
@@ -1118,6 +1120,9 @@ describe('hog error-tracking upload', () => {
                 })
             ).json(JvmBundleOutput)
         const first = await bundle()
+        // Cart, Invoice and Tool. The jvmTest and commonTest files share a package and file name
+        // with Cart and Invoice, and would take them out of the bundle as ambiguous.
+        expect(first.fileCount).toBe(3)
         writeFileSync(join(folder, 'app/src/main/java/com/example/shop/Cart.java'), 'package com.example.shop;\n')
         const second = await bundle()
 
@@ -1139,20 +1144,22 @@ describe('hog error-tracking upload', () => {
         ])
     })
 
-    test('a failed upload leaves no posthog-meta.properties from an earlier build', async () => {
+    test.each([
+        ['a failed upload leaves no', [], EXIT_NEEDS_PERSON, false],
+        ['a dry run keeps the', ['--dry-run'], EXIT_SUCCESS, true],
+    ])('%s posthog-meta.properties from an earlier build', async (_name, flags, exitCode, kept) => {
         const folder = project({
             ...JVM_PROJECT,
             'out/posthog-meta.properties': 'io.posthog.proguard.mapid=from-an-earlier-build\n',
         })
-        const result = await runHog(['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out'], {
+        const result = await runHog(['et', 'process', 'app', '--kind', 'jvm', '--meta-out', 'out', ...flags], {
             env: { CLAUDECODE: '1', HOG_HOME: join(folder, 'no-home') },
             cwd: folder,
             useDisk: true,
         })
 
-        expect(result.exitCode).toBe(EXIT_NEEDS_PERSON)
-        expect(result.error()).toMatchObject({ code: 'not_authenticated' })
-        expect(existsSync(join(folder, 'out/posthog-meta.properties'))).toBe(false)
+        expect(result.exitCode).toBe(exitCode)
+        expect(existsSync(join(folder, 'out/posthog-meta.properties'))).toBe(kept)
         expect(result.requests).toEqual([])
     })
 

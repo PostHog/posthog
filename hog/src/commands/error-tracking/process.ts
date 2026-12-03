@@ -32,7 +32,7 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        removeMeta(settings.metaOut)
+        removeMeta(settings)
         const selection = await select(ctx, args.paths ?? [], settings)
         if (selection.artifacts.length === 0 && jvmSourceRoots(selection).length === 0) {
             throw new HogError(

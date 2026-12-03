@@ -438,9 +438,9 @@ Release names and versions default to Git or supported CI metadata when omitted.
 Java and Kotlin source files upload as one bundle, so PostHog can show the code around each JVM stack frame.
 hog never detects a source folder, so it uploads source code only from a folder of the `jvm` kind: pass `--kind jvm`, or set `"kind": "jvm"` on the source in `posthog.json`.
 
-- `bundle` keys each file by the package it declares, because Kotlin allows a folder that doesn't match the package. It skips hidden folders, `node_modules`, test source sets such as `src/test`, and `build`, `target` and `out` folders next to a build file or `src` folder. Two different files with the same package and file name are left out with a warning, because a stack frame can't tell them apart.
+- `bundle` keys each file by the package it declares, because Kotlin allows a folder that doesn't match the package. It skips hidden folders, `node_modules`, test source sets such as `src/test` and `src/jvmTest`, and `build`, `target` and `out` folders next to a build file or `src` folder. Two different files with the same package and file name are left out with a warning, because a stack frame can't tell them apart.
 - The bundle ID comes from the files alone, so the same sources give the same ID in every build, checkout folder and release, and an unchanged bundle uploads nothing. The bundle uploads without a release.
-- `--meta-out <folder>` writes `posthog-meta.properties` after a successful upload, with the bundle ID as `io.posthog.proguard.mapid` and the release ID as `io.posthog.release.id`. Package it on the classpath, and the PostHog server SDK sends both with each exception. hog removes the file from an earlier run first, so a failed upload never leaves an old ID behind.
+- `--meta-out <folder>` writes `posthog-meta.properties` after a successful upload, with the bundle ID as `io.posthog.proguard.mapid` and the release ID as `io.posthog.release.id`. Package it on the classpath, and the PostHog server SDK sends both with each exception. hog removes the file from an earlier run first, so a failed upload never leaves an old ID behind. A dry run leaves the file as it is.
 
 ```bash
 hog error-tracking bundle src/main/java src/main/kotlin --output-dir build/posthog

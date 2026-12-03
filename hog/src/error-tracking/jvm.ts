@@ -36,7 +36,9 @@ const MODULE_MARKERS = [
 
 // Test source sets, skipped when their parent folder is `src`. No production stack frame points at
 // test code, and a test class can share a package and file name with a production class.
-const TEST_SOURCE_SETS = new Set(['test', 'androidTest', 'testFixtures', 'integrationTest'])
+function isTestSourceSet(name: string): boolean {
+    return name === 'test' || name === 'testFixtures' || name.endsWith('Test')
+}
 
 const BYTES_PER_MB = 1024 * 1024
 
@@ -58,7 +60,7 @@ function isSkippedFolder(parent: string, name: string): boolean {
     if (BUILD_OUTPUT_FOLDERS.has(name)) {
         return MODULE_MARKERS.some((marker) => existsSync(join(parent, marker)))
     }
-    return basename(parent) === 'src' && TEST_SOURCE_SETS.has(name)
+    return basename(parent) === 'src' && isTestSourceSet(name)
 }
 
 export function listSources(roots: readonly Root[], cwd: string): string[] {
@@ -116,6 +118,13 @@ export async function bundleSources(
             throw new HogError(
                 'too_many_jvm_sources',
                 `hog found ${answer.fileCount} source files, more than the ${answer.maxFiles} PostHog accepts in one bundle.`,
+                SMALLER_BUNDLE_HINT
+            )
+        }
+        if (answer.sourceBytes > answer.maxSourceBytes) {
+            throw new HogError(
+                'jvm_bundle_too_large',
+                `The ${plural(answer.fileCount, 'source file')} hold ${Math.ceil(answer.sourceBytes / BYTES_PER_MB)} MB of code, more than the ${answer.maxSourceBytes / BYTES_PER_MB} MB one bundle can hold.`,
                 SMALLER_BUNDLE_HINT
             )
         }
@@ -182,9 +191,9 @@ export async function readBundle(
 
 // The first step of `upload` and `process`, before anything can fail the upload, so a build that
 // reuses its output folder never packages the ID of an earlier upload.
-export function removeMeta(folder: string | undefined): void {
-    if (folder !== undefined) {
-        rmSync(join(folder, META_PROPERTIES_FILE), { force: true })
+export function removeMeta(settings: { metaOut?: string | undefined; dryRun: boolean }): void {
+    if (settings.metaOut !== undefined && !settings.dryRun) {
+        rmSync(join(settings.metaOut, META_PROPERTIES_FILE), { force: true })
     }
 }
 

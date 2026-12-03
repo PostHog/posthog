@@ -4,7 +4,7 @@ use posthog_symbol_data::{
 };
 use rayon::prelude::*;
 use serde::Serialize;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 use uuid::Uuid;
 
 use crate::{
@@ -23,6 +23,10 @@ const BUNDLE_ID_NAMESPACE: Uuid = Uuid::from_u128(0x096b_bc25_8f67_4bc9_8edc_cb2
 // Caps what reading a bundle file can expand to, so that a file hog did not write cannot exhaust
 // memory.
 const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+// `read` refuses a bundle that expands past MAX_READ_BYTES, so upload could not send a bundle of
+// more source text than that.
+const MAX_SOURCE_BYTES: u64 = MAX_READ_BYTES as u64;
 
 #[derive(Serialize)]
 pub struct Skipped {
@@ -50,6 +54,8 @@ pub struct Bundled {
     conflicts: Vec<Conflict>,
     file_count: usize,
     max_files: usize,
+    source_bytes: u64,
+    max_source_bytes: u64,
     bundle: Option<BundleFile>,
 }
 
@@ -82,7 +88,8 @@ fn read_source(path: &Path) -> Source {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let key = match package_name(&content) {
+    let nested_comments = path.extension().is_some_and(|extension| extension == "kt");
+    let key = match package_name(&content, nested_comments) {
         Some(package) => format!("{}/{file_name}", package.replace('.', "/")),
         None => file_name,
     };
@@ -92,6 +99,34 @@ fn read_source(path: &Path) -> Source {
 /// The id comes from the bundle bytes alone, which hold only the lookup keys and file contents,
 /// never a local path, so a checkout in any folder gives the same id.
 pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String> {
+    bundle_within(files, output, MAX_JVM_BUNDLE_SOURCES, MAX_SOURCE_BYTES)
+}
+
+fn bundle_within(
+    files: &[String],
+    output: Option<&Path>,
+    max_files: usize,
+    max_source_bytes: u64,
+) -> Result<Bundled, String> {
+    // A file larger than one source can be is skipped when it is read, so its size does not count.
+    let source_bytes: u64 = files
+        .par_iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .filter(|&len| len <= MAX_JVM_SOURCE_FILE_BYTES as u64)
+        .sum();
+    if files.len() > max_files || source_bytes > max_source_bytes {
+        return Ok(Bundled {
+            skipped: Vec::new(),
+            conflicts: Vec::new(),
+            file_count: files.len(),
+            max_files,
+            source_bytes,
+            max_source_bytes,
+            bundle: None,
+        });
+    }
+
     let read: Vec<Source> = files
         .par_iter()
         .map(|path| read_source(Path::new(path)))
@@ -127,7 +162,7 @@ pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String
     }
 
     let file_count = sources.len();
-    let bundle = if file_count == 0 || file_count > MAX_JVM_BUNDLE_SOURCES {
+    let bundle = if file_count == 0 {
         None
     } else {
         Some(write(sources, output)?)
@@ -136,7 +171,9 @@ pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String
         skipped,
         conflicts,
         file_count,
-        max_files: MAX_JVM_BUNDLE_SOURCES,
+        max_files,
+        source_bytes,
+        max_source_bytes,
         bundle,
     })
 }
@@ -188,45 +225,81 @@ pub fn read(path: &Path) -> Result<Read, String> {
 }
 
 /// The package a Java or Kotlin file declares, or `None` for the default package. Comments and
-/// file annotations (`@file:JvmName("Utils")`) may come before the declaration.
-pub fn package_name(source: &str) -> Option<String> {
+/// file annotations (`@file:JvmName("Utils")`) may come before the declaration, and comments and
+/// line breaks may come between its names. Kotlin block comments nest and Java block comments do
+/// not, so `nested_comments` is true only for a Kotlin file.
+pub fn package_name(source: &str, nested_comments: bool) -> Option<String> {
     let mut rest = source.trim_start_matches('\u{feff}');
     loop {
-        rest = rest.trim_start();
-        if let Some(after) = rest.strip_prefix("//") {
-            rest = after.split_once('\n').map_or("", |(_, next)| next);
-        } else if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, next)| next);
-        } else if rest.starts_with('@') {
-            rest = skip_annotation(rest);
-        } else {
+        rest = skip_comments(rest, nested_comments);
+        if !rest.starts_with('@') {
             break;
         }
+        rest = skip_annotation(rest);
     }
 
-    let declaration = rest.strip_prefix("package")?;
-    if !declaration.starts_with(char::is_whitespace) {
+    let mut rest = rest.strip_prefix("package")?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '/') {
         return None;
     }
-    let line = declaration
-        .split(['\n', ';'])
-        .next()
-        .unwrap_or_default()
-        .split("//")
-        .next()
-        .unwrap_or_default()
-        .split("/*")
-        .next()
-        .unwrap_or_default();
-    let name: String = line
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '`')
-        .collect();
-    let valid = !name.is_empty()
-        && name
-            .split('.')
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'));
-    valid.then_some(name)
+    let mut names = Vec::new();
+    loop {
+        let (name, after) = identifier(skip_comments(rest, nested_comments))?;
+        names.push(name);
+        match skip_comments(after, nested_comments).strip_prefix('.') {
+            Some(after_dot) => rest = after_dot,
+            None => return Some(names.join(".")),
+        }
+    }
+}
+
+fn skip_comments(mut source: &str, nested: bool) -> &str {
+    loop {
+        source = source.trim_start();
+        if let Some(after) = source.strip_prefix("//") {
+            source = after.split_once('\n').map_or("", |(_, next)| next);
+        } else if let Some(after) = source.strip_prefix("/*") {
+            source = skip_block_comment(after, nested);
+        } else {
+            return source;
+        }
+    }
+}
+
+fn skip_block_comment(source: &str, nested: bool) -> &str {
+    let bytes = source.as_bytes();
+    let mut depth = 1usize;
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        match (bytes[index], bytes[index + 1]) {
+            (b'*', b'/') => {
+                depth -= 1;
+                index += 2;
+                if depth == 0 {
+                    return &source[index..];
+                }
+            }
+            (b'/', b'*') if nested => {
+                depth += 1;
+                index += 2;
+            }
+            _ => index += 1,
+        }
+    }
+    ""
+}
+
+fn identifier(source: &str) -> Option<(&str, &str)> {
+    let quoted = source.strip_prefix('`');
+    let unquoted = quoted.unwrap_or(source);
+    let end = unquoted
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(unquoted.len());
+    let (name, mut after) = unquoted.split_at(end);
+    if quoted.is_some() {
+        after = after.strip_prefix('`')?;
+    }
+    (!name.is_empty()).then_some((name, after))
 }
 
 fn skip_annotation(source: &str) -> &str {
@@ -299,12 +372,40 @@ mod tests {
             ("@Deprecated\npackage com.acme.old;", Some("com.acme.old")),
             ("package com.acme // the billing package\n", Some("com.acme")),
             ("package com.acme.`fun`\n", Some("com.acme.fun")),
+            (
+                "package com.acme /* the billing package */ .billing;",
+                Some("com.acme.billing"),
+            ),
+            ("package com.acme\n    .billing;", Some("com.acme.billing")),
+            ("package com.acme.$internal;", Some("com.acme.$internal")),
             ("import java.util.List;\n\nclass Foo {}", None),
             ("class packaged {}", None),
             ("", None),
         ];
         for (source, expected) in cases {
-            assert_eq!(package_name(source).as_deref(), expected, "{source:?}");
+            for nested_comments in [false, true] {
+                assert_eq!(
+                    package_name(source, nested_comments).as_deref(),
+                    expected,
+                    "{source:?}"
+                );
+            }
+        }
+
+        let block_comments = [
+            (
+                "/* a /* b */ c */\npackage com.acme",
+                true,
+                Some("com.acme"),
+            ),
+            ("/* a /* b */\npackage com.acme;", false, Some("com.acme")),
+        ];
+        for (source, nested_comments, expected) in block_comments {
+            assert_eq!(
+                package_name(source, nested_comments).as_deref(),
+                expected,
+                "{source:?}"
+            );
         }
     }
 
@@ -384,6 +485,32 @@ mod tests {
             reasons[1].contains("not valid for encoding utf-8"),
             "{reasons:?}"
         );
+    }
+
+    #[test]
+    fn a_source_tree_over_a_limit_writes_no_bundle() {
+        let root = &scratch();
+        let files = [
+            write_file(root, "Foo.java", "package com.acme;\nclass Foo {}\n"),
+            write_file(root, "Bar.java", "package com.acme;\nclass Bar {}\n"),
+        ];
+        let source_bytes: u64 = files
+            .iter()
+            .map(|file| fs::metadata(file).unwrap().len())
+            .sum();
+        let output = scratch();
+
+        for (max_files, max_source_bytes) in [(1, u64::MAX), (usize::MAX, source_bytes - 1)] {
+            let bundled =
+                bundle_within(&files, Some(&output), max_files, max_source_bytes).unwrap();
+
+            assert!(bundled.bundle.is_none());
+            assert_eq!(
+                (bundled.file_count, bundled.source_bytes),
+                (2, source_bytes)
+            );
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     }
 
     #[test]

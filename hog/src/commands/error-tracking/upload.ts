@@ -35,7 +35,7 @@ export default defineCommand({
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
-        removeMeta(settings.metaOut)
+        removeMeta(settings)
         const selection = await select(ctx, args.paths ?? [], settings)
         const sourceRoots = jvmSourceRoots(selection)
         if (sourceRoots.length > 0) {
