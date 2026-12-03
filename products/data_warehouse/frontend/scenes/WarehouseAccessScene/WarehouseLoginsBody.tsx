@@ -16,6 +16,9 @@ import {
     Text,
 } from '@posthog/quill'
 
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
+
 import { orderLogins } from './orderLogins'
 import { WarehouseLoginRow } from './WarehouseLoginRow'
 import { warehouseLoginsLogic } from './warehouseLoginsLogic'
@@ -59,33 +62,43 @@ export function WarehouseLoginsBody(): JSX.Element {
         )
     }
     return (
-        <div className="max-w-full overflow-x-auto">
-            <Table>
-                <TableHeader>
-                    <TableRow>
-                        <TableHead>Username</TableHead>
-                        <TableHead>Access</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Queries (30 d)</TableHead>
-                        <TableHead className="text-right">Scanned (30 d)</TableHead>
-                        <TableHead>Created</TableHead>
-                        <TableHead>
-                            <span className="sr-only">Actions</span>
-                        </TableHead>
-                    </TableRow>
-                </TableHeader>
-                <TableBody>
-                    {orderLogins(logins).map((login) => (
-                        <WarehouseLoginRow key={login.username} login={login} />
-                    ))}
-                </TableBody>
-            </Table>
+        <>
+            <div className="max-w-full overflow-x-auto">
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Username</TableHead>
+                            <TableHead>Access</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead className="text-right">Queries (30 d)</TableHead>
+                            <TableHead className="text-right">Scanned (30 d)</TableHead>
+                            <TableHead>Created</TableHead>
+                            <TableHead>
+                                <span className="sr-only">Actions</span>
+                            </TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        {orderLogins(logins).map((login) => (
+                            <WarehouseLoginRow key={login.username} login={login} />
+                        ))}
+                    </TableBody>
+                </Table>
+            </div>
+            <Text size="xs" variant="muted" className="px-3 pt-2">
+                These counts cover queries each login ran itself. Queries from the SQL editor and other PostHog features
+                use PostHog's own credentials, so they appear on the{' '}
+                <LinkPrimitive to={urls.warehouseUsage()} data-attr="warehouse-access-usage-link">
+                    usage page
+                </LinkPrimitive>
+                . A dash means the count isn't available.
+            </Text>
             {logins.some((login) => !login.works_with_trino) ? (
-                <Text size="xs" variant="muted" className="px-3 pt-3" render={<p />}>
+                <Text size="xs" variant="muted" className="px-3 pt-2" render={<p />}>
                     Project logins can't sign in to Trino yet, because Trino doesn't support project-scoped access. Use
                     a full-access login to connect.
                 </Text>
             ) : null}
-        </div>
+        </>
     )
 }

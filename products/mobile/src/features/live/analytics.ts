@@ -4,6 +4,14 @@ import type { LiveBreakdownKind, LiveEventKind, LiveProjectState } from '@/model
 import type { ViewEntry } from '@/model/views'
 import type { LivePreference } from './livePreference'
 
+export function trackLiveActivityModeChanged(props: { mode: 'overview' | 'compare' }): void {
+    track('mobile_live_activity_mode_changed', props)
+}
+
+export function trackLiveComparisonResult(props: { outcome: 'loaded' | 'load_failed' | 'refresh_failed' }): void {
+    track('mobile_live_comparison_result', props)
+}
+
 export function trackLiveAudienceChanged(props: { preference: LivePreference }): void {
     track('mobile_live_audience_changed', props)
 }
