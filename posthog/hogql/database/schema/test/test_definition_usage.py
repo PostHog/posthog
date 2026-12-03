@@ -110,15 +110,22 @@ class TestDefinitionUsageTables(BaseTest):
 
         assert sorted(response.results, key=str) == sorted(properties, key=str)
 
-    @parameterized.expand([("app_metrics",), ("posthog.app_metrics",)])
-    def test_app_metrics_leaves_out_the_usage_rows(self, table_name: str) -> None:
+    @parameterized.expand(
+        [
+            ("app_metrics", "SELECT app_source, instance_id, count FROM app_metrics"),
+            ("posthog.app_metrics", "SELECT app_source, instance_id, count FROM posthog.app_metrics"),
+            (
+                "renamed columns",
+                "SELECT source, instance_id, count FROM app_metrics AS m(source, app_source)",
+            ),
+        ]
+    )
+    def test_app_metrics_leaves_out_the_usage_rows(self, _name: str, query: str) -> None:
         _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, event_usage_instance_id("signed_up"), count=3)
         _log_usage(self.team.pk, PROPERTY_USAGE_APP_SOURCE, property_usage_instance_id("event", "plan"), count=4)
         _log_usage(self.team.pk, "hog_function", "run-1", count=7)
 
-        response = execute_hogql_query(
-            f"SELECT app_source, instance_id, count FROM {table_name}", team=self.team, user=self.user
-        )
+        response = execute_hogql_query(query, team=self.team, user=self.user)
 
         assert response.results == [("hog_function", "run-1", 7)]
 
