@@ -6,9 +6,8 @@ import { type FilterSpec, findFilterKind } from '../../filters/filterSpec'
 import { timeRangeSchema, type TimeRange } from '../../filters/time/timeRangeSchema'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
-import { areaSpec } from './viz/area/areaSpec'
-import { barSpec } from './viz/bar/barSpec'
-import { barListSpec } from './viz/barList/barListSpec'
+import { vizSpecOf } from './chartTypeDefinition'
+import { CHART_TYPES } from './chartTypes'
 import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
@@ -16,9 +15,7 @@ import { flameGraphSpec } from './viz/flameGraph/flameGraphSpec'
 import { funnelSpec } from './viz/funnel/funnelSpec'
 import { gaugeSpec } from './viz/gauge/gaugeSpec'
 import { heatmapSpec } from './viz/heatmap/heatmapSpec'
-import { lineSpec } from './viz/line/lineSpec'
 import { metricSpec } from './viz/metric/metricSpec'
-import { pieSpec } from './viz/pie/pieSpec'
 import { proportionSpec } from './viz/proportion/proportionSpec'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { scatterSpec } from './viz/scatter/scatterSpec'
@@ -195,12 +192,8 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
 export const BUILT_IN_VIZ_SPECS = [
     metricSpec,
     bigNumberSpec,
-    lineSpec,
-    barSpec,
-    areaSpec,
+    ...CHART_TYPES.map(vizSpecOf),
     comboSpec,
-    pieSpec,
-    barListSpec,
     tableSpec,
     proportionSpec,
     funnelSpec,

@@ -58,6 +58,16 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
         Component: ComponentType<VizProps<Options>>
     }
 
+/** The options a chart keeps when it switches to `viz`: the ones `viz` also takes, or none if any of them doesn't fit it. */
+export function keptOptions(viz: VizSpec, options: unknown): Record<string, unknown> | undefined {
+    if (!(viz.optionsSchema instanceof z.ZodObject) || !options || typeof options !== 'object') {
+        return undefined
+    }
+    const taken = Object.keys(viz.optionsSchema.shape)
+    const kept = Object.fromEntries(Object.entries(options).filter(([key]) => taken.includes(key)))
+    return Object.keys(kept).length > 0 && viz.optionsSchema.safeParse(kept).success ? kept : undefined
+}
+
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */
 export function defineViz<Options>(viz: VizDefinition<Options>): VizDefinition {
     return viz as unknown as VizDefinition

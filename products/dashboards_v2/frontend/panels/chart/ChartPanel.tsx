@@ -114,11 +114,6 @@ export function hasNoValues(frames: DataFrame[]): boolean {
     return frames.every((frame) => frame.fields.every((field) => field.values.length === 0))
 }
 
-/** Whether a result has nothing to draw over time, such as a total, which has no time field. */
-export function hasNoTimes(frames: DataFrame[]): boolean {
-    return frames.every((frame) => !frame.fields.some((field) => field.type === 'time' && field.values.length > 0))
-}
-
 function ChartData({
     panel,
     viz,

@@ -13,19 +13,18 @@ import { type ContentPanel } from '../core/panelSchema'
 import { PanelLoading } from '../core/PanelView'
 import { type ChartClickAction, DEFAULT_CHART_CLICK_ACTIONS } from './chartClick'
 import { chartMenuActions } from './chartMenuActions'
-import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
+import { type ChartBackgroundColor, ChartPanel, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
 import { ChartTypePreview } from './ChartTypePreview'
-import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
+import { CHART_TYPES } from './chartTypes'
+import { vizDefinitionOf } from './chartTypeViz'
+import { hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { hasNoTimes } from './data/timeSeriesFrames'
+import { BarListLoading } from './skeletons/BarListLoading'
+import { BarLoading } from './skeletons/BarLoading'
 import { suggestedVizTypes } from './suggestedVizTypes'
-import { AreaLoading } from './viz/area/AreaLoading'
-import { areaSpec } from './viz/area/areaSpec'
-import { BarLoading } from './viz/bar/BarLoading'
-import { barSpec } from './viz/bar/barSpec'
-import { BarListLoading } from './viz/barList/BarListLoading'
-import { barListSpec } from './viz/barList/barListSpec'
 import { BigNumberLoading } from './viz/bigNumber/BigNumberLoading'
 import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { BoxPlotLoading } from './viz/boxPlot/BoxPlotLoading'
@@ -39,12 +38,8 @@ import { GaugeLoading } from './viz/gauge/GaugeLoading'
 import { gaugeSpec } from './viz/gauge/gaugeSpec'
 import { HeatmapLoading } from './viz/heatmap/HeatmapLoading'
 import { heatmapSpec } from './viz/heatmap/heatmapSpec'
-import { LineLoading } from './viz/line/LineLoading'
-import { lineSpec } from './viz/line/lineSpec'
 import { MetricLoading } from './viz/metric/MetricLoading'
 import { metricSpec } from './viz/metric/metricSpec'
-import { PieLoading } from './viz/pie/PieLoading'
-import { pieSpec } from './viz/pie/pieSpec'
 import { ProportionLoading } from './viz/proportion/ProportionLoading'
 import { proportionSpec } from './viz/proportion/proportionSpec'
 import { SankeyLoading } from './viz/sankey/SankeyLoading'
@@ -63,15 +58,8 @@ const MetricViz = lazyWithRetry(() =>
 const BigNumberViz = lazyWithRetry(() =>
     import('./viz/bigNumber/BigNumberViz').then((module) => ({ default: module.BigNumberViz }))
 )
-const LineViz = lazyWithRetry(() => import('./viz/line/LineViz').then((module) => ({ default: module.LineViz })))
-const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => ({ default: module.BarViz })))
-const AreaViz = lazyWithRetry(() => import('./viz/area/AreaViz').then((module) => ({ default: module.AreaViz })))
 const ComboViz = lazyWithRetry(() => import('./viz/combo/ComboViz').then((module) => ({ default: module.ComboViz })))
-const PieViz = lazyWithRetry(() => import('./viz/pie/PieViz').then((module) => ({ default: module.PieViz })))
 const TableViz = lazyWithRetry(() => import('./viz/table/TableViz').then((module) => ({ default: module.TableViz })))
-const BarListViz = lazyWithRetry(() =>
-    import('./viz/barList/BarListViz').then((module) => ({ default: module.BarListViz }))
-)
 const ProportionViz = lazyWithRetry(() =>
     import('./viz/proportion/ProportionViz').then((module) => ({ default: module.ProportionViz }))
 )
@@ -100,19 +88,8 @@ const FlameGraphViz = lazyWithRetry(() =>
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
     defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
-    defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
-    defineViz({
-        ...barSpec,
-        Component: BarViz,
-        Loading: BarLoading,
-        // Horizontal bars draw categories, which have no time field.
-        isEmpty: (frames, options) =>
-            options.orientation === 'horizontal' ? categoriesFromFrames(frames).length === 0 : hasNoTimes(frames),
-    }),
-    defineViz({ ...areaSpec, Component: AreaViz, Loading: AreaLoading, isEmpty: hasNoTimes }),
+    ...CHART_TYPES.map(vizDefinitionOf),
     defineViz({ ...comboSpec, Component: ComboViz, Loading: BarLoading, isEmpty: hasNoTimes }),
-    defineViz({ ...pieSpec, Component: PieViz, Loading: PieLoading }),
-    defineViz({ ...barListSpec, Component: BarListViz, Loading: BarListLoading }),
     defineViz({ ...tableSpec, Component: TableViz, Loading: BarListLoading }),
     defineViz({ ...proportionSpec, Component: ProportionViz, Loading: ProportionLoading }),
     defineViz({ ...funnelSpec, Component: FunnelViz, Loading: FunnelLoading }),

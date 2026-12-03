@@ -1,10 +1,11 @@
 import { chartSpec } from '../../panels/chart/chartSpec'
-import { lineSpec } from '../../panels/chart/viz/line/lineSpec'
+import { vizSpecOf } from '../../panels/chart/chartTypeDefinition'
+import { lineChart } from '../../panels/chart/viz/line/lineChart'
 import { definePanelSpec } from '../../panels/core/panelSpec'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import { dashboardFromJson } from './dashboardFromJson'
 
-const SPECS = [definePanelSpec(chartSpec([lineSpec])), definePanelSpec(markdownSpec)]
+const SPECS = [definePanelSpec(chartSpec([vizSpecOf(lineChart)])), definePanelSpec(markdownSpec)]
 const tile = (id: string, panel: unknown): unknown => ({ id, place: { x: 0, y: 0, w: 8, h: 5 }, panel })
 
 describe('dashboardFromJson', () => {
