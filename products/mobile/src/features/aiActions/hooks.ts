@@ -21,7 +21,6 @@ export interface StartedAiAction {
     runId?: string
 }
 
-/** The agent actions the report offers now. Poll while the report is visible and refresh on return. */
 export function useReportAiActions(reportId: string, enabled: boolean): ReportAiAction[] {
     const scope = useProjectScope()
     const mode = useDataMode()
@@ -43,10 +42,6 @@ function failureReason(error: unknown): string {
     return error instanceof ApiError && error.code ? error.code : apiErrorKind(error)
 }
 
-/**
- * Starts the action and returns its task, even if the first run fails. Resolves to undefined when the person
- * did not approve AI processing. Rejects with copy for the sheet when task creation fails.
- */
 export function useStartReportAiAction(
     reportId: string
 ): (action: ReportAiAction, message: string) => Promise<StartedAiAction | undefined> {
