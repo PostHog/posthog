@@ -17,7 +17,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
-from posthog.permissions import TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -322,7 +322,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "Importing contacts writes people and cohorts, so this key needs the person:write and "
                     "cohort:write scopes. Leave out Contacts, or use a key that has them."
                 )
-            if not self.user_access_control.check_access_level_for_resource("person", "editor"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.PERSON, project_id=self.team_id), action=Action.EDIT
+            ):
                 raise PermissionDenied("You need edit access to persons to import contacts.")
             # The Customer.io key stays stored for the project, so anyone else could read every profile with it.
             if data["provider"] == CUSTOMERIO_PROVIDER:
@@ -422,5 +424,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def _require_project_access(self, level: Literal["viewer", "editor"]) -> None:
         # Runs cover the whole project, not one workflow. Without this check, access to a single workflow would be
         # enough to read or start every import.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", level):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action=REQUIRED_LEVEL_ACTIONS[level],
+        ):
             raise PermissionDenied(f"You need project-wide workflow {level} access to use messaging imports.")
