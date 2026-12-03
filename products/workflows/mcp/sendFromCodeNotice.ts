@@ -38,12 +38,11 @@ interface NoticeForm {
     tokenInSettings: boolean
 }
 
-const SMALLEST_FORM: NoticeForm = { sentValues: false, compact: true, tokenInSettings: true }
 const FORMS: NoticeForm[] = [
     { sentValues: true, compact: false, tokenInSettings: false },
     { sentValues: true, compact: true, tokenInSettings: false },
     { sentValues: false, compact: true, tokenInSettings: false },
-    SMALLEST_FORM,
+    { sentValues: false, compact: true, tokenInSettings: true },
 ]
 
 const KEY_LINK_ORIGIN = "the key link's origin"
@@ -134,6 +133,5 @@ function notice(send: QueuedSend, project: SendProject, form: NoticeForm): strin
 }
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
-    const fitting = FORMS.map((form) => notice(send, project, form)).find((text) => text.length <= MAX_NOTICE_LENGTH)
-    return fitting ?? notice(send, project, SMALLEST_FORM)
+    return FORMS.map((form) => notice(send, project, form)).find((text) => text.length <= MAX_NOTICE_LENGTH) ?? ''
 }

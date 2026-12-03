@@ -382,6 +382,17 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
+    it('sends no notice when a path prefix pushes even the smallest form over the guidance text cap', () => {
+        const origin = `http://${LONGEST_HOSTNAME}:65535`
+        const notice = sendFromCodeNotice(codeSendFromSandbox, {
+            id: LARGEST_PROJECT_ID,
+            url: `${origin}/${'prefix/'.repeat(20)}project/${LARGEST_PROJECT_ID}`,
+            apiToken: PROJECT_TOKEN,
+        })
+
+        expect(notice).toBe('')
+    })
+
     it.each([
         ['the flag is off', { toolFeatureFlags: {} }, undefined, 'flag_off'],
         ['the caller is a sandbox run', { apiKeyScopes: ['task:write', 'internal_run:read'] }, undefined, undefined],
