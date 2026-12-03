@@ -1908,7 +1908,7 @@ def get_query_runner(
         )
 
     if kind == "RecordingsQuery":
-        from posthog.session_recordings.queries.recordings_query_runner import RecordingsQueryRunner
+        from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 
         return RecordingsQueryRunner(
             query=query,

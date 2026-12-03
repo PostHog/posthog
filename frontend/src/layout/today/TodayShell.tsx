@@ -14,6 +14,8 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 
+import { CHATS_PLACE, TodayPlaceIcon } from './places/todayPlaces'
+import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
@@ -26,7 +28,6 @@ import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
 import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
-import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
@@ -62,6 +63,26 @@ const TodayProductsPane = lazyWithRetry(() =>
 const ReleaseSidebar = lazyWithRetry(() =>
     import('products/release/frontend/ReleaseSidebar').then((m) => ({ default: m.ReleaseSidebar }))
 )
+const TodayPlaceSidebar = lazyWithRetry(() =>
+    import('products/today/frontend/places/TodayPlaceSidebar').then((m) => ({ default: m.TodayPlaceSidebar }))
+)
+const TodayPlaceHeaderActions = lazyWithRetry(() =>
+    import('products/today/frontend/places/TodayPlaceHeaderActions').then((m) => ({
+        default: m.TodayPlaceHeaderActions,
+    }))
+)
+const TodayPlacesAgentListener = lazyWithRetry(() =>
+    import('products/today/frontend/places/TodayPlacesAgentListener').then((m) => ({
+        default: m.TodayPlacesAgentListener,
+    }))
+)
+function TodayPlaceHeaderActionsSlot(): JSX.Element {
+    return (
+        <Suspense fallback={null}>
+            <TodayPlaceHeaderActions />
+        </Suspense>
+    )
+}
 const TodaySettingsSidebar = lazyWithRetry(() =>
     import('./TodaySettingsSidebar').then((m) => ({ default: m.TodaySettingsSidebar }))
 )
@@ -84,12 +105,23 @@ const NewSpaceDialog = lazyWithRetry(() =>
 
 /** The left navigation under the Today layout: the rail, then the sidebar for the pane the rail has open. */
 export function TodayShell({ className }: { className?: string }): JSX.Element {
-    const { activePane, mobileLayout, paneHasSidebar, phoneLayout, sidebarVisible, sidebarWidth, phoneHeaderHidden } =
-        useValues(todayShellLogic)
+    const {
+        activePane,
+        mobileLayout,
+        paneHasSidebar,
+        phoneLayout,
+        sidebarVisible,
+        sidebarWidth,
+        phoneHeaderHidden,
+        railWidth,
+    } = useValues(todayShellLogic)
     const { setMobileSidebarOpen, setSidebarOpen, setSidebarWidth, toggleSidebar } = useActions(todayShellLogic)
+    const { placesEnabled, legacyPane, activePlace, placeMode } = useValues(todayPlacesLogic)
+    const shownPane: TodayRailPane = placesEnabled && legacyPane ? legacyPane : activePane
     const paneRef = useRef<HTMLDivElement>(null)
-    // The phone drawer has its own motion, and a hidden pane has nothing to show.
-    useTodayPaneTransition(activePane, paneRef, { animatePane: sidebarVisible && !phoneLayout })
+    useTodayPaneTransition((placeMode ? activePlace?.id : shownPane) as TodayRailPane, paneRef, {
+        animatePane: sidebarVisible && !phoneLayout,
+    })
     // Mounted with the shell rather than the shell logic, so its code loads with the lazy shell, not on every page.
     useMountedLogic(todayRecentsLogic)
     useShortcut({
@@ -136,7 +168,14 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         }
     }, [mobileLayout, sidebarVisible])
 
-    const paneSidebar = paneHasSidebar ? PANE_SIDEBARS[activePane] : null
+    const chatsPlace = placeMode && activePlace?.builtin === CHATS_PLACE
+    const paneSidebar = chatsPlace
+        ? PANE_SIDEBARS.spaces
+        : placeMode
+          ? { Sidebar: TodayPlaceSidebar, previews: true }
+          : paneHasSidebar
+            ? PANE_SIDEBARS[shownPane]
+            : null
     const paneContent = (
         <Suspense fallback={<TodayPaneSkeleton />}>
             {paneSidebar &&
@@ -150,14 +189,30 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         </Suspense>
     )
 
-    const { title: paneTitle, action: PaneAction } = TODAY_PANES[activePane]
+    const { title: paneTitle, action: PaneAction } =
+        placeMode && activePlace
+            ? {
+                  title: activePlace.name,
+                  action: chatsPlace ? TODAY_PANES.spaces.action : TodayPlaceHeaderActionsSlot,
+              }
+            : TODAY_PANES[shownPane]
     const pane = (
         <div ref={paneRef} className="TodayShell__pane">
             <QuillSceneHeader
                 // Transparent, not removed: the scene header keeps its border inside the same height, so both headers
                 // center their buttons on the same line.
                 className="group/header border-b-transparent"
-                back={<TodaySidebarCollapseButton />}
+                back={
+                    <TodaySidebarCollapseButton
+                        icon={
+                            placeMode && activePlace ? (
+                                <TodayPlaceIcon icon={activePlace.icon} />
+                            ) : (
+                                TODAY_PANES[shownPane].icon
+                            )
+                        }
+                    />
+                }
                 title={
                     // The header gap puts the title 2px to the right of the pane row labels. Pull it back so they line up.
                     <div className="-ms-0.5 flex min-w-0 items-center gap-1">
@@ -168,7 +223,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                 actions={
                     <div className="-me-2 flex items-center gap-2">
                         {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
-                        <TodayPaneIntro key={activePane} pane={activePane} />
+                        {!placeMode && <TodayPaneIntro key={shownPane} pane={shownPane} />}
                         {PaneAction && <PaneAction />}
                     </div>
                 }
@@ -179,8 +234,13 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
 
     const overlays = (
         <>
+            {placesEnabled && (
+                <Suspense fallback={null}>
+                    <TodayPlacesAgentListener />
+                </Suspense>
+            )}
             {/* Mounted here so the sidebar and the spaces page open the same dialog. */}
-            {activePane === 'spaces' && (
+            {(activePane === 'spaces' || chatsPlace) && (
                 <Suspense fallback={null}>
                     <NewSpaceDialog />
                 </Suspense>
@@ -191,8 +251,8 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             {!phoneLayout && (
                 <>
                     <TodayCustomizeRailDialog />
-                    <TodayDesignChangelogCard />
-                    <TodayRailCustomizeDemo />
+                    {!placesEnabled && <TodayDesignChangelogCard />}
+                    {!placesEnabled && <TodayRailCustomizeDemo />}
                 </>
             )}
         </>
@@ -225,7 +285,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             data-quill
             className={cn('Today TodayShell bg-[var(--chrome)]', className)}
             // eslint-disable-next-line react/forbid-dom-props
-            style={{ '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
+            style={{ '--today-rail-width': `${railWidth}px` } as React.CSSProperties}
         >
             <TodayRail />
             {mobileLayout ? (
@@ -255,6 +315,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                     <aside
                         ref={sidebarRef}
                         className="group/sidebar TodayShell__sidebar TodayShell__sidebar--framed relative bg-surface-primary"
+                        data-places-drag={placesEnabled || undefined}
                         aria-label={paneTitle}
                         // eslint-disable-next-line react/forbid-dom-props
                         style={{ width: sidebarWidth }}

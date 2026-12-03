@@ -19,6 +19,7 @@ import {
 } from '~/types'
 
 import { pagerDutyDestinationLabel } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
 import { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 export type LogsAlertEventKind = 'firing' | 'resolved' | 'broken' | 'errored' | 'incident_opened' | 'incident_closed'
@@ -207,14 +208,15 @@ export function resolveGroupLabel(group: LogsAlertDestinationGroup, slackChannel
 
 export function groupLogsAlertDestinations(
     hogFunctions: HogFunctionType[],
-    resolveSlackLabel: (channelValue: string) => string | null
+    resolveSlackLabel: (channelValue: string) => string | null,
+    destinationIds: string[][] = []
 ): LogsAlertDestinationGroup[] {
     const groups = new Map<string, LogsAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
-        const slackChannelValue = hf.inputs?.channel?.value as string | undefined
-        const destinationWebhookUrl = hf.inputs?.webhookUrl?.value as string | undefined
-        const webhookUrl = hf.inputs?.url?.value as string | undefined
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const destinationWebhookUrl = hogFunctionStringInput(hf, 'webhookUrl')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
         let key: string
         let type: LogsAlertNotificationType
         let label: string
@@ -242,6 +244,7 @@ export function groupLogsAlertDestinations(
             key = `unknown:${hf.id}`
             label = hf.name
         }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {
