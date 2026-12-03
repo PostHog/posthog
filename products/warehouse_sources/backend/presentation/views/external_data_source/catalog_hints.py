@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.facade.catalog_hints import (
     save_description_hints,
 )
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.tasks import apply_catalog_hints_to_synced_tables
 
 from . import base
 
@@ -142,6 +143,8 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
             raise ValidationError({"descriptions": [refused_items_message("descriptions", refused.reasons)]})
         except TooManyHints as error:
             raise ValidationError({"descriptions": [str(error)]})
+        # The post-sync step applies the hints of every other table.
+        apply_catalog_hints_to_synced_tables.delay(source.team_id, str(source.id))
         report_user_action(
             cast(User, request.user),
             CATALOG_HINTS_SAVED_EVENT,
