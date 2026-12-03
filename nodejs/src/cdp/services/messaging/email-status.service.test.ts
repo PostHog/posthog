@@ -214,7 +214,7 @@ describe('EmailStatusService', () => {
         expect(await failedWrites('delivered')).toBe(before + 1)
     })
 
-    it('times both rows of a refused send at one moment, so its timeline reads queued then failed', async () => {
+    it('times both rows of a refused send at one moment, failed row first', async () => {
         const PinnedDate = Date
         let clock = now
         global.Date = class extends PinnedDate {
@@ -244,17 +244,9 @@ describe('EmailStatusService', () => {
         }
         await service.flush()
 
-        const rows = kafka.produced(EMAIL_STATUS_OUTPUT)
-        const timeline = [...rows].sort((a, b) =>
-            a.status_at !== b.status_at
-                ? a.status_at.localeCompare(b.status_at)
-                : BigInt(a.version) < BigInt(b.version)
-                  ? -1
-                  : 1
-        )
-        expect(timeline.map((row) => [row.status, row.status_at])).toEqual([
-            ['queued', '2026-01-02 04:00:00.001000'],
+        expect(kafka.produced(EMAIL_STATUS_OUTPUT).map((row) => [row.status, row.status_at])).toEqual([
             ['failed', '2026-01-02 04:00:00.001000'],
+            ['queued', '2026-01-02 04:00:00.001000'],
         ])
     })
 

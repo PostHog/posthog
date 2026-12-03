@@ -2960,10 +2960,20 @@ describe('CDP API', () => {
                 .send(payload)
 
         let produceOutput: jest.SpyInstance
+        let emailStatusRecords: () => Buffer[]
+        const publishHogFlowReload = async (hogFlowId: string): Promise<void> => {
+            const delivered = new Promise<void>((resolve) =>
+                hub.pubSub.on<{ hogFlowIds: string[] }>('reload-hog-flows', ({ hogFlowIds }) => {
+                    if (hogFlowIds.includes(hogFlowId)) {
+                        resolve()
+                    }
+                })
+            )
+            await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId: team.id, hogFlowIds: [hogFlowId] }))
+            await delivered
+        }
         const emailStatusRows = (): Record<string, unknown>[] =>
-            produceOutput.mock.calls
-                .filter(([output]) => output === 'email_status')
-                .map(([, message]) => parseJSON(message.value.toString()))
+            emailStatusRecords().map((value) => parseJSON(value.toString()))
 
         const sendAccepted = (flowId: string, payload: Record<string, unknown>) =>
             supertest(app)
@@ -3109,6 +3119,7 @@ describe('CDP API', () => {
                 return encoded
             })
             produceOutput = jest.spyOn(api['emailStatusService']['outputs'], 'produce')
+            emailStatusRecords = kafkaRecordsOn(api['config'].EMAIL_STATUS_TOPIC)
             const produce = RunIntake.prototype.produce
             jest.spyOn(RunIntake.prototype, 'produce').mockImplementation(async function (this: RunIntake, ...args) {
                 const produced = await produce.apply(this, args)
@@ -5365,7 +5376,7 @@ describe('CDP API', () => {
                 [flow.id],
                 'enable-workflow'
             )
-            api['hogFlowManager']['onHogFlowsReloaded'](team.id, [flow.id])
+            await publishHogFlowReload(flow.id)
 
             const accepted = await send(flow.id, auth, keyed)
 
@@ -5807,7 +5818,7 @@ describe('CDP API', () => {
                     expect(single.status).toEqual(202)
                     intakeRecords = kafkaRecordsOn(api['config'].CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
                     const release = await arrange()
-                    api['hogFlowManager']['onHogFlowsReloaded'](team.id, [hogFlow.id])
+                    await publishHogFlowReload(hogFlow.id)
 
                     const retry = await Promise.resolve(
                         sendBatch(TEMPLATE, {
@@ -5819,32 +5830,36 @@ describe('CDP API', () => {
                     expect(retry.status).toEqual(status)
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
-                    const keyedIds = [runIdOf(accepted), runIdOf(refused)]
-                    const attemptRowsOf = (to: string) =>
-                        emailStatusRows().filter(
-                            (row) => row.recipient === to && !keyedIds.includes(String(row.message_id))
+                    const acceptedId = single.body.invocation_id
+                    const attemptsOf = (to: string) => {
+                        const rows = emailStatusRows().filter(
+                            (row) => row.recipient === to && row.message_id !== acceptedId
                         )
+                        return {
+                            messages: new Set(rows.map((row) => row.message_id)).size,
+                            rows: rows.map(({ status, reason }) => ({ status, reason })),
+                        }
+                    }
                     await waitForExpect(() =>
-                        expect([attemptRowsOf(accepted.to), attemptRowsOf(refused.to)]).toEqual(
-                            [accepted, refused].map(({ to }) =>
+                        expect([attemptsOf(accepted.to), attemptsOf(refused.to)]).toEqual(
+                            [accepted, refused].map(() =>
                                 loggedReason
-                                    ? [
-                                          expect.objectContaining({
-                                              recipient: to,
-                                              status: 'failed',
-                                              reason: loggedReason,
-                                          }),
-                                          expect.objectContaining({ recipient: to, status: 'queued', reason: '' }),
-                                      ]
-                                    : []
+                                    ? {
+                                          messages: 1,
+                                          rows: [
+                                              { status: 'failed', reason: loggedReason },
+                                              { status: 'queued', reason: '' },
+                                          ],
+                                      }
+                                    : { messages: 0, rows: [] }
                             )
                         )
                     )
                     expect(
-                        emailStatusRows().filter(
-                            (row) => keyedIds.includes(String(row.message_id)) && row.status === 'failed'
-                        )
-                    ).toEqual([])
+                        emailStatusRows()
+                            .filter((row) => row.message_id === acceptedId)
+                            .map(({ status }) => status)
+                    ).toEqual(['queued'])
                 }
             )
 
