@@ -292,22 +292,30 @@ jobs:
                   version=$(python -c 'from temporalio.service import __version__; print(__version__)')
                   server_dir=$(mktemp -d "$RUNNER_TEMP/temporal-verified.XXXXXX")
                   cd "$server_dir"
-                  awk -v version="$version" \
-                      '$2 == "temporal-sdk-python-" version || $2 == "temporal-test-server-sdk-python-" version { print $1 "  " $2 }' \
-                      "$GITHUB_WORKSPACE/.github/actions/temporal-test-servers/action.yml" > checksums.sha256
-                  if [ "$(wc -l < checksums.sha256)" -ne 2 ]; then
-                      echo "::error::Expected two pinned Temporal binary digests for temporalio $version"
+                  if ! awk -v cli="temporal-sdk-python-$version" -v test_server="temporal-test-server-sdk-python-$version" '
+                      $2 == cli || $2 == test_server {
+                          if (length($1) != 64 || $1 !~ /^[[:xdigit:]]+$/) exit 1
+                          count[$2]++
+                          print $1 "  " $2
+                      }
+                      END { if (count[cli] != 1 || count[test_server] != 1) exit 1 }
+                  ' "$GITHUB_WORKSPACE/.github/actions/temporal-test-servers/action.yml" > checksums.sha256; then
+                      echo "::error::Expected one SHA-256 digest per Temporal binary for temporalio $version"
                       exit 1
                   fi
 
                   download_server() {
-                      local server="$1" binary="$2" metadata archive member
-                      metadata=$(curl --fail --silent --show-error --retry 2 --max-time 30 \
+                      local server="$1" binary="$2" metadata archive member status
+                      metadata=$(curl --disable --fail --silent --show-error --retry 2 --max-time 30 \
                           "https://temporal.download/$server/default?platform=linux&arch=amd64&format=tar.gz&sdk-name=python&sdk-version=$version")
                       archive=$(jq -er '.archiveUrl | select(startswith("https://temporal.download/assets/"))' <<< "$metadata")
                       member=$(jq -er '.fileToExtract' <<< "$metadata")
-                      curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 60 \
-                          --output server.tar.gz "$archive"
+                      status=$(curl --disable --fail --silent --show-error --proto '=https' --retry 2 --max-time 60 \
+                          --write-out '%{http_code}' --output server.tar.gz "$archive")
+                      if [ "$status" != 200 ]; then
+                          echo "::error::Temporal archive download returned HTTP $status for $server"
+                          exit 1
+                      fi
                       tar -xOzf server.tar.gz -- "$member" > "$binary"
                   }
 

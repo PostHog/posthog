@@ -334,7 +334,12 @@ def run_persons_sqlx_migrations(keepdb: bool = False):
     migrations_path = os.path.join(os.path.dirname(__file__), "..", "rust", "persons_migrations")
     migrations_path = os.path.abspath(migrations_path)
 
-    env = {**os.environ, "DATABASE_URL": database_url}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("SNOWFLAKE_") and name != "ENCRYPTION_SALT_KEYS"
+    }
+    env["DATABASE_URL"] = database_url
 
     if not keepdb:
         # Drop and recreate database to ensure clean state

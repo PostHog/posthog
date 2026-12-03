@@ -129,6 +129,7 @@ rules:
           - '/slo/test/test_*.py'
           - '/test/repo_invariants/test_*.py'
           - '/test/test_cascade_delete.py'
+          - '/test/test_persons_sqlx_migrations.py'
           - '/test/test_temporal_test_servers.py'
           - '/test/test_vendor_credential_gate.py'
       owners: team-devex
