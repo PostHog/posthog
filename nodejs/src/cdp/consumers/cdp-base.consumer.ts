@@ -15,7 +15,16 @@ import {
 } from '../cdp-services'
 import type { CdpConfig } from '../config'
 import { HogFlow } from '../schema/hogflow'
+import { InvocationFailureSink } from '../services/dead-letter/cdp-dead-letter.service'
 import { HogExecutorAsyncService } from '../services/hog-executor-async.service'
+import {
+    HogFlowInvocationPipeline,
+    HogFlowInvocationPipelineConfig,
+} from '../services/hog-flow-invocation-pipeline.service'
+import {
+    HogFunctionInvocationPipeline,
+    HogFunctionInvocationPipelineConfig,
+} from '../services/hog-function-invocation-pipeline.service'
 import { HogInputsService } from '../services/hog-inputs.service'
 import { HogFlowExecutorService } from '../services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from '../services/hogflows/hogflow-functions.service'
@@ -134,6 +143,45 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
             onShutdown: async () => await this.stop(),
             healthcheck: () => this.isHealthy(),
         }
+    }
+
+    protected createHogFunctionInvocationPipeline(
+        config: HogFunctionInvocationPipelineConfig,
+        deadLetterService?: InvocationFailureSink
+    ): HogFunctionInvocationPipeline {
+        return new HogFunctionInvocationPipeline(config, {
+            hogFunctionManager: this.hogFunctionManager,
+            hogInputsService: this.hogInputsService,
+            hogWatcher: this.hogWatcher,
+            hogWatcherMirror: this.hogWatcherMirror,
+            hogMasker: this.hogMasker,
+            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
+            cdpUsageReporter: this.cdpUsageReporter,
+            quotaLimiting: this.deps.quotaLimiting,
+            redis: this.redis,
+            valkeyShadow: this.valkeyShadow,
+            deadLetterService,
+        })
+    }
+
+    protected createHogFlowInvocationPipeline(
+        config: HogFlowInvocationPipelineConfig,
+        deadLetterService?: InvocationFailureSink
+    ): HogFlowInvocationPipeline {
+        return new HogFlowInvocationPipeline(config, {
+            consumerName: this.name,
+            hogFlowManager: this.hogFlowManager,
+            hogFlowExecutor: this.hogFlowExecutor,
+            hogWatcher: this.hogWatcher,
+            hogWatcherMirror: this.hogWatcherMirror,
+            hogMasker: this.hogMasker,
+            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
+            workflowsActivationReporter: this.workflowsActivationReporter,
+            quotaLimiting: this.deps.quotaLimiting,
+            redis: this.redis,
+            valkeyShadow: this.valkeyShadow,
+            deadLetterService,
+        })
     }
 
     /** The team, or null when it has no hog function of these types and no hog flow. */

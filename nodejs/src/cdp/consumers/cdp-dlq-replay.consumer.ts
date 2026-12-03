@@ -132,33 +132,8 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             'auto.offset.reset': 'earliest',
         } as RdKafkaConsumerConfig)
 
-        this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
-            hogFunctionManager: this.hogFunctionManager,
-            hogInputsService: this.hogInputsService,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            cdpUsageReporter: this.cdpUsageReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.buildFailures,
-        })
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            consumerName: this.name,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.buildFailures,
-        })
+        this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config, this.buildFailures)
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config, this.buildFailures)
     }
 
     /**

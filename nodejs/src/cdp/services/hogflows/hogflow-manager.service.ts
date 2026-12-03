@@ -143,10 +143,7 @@ export class HogFlowManagerService {
         return result
     }
 
-    /**
-     * A team can hold hundreds of large flows of a trigger type the caller never runs, so `triggerTypes`
-     * keeps them unloaded.
-     */
+    /** `triggerTypes` keeps unloaded the flows a caller never runs; a team can hold hundreds of large ones. */
     public async getHogFlowIdsForTeams(
         teamIds: Team['id'][],
         triggerTypes?: readonly HogFlowTriggerType[]

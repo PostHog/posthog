@@ -102,19 +102,7 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
             { groupId: 'cdp-cohort-membership-trigger-consumer', topic: KAFKA_COHORT_MEMBERSHIP_CHANGED },
             START_AT_LATEST
         )
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            consumerName: this.name,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config)
     }
 
     public async processBatch(

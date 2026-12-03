@@ -55,31 +55,8 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
             groupId: 'cdp-data-warehouse-events-consumer',
             topic: 'cdp_data_warehouse_source_table',
         })
-        this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
-            hogFunctionManager: this.hogFunctionManager,
-            hogInputsService: this.hogInputsService,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            cdpUsageReporter: this.cdpUsageReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            consumerName: this.name,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
+        this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config)
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config)
     }
 
     public async processBatch(

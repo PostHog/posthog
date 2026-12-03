@@ -86,33 +86,8 @@ export class CdpEventsConsumer<
             consumerGroup: groupId,
             resolveMessage: (globals) => this.messageByGlobals.get(globals),
         })
-        this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
-            hogFunctionManager: this.hogFunctionManager,
-            hogInputsService: this.hogInputsService,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            cdpUsageReporter: this.cdpUsageReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.deadLetterService,
-        })
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            consumerName: this.name,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.deadLetterService,
-        })
+        this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config, this.deadLetterService)
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config, this.deadLetterService)
     }
 
     public async processBatch(
@@ -231,11 +206,8 @@ export class CdpEventsConsumer<
         if (!opens.length) {
             return
         }
-        // Match each open's workflow id against the flow ids its own team owns (warm by-team cache).
-        // Resolving against that bounded, team-owned set rather than looking up the client-supplied id
-        // keeps a spoofed id from hitting Postgres or polluting the shared by-id cache with negative
-        // entries. Best-effort: a lookup failure here must not abort the batch (that would stall all
-        // event processing and force a replay).
+        // Checking the client-supplied id against its team's own flow ids keeps a spoofed id out of Postgres and
+        // the by-id cache. Best-effort: a failed lookup must not abort the batch and force a replay.
         try {
             const teamIds = Array.from(new Set(opens.map((g) => g.project.id)))
             const flowIdsByTeam = await this.hogFlowManager.getHogFlowIdsForTeams(teamIds)
