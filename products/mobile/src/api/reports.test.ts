@@ -32,16 +32,20 @@ describe('reports api', () => {
         setAuthProvider(null)
     })
 
-    test.each([0, INBOX_PAGE_SIZE])('the inbox asks for personal reports at offset %i', async (offset) => {
-        await expect(fetchInboxPage(SCOPE, offset)).resolves.toEqual({ count: 0, next: null, results: [] })
+    test.each([
+        [{ offset: 0 }, {}],
+        [{ offset: INBOX_PAGE_SIZE, rankingId: 'ranking-1' }, { ranking_id: 'ranking-1' }],
+    ])('the inbox asks for recommended personal reports with %p', async (pageParam, rankingQuery) => {
+        await expect(fetchInboxPage(SCOPE, pageParam)).resolves.toEqual({ count: 0, next: null, results: [] })
 
         const url = new URL(urls[0] ?? '')
         expect(url.pathname).toBe('/api/projects/2/signals/reports/')
         expect(Object.fromEntries(url.searchParams)).toEqual({
             view: 'for_you',
-            sort: 'priority',
+            sort: 'recommended',
             limit: String(INBOX_PAGE_SIZE),
-            offset: String(offset),
+            offset: String(pageParam.offset),
+            ...rankingQuery,
         })
     })
 
@@ -73,6 +77,7 @@ describe('reports api', () => {
         ].map((fields) => ({ count: 1, next: null, results: [{ ...reportFixture(), ...fields }] })),
         { count: '1', results: [reportFixture()] },
         { count: 1, next: {}, results: [reportFixture()] },
+        { count: 1, next: null, results: [reportFixture()], ranking_id: 42 },
     ])('rejects an invalid inbox page: %p', async (body) => {
         globalThis.fetch = jest.fn(async () => ({
             ok: true,
@@ -81,7 +86,7 @@ describe('reports api', () => {
             text: async () => JSON.stringify(body) ?? '',
         })) as unknown as typeof fetch
 
-        await expect(fetchInboxPage(SCOPE, 0)).rejects.toThrow("Couldn't load your inbox. Try again.")
+        await expect(fetchInboxPage(SCOPE, { offset: 0 })).rejects.toThrow("Couldn't load your inbox. Try again.")
     })
 
     test.each([
@@ -107,7 +112,7 @@ describe('reports api', () => {
             headers: { get: () => null },
             text: async () => JSON.stringify(page),
         })) as unknown as typeof fetch
-        await expect(fetchInboxPage(SCOPE, 0)).resolves.toEqual(page)
+        await expect(fetchInboxPage(SCOPE, { offset: 0 })).resolves.toEqual(page)
     })
 
     test('finds the newest reviewer assignment beyond the first artefact page', async () => {

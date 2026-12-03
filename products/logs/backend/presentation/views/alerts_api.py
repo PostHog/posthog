@@ -1075,7 +1075,17 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         if stored is None:
             return True
         enabling = attrs.get("enabled", stored["enabled"]) and not stored["enabled"]
-        return enabling or self._changes_reads_or_recipients(attrs, stored)
+        return enabling or self._ends_snooze_early(attrs, stored) or self._changes_reads_or_recipients(attrs, stored)
+
+    @staticmethod
+    def _ends_snooze_early(attrs: dict, stored: Mapping[str, Any]) -> bool:
+        # Ending a snooze early restarts the checks, like turning the alert on.
+        if "snooze_until" not in attrs:
+            return False
+        snoozed_until = stored.get("snooze_until")
+        if snoozed_until is None or snoozed_until <= timezone.now():
+            return False
+        return attrs["snooze_until"] is None or attrs["snooze_until"] < snoozed_until
 
     def _require_access_to_locked(self, attrs: dict, locked: Mapping[str, Any]) -> None:
         # validate() decided from a snapshot taken before the lock, which a concurrent edit can have moved.

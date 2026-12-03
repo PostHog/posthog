@@ -623,7 +623,7 @@ class DataWarehouseSavedQuerySerializer(
             has_hidden_affected_views=len(visible_names) < len(affected),
         )
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQuery:
         validated_data["team_id"] = self.context["team_id"]
         validated_data["created_by"] = self.context["request"].user
         validated_data["origin"] = DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE
@@ -699,7 +699,7 @@ class DataWarehouseSavedQuerySerializer(
                     with transaction.atomic():
                         modeling_api.sync_saved_query_to_dag(view)
                 except Exception as e:
-                    capture_exception(e)
+                    _capture_unless_user_error(e)
                     logger.exception("Failed to sync saved query to DAG", saved_query_name=view.name)
                     modeling_api.adopt_saved_query_without_edges(view.team_id, view.id, _lineage_sync_error_detail(e))
             # The frequency writes through to the DAG node's freshness target, which only a view with lineage has.
@@ -930,7 +930,7 @@ class DataWarehouseSavedQuerySerializer(
                     with transaction.atomic():
                         modeling_api.sync_saved_query_to_dag(view)
                 except Exception as e:
-                    capture_exception(e)
+                    _capture_unless_user_error(e)
                     logger.exception("Failed to sync saved query to DAG", saved_query_name=view.name)
                     modeling_api.adopt_saved_query_without_edges(view.team_id, view.id, _lineage_sync_error_detail(e))
 

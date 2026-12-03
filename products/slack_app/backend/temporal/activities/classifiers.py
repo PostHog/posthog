@@ -25,7 +25,8 @@ from posthog.temporal.common.utils import close_db_connections
 from products.slack_app.backend.facade.run_preferences import ModelChoice, available_model_choices
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import record_feature_used
-from products.slack_app.backend.models import SlackThreadTaskMapping
+from products.slack_app.backend.models import SlackThreadTaskMapping, UntaggedFollowupMode
+from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
 from products.slack_app.backend.services.integration_resolver import format_project_candidate_list, routable_projects
 from products.slack_app.backend.services.slack_messages import SlackThreadMessage
 from products.slack_app.backend.services.slack_user_info import find_addressed_bot_user_id
@@ -611,6 +612,14 @@ def classify_slack_app_project_route_activity(input: SlackAppProjectRouteInput) 
         return None
     # A message naming the project the run was already going to use asked for nothing.
     if chosen is None or chosen.id == integration.id:
+        return None
+    # The first project's mode let this run start without a click. Another project's mode can forbid that.
+    if (
+        input.automatic_untagged_question
+        and resolve_channel_untagged_question_mode(chosen, input.slack_user_id, input.channel)
+        != UntaggedFollowupMode.AUTO
+    ):
+        logger.info("slack_app_project_route_kept_for_untagged_question", integration_id=integration.id)
         return None
 
     record_feature_used(input.slack_team_id, input.slack_user_id, SlackFeature.PROJECT_IN_MENTION)
