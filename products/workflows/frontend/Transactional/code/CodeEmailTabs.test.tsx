@@ -142,9 +142,16 @@ describe('CodeEmailTabs', () => {
         mountTabs()
     }
 
+    const browserClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+
     afterEach(() => {
         cleanup()
         logic.unmount()
+        if (browserClipboard) {
+            Object.defineProperty(navigator, 'clipboard', browserClipboard)
+        } else {
+            delete (navigator as { clipboard?: Clipboard }).clipboard
+        }
     })
 
     it('shows a retry on metrics and run logs while the workflow fails to load, and the content once it loads', async () => {
