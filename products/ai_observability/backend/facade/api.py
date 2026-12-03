@@ -156,6 +156,7 @@ from ..logic.traces.trace_metrics import (
     bucket_starts,
     has_no_previous_window,
     has_too_many_buckets,
+    last_bucket_partial,
     previous_window,
     tiles_of,
     zoned_selection,
@@ -599,11 +600,16 @@ def load_trace_metrics(team: Team, user: User, selection: TraceSelection) -> Cal
     if has_too_many_buckets(zoned.window, size) or has_no_previous_window(zoned.window):
         raise TraceMetricsTooHeavyError()
     rows = cached_trace_metrics(team, user, zoned, size)
-    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size))
+    read_at = now()
+    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size), read_at)
 
 
 def _to_trace_metrics(
-    window: TraceWindow, size: BucketSize, rows: TraceMetricsRows, insight_queries: Mapping[MetricKey, str]
+    window: TraceWindow,
+    size: BucketSize,
+    rows: TraceMetricsRows,
+    insight_queries: Mapping[MetricKey, str],
+    read_at: datetime,
 ) -> contracts.TraceMetrics:
     previous = previous_window(window)
     starts = bucket_starts(window, size)
@@ -614,6 +620,7 @@ def _to_trace_metrics(
         previous_date_to=previous.end,
         bucket_size=contracts.TraceMetricBucketSize(size.value),
         bucket_starts=starts,
+        last_bucket_partial=last_bucket_partial(window, size, starts, read_at),
         tiles=[
             contracts.TraceMetricTile(
                 key=contracts.TraceMetricKey(tile.key.value),
