@@ -23,6 +23,7 @@ from django.db import connections
 from django.db.models import ForeignKey, Model, QuerySet
 from django.db.models.lookups import Exact, In
 from django.db.models.signals import post_save
+from django.test import TransactionTestCase
 
 from rest_framework import serializers
 from rest_framework.views import APIView
@@ -100,6 +101,7 @@ class _Request:
         self.object_checked = False
         self.displaying = 0
         self.stored: set[str] = set()
+        self.stored_refs: set[tuple[str, str]] = set()
         self.wrote = False
 
 
@@ -115,6 +117,7 @@ def install() -> None:
     _wrap(QuerySet, "_clone", _clone)
     _wrap(QuerySet, "_fetch_all", _fetch_all)
     _wrap(serializers.BaseSerializer, "save", _save)
+    _wrap(TransactionTestCase, "_post_teardown", _post_teardown)
     post_save.connect(_note_created, weak=False, dispatch_uid="access_control_checks")
 
 
@@ -127,6 +130,14 @@ def start_test() -> None:
 def finish_test() -> list[str]:
     _check_foreign_keys()
     return list(_problems)
+
+
+def _post_teardown(original: Callable[..., None], self: TransactionTestCase) -> None:
+    # Django removes the rows the test made here, and the foreign key check needs to read them.
+    try:
+        _check_foreign_keys()
+    finally:
+        original(self)
 
 
 def _wrap(owner: type, name: str, wrapper: Callable[..., Any]) -> None:
@@ -229,11 +240,29 @@ def _has_object_permission(
 def _collect_stored(obj: Model, state: _Request) -> None:
     # The object holds its references before the request changes it. Resending one on an edit adds
     # nothing new, so the referenced object check skips it.
+    foreign_keys = _foreign_key_resources(type(obj))
     for field, value in obj.__dict__.items():
-        if not field.startswith("_"):
+        if field in foreign_keys:
+            _store_foreign_key(foreign_keys[field], value, state)
+        elif not field.startswith("_"):
             _collect(value, field.endswith("_id"), state.stored)
     for related in obj.__dict__.get("_prefetched_objects_cache", {}).values():
         state.stored.update(str(item.pk) for item in getattr(related, "_result_cache", related) or ())
+
+
+@functools.cache
+def _foreign_key_resources(model: type[Model]) -> dict[str, str | None]:
+    return {
+        field.attname: _controlled_resource(field.related_model)
+        for field in model._meta.concrete_fields
+        if field.is_relation and isinstance(field.related_model, type)
+    }
+
+
+def _store_foreign_key(resource: str | None, value: Any, state: _Request) -> None:
+    # A stored key only vouches for its own resource, so a team_id never exempts a dashboard with the same id.
+    if resource is not None and value is not None:
+        state.stored_refs.add((resource, str(value)))
 
 
 def _get_user_access_level(
@@ -321,8 +350,9 @@ def _fetch_all(original: Callable[..., None], self: QuerySet) -> None:
             elif self.query.values_select:
                 values = row.values() if isinstance(row, dict) else row if isinstance(row, tuple) else (row,)
                 for name, value in zip(self.query.values_select, values):
-                    if self.model._meta.get_field(name).is_relation:
-                        _collect(value, True, request.stored)
+                    field = self.model._meta.get_field(name)
+                    if field.is_relation and isinstance(field.related_model, type):
+                        _store_foreign_key(_controlled_resource(field.related_model), value, request)
     resource = _controlled_resource(self.model)
     if resource is None:
         return
@@ -392,7 +422,9 @@ def _save(original: Callable[..., Any], self: serializers.BaseSerializer, **kwar
 
 
 def _check_foreign_keys() -> None:
-    for subject, related, value, team_id in _foreign_keys:
+    pending = list(_foreign_keys)
+    _foreign_keys.clear()
+    for subject, related, value, team_id in pending:
         related_team_id = related._base_manager.filter(pk=value).values_list("team_id", flat=True).first()
         if related_team_id is None or related_team_id == team_id:
             continue
@@ -438,8 +470,6 @@ def _collect(value: Any, is_reference: bool, candidates: set[str], depth: int = 
             candidates.add(value)
     elif isinstance(value, uuid.UUID):
         candidates.add(str(value))
-    elif isinstance(value, uuid.UUID):
-        candidates.add(str(value))
 
 
 def _note_write(state: _Request, execute: Callable[..., Any], sql: str, *args: Any) -> Any:
@@ -472,7 +502,12 @@ def _dispatch(original: Callable[..., Any], self: APIView, request: Any, *args: 
     action = getattr(self, "action", None) or request.method.lower()
     subject = f"{type(self).__name__}.{action}"
     for (resource, pk), (label, created_by_id) in sorted(state.loaded.items()):
-        if (resource, pk) not in state.gated and pk not in state.stored and created_by_id != user.id:
+        if (
+            (resource, pk) not in state.gated
+            and (resource, pk) not in state.stored_refs
+            and pk not in state.stored
+            and created_by_id != user.id
+        ):
             _report(
                 "referenced_object",
                 subject,
