@@ -25,7 +25,15 @@ const EXPLICIT_NAMES = new Set(CREDENTIALS.name.map(([name]) => name))
 const CREDENTIAL_SUFFIX = new RegExp(
     `[_.-](?:${CREDENTIALS.suffix.map(([suffix]) => escapeRegExp(suffix)).join('|')})$`
 )
-const KEY_LENGTHS = new Map(CREDENTIALS.prefix.map(([prefix, length]) => [prefix, Number(length)]))
+const KEY_LENGTHS = new Map(
+    CREDENTIALS.prefix.map(([prefix, length]) => {
+        // A prefix with no usable length would match no key, so a bad line stops the service at startup instead.
+        if (!/^[1-9][0-9]*$/.test(length ?? '')) {
+            throw new Error(`credentials.txt: prefix ${prefix} needs a positive length`)
+        }
+        return [prefix, Number(length)]
+    })
+)
 // The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
 const KEY_PREFIXES = new RegExp(
     `(\\b|%[0-9A-Fa-f]{2})(${[...KEY_LENGTHS.keys()]
@@ -178,7 +186,7 @@ export const scrubLogText = (text: string): string => {
                 looksLikeToken(token) ? scheme + REDACTED : match
             )
             .replace(KEY_PREFIXES, (match, start: string, prefix: string, key: string) =>
-                key.length >= (KEY_LENGTHS.get(prefix) ?? 1) ? start + REDACTED : match
+                key.length >= (KEY_LENGTHS.get(prefix) ?? 0) ? start + REDACTED : match
             )
     } catch {
         return REDACTED
