@@ -4,6 +4,7 @@ import datetime as dt
 import threading
 
 import pytest
+import time_machine
 from unittest.mock import patch
 
 from django.db import IntegrityError, OperationalError, connections, transaction
@@ -649,7 +650,7 @@ class TestCreateObservationActivity:
         scanner = make_scanner(credit_limit=1_000)
         with unsynced_allowance(credit_limit=1_000_000):
             assert self._admit(scanner, "sess-cache-warmup").was_created
-            # A refresh by a release that does not write the budget table leaves its row behind the scanner.
+            # Previous-release pods admit against these columns, so the next admission must copy the budget row back over drift.
             ReplayScanner.all_origins.filter(pk=scanner.pk).update(admission_budget_used=40)
             with patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.compute_scanner_budget",
@@ -658,26 +659,32 @@ class TestCreateObservationActivity:
                 assert self._admit(scanner, "sess-cache-fast").was_created
         self._assert_admission_budget_matches_scanner(scanner)
 
-    def test_warm_cache_admission_still_refuses_at_the_limit(self) -> None:
-        # The cold path refuses via fresh aggregates (covered above); this pins the warm path: the
-        # first admission's cached spend must refuse the second, not just the next refresh.
+    @parameterized.expand([("at_the_limit", 1), ("limit_lowered_on_a_warm_cache", 10)])
+    def test_warm_cache_admission_still_refuses_at_the_limit(self, _name: str, initial_observations: int) -> None:
+        # The first admission's cached spend must refuse the second, not just the next refresh, and a
+        # limit a person lowers must refuse even while the budget row still holds the old one.
         credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
-        scanner = make_scanner(credit_limit=credits)
+        scanner = make_scanner(credit_limit=credits * initial_observations)
         with unsynced_allowance(credit_limit=1_000_000):
             assert self._admit(scanner, "sess-warm-a").was_created
+            ReplayScanner.all_origins.filter(pk=scanner.pk).update(credit_limit=credits)
             assert not self._admit(scanner, "sess-warm-b").was_created
         assert ReplayObservation.objects.filter(scanner=scanner, status=ObservationStatus.PENDING).count() == 1
         self._assert_admission_budget_matches_scanner(scanner)
 
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
     def test_admission_cache_from_a_previous_period_does_not_block_a_new_period(self) -> None:
         # A period rollover must invalidate the cache: a scanner that exhausted last period's cap
         # admits again once the period turns, even while the stale cache still reads as exhausted.
         scanner = make_scanner(credit_limit=100)
-        ReplayScanner.all_origins.filter(pk=scanner.pk).update(
-            admission_budget_used=100,
-            admission_credits_since_refresh=50,
-            admission_budget_refreshed_at=timezone.now(),
-            admission_budget_period_start=timezone.now() - dt.timedelta(days=400),
+        ReplayVisionAdmissionBudget.objects.create(
+            scanner=scanner,
+            organization_id=scanner.team.organization_id,
+            credit_limit=100,
+            credits_used=100,
+            credits_since_refresh=50,
+            refreshed_at=timezone.now(),
+            period_start=timezone.now() - dt.timedelta(days=400),
         )
         with unsynced_allowance(credit_limit=1_000_000):
             assert self._admit(scanner, "sess-rollover").was_created
