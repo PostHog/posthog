@@ -785,6 +785,22 @@ describe('PersonhogPersonsStore', () => {
             expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(1)
         })
 
+        it("an alias that attaches a new id builds its events on the leader document, not on identity's row", async () => {
+            // Identity settles an attach inline and answers its own row, which has no properties.
+            repository.mergePersons = jest.fn().mockResolvedValue({
+                survivor: { ...survivor(), properties: {} },
+                results: [{ sourceDistinctId: 'anon-1', outcome: 'attached', sourcePersonId: null }],
+            })
+            const bound = store.forBatch(0)
+
+            const result = await bound.mergePersons({ ...mergeRequest(), eventOps: ops({}, '$create_alias') })
+            const [aliasPerson] = await bound.applyEventOps(result.survivor!, ops({}, '$create_alias'), 'anon-1')
+            const capturePerson = await bound.fetchForUpdate(1, 'anon-1')
+
+            expect(aliasPerson.properties).toEqual({ plan: 'merged' })
+            expect(capturePerson?.properties).toEqual({ plan: 'merged' })
+        })
+
         it.each([
             [{ type: 'LIMIT' as const, limit: 123 }, 123],
             [{ type: 'ASYNC' as const, limit: 456 }, 456],

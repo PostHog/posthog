@@ -7,6 +7,7 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { TRANSPORT_MAX_BACKOFF_MS, TRANSPORT_MAX_RETRIES } from '~/common/personhog/grpc-retry'
 import {
     DistinctIdKey,
+    MergeSagaResult,
     NOT_APPLIED_METADATA_KEY,
     SEMANTIC_REFUSAL_METADATA_KEY,
     SEMANTIC_REFUSAL_OP_ID_REUSED,
@@ -103,6 +104,11 @@ export const personhogStoreSamePersonMergeCounter = new Counter({
     name: 'personhog_store_same_person_merge_total',
     help: 'Merges whose target and sources already shared one person, by action: settled without the identity call, or sent to identity and why',
     labelNames: ['action'],
+})
+
+export const personhogStoreMergeSurvivorReadCounter = new Counter({
+    name: 'personhog_store_merge_survivor_read_total',
+    help: 'Merges that folded no source and answered a survivor without properties, so the store read the leader document',
 })
 
 export interface PersonhogPersonsStoreOptions {
@@ -1137,9 +1143,33 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
         // A caller snapshot, never cached: the next touch re-reads.
         return {
-            survivor: this.snapshot(result.survivor),
+            survivor: this.snapshot(await this.survivorWithProperties(teamId, result)),
             results: result.results,
         }
+    }
+
+    /**
+     * Only a merge that folded a source answers the leader's document. A
+     * settlement with no fold, such as an alias that attaches a new id, can
+     * answer identity's own row, which has no properties. The event and the
+     * projection its ops fold into build on the survivor, so a survivor
+     * without properties stores an empty snapshot on every event until the
+     * next purge. The leader read gets the real document. A read error
+     * propagates to the merge service's retries, and the re-sent op id
+     * settles the same way.
+     */
+    private async survivorWithProperties(teamId: number, result: MergeSagaResult): Promise<InternalPerson | null> {
+        const { survivor } = result
+        if (
+            survivor === null ||
+            Object.keys(survivor.properties ?? {}).length > 0 ||
+            result.results.some((source) => source.outcome === 'merged')
+        ) {
+            return survivor
+        }
+        personhogStoreMergeSurvivorReadCounter.inc()
+        // A null means the person died mid-call, and the redirect heals any ops folded onto identity's answer.
+        return (await this.repository.fetchPersonById(teamId, survivor.id, CALLER_TAG)) ?? survivor
     }
 
     private rememberNoVerdictMerge(opId: string): void {
