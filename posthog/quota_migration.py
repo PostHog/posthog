@@ -36,7 +36,7 @@ QUOTA_SECONDARY_OPERATIONS = Counter(
 QUOTA_SHADOW_READ_COMPARISONS = Counter(
     "billing_quota_shadow_read_comparisons_total",
     "Sampled quota reads compared between shared Redis and the optional store",
-    ["function", "resource", "result"],
+    ["function", "resource", "result", "error"],
 )
 QUOTA_SHADOW_READ_DURATION = Histogram(
     "billing_quota_shadow_read_duration_seconds",
@@ -85,6 +85,10 @@ class SecondaryQuotaStoreUnavailable(Exception):
     pass
 
 
+class SecondaryQuotaStoreInCooldown(SecondaryQuotaStoreUnavailable):
+    pass
+
+
 def _run_with_cooldown[T](
     operation: str,
     callback: Callable[[QuotaRedisClient], T],
@@ -99,7 +103,7 @@ def _run_with_cooldown[T](
         raise SecondaryQuotaStoreUnavailable
     if monotonic() < retry_after.get(url, 0):
         QUOTA_SECONDARY_OPERATIONS.labels(operation=operation, result="cooldown").inc()
-        raise SecondaryQuotaStoreUnavailable
+        raise SecondaryQuotaStoreInCooldown
     try:
         client = get_secondary_quota_redis_client(maintenance=maintenance)
         if client is None:
@@ -192,6 +196,22 @@ def read_secondary_quota_store[T](operation: str, callback: Callable[[QuotaRedis
     )
 
 
+def _shadow_read_error_label(error: SecondaryQuotaStoreUnavailable) -> str:
+    if isinstance(error, SecondaryQuotaStoreInCooldown):
+        return "cooldown"
+    cause = error.__cause__
+    if cause is None:
+        return "not_connected"
+    if isinstance(cause, RedisClusterException):
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(cause, RedisTimeoutError):
+        # redis-py raises this exact text when the TCP connect, not a command, runs past socket_connect_timeout.
+        return "not_connected" if str(cause) == "Timeout connecting to server" else "timeout"
+    if isinstance(cause, RedisConnectionError):
+        return "not_connected"
+    return "other"
+
+
 def shadow_read_secondary_quota_store[T](
     operation: str,
     callback: Callable[[QuotaRedisClient], T],
@@ -206,12 +226,14 @@ def shadow_read_secondary_quota_store[T](
     started = perf_counter()
     try:
         copy_answer = read_secondary_quota_store(operation, callback, resource=key)
-    except SecondaryQuotaStoreUnavailable:
-        QUOTA_SHADOW_READ_COMPARISONS.labels(function=function, resource=resource, result="error").inc()
+    except SecondaryQuotaStoreUnavailable as error:
+        QUOTA_SHADOW_READ_COMPARISONS.labels(
+            function=function, resource=resource, result="error", error=_shadow_read_error_label(error)
+        ).inc()
         return
     QUOTA_SHADOW_READ_DURATION.labels(function=function).observe(perf_counter() - started)
     result = "mismatch" if differs(copy_answer) else "match"
-    QUOTA_SHADOW_READ_COMPARISONS.labels(function=function, resource=resource, result=result).inc()
+    QUOTA_SHADOW_READ_COMPARISONS.labels(function=function, resource=resource, result=result, error="none").inc()
 
 
 def _read_retries() -> Iterator[tuple[int, float]]:

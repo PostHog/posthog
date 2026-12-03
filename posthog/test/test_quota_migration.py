@@ -73,8 +73,8 @@ def _is_limited(reader: str, token: str) -> bool:
 def _answer(reader: str, token: str) -> bool | type[Exception]:
     try:
         return _is_limited(reader, token)
-    except SecondaryQuotaStoreUnavailable as error:
-        return type(error)
+    except SecondaryQuotaStoreUnavailable:
+        return SecondaryQuotaStoreUnavailable
 
 
 def _read_counts(reader: str) -> dict[str, float]:
@@ -88,11 +88,19 @@ def _read_counts(reader: str) -> dict[str, float]:
         for result in ("success", "failure", "cooldown")
     }
     comparisons = {
-        result: REGISTRY.get_sample_value(
-            "billing_quota_shadow_read_comparisons_total", {"function": reader, "resource": resource, "result": result}
+        result if error == "none" else f"{result}_{error}": REGISTRY.get_sample_value(
+            "billing_quota_shadow_read_comparisons_total",
+            {"function": reader, "resource": resource, "result": result, "error": error},
         )
         or 0
-        for result in ("match", "mismatch", "error")
+        for result, error in [
+            ("match", "none"),
+            ("mismatch", "none"),
+            ("error", "timeout"),
+            ("error", "not_connected"),
+            ("error", "cooldown"),
+            ("error", "other"),
+        ]
     }
     timed = REGISTRY.get_sample_value("billing_quota_shadow_read_duration_seconds_count", {"function": reader}) or 0
     return copy_reads | comparisons | {"timed": timed}
@@ -100,6 +108,13 @@ def _read_counts(reader: str) -> dict[str, float]:
 
 def _changes(before: dict[str, float], after: dict[str, float]) -> dict[str, float]:
     return {name: value - before[name] for name, value in after.items() if value != before[name]}
+
+
+def _cluster_client_error(error: Exception) -> RedisClusterException:
+    wrapped = RedisClusterException("Redis Cluster cannot be connected")
+    wrapped.__context__ = error
+    wrapped.__suppress_context__ = True
+    return wrapped
 
 
 def _reject_transactions(client: Redis) -> Callable[..., Pipeline]:
@@ -816,14 +831,56 @@ class TestQuotaMigration(SimpleTestCase):
 
     @parameterized.expand(
         [
-            (f"{reader}_{mode}", reader, operation, resource, mode, answer, comparisons)
+            (
+                f"{reader}_{mode}",
+                reader,
+                operation,
+                resource,
+                mode,
+                answer,
+                RedisTimeoutError("member=private-token"),
+                comparisons,
+            )
             for reader, operation, resource, live_answer in [
                 ("is_team_limited", "read_score", "@posthog/quota-limits/events", False),
                 ("get_fresh_team_limited_resources", "read_score", "@posthog/quota-limits/", False),
                 ("list_limited_team_attributes", "read_set", "@posthog/quota-limits/events", False),
                 ("get_teams_limited_until", "read_score", "@posthog/quota-limits/", SecondaryQuotaStoreUnavailable),
             ]
-            for mode, answer, comparisons in [("live", live_answer, {}), ("shadow", True, {"error": 2})]
+            for mode, answer, comparisons in [
+                ("live", live_answer, {}),
+                ("shadow", True, {"error_timeout": 1, "error_cooldown": 1}),
+            ]
+        ]
+        + [
+            (
+                f"list_limited_team_attributes_shadow_{name}",
+                "list_limited_team_attributes",
+                "read_set",
+                "@posthog/quota-limits/events",
+                "shadow",
+                True,
+                error,
+                comparisons,
+            )
+            for name, error, comparisons in [
+                (
+                    "connection_refused",
+                    RedisConnectionError("member=private-token"),
+                    {"error_not_connected": 1, "error_cooldown": 1},
+                ),
+                (
+                    "connect_timeout",
+                    RedisTimeoutError("Timeout connecting to server"),
+                    {"error_not_connected": 1, "error_cooldown": 1},
+                ),
+                ("other_error", ResponseError("member=private-token"), {"error_other": 1, "error_cooldown": 1}),
+                (
+                    "cluster_timeout",
+                    _cluster_client_error(RedisTimeoutError("member=private-token")),
+                    {"error_timeout": 1, "error_cooldown": 1},
+                ),
+            ]
         ]
     )
     def test_failed_copy_read_cools_down_and_leaves_writes_running(
@@ -834,20 +891,20 @@ class TestQuotaMigration(SimpleTestCase):
         resource: str,
         mode: str,
         answer: bool | type[Exception],
+        error: Exception,
         comparisons: dict[str, float],
     ) -> None:
         for client in (self.shared, self.secondary):
             client.zadd(self.key, {"limited": 1900000000})
         before = _read_counts(reader)
-        timeout = RedisTimeoutError("member=private-token")
         mode_settings = {"QUOTA_LIMITING_REDIS_READ_MODE": mode, "QUOTA_LIMITING_REDIS_SHADOW_READ_RATE": 1.0}
         with (
             self.settings(**mode_settings),
             capture_logs() as logs,
             patch("posthog.quota_migration.monotonic", return_value=100),
-            patch.object(self.secondary, "zscore", side_effect=timeout),
-            patch.object(self.secondary, "zrangebyscore", side_effect=timeout),
-            patch.object(self.secondary, "pipeline", side_effect=timeout),
+            patch.object(self.secondary, "zscore", side_effect=error),
+            patch.object(self.secondary, "zrangebyscore", side_effect=error),
+            patch.object(self.secondary, "pipeline", side_effect=error),
         ):
             assert [_answer(reader, "limited") for _ in range(2)] == [answer, answer]
         assert _changes(before, _read_counts(reader)) == {"copy_failure": 1, "copy_cooldown": 1, **comparisons}
@@ -856,7 +913,7 @@ class TestQuotaMigration(SimpleTestCase):
                 "event": "quota_secondary_operation_failed",
                 "operation": operation,
                 "resource": resource,
-                "error_type": "TimeoutError",
+                "error_type": type(error).__name__,
                 "log_level": "warning",
             }
         ]
