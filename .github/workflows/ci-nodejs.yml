@@ -521,6 +521,10 @@ jobs:
                   else
                       echo "✅ Build is valid - failed as expected without module errors"
                   fi
+                  # index.js imports only the server for its own mode, so the run above loads one server. Load the
+                  # server class for every mode from dist: Jest compiles with babel, so only this build shows whether
+                  # each mode's import resolves.
+                  timeout 300 node bin/check-server-modes.js
 
             - name: Check formatting with prettier
               if: github.event_name == 'schedule'

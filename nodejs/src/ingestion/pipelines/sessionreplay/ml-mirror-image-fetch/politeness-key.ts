@@ -2,9 +2,9 @@
  * The URL policy of the collector, reached through the node addon rather than reimplemented here.
  * One public suffix list keeps producer and consumer canonicalization aligned.
  *
- * The addon holds a 15 MB native library, and `index.ts` imports every server whatever mode the pod
- * runs. This loads the addon on first use rather than at import, so only a pod in this lane pays for
- * it. The mirror server defers it the same way.
+ * The addon holds a 15 MB native library. This loads it on first use rather than at import, so a
+ * process that imports this module without fetching images, such as the CI check that loads every
+ * server, does not pay for it. The mirror server defers it the same way.
  */
 let cached: typeof import('@posthog/replay-anonymizer') | undefined
 
