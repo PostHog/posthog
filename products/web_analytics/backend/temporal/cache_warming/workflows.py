@@ -19,6 +19,7 @@ with workflow.unsafe.imports_passed_through():
         warm_shard_activity,
     )
     from products.web_analytics.backend.temporal.cache_warming.types import (
+        EXECUTION_TIMEOUT,
         WORKFLOW_NAME,
         CacheWarmingInputs,
         CacheWarmingResult,
@@ -42,7 +43,9 @@ class WebAnalyticsCacheWarmingWorkflow(PostHogWorkflow):
         invalid = invalid_inputs_reason(inputs)
         if invalid is not None:
             raise ApplicationError(invalid, type=INVALID_INPUTS_ERROR, non_retryable=True)
-        run_key = run_key_for(workflow.now(), workflow.info().run_id)
+        started_at = workflow.now()
+        run_key = run_key_for(started_at, workflow.info().run_id)
+        deadline = started_at + EXECUTION_TIMEOUT
         scoped = bool(inputs.team_ids) or inputs.limit > 0
         if not inputs.dry_run and not scoped:
             await workflow.execute_activity(
@@ -63,6 +66,7 @@ class WebAnalyticsCacheWarmingWorkflow(PostHogWorkflow):
                 return CacheWarmingResult(
                     shape_count=selection.shape_count, team_count=selection.team_count, outcomes={}
                 )
+            shard_budget = deadline - workflow.now()
             results = await asyncio.gather(
                 *(
                     workflow.execute_activity(
@@ -73,6 +77,7 @@ class WebAnalyticsCacheWarmingWorkflow(PostHogWorkflow):
                             mode=inputs.mode,
                             release_window_seconds=inputs.release_window_seconds,
                         ),
+                        schedule_to_close_timeout=shard_budget,
                         start_to_close_timeout=SHARD_TIMEOUT,
                         heartbeat_timeout=SHARD_HEARTBEAT_TIMEOUT,
                         retry_policy=SHARD_RETRY,

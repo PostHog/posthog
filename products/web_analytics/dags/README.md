@@ -81,8 +81,10 @@ two warmers never run the same hour. Deploys keep the pause.
 Each run publishes the volume floor and writes the selection to object storage, one file
 per shard, under `web_analytics/warming_runs/<start hour>/<run id>/<shard>.json.gz`. It
 then warms one activity per shard (each in its own spawned process) and deletes the
-files, along with any files a run older than the execution timeout left behind. Queries
-run as the `web_analytics` ClickHouse user.
+files, along with any files a run older than the execution timeout left behind. Every run,
+manual starts included, starts no shard attempt more than 6 hours after it began, so that
+sweep never deletes files a live run still reads. Queries run as the `web_analytics`
+ClickHouse user.
 
 Start a targeted run with the same inputs the Launchpad config takes, plus `dry_run`:
 

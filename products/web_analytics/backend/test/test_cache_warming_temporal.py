@@ -12,6 +12,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 from temporalio import activity
 from temporalio.client import WorkflowFailureError
+from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -24,6 +25,7 @@ from posthog.temporal.common.registration import validate_registration
 from products.web_analytics.backend.facade.temporal import TEMPORAL
 from products.web_analytics.backend.temporal.cache_warming import activities
 from products.web_analytics.backend.temporal.cache_warming.types import (
+    EXECUTION_TIMEOUT,
     CacheWarmingInputs,
     CacheWarmingResult,
     SelectionInputs,
@@ -193,11 +195,46 @@ async def test_workflow_runs_every_shard_and_cleans_up(
     assert sorted(fakes.shards) == expected_shards
 
 
+@pytest.mark.asyncio
+async def test_manual_run_starts_no_shard_attempt_after_the_execution_timeout() -> None:
+    attempt_offsets: list[timedelta] = []
+
+    @activity.defn(name="web-analytics-cache-warming-shard")
+    async def stalled_shard(inputs: ShardInputs) -> ShardResult:
+        info = activity.info()
+        attempt_offsets.append(info.started_time - info.scheduled_time)
+        raise ApplicationError("shard stalled")
+
+    fakes = _FakeActivities(shard_count=1, failing_shard=None, select_fails=False)
+    floor, select, _, cleanup = fakes.activities()
+    task_queue = str(uuid.uuid4())
+    slow_retry = RetryPolicy(initial_interval=timedelta(hours=4), backoff_coefficient=1.0, maximum_attempts=3)
+    with patch("products.web_analytics.backend.temporal.cache_warming.workflows.SHARD_RETRY", slow_retry):
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[WebAnalyticsCacheWarmingWorkflow],
+                activities=[floor, select, stalled_shard, cleanup],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ):
+                with pytest.raises(WorkflowFailureError):
+                    await env.client.execute_workflow(
+                        WebAnalyticsCacheWarmingWorkflow.run,
+                        CacheWarmingInputs(),
+                        id=str(uuid.uuid4()),
+                        task_queue=task_queue,
+                    )
+    assert len(attempt_offsets) == 2
+    assert all(offset < EXECUTION_TIMEOUT for offset in attempt_offsets)
+    assert fakes.calls == ["floor", "select", "cleanup"]
+
+
 def test_cleanup_deletes_its_own_run_and_expired_runs_and_raises_on_kept_files() -> None:
-    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
+    now = datetime(2026, 12, 2, 12, 0, 1, tzinfo=UTC)
     own = activities.run_key_for(now, "own")
-    expired = activities.run_key_for(now - timedelta(hours=8), "expired")
-    running = activities.run_key_for(now - timedelta(hours=2), "running")
+    expired = activities.run_key_for(now - timedelta(hours=9), "expired")
+    running = activities.run_key_for(now - timedelta(hours=7), "running")
     storage = _FakeObjectStorage()
     with patch.object(activities, "object_storage", storage):
         for run_key in (own, expired, running):

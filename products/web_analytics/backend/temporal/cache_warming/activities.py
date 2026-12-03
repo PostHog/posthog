@@ -178,7 +178,7 @@ def _is_expired_run_key(key: str, cutoff: datetime) -> bool:
 
 def delete_run_queries(run_key: str, now: datetime) -> None:
     own_prefix = f"{RUN_QUERIES_PREFIX}/{run_key}/"
-    cutoff = now - EXECUTION_TIMEOUT - timedelta(hours=1)
+    cutoff = now - EXECUTION_TIMEOUT - timedelta(hours=2)
     keys = [
         key
         for key in object_storage.iter_keys(f"{RUN_QUERIES_PREFIX}/")
