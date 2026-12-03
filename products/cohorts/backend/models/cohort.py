@@ -785,6 +785,14 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_calculating=False
         )
 
+    def claim_calculation_retry_version(self, pending_version: int) -> int | None:
+        # Earlier attempts can leave membership rows, including for teams that finished before another failed.
+        next_version = pending_version + 1
+        claimed = Cohort.objects.filter(
+            Q(pending_version__lte=pending_version) | Q(pending_version__isnull=True), pk=self.pk, team_id=self.team_id
+        ).update(pending_version=next_version)
+        return next_version if claimed else None
+
     def calculate_people_ch(
         self,
         pending_version: int,

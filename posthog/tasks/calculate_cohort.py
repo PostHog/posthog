@@ -69,6 +69,8 @@ from products.cohorts.backend.static_reconciliation import (
 )
 
 COHORT_RECALCULATION_MAX_RETRIES = 6
+COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS = 60
+COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS = 1800
 STATIC_POPULATION_MAX_RETRIES = 6
 STATIC_POPULATION_RETRY_BACKOFF_SECONDS = 60
 STATIC_POPULATION_RETRY_BACKOFF_MAX_SECONDS = 1800
@@ -620,8 +622,8 @@ def _enqueue_single_cohort_calculation(cohort: Cohort, initiating_user: Optional
     queue=CeleryQueue.LONG_RUNNING.value,
     # Auto-retry for transient ClickHouse and Postgres errors with exponential backoff
     autoretry_for=COHORT_RECALCULATION_TRANSIENT_ERRORS,
-    retry_backoff=60,
-    retry_backoff_max=1800,
+    retry_backoff=COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS,
+    retry_backoff_max=COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS,
     max_retries=COHORT_RECALCULATION_MAX_RETRIES,
 )
 @skip_team_scope_audit
@@ -658,6 +660,12 @@ def calculate_cohort_ch(
             if self.request.id:
                 tags.celery_task_id = self.request.id
             update_tags(tags)
+
+            if self.request.retries and not cohort.is_static:
+                next_version = cohort.claim_calculation_retry_version(pending_version)
+                if next_version is None:
+                    return
+                pending_version = next_version
         except Exception as err:
             # Recalculation never started - calculate_people_ch's own bookkeeping (which handles
             # is_calculating/errors_calculating for failures during recalculation) never ran either.
@@ -688,15 +696,26 @@ def calculate_cohort_ch(
                 )
             raise
 
-        cohort.calculate_people_ch(
-            pending_version,
-            initiating_user_id=initiating_user_id,
-            # calculate_people_ch charges errors_calculating in its own except block and cannot see
-            # the retry machinery above it. Without this it would charge one increment per attempt,
-            # so a single fully-failed run would push a cohort most of the way to the
-            # MAX_ERRORS_CALCULATING cutoff that permanently drops it from recalculation.
-            will_retry=lambda err: not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)),
-        )
+        try:
+            cohort.calculate_people_ch(
+                pending_version,
+                initiating_user_id=initiating_user_id,
+                will_retry=lambda err: (
+                    not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS))
+                ),
+            )
+        except COHORT_RECALCULATION_TRANSIENT_ERRORS as err:
+            if not self.request.retries or cohort.is_static or _is_final_attempt(self, True):
+                raise
+            countdown = get_exponential_backoff_interval(
+                factor=COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS,
+                retries=self.request.retries,
+                maximum=COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS,
+                full_jitter=True,
+            )
+            raise self.retry(
+                args=(cohort_id, pending_version, initiating_user_id), kwargs={}, exc=err, countdown=countdown
+            )
 
 
 def _is_transient_population_error(err: BaseException) -> bool:

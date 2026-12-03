@@ -32,13 +32,17 @@ from posthog.exceptions import (
     ClickHouseQuerySizeExceeded,
     ClickHouseQueryTimeOut,
 )
+from posthog.models import Team
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.sql import INSERT_PERSON_STATIC_COHORT, PERSON_STATIC_COHORT_TABLE
 from posthog.settings import CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
+from posthog.tasks.calculate_cohort import calculate_cohort_ch
+from posthog.test.persons import create_person
 
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
+from products.cohorts.backend.models.sql import GET_COHORTPEOPLE_BY_COHORT_ID
 from products.cohorts.backend.models.util import (
     COHORT_QUERY_TIMEOUT_SECONDS,
     COHORT_STATS_COLLECTION_DELAY_SECONDS,
@@ -1955,6 +1959,62 @@ class TestGetFriendlyErrorMessage(SimpleTestCase):
         message = get_friendly_error_message("some_unknown_code")
         assert message is not None
         self.assertIn("an error occurred", message.lower())
+
+
+class TestCohortCalculationCount(BaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    @parameterized.expand([("native", False), ("http", True)])
+    def test_publishes_the_retry_snapshot_size(self, _name: str, use_http: bool) -> None:
+        sibling = Team.objects.create(organization=self.organization, project=self.team.project)
+        cohort = Cohort.objects.create(
+            team=self.team,
+            pending_version=1,
+            is_calculating=True,
+            groups=[
+                {"properties": [{"key": "plan", "value": "paid", "type": "person"}]},
+                {
+                    "properties": [
+                        {"key": "region", "value": "west", "type": "person"},
+                        {"key": "status", "value": "active", "type": "person"},
+                    ]
+                },
+            ],
+        )
+        member = create_person(
+            team=self.team,
+            distinct_ids=["first", "second"],
+            properties={"plan": "paid", "region": "west", "status": "active"},
+        )
+        other_member = create_person(team=self.team, properties={"region": "west", "status": "active"})
+        failed_attempt_member = create_person(team=self.team)
+        sync_execute(
+            "INSERT INTO cohortpeople (person_id, cohort_id, team_id, sign, version) VALUES",
+            [(failed_attempt_member.uuid, cohort.pk, self.team.pk, 1, 1)],
+            settings={"distributed_foreground_insert": 1},
+        )
+
+        def execute_with_lagging_replica(query, *args, **kwargs):
+            if query.lstrip().startswith("SELECT") and "FROM cohortpeople" in query:
+                return [(0,)]
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            override_settings(CLICKHOUSE_USE_HTTP=use_http),
+            patch("products.cohorts.backend.models.util.sync_execute", side_effect=execute_with_lagging_replica),
+        ):
+            result = calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=1, throw=True)
+
+        self.assertTrue(result.successful())
+
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.pending_version, cohort.version, cohort.count), (2, 2, 2))
+        history = CohortCalculationHistory.objects.filter(cohort=cohort).values_list("team_id", "count")
+        self.assertCountEqual(history, [(self.team.pk, 2), (sibling.pk, 0)])
+        members = sync_execute(
+            GET_COHORTPEOPLE_BY_COHORT_ID, {"team_id": self.team.pk, "cohort_id": cohort.pk, "version": cohort.version}
+        )
+        self.assertCountEqual(members, [(member.uuid,), (other_member.uuid,)])
 
 
 class TestRecalculationErrorRecovery(BaseTest):

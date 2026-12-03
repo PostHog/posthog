@@ -217,6 +217,26 @@ def _proxy_client() -> ProxyClient:
     return ProxyClient(http_client)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("written_rows", ["0", "2", None])
+def test_http_insert_count_requires_an_explicit_write_summary(written_rows):
+    from clickhouse_connect.driver.summary import QuerySummary
+
+    summary = {"written_rows": written_rows} if written_rows is not None else {}
+    http_client = MagicMock(http_retries=1)
+    http_client.command.return_value = QuerySummary(summary)
+    with patch("posthog.clickhouse.client.execute.get_client_from_pool") as pool:
+        pool.return_value.__enter__.return_value = ProxyClient(http_client)
+        query = "INSERT INTO test_table SELECT 1"
+        if written_rows is None:
+            with pytest.raises(ValueError, match="number of rows written"):
+                sync_execute(query, flush=False, return_insert_count=True)
+        else:
+            count = sync_execute(query, flush=False, return_insert_count=True)
+            assert count == int(written_rows)
+    http_client.command.assert_called_once()
+    http_client.query.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "make_client,raises,tags,expected,expected_workload",
     [
