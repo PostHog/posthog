@@ -700,6 +700,10 @@ def plan_flow_utm_update(
     return email_utm_defaults.plan_flow_update(actions, draft, defaults, enable_where_off)
 
 
+def messaging_failure_notices_enabled(team: Team) -> bool:
+    return messaging_failure_notices.notices_enabled(team)
+
+
 def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:
     """Tell a failing workflow's project admins and creator; `resource_id` is the workflow id. Call it on every check
     while it fails: it notifies only when an episode opens, its signature changes, or 7 days pass since the last notice."""

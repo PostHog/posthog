@@ -177,6 +177,7 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.api import find_dashboard_team_id
 from products.notifications.backend.facade.api import NotificationType
+from products.workflows.backend.facade import api as workflows_api
 
 REDIRECT_TO_SITE_COUNTER = Counter("posthog_redirect_to_site", "Redirect to site")
 REDIRECT_TO_SITE_FAILED_COUNTER = Counter("posthog_redirect_to_site_failed", "Redirect to site failed")
@@ -661,8 +662,12 @@ class UserSerializer(serializers.ModelSerializer):
         return membership.invited_by_id is None
 
     @extend_schema_field({"type": "array", "items": {"type": "string"}})
-    def get_active_realtime_notification_types(self, _: User) -> list[str]:
-        return [t.value for t in NotificationType]
+    def get_active_realtime_notification_types(self, instance: User) -> list[str]:
+        types = [t.value for t in NotificationType]
+        # Hidden until the flag is on, so no settings write carries the type to a pod that would reject it.
+        if instance.team is None or not workflows_api.messaging_failure_notices_enabled(instance.team):
+            types.remove(NotificationType.MESSAGING_WORKFLOW_FAILING.value)
+        return types
 
     @extend_schema_field(OrganizationNotificationLockSerializer(many=True))
     def get_notification_locks(self, instance: User) -> list[dict]:

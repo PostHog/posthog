@@ -130,8 +130,10 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
     # The claim commits with the bell and the digest entries, so a failed delivery leaves the notice due.
     with transaction.atomic():
         claim = _claim_notice(scope_id, failure, timezone.now(), recipients)
-        if claim is None:
-            return _skipped(NoticeSkipReason.DEDUPED)
+        if isinstance(claim, NoticeSkipReason):
+            # A stale report must not keep the episode it opened.
+            transaction.set_rollback(True)
+            return _skipped(claim)
         episode, targets = claim
         # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
         email_recipients = sorted((user for user in targets if not is_muted(user, scope_id)), key=lambda user: user.id)
@@ -219,7 +221,7 @@ def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> b
 
 def _claim_notice(
     scope_id: int, failure: MessagingFailure, now: datetime, recipients: list[User]
-) -> tuple[MessagingNoticeEpisode, list[User]] | None:
+) -> tuple[MessagingNoticeEpisode, list[User]] | NoticeSkipReason:
     episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
     episode = None
     for _ in range(_CLAIM_ATTEMPTS):
@@ -231,11 +233,19 @@ def _claim_notice(
         if episode is not None:
             break
     if episode is None:
-        return None
+        return NoticeSkipReason.CONTENDED
+    # Checked under the lock, so a recovery that committed first is visible here.
+    if (
+        failure.observed_at is not None
+        and episodes.filter(
+            kind=failure.kind, resource_id=failure.resource_id, closed_at__gt=failure.observed_at
+        ).exists()
+    ):
+        return NoticeSkipReason.STALE
     if not _is_due(episode, failure.signature, now):
         reached = set(episode.notified_user_ids)
         newly_eligible = [user for user in recipients if user.id not in reached]
-        return (episode, newly_eligible) if newly_eligible else None
+        return (episode, newly_eligible) if newly_eligible else NoticeSkipReason.DEDUPED
     episode.signature = failure.signature
     episode.notices_sent += 1
     episode.last_notified_at = now

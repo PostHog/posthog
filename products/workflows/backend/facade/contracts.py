@@ -1619,6 +1619,8 @@ class MessagingFailure:
     window_hours: int
     fix_url: str
     creator_user_id: int | None
+    # When the caller read the failing state; a recovery recorded after it wins over this report.
+    observed_at: datetime | None = None
 
 
 @frozen

@@ -39,6 +39,7 @@ from products.workflows.backend.models import (
     MessagingFailureDigest,
     MessagingFailureDigestEntry,
     MessagingNotice,
+    MessagingNoticeEpisode,
 )
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 
@@ -239,6 +240,29 @@ class TestMessagingFailureNotices(BaseTest):
 
         assert outcome.notified
         assert len(stored_notifications_for_team(self.team.id)) == 2
+
+    @parameterized.expand([("before_the_recovery", timedelta(minutes=-1), True), ("after_it", timedelta(0), False)])
+    def test_a_failure_observed_before_a_recovery_does_not_reopen_it(
+        self, _name: str, observed: timedelta, stale: bool
+    ) -> None:
+        report_messaging_failure(self.failure())
+        report_messaging_recovered(self.team.id, MessagingFailureKind.WORKFLOW_FAILING, str(self.workflow.id))
+
+        outcome = report_messaging_failure(replace(self.failure(), observed_at=timezone.now() + observed))
+
+        assert outcome.reason == (NoticeSkipReason.STALE if stale else None)
+        assert len(stored_notifications_for_team(self.team.id)) == (1 if stale else 2)
+        assert MessagingNoticeEpisode.objects.for_team(self.team.id).filter(closed_at=None).count() == (
+            0 if stale else 1
+        )
+
+    def test_a_claim_that_recoveries_keep_beating_reports_contention_not_a_repeat(self) -> None:
+        with patch("products.workflows.backend.services.messaging_failure_notices._CLAIM_ATTEMPTS", 0):
+            outcome = report_messaging_failure(self.failure())
+
+        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.CONTENDED)
+        assert stored_notifications_for_team(self.team.id) == []
+        assert report_messaging_failure(self.failure()).notified
 
     def test_with_the_flag_off_nothing_is_sent_and_recovery_still_closes_the_episode(self) -> None:
         report_messaging_failure(self.failure())
