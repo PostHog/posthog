@@ -1,0 +1,115 @@
+import json
+import base64
+from io import StringIO
+from typing import Any, cast
+
+from posthog.test.base import BaseTest
+
+from django.core.management import call_command
+from django.db import connections, router
+from django.test import override_settings
+
+from cryptography.fernet import Fernet
+
+from posthog.models.integration import Integration
+
+from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
+
+PRIMARY_KEY = "n" * 32
+OLD_KEY = "o" * 32
+LOST_KEY = "l" * 32
+INTEGRATION_FIELD = "posthog.Integration.sensitive_config"
+
+
+def _fernet(raw_key: str) -> Fernet:
+    return Fernet(base64.urlsafe_b64encode(raw_key.encode("utf-8")))
+
+
+def _token(raw_key: str, plaintext: str = "secret") -> str:
+    return _fernet(raw_key).encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def _open(raw_key: str, token: str) -> str:
+    return _fernet(raw_key).decrypt(token.encode("utf-8")).decode("utf-8")
+
+
+@override_settings(ENCRYPTION_SALT_KEYS=[PRIMARY_KEY, OLD_KEY])
+class TestReencryptEncryptedFields(BaseTest):
+    def _column(self, model, field_name: str) -> tuple[Any, str, str, str]:
+        connection = connections[router.db_for_write(model)]
+        quote = connection.ops.quote_name
+        column = cast(Any, model)._meta.get_field(field_name).column
+        return connection, quote(model._meta.db_table), quote(column), quote(model._meta.pk.column)
+
+    def _set_raw(self, model, field_name: str, pk: Any, raw: Any) -> None:
+        connection, table, column, pk_column = self._column(model, field_name)
+        is_json = isinstance(raw, dict)
+        value = json.dumps(raw) if is_json else raw
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE {table} SET {column} = %s{'::jsonb' if is_json else ''} WHERE {pk_column} = %s", [value, pk]
+            )
+
+    def _get_raw(self, model, field_name: str, pk: Any) -> Any:
+        connection, table, column, pk_column = self._column(model, field_name)
+        with connection.cursor() as cursor:
+            cursor.execute(f"SELECT {column} FROM {table} WHERE {pk_column} = %s", [pk])
+            raw = cursor.fetchone()[0]
+        return json.loads(raw) if model is Integration and isinstance(raw, str) else raw
+
+    def _integration(self, raw: dict) -> int:
+        integration = Integration.objects.create(
+            team=self.team, kind="slack", integration_id=f"reencrypt-{Integration.objects.count()}", errors=""
+        )
+        self._set_raw(Integration, "sensitive_config", integration.pk, raw)
+        return integration.pk
+
+    def _run(self, *args: str) -> str:
+        out = StringIO()
+        call_command("reencrypt_encrypted_fields", *args, stdout=out)
+        return out.getvalue()
+
+    def test_live_run_moves_old_key_rows_to_the_primary_key(self):
+        integration_pk = self._integration(
+            {"access_token": _token(OLD_KEY, "a"), "nested": {"refresh_token": _token(OLD_KEY, "r")}}
+        )
+        credential = DataWarehouseCredential.objects.create(team=self.team, access_key="x", access_secret="y")
+        self._set_raw(DataWarehouseCredential, "access_key", credential.pk, _token(OLD_KEY, "k"))
+
+        output = self._run("--live-run", "--field", INTEGRATION_FIELD)
+        self._run("--live-run", "--field", "warehouse_sources.DataWarehouseCredential.access_key")
+
+        raw = self._get_raw(Integration, "sensitive_config", integration_pk)
+        assert _open(PRIMARY_KEY, raw["access_token"]) == "a"
+        assert _open(PRIMARY_KEY, raw["nested"]["refresh_token"]) == "r"
+        assert _open(PRIMARY_KEY, self._get_raw(DataWarehouseCredential, "access_key", credential.pk)) == "k"
+        assert "before: primary=0 key1=1" in output
+        assert "after: primary=1 key1=0" in output
+
+    def test_live_run_leaves_a_row_on_the_primary_key_untouched(self):
+        raw = {"access_token": _token(PRIMARY_KEY)}
+        pk = self._integration(raw)
+
+        output = self._run("--live-run", "--field", INTEGRATION_FIELD)
+
+        assert self._get_raw(Integration, "sensitive_config", pk) == raw
+        assert "rewrapped=0" in output
+
+    def test_live_run_skips_a_row_no_key_can_open(self):
+        # sensitive_config ignores decrypt errors, so wrapping the unreadable leaf would encrypt it twice
+        raw = {"readable": _token(OLD_KEY), "unreadable": _token(LOST_KEY)}
+        pk = self._integration(raw)
+
+        output = self._run("--live-run", "--field", INTEGRATION_FIELD)
+
+        assert self._get_raw(Integration, "sensitive_config", pk) == raw
+        assert "rewrapped=0" in output
+
+    def test_dry_run_writes_nothing(self):
+        raw = {"access_token": _token(OLD_KEY)}
+        pk = self._integration(raw)
+
+        output = self._run("--field", INTEGRATION_FIELD)
+
+        assert self._get_raw(Integration, "sensitive_config", pk) == raw
+        assert "would_rewrap=1" in output
