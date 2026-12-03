@@ -23,6 +23,7 @@ from posthog.integrations.backend import (
     ShadowReadBackend,
     configured_backend,
     database_read_aliases,
+    shadow_backend,
     use_backend,
 )
 from posthog.integrations.backend.fake_backend import FakeBackend
@@ -655,6 +656,50 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
             "dual_write_off": 1,
         }
 
+    def test_a_row_of_another_named_kind_only_in_the_service_counts_extra_in_service(self) -> None:
+        self._mirror(self.fake, self._row("T1"))
+        service_only = self._row("G1", kind="github")
+        self._mirror(self.fake, service_only)
+        Integration._base_manager.filter(id=service_only.id).delete()
+        before = (_sample("slack", "match"), _sample("github", "extra_in_service"))
+
+        self.backend.list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
+        self.worker.drain()
+
+        assert (_sample("slack", "match") - before[0], _sample("github", "extra_in_service") - before[1]) == (1, 1)
+
+    @parameterized.expand(
+        [
+            ("count_above_the_row_limit", "count", (0,), 2),
+            ("exists_with_more_pairs_than_the_limit", "exists", (0, 1), 1),
+            ("list_with_more_rows_than_the_limit", "list", (0,), 2),
+        ]
+    )
+    def test_a_read_over_the_limit_counts_skipped_large_without_a_service_call(
+        self, _name: str, read: str, team_indexes: tuple[int, ...], rows: int
+    ) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 1))
+        teams = [self.team, self.other_team]
+        for index in range(rows):
+            self._row(f"T{index}")
+        before = _sample("slack", "skipped_large")
+
+        getattr(self.backend, read)(SLACK, RowFilter(team_ids=tuple(teams[index].id for index in team_indexes)))
+        self.worker.drain()
+
+        assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
+
+    def test_the_job_loads_the_teams_of_both_flags_with_one_query_each(self) -> None:
+        third_team = Team.objects.create(organization=self.organization, name="third")
+        for index, team in enumerate([self.team, self.other_team, third_team]):
+            self._mirror(self.fake, self._row(f"T{index}", team=team))
+        self.backend.list_across_teams(SLACK, CrossTeamFilter())
+
+        with self.assertNumQueries(2):
+            self.worker.drain()
+
+        assert self.shadow.calls == ["list_across_teams"]
+
     @parameterized.expand(
         [
             ("value_with_a_team_off", "count", {"kinds": []}, 0),
@@ -828,6 +873,22 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         assert [(log["operation"], log["service_op"], log["kinds"]) for log in failed] == [
             (read.removesuffix("_with_a_config_filter"), refused_op, ["slack"])
         ]
+
+    def test_a_service_read_past_the_row_limit_counts_skipped_large(self) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 2))
+        self._mirror(self.fake, self._row("T1"))
+        for external_id in ("S1", "S2"):
+            service_only = self._row(external_id)
+            self._mirror(self.fake, service_only)
+            Integration._base_manager.filter(id=service_only.id).delete()
+        backend = self._backend()
+        before = (_sample("slack", "skipped_large"), _total("slack"))
+
+        backend.list_across_teams(SLACK, CrossTeamFilter())
+        self.worker.drain()
+
+        assert (_sample("slack", "skipped_large") - before[0], _total("slack") - before[1]) == (1, 1)
+        assert [claims["ops"] for _method, _path, claims, _headers in self.stub.calls] == [["list_across_teams"]]
 
     @parameterized.expand(
         [

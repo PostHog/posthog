@@ -105,6 +105,14 @@ class _WithheldSecrets(_SecretsUnavailable):
         )
 
 
+class ServiceRowLimitExceeded(IntegrationServiceError):
+    """A read of a backend from `without_secrets(max_rows=...)` matched more rows than its limit."""
+
+    def __init__(self, max_rows: int) -> None:
+        super().__init__("row_limit", f"The read matched more than {max_rows} rows")
+        self.max_rows = max_rows
+
+
 class UnreturnedSecrets(StrEnum):
     """Why a record of this backend holds no secrets."""
 
@@ -298,16 +306,33 @@ class ServiceBackend:
         # False keeps no decrypted secret in memory after a read, and every read sees the current row.
         self._cache_resolved = cache_resolved
         self._return_secrets = True
+        self._max_rows: int | None = None
 
-    def without_secrets(self) -> "ServiceBackend":
+    def without_secrets(self, *, max_rows: int | None = None) -> "ServiceBackend":
         """A backend on the same transport whose `find`, `list` and `get_by_external_id` return rows without secrets.
 
         It never calls `POST /resolve` for these reads. A read of the secrets of its rows raises, as for
         `list_across_teams`. `get` and `get_many` still return the secrets.
+
+        With `max_rows`, a read that lists rows stops at the first row past the limit and raises
+        `ServiceRowLimitExceeded`. Each page then asks for at most `max_rows + 1` rows.
         """
         backend = copy.copy(self)
         backend._return_secrets = False
+        backend._max_rows = max_rows
         return backend
+
+    def _page_size(self) -> int:
+        return PAGE_SIZE if self._max_rows is None else min(PAGE_SIZE, self._max_rows + 1)
+
+    def _within_row_limit(self, rows: Iterable[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
+        if self._max_rows is None:
+            yield from rows
+            return
+        for count, row in enumerate(rows, start=1):
+            if count > self._max_rows:
+                raise ServiceRowLimitExceeded(self._max_rows)
+            yield row
 
     @staticmethod
     def unreturned_secrets(record: IntegrationRecord) -> UnreturnedSecrets | None:
@@ -431,7 +456,7 @@ class ServiceBackend:
         params: dict[str, Any] = {
             "source_rows": scope.source_rows.value,
             "newest_first": "true" if newest_first else "false",
-            "limit": min(limit or PAGE_SIZE, PAGE_SIZE),
+            "limit": min(limit or self._page_size(), self._page_size()),
         }
         if group.kinds is not None:
             params["kind"] = group.kinds
@@ -464,7 +489,7 @@ class ServiceBackend:
                 "kinds": group.kinds,
                 "auth_types": group.auth_types,
                 "source_rows": scope.source_rows.value,
-                "limit": PAGE_SIZE,
+                "limit": self._page_size(),
             }
             while True:
                 token = self._token("list_across_teams", team_id=None, kinds=group.kinds)
@@ -483,7 +508,7 @@ class ServiceBackend:
         if scope.kinds is None:
             raise IntegrationServiceError("validation", "A read by external id needs an accessor with a kind")
         for kind in sorted({kind.kind for kind in scope.kinds}):
-            params: dict[str, Any] = {"source_rows": scope.source_rows.value, "limit": PAGE_SIZE}
+            params: dict[str, Any] = {"source_rows": scope.source_rows.value, "limit": self._page_size()}
             while True:
                 token = self._token("read_by_external_id", team_id=None, kinds=[kind])
                 page = self._json("GET", self._external_id_path(kind, external_id), token, params=params)
@@ -503,28 +528,29 @@ class ServiceBackend:
         limit: int | None = None,
     ) -> builtins.list[Mapping[str, Any]]:
         """The rows that match, ordered by `created_at` and then id, with no secrets."""
-        rows: builtins.list[Mapping[str, Any]] = []
-        if row_filter.team_id is None and row_filter.team_ids is None:
-            if row_filter.external_id is not None and not row_filter.where:
-                rows.extend(self._by_external_id_pages(scope, row_filter.external_id))
-            else:
-                body = {"external_id": row_filter.external_id, "where": dict(row_filter.where)}
-                rows.extend(self._across_teams_pages(scope, body))
-        else:
+
+        def matching() -> Iterator[Mapping[str, Any]]:
+            if row_filter.team_id is None and row_filter.team_ids is None:
+                if row_filter.external_id is not None and not row_filter.where:
+                    yield from self._by_external_id_pages(scope, row_filter.external_id)
+                else:
+                    body = {"external_id": row_filter.external_id, "where": dict(row_filter.where)}
+                    yield from self._across_teams_pages(scope, body)
+                return
             team_ids = [row_filter.team_id] if row_filter.team_id is not None else row_filter.team_ids or ()
             for team_id in dict.fromkeys(team_ids):
                 for group in _kind_groups(scope):
-                    rows.extend(
-                        self._list_pages(
-                            operation,
-                            team_id,
-                            scope,
-                            group,
-                            row_filter,
-                            newest_first=newest_first,
-                            limit=limit,
-                        )
+                    yield from self._list_pages(
+                        operation,
+                        team_id,
+                        scope,
+                        group,
+                        row_filter,
+                        newest_first=newest_first,
+                        limit=limit,
                     )
+
+        rows = builtins.list(self._within_row_limit(matching()))
         rows.sort(key=_sort_key, reverse=newest_first)
         return rows if limit is None else rows[:limit]
 
@@ -565,7 +591,11 @@ class ServiceBackend:
         rows = (
             []
             if legacy_id is None
-            else [row for row in self._by_external_id_pages(scope, external_id) if row.get("legacy_id") == legacy_id]
+            else [
+                row
+                for row in self._within_row_limit(self._by_external_id_pages(scope, external_id))
+                if row.get("legacy_id") == legacy_id
+            ]
         )
         records = self._with_secrets(rows)
         if not records:
@@ -588,7 +618,9 @@ class ServiceBackend:
         }
         # The service pages by `created_at`, but the SDK orders by id and pages with `after_id`. So
         # the backend reads every page and orders the rows itself.
-        rows = [_to_record(row, _WithheldSecrets()) for row in self._across_teams_pages(scope, body)]
+        rows = [
+            _to_record(row, _WithheldSecrets()) for row in self._within_row_limit(self._across_teams_pages(scope, body))
+        ]
         rows.sort(key=lambda record: record.id, reverse=f.newest_first)
         if f.after_id is not None:
             rows = [row for row in rows if (row.id < f.after_id if f.newest_first else row.id > f.after_id)]

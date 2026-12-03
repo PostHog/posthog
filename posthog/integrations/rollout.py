@@ -472,6 +472,24 @@ def shadow_read_settings(team_id: int) -> ShadowReadSettings:
     return _shadow_read.value(team_id)
 
 
+def shadow_read_settings_for_teams(team_ids: Iterable[int]) -> dict[int, ShadowReadSettings]:
+    """`shadow_read_settings` for many teams, with one `Team` query for the teams that are not cached."""
+    result: dict[int, ShadowReadSettings] = {}
+    missing: list[int] = []
+    for team_id in dict.fromkeys(team_ids):
+        cached = _shadow_read.cached(team_id)
+        if cached is None:
+            missing.append(team_id)
+        else:
+            result[team_id] = cached
+    if missing:
+        teams = _load_teams(missing)
+        for team_id in missing:
+            team = teams.get(team_id)
+            result[team_id] = SHADOW_READ_OFF if team is None else _shadow_read.evaluate_and_cache(team)
+    return result
+
+
 def shadow_read_enabled(team_id: int, kind: str) -> bool:
     """True when both the shadow-read flag and the dual-write flag hold the kind for the team."""
     return shadow_read_settings(team_id).includes(kind) and dual_write_enabled(team_id, kind)

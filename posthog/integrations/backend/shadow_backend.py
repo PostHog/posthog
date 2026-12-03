@@ -29,7 +29,12 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.dataclasses import frozen
 from posthog.integrations import rollout
 from posthog.integrations.backend.protocol import NewIntegration, RowFilter, RowScope, StorageBackend, TokenRefresh
-from posthog.integrations.backend.service_backend import ServiceBackend, ServiceIntegrationRecord, UnreturnedSecrets
+from posthog.integrations.backend.service_backend import (
+    ServiceBackend,
+    ServiceIntegrationRecord,
+    ServiceRowLimitExceeded,
+    UnreturnedSecrets,
+)
 from posthog.integrations.backend.service_transport import (
     IntegrationKindForbidden,
     IntegrationServiceError,
@@ -103,6 +108,20 @@ class _Sample:
 class _TeamKind:
     team_id: int
     kind: str
+
+
+@frozen
+class _CrossTeamPairs:
+    """The (team, kind) pairs that the flags must hold for a read across teams."""
+
+    pairs: frozenset[_TeamKind]
+    # True when the result cannot be split by row (one row, or a value), so every pair must be enrolled.
+    every_pair_required: bool
+    # True when the read covers more rows or pairs than one job compares. `pairs` then holds the first pairs only.
+    too_large: bool = False
+
+
+_NO_PAIRS = _CrossTeamPairs(pairs=frozenset(), every_pair_required=True)
 
 
 @frozen
@@ -280,6 +299,7 @@ class ShadowReadBackend:
             admit,
             records,
             lambda b: b.list_across_teams(scope, cross_team_filter),
+            named_team_ids=_named_teams(cross_team_filter),
         )
         return records
 
@@ -383,7 +403,7 @@ class ShadowReadBackend:
             admit,
             result,
             repeat,
-            value_team_ids=row_filter.team_ids,
+            named_team_ids=row_filter.team_ids,
         )
 
     def _offer_cross_team(
@@ -395,44 +415,43 @@ class ShadowReadBackend:
         result: object,
         repeat: Callable[[StorageBackend], object],
         *,
-        value_team_ids: tuple[int, ...] | None = None,
+        named_team_ids: tuple[int, ...] | None = None,
     ) -> None:
-        """`_offer` for a read of the rows of many teams. The flags gate each (team, kind) pair of the result."""
+        """`_offer` for a read of the rows of many teams. The flags gate each (team, kind) pair of the result.
+
+        The caller thread reads at most `MAX_CROSS_TEAM_ROWS + 1` rows of the result. A larger read always
+        goes to the job, which runs both flag gates before it counts `skipped_large`.
+        """
         if _failed_or_false("off_everywhere", lambda: not self._flag_off_everywhere()):
             return
-        candidate = _guarded("pairs", lambda: _cross_team_pairs(scope, result, value_team_ids))
-        if candidate is None or not candidate[0]:
+        candidate = _guarded("pairs", lambda: _cross_team_pairs(scope, result, named_team_ids))
+        if not isinstance(candidate, _CrossTeamPairs) or not candidate.pairs:
             return
-        pairs, every_pair_required = candidate
-        cached = _guarded("cached_flag", lambda: _cached_settings(pairs), default=_FAILED)
+        found: _CrossTeamPairs = candidate
+        cached = _guarded("cached_flag", lambda: _cached_settings(found.pairs), default=_FAILED)
         if cached is _FAILED or _failed_or_false(
-            "cached_flag", lambda: _possibly_enrolled(cached, pairs, every_pair_required)
+            "cached_flag", lambda: _possibly_enrolled(cached, found.pairs, found.every_pair_required)
         ):
             return
         if _failed_or_false("row_limiter", admit):
             return
         if _failed_or_false("token_bucket", self._bucket.take):
             return
-        expected = _guarded("snapshot", lambda: _cross_team_snapshot(result), default=_FAILED)
-        if expected is _FAILED:
-            return
-        too_large = expected is _TOO_LARGE
-        if too_large and all(settings is not None for settings in cached.values()):
-            # Every team has a cached flag value, so the count comes after the flag gate.
-            _guarded(
-                "skipped_large",
-                lambda: _count_each(_cached_kinds(cached, pairs), ShadowOutcome.SKIPPED_LARGE),
-            )
-            return
+        expected: ExpectedResult = ()
+        if not found.too_large:
+            expected = _guarded("snapshot", lambda: _cross_team_snapshot(result), default=_FAILED)
+            if expected is _FAILED:
+                return
         sample = _CrossTeamSample(
             operation=operation,
             service_op=service_op,
-            pairs=_first_pairs(pairs, MAX_CROSS_TEAM_ROWS) if too_large else pairs,
-            every_pair_required=every_pair_required,
-            expected=() if too_large else expected,
+            pairs=found.pairs,
+            every_pair_required=found.every_pair_required,
+            expected=expected,
             repeat=repeat,
-            too_large=too_large,
+            too_large=found.too_large,
         )
+        pairs = found.pairs
         _guarded(
             "submit",
             lambda: self._current_worker().submit(
@@ -515,7 +534,9 @@ class ShadowReadBackend:
         # A read across teams compares no secret, so the shadow does not resolve them either.
         if self._shadow_without_secrets is None:
             shadow = self._shadow()
-            self._shadow_without_secrets = shadow.without_secrets() if isinstance(shadow, ServiceBackend) else shadow
+            self._shadow_without_secrets = (
+                shadow.without_secrets(max_rows=MAX_CROSS_TEAM_ROWS) if isinstance(shadow, ServiceBackend) else shadow
+            )
         return self._shadow_without_secrets
 
     def _run(self, sample: _Sample) -> None:
@@ -593,11 +614,12 @@ class ShadowReadBackend:
             _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, legacy_ids)
 
     def _run_cross_team(self, sample: _CrossTeamSample) -> None:
-        settings = {team_id: rollout.shadow_read_settings(team_id) for team_id in _teams(sample.pairs)}
+        settings = rollout.shadow_read_settings_for_teams(_teams(sample.pairs))
         flagged = frozenset(pair for pair in sample.pairs if settings[pair.team_id].includes(pair.kind))
         if not flagged or (sample.every_pair_required and flagged != sample.pairs):
             return
-        dual_write_off = frozenset(pair for pair in flagged if not rollout.dual_write_enabled(pair.team_id, pair.kind))
+        dual_write = rollout.dual_write_kinds_for_teams(_teams(flagged))
+        dual_write_off = frozenset(pair for pair in flagged if not _holds(dual_write[pair.team_id], pair.kind))
         _count_each(_kinds(dual_write_off), ShadowOutcome.DUAL_WRITE_OFF)
         enrolled = flagged - dual_write_off
         if not enrolled or (sample.every_pair_required and dual_write_off):
@@ -621,6 +643,10 @@ class ShadowReadBackend:
         try:
             with metrics.measure_duration():
                 answer = sample.repeat(self._shadow_secretless())
+        except ServiceRowLimitExceeded:
+            # The service holds more rows than Django returned, but a cut-off result cannot be compared.
+            _count_each(enrolled_kinds, ShadowOutcome.SKIPPED_LARGE)
+            return
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 answer = NOT_FOUND
@@ -852,8 +878,15 @@ def _kinds(pairs: frozenset[_TeamKind]) -> frozenset[str]:
     return frozenset(pair.kind for pair in pairs)
 
 
-def _first_pairs(pairs: frozenset[_TeamKind], limit: int) -> frozenset[_TeamKind]:
-    return frozenset(sorted(pairs, key=lambda pair: (pair.team_id, pair.kind))[:limit])
+def _holds(kinds: frozenset[str], kind: str) -> bool:
+    return rollout.ALL_KINDS in kinds or kind in kinds
+
+
+def _named_teams(cross_team_filter: CrossTeamFilter) -> tuple[int, ...] | None:
+    if cross_team_filter.team_ids is None:
+        return None
+    excluded = set(cross_team_filter.exclude_team_ids)
+    return tuple(team_id for team_id in cross_team_filter.team_ids if team_id not in excluded)
 
 
 def _service_op_of_query(row_filter: RowFilter) -> str:
@@ -865,24 +898,40 @@ def _service_op_of_query(row_filter: RowFilter) -> str:
     return "list_across_teams"
 
 
-def _cross_team_pairs(
-    scope: RowScope, result: object, value_team_ids: tuple[int, ...] | None
-) -> tuple[frozenset[_TeamKind], bool]:
-    """The (team, kind) pairs that the flags must hold for the read, and True when every pair must be enrolled."""
+def _cross_team_pairs(scope: RowScope, result: object, named_team_ids: tuple[int, ...] | None) -> _CrossTeamPairs:
+    """The (team, kind) pairs of a read across teams. It reads at most `MAX_CROSS_TEAM_ROWS + 1` rows or teams.
+
+    A list covers each named kind for each team of its rows and each team it names, so a row of a named
+    kind that only the service holds still counts.
+    """
     # The service reads across teams only for named kinds.
-    if scope.kinds is None:
-        return frozenset(), False
+    if scope.kinds is None or result is None or result is NOT_FOUND:
+        return _NO_PAIRS
+    kinds = sorted({kind.kind for kind in scope.kinds})
     if isinstance(result, bool | int):
         # A value covers every team and kind that the read names. A read that names no team is not shadowed.
-        if value_team_ids is None:
-            return frozenset(), True
-        named = {kind.kind for kind in scope.kinds}
-        return frozenset(_TeamKind(team_id=team_id, kind=kind) for team_id in value_team_ids for kind in named), True
-    if isinstance(result, builtins.list):
-        return frozenset(_TeamKind(team_id=row.team_id, kind=row.kind) for row in result), False
-    if result is None or result is NOT_FOUND:
-        return frozenset(), True
-    return frozenset({_TeamKind(team_id=result.team_id, kind=result.kind)}), True  # type: ignore[attr-defined]
+        if named_team_ids is None:
+            return _NO_PAIRS
+        teams = builtins.list(dict.fromkeys(named_team_ids[: MAX_CROSS_TEAM_ROWS + 1]))
+        # The service reads every counted row, so a count above the row limit is too large as well.
+        too_large = type(result) is int and result > MAX_CROSS_TEAM_ROWS
+        every_pair_required = True
+    elif isinstance(result, builtins.list):
+        rows = result[: MAX_CROSS_TEAM_ROWS + 1]
+        named = (named_team_ids or ())[: MAX_CROSS_TEAM_ROWS + 1]
+        teams = builtins.list(dict.fromkeys([*(row.team_id for row in rows), *named]))
+        too_large = len(result) > MAX_CROSS_TEAM_ROWS
+        every_pair_required = False
+    else:
+        record: Any = result
+        return _CrossTeamPairs(
+            pairs=frozenset({_TeamKind(team_id=record.team_id, kind=record.kind)}), every_pair_required=True
+        )
+    pairs = [_TeamKind(team_id=team_id, kind=kind) for team_id in teams for kind in kinds]
+    if len(pairs) > MAX_CROSS_TEAM_ROWS:
+        too_large = True
+        pairs = pairs[:MAX_CROSS_TEAM_ROWS]
+    return _CrossTeamPairs(pairs=frozenset(pairs), every_pair_required=every_pair_required, too_large=too_large)
 
 
 def _cached_settings(pairs: frozenset[_TeamKind]) -> dict[int, rollout.ShadowReadSettings | None]:
@@ -897,20 +946,13 @@ def _possibly_enrolled(
     return all(possible) if every_pair_required else any(possible)
 
 
-def _cached_kinds(cached: dict[int, rollout.ShadowReadSettings | None], pairs: frozenset[_TeamKind]) -> frozenset[str]:
-    return frozenset(
-        pair.kind for pair in pairs if (settings := cached[pair.team_id]) is not None and settings.includes(pair.kind)
-    )
-
-
 def _cross_team_snapshot(result: object) -> ExpectedResult:
     if isinstance(result, bool | int):
         return result
     if isinstance(result, builtins.list):
-        if len(result) > MAX_CROSS_TEAM_ROWS:
-            return _TOO_LARGE
         return tuple(_metadata_expected(row) for row in result)
-    return _metadata_expected(result)  # type: ignore[arg-type]
+    record: Any = result
+    return _metadata_expected(record)
 
 
 def _metadata_expected(record: IntegrationRecord) -> Expected:
