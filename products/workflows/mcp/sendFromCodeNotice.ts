@@ -115,8 +115,8 @@ function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<Sen
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         send.templateId
-            ? '   - the facts above and every other field you sent, with message_data as templateData, template_data or TemplateData'
-            : '   - the facts above and every other field you sent, such as html or text, sensitive and tracking',
+            ? '   - the facts above and every other field you sent with a value: template_id is templateId/TemplateID, message_data is templateData/template_data/TemplateData'
+            : '   - the facts above and every other field you sent with a value, such as html or text, sensitive and tracking',
         `   - ${IDEMPOTENCY_KEY_FIELD}`,
         `3. ${RETRY_STEP}`,
         `4. ${HANDLE_ERROR_STEP}`,
@@ -131,7 +131,9 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
         [[], true],
         [[longerFirst[0]], true],
         [[longerFirst[1]], true],
-        [longerFirst, true],
+        [[], false],
+        [[longerFirst[0]], false],
+        [[longerFirst[1]], false],
     ]
     for (const [omitted, withFetch] of attempts) {
         const text = notice(send, project, new Set(omitted), withFetch)

@@ -216,13 +216,13 @@ describe('the send-from-code notice after an MCP test send', () => {
             'direct',
             'workflows-send-email-template',
             templateSend,
-            [`"${templateSend.template_id}"`, 'message_data as templateData'],
+            [`"${templateSend.template_id}"`, 'templateId/TemplateID', 'message_data is templateData'],
         ],
         [
             'exec',
             'workflows-send-email-template',
             templateSend,
-            [`"${templateSend.template_id}"`, 'message_data as templateData'],
+            [`"${templateSend.template_id}"`, 'templateId/TemplateID', 'message_data is templateData'],
         ],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
         const { send } = session(mode)
@@ -333,13 +333,15 @@ describe('the send-from-code notice after an MCP test send', () => {
     })
 
     it('stays under the guidance text cap on a self-hosted app with a long origin', () => {
-        const origin = `https://${'a'.repeat(120)}.example.com`
+        const origin = `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`
         const send = { templateKey: 'welcome', templateId: undefined, from: 'hello@example.com', fromTestSender: true }
 
         const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken: PROJECT_TOKEN })
 
         expect(notice.length).toBeLessThanOrEqual(2000)
         expect(notice).toContain(`${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
+        expect(notice).toContain('template_key: "welcome"')
+        expect(notice).toContain('from you requested: "hello@example.com"')
     })
 
     it.each([

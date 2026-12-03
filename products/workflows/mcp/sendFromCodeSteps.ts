@@ -21,10 +21,10 @@ export function verifiedFromFact(from: string): string {
 export const INSTALL_SDK_STEP = `Install posthog-node@6 (Node.js), posthog~=8.0 (Python) or posthog-go (Go). Other languages: ${SEND_FROM_CODE_DOCS_URL}`
 
 export const CREATE_CLIENT_STEP =
-    "Create the client with the project token, host and secret key. Call emails.send (Emails().Send in Go) with these, in the SDK's field names (templateKey, template_key, TemplateKey):"
+    "Create the client with the project token, host and secret key. Call emails.send (Emails().Send in Go) with these, in the SDK's field names, such as templateKey, template_key or TemplateKey for template_key:"
 
 export const NODE_LOCAL_EVALUATION_NOTE =
-    'In Node.js, also pass enableLocalEvaluation: false, as the key cannot read feature flags.'
+    'In Node.js, also pass enableLocalEvaluation: false: the key cannot read flags.'
 
 export const IDEMPOTENCY_KEY_FIELD =
     'a new idempotency key per email, at most 255 characters, such as welcome:<sign-up id>'
@@ -32,5 +32,4 @@ export const IDEMPOTENCY_KEY_FIELD =
 export const RETRY_STEP =
     'No retry loop: PostHog retries delivery once it accepts a send. With no answer or a retryable error, send once more within 7 days with the same idempotency key.'
 
-export const HANDLE_ERROR_STEP =
-    'Handle the returned error so a failed send does not break the request that triggered it.'
+export const HANDLE_ERROR_STEP = 'Handle the returned error without failing the request that triggered the send.'
