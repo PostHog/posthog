@@ -72,6 +72,7 @@ export interface organizationMemberNoticeLogicActions {
                       | 'default_anonymize_ips'
                       | 'default_role_id'
                       | 'enforce_2fa'
+                      | 'enforce_exclusive_membership'
                       | 'enforce_verified_domains'
                       | 'ip_restrictions'
                       | 'ip_restrictions_enabled'
