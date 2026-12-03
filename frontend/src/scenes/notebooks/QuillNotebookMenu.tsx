@@ -1,4 +1,6 @@
-import { IconApps, IconClock, IconCopy, IconDownload, IconEllipsis, IconShare, IconTrash } from '@posthog/icons'
+import { Fragment } from 'react'
+
+import { IconEllipsis } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -9,9 +11,9 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
-import type { NotebookMenuActions } from './useNotebookMenuActions'
+import type { NotebookMenuItem } from './useNotebookMenuItems'
 
-export function QuillNotebookMenu({ menu }: { menu: NotebookMenuActions }): JSX.Element {
+export function QuillNotebookMenu({ items }: { items: NotebookMenuItem[] }): JSX.Element {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -21,53 +23,21 @@ export function QuillNotebookMenu({ menu }: { menu: NotebookMenuActions }): JSX.
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
                 <DropdownMenuGroup>
-                    {menu.showAppBuilder && (
-                        <DropdownMenuItem onClick={menu.openAppBuilder} data-attr="notebook-open-app-builder">
-                            <IconApps />
-                            App builder
-                        </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem onClick={menu.duplicate}>
-                        <IconCopy />
-                        Duplicate
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={menu.toggleHistory}>
-                        <IconClock />
-                        History
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={menu.share} disabledReason={menu.sharingDisabledReason ?? undefined}>
-                        <IconShare />
-                        Share…
-                    </DropdownMenuItem>
+                    {items.map((item) => (
+                        <Fragment key={item.key}>
+                            {item.danger && <DropdownMenuSeparator />}
+                            <DropdownMenuItem
+                                onClick={item.onClick}
+                                data-attr={item.dataAttr}
+                                variant={item.danger ? 'destructive' : undefined}
+                                disabledReason={item.disabledReason}
+                            >
+                                {item.icon}
+                                {item.label}
+                            </DropdownMenuItem>
+                        </Fragment>
+                    ))}
                 </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                    <DropdownMenuItem onClick={menu.downloadMarkdown}>
-                        <IconDownload />
-                        Download .md
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={menu.copyMarkdown}>
-                        <IconCopy />
-                        Copy markdown
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={menu.prepareImage} data-attr="notebook-export-png">
-                        <IconDownload />
-                        Download PNG
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={menu.preparePrint} data-attr="notebook-print-pdf">
-                        <IconDownload />
-                        Print / save PDF
-                    </DropdownMenuItem>
-                </DropdownMenuGroup>
-                {menu.canDelete && (
-                    <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onClick={menu.remove}>
-                            <IconTrash />
-                            Delete
-                        </DropdownMenuItem>
-                    </>
-                )}
             </DropdownMenuContent>
         </DropdownMenu>
     )

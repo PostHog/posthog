@@ -341,15 +341,18 @@ function ImageView({ node }: NotebookComponentRenderProps): JSX.Element {
     )
 }
 
-function ComponentFormInput({
+export function ComponentFormInput({
     value,
     onChange,
     placeholder,
+    label = placeholder,
     autoFocus,
 }: {
     value: string
     onChange: (value: string) => void
     placeholder: string
+    /** Accessible name for the quill input; defaults to the placeholder. */
+    label?: string
     autoFocus?: boolean
 }): JSX.Element {
     const quillSurface = useQuillSurface()
@@ -359,7 +362,7 @@ function ComponentFormInput({
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
                 placeholder={placeholder}
-                aria-label={placeholder}
+                aria-label={label}
                 autoFocus={autoFocus}
             />
         </Field>
@@ -396,7 +399,11 @@ function EmbedView({ node }: NotebookComponentRenderProps): JSX.Element {
     )
 }
 
-function EmbedEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+export function EmbedEdit({
+    node,
+    updateProps,
+    urlPlaceholder = 'https://example.com/embed',
+}: NotebookComponentRenderProps & { urlPlaceholder?: string }): JSX.Element {
     const src = typeof node.props.src === 'string' ? node.props.src : ''
     const title = typeof node.props.title === 'string' ? node.props.title : ''
 
@@ -411,7 +418,8 @@ function EmbedEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Ele
             <ComponentFormInput
                 value={src}
                 onChange={(value) => updateProps({ src: value })}
-                placeholder="https://example.com/embed"
+                placeholder={urlPlaceholder}
+                label="URL"
             />
         </div>
     )
@@ -422,7 +430,7 @@ function LatexView({ node }: NotebookComponentRenderProps): JSX.Element {
     return <div className="MarkdownNotebook__latex">{content}</div>
 }
 
-function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+export function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
     const quillSurface = useQuillSurface()
     const content = typeof node.props.content === 'string' ? node.props.content : ''
 
@@ -436,6 +444,7 @@ function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Ele
                         placeholder="E = mc^2"
                         aria-label="LaTeX"
                         rows={3}
+                        className="font-mono"
                         autoFocus={wasNotebookNodeJustInserted(node.id)}
                     />
                 </Field>

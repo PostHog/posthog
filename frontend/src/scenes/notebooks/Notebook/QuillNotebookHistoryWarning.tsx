@@ -1,9 +1,11 @@
+import { useActions } from 'kea'
+
 import { Button, Callout, CalloutActions, CalloutContent, CalloutDescription, CalloutTitle } from '@posthog/quill'
 
-import { useNotebookHistoryWarningActions } from './notebookHistoryEntries'
+import { notebookLogic } from './notebookLogic'
 
 export function QuillNotebookHistoryWarning(): JSX.Element {
-    const { cancel, revert, copy } = useNotebookHistoryWarningActions()
+    const { clearPreviewContent, revertToPreviewContent, duplicateNotebook } = useActions(notebookLogic)
 
     return (
         <Callout tone="info" className="mb-6">
@@ -15,13 +17,13 @@ export function QuillNotebookHistoryWarning(): JSX.Element {
                 </CalloutDescription>
             </CalloutContent>
             <CalloutActions className="flex-wrap">
-                <Button variant="outline" onClick={cancel}>
+                <Button variant="outline" onClick={() => clearPreviewContent()}>
                     Cancel
                 </Button>
-                <Button variant="outline" onClick={copy}>
+                <Button variant="outline" onClick={() => duplicateNotebook()}>
                     Create a copy
                 </Button>
-                <Button variant="primary" onClick={revert}>
+                <Button variant="primary" onClick={() => revertToPreviewContent()}>
                     Revert to this version
                 </Button>
             </CalloutActions>

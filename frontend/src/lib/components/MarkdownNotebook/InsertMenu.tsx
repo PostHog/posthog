@@ -80,7 +80,7 @@ type InsertMenuProps = {
 
 export type InsertCommandLabelMatch = { before: string; match: string; after: string }
 
-export type InsertMenuOptionView = {
+type InsertMenuOptionView = {
     command: InsertCommand
     optionId: string | undefined
     isSelected: boolean
@@ -165,7 +165,7 @@ export function InsertMenu(props: InsertMenuProps): JSX.Element {
 
     return (
         <div
-            className={clsx(view.className, 'MarkdownNotebook__insert-menu--lemon')}
+            className={view.className}
             contentEditable={false}
             style={view.style}
             id={props.id}
@@ -213,7 +213,7 @@ export function InsertMenu(props: InsertMenuProps): JSX.Element {
     )
 }
 
-export function getInsertCommandLabelMatch(label: string, query: string): InsertCommandLabelMatch | null {
+function getInsertCommandLabelMatch(label: string, query: string): InsertCommandLabelMatch | null {
     const normalizedQuery = query.trim().toLowerCase()
     const matchIndex = normalizedQuery ? label.toLowerCase().indexOf(normalizedQuery) : -1
     if (matchIndex === -1) {
@@ -240,10 +240,6 @@ function renderLemonLabelMatch(label: string, labelMatch: InsertCommandLabelMatc
             {labelMatch.after}
         </>
     )
-}
-
-export function renderHighlightedInsertCommandLabel(label: string, query: string): ReactNode {
-    return renderLemonLabelMatch(label, getInsertCommandLabelMatch(label, query))
 }
 
 export function getFilteredInsertCommands(commands: InsertCommand[], query: string): InsertCommand[] {

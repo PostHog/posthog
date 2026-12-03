@@ -23,7 +23,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { unescapePath } from '~/layout/panel-layout/ProjectTree/utils'
 
-export interface QuillSavedView {
+interface QuillSavedView {
     id: string
     path: string
     href?: string

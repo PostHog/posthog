@@ -200,7 +200,7 @@ function QuillNotebookVariableRow({
     )
 }
 
-export function QuillNotebookVariablesPanel({
+export function QuillNotebookVariablesBar({
     variables,
     errors,
     disabled,

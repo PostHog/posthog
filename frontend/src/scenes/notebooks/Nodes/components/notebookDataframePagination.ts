@@ -2,7 +2,7 @@ import { NotebookDataframeResult } from '../pythonExecution'
 
 export const DATAFRAME_PAGE_SIZE_OPTIONS = [10, 20, 50, 100]
 
-export type NotebookDataframePagination = {
+type NotebookDataframePagination = {
     hasPrevious: boolean
     hasNext: boolean
     isInitialLoading: boolean

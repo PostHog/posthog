@@ -1,4 +1,4 @@
-import { IconApps, IconClock, IconCopy, IconDownload, IconEllipsis, IconShare, IconTrash } from '@posthog/icons'
+import { IconEllipsis } from '@posthog/icons'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
@@ -12,14 +12,14 @@ import {
 
 import { NotebookLogicProps } from './Notebook/notebookLogic'
 import { QuillNotebookMenu } from './QuillNotebookMenu'
-import { useNotebookMenuActions } from './useNotebookMenuActions'
+import { useNotebookMenuItems } from './useNotebookMenuItems'
 
 export function NotebookMenu({ shortId, inPanel }: NotebookLogicProps & { inPanel?: boolean }): JSX.Element {
-    const menu = useNotebookMenuActions(shortId, inPanel)
+    const items = useNotebookMenuItems(shortId, inPanel)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (todayRailNav) {
-        return <QuillNotebookMenu menu={menu} />
+        return <QuillNotebookMenu items={items} />
     }
 
     return (
@@ -31,75 +31,20 @@ export function NotebookMenu({ shortId, inPanel }: NotebookLogicProps & { inPane
             </DropdownMenuTrigger>
             <DropdownMenuContent align="center" side="bottom">
                 <DropdownMenuGroup>
-                    {menu.showAppBuilder && (
-                        <DropdownMenuItem asChild>
+                    {items.map((item) => (
+                        <DropdownMenuItem key={item.key} asChild>
                             <ButtonPrimitive
-                                onClick={menu.openAppBuilder}
+                                onClick={item.onClick}
                                 menuItem
-                                data-attr="notebook-open-app-builder"
+                                data-attr={item.dataAttr}
+                                variant={item.danger ? 'danger' : undefined}
+                                disabledReasons={item.disabledReason ? { [item.disabledReason]: true } : undefined}
                             >
-                                <IconApps />
-                                App builder
+                                {item.icon}
+                                {item.label}
                             </ButtonPrimitive>
                         </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.duplicate} menuItem>
-                            <IconCopy />
-                            Duplicate
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.downloadMarkdown} menuItem>
-                            <IconDownload />
-                            Download .md
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.copyMarkdown} menuItem>
-                            <IconCopy />
-                            Copy markdown
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.prepareImage} menuItem data-attr="notebook-export-png">
-                            <IconDownload />
-                            Download PNG
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.preparePrint} menuItem data-attr="notebook-print-pdf">
-                            <IconDownload />
-                            Print / save PDF
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive onClick={menu.toggleHistory} menuItem>
-                            <IconClock />
-                            History
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                        <ButtonPrimitive
-                            onClick={menu.share}
-                            menuItem
-                            disabledReasons={
-                                menu.sharingDisabledReason ? { [menu.sharingDisabledReason]: true } : undefined
-                            }
-                        >
-                            <IconShare />
-                            Share
-                        </ButtonPrimitive>
-                    </DropdownMenuItem>
-
-                    {menu.canDelete && (
-                        <DropdownMenuItem asChild>
-                            <ButtonPrimitive onClick={menu.remove} menuItem variant="danger">
-                                <IconTrash />
-                                Delete
-                            </ButtonPrimitive>
-                        </DropdownMenuItem>
-                    )}
+                    ))}
                 </DropdownMenuGroup>
             </DropdownMenuContent>
         </DropdownMenu>

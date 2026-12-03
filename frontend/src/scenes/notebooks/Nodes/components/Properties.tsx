@@ -21,6 +21,12 @@ export interface PropertiesProps {
 export function Properties(props: PropertiesProps): JSX.Element | null {
     const { properties, pinnedProperties, onPin, onUnpin, type } = props
     const quillSurface = useQuillSurface()
+    const filter = usePropertiesFilter(properties, pinnedProperties)
+
+    if (quillSurface) {
+        return <QuillProperties {...props} filter={filter} />
+    }
+
     const {
         searchTerm,
         setSearchTerm,
@@ -33,11 +39,7 @@ export function Properties(props: PropertiesProps): JSX.Element | null {
         totalProperties,
         emptyMessage,
         isFiltered,
-    } = usePropertiesFilter(properties, pinnedProperties)
-
-    if (quillSurface) {
-        return <QuillProperties {...props} />
-    }
+    } = filter
 
     return (
         <div className="py-2 px-4 text-xs">

@@ -18,14 +18,20 @@ import { PropertiesTable } from 'lib/components/PropertiesTable'
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 
 import type { PropertiesProps } from './Properties'
-import { usePropertiesFilter } from './usePropertiesFilter'
+import type { PropertiesFilterState } from './usePropertiesFilter'
 
 const SHOW_OPTIONS = [
     { value: 'pinned', label: 'Pinned properties' },
     { value: 'all', label: 'All properties' },
 ] as const
 
-export function QuillProperties({ properties, pinnedProperties, onPin, onUnpin, type }: PropertiesProps): JSX.Element {
+export function QuillProperties({
+    pinnedProperties,
+    onPin,
+    onUnpin,
+    type,
+    filter,
+}: PropertiesProps & { filter: PropertiesFilterState }): JSX.Element {
     const {
         searchTerm,
         setSearchTerm,
@@ -38,7 +44,7 @@ export function QuillProperties({ properties, pinnedProperties, onPin, onUnpin, 
         totalProperties,
         emptyMessage,
         isFiltered,
-    } = usePropertiesFilter(properties, pinnedProperties)
+    } = filter
 
     return (
         <div data-quill className="flex flex-col gap-2 px-4 py-2">

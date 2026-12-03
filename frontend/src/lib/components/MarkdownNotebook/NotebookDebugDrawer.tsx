@@ -32,7 +32,7 @@ export function NotebookDebugDrawer({
                 {quillSurface ? (
                     <div data-quill className="flex items-center gap-1">
                         <Button
-                            variant="outline"
+                            variant={isLogging ? 'destructive-outline' : 'outline'}
                             tooltip={logTooltip}
                             onClick={onToggleLogging}
                             data-attr="markdown-notebook-debug-log-toggle"

@@ -81,7 +81,7 @@ export type NotebookDiscussionCommentState = {
 }
 
 /** The thread's draft, composer visibility and handlers, shared by the LemonUI and quill threads. */
-export function useNotebookDiscussionComment({
+function useNotebookDiscussionComment({
     node,
     mode,
     notebookMode,

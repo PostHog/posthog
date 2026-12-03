@@ -4,8 +4,8 @@ import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
 import { captureImageLogic } from 'lib/components/Scenes/InsightOrDashboard/captureImageLogic'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { QuillNotebookExportCallout } from './QuillNotebookExportCallout'
 
@@ -50,7 +50,7 @@ export function NotebookImageExportControls({
 }): JSX.Element {
     const { isCapturing } = useValues(captureImageLogic)
     const { downloadImage } = useActions(captureImageLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
     const download = (): void => {
         const selector = `.Notebook[data-notebook-short-id="${CSS.escape(shortId)}"]`
         if (document.querySelector(selector)?.querySelector('iframe')) {
@@ -65,7 +65,7 @@ export function NotebookImageExportControls({
             onSuccess: onCancel,
         })
     }
-    if (todayRailNav) {
+    if (quillSurface) {
         return (
             <QuillNotebookExportCallout
                 className="Notebook__image-controls"

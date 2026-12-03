@@ -4,7 +4,7 @@ import { Suspense } from 'react'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
@@ -21,7 +21,7 @@ export function NotebookPrintControls({ shortId }: { shortId: string }): JSX.Ele
     const { preparingPrint, exportFormat } = useValues(notebookExportLogic({ shortId }))
     const { notebook } = useValues(notebookLogic({ shortId }))
     const { printNotebook, cancelPrint } = useActions(notebookExportLogic({ shortId }))
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
     if (!preparingPrint) {
         return null
     }
@@ -37,7 +37,7 @@ export function NotebookPrintControls({ shortId }: { shortId: string }): JSX.Ele
         )
     }
     const print = (): void => printNotebook(notebook?.title || 'Notebook')
-    if (todayRailNav) {
+    if (quillSurface) {
         return (
             <QuillNotebookExportCallout
                 className="Notebook__print-controls"

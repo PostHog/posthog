@@ -4,7 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { isMac } from 'lib/utils/dom'
 
-export type NotebookLinkHintRect = { top: number; left: number; width: number; height: number }
+type NotebookLinkHintRect = { top: number; left: number; width: number; height: number }
 
 /** A link in the canvas is raw HTML, so no Tooltip can wrap it; an empty box sits over the hovered
  * link and anchors the tooltip instead. */

@@ -13,7 +13,7 @@ import {
 } from '@posthog/quill'
 
 import type { NotebookAppLayoutApi } from '../generated/api.schemas'
-import type { NotebookAppBuilderChrome } from './notebookAppBuilderChrome'
+import type { NotebookAppBuilderChrome } from './notebookAppLogic'
 
 export function QuillNotebookAppTabBar({
     layout,

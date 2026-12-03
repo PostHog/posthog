@@ -14,12 +14,12 @@ import {
     ToggleGroupItem,
 } from '@posthog/quill'
 
-import type { NotebookColumnsSettingsProps } from './NotebookColumns'
+import { COLUMN_COUNT_OPTIONS } from './columnLayout'
+import type { NotebookColumnsSettingsProps } from './NotebookColumnsSettings'
 
 export function QuillNotebookColumnsSettings({
     columnKeys,
     widths,
-    countOptions,
     onCountChange,
     onEqualWidths,
     onColumnWidthChange,
@@ -46,7 +46,7 @@ export function QuillNotebookColumnsSettings({
                         }
                     }}
                 >
-                    {countOptions.map((option) => (
+                    {COLUMN_COUNT_OPTIONS.map((option) => (
                         <ToggleGroupItem
                             key={option.value}
                             value={String(option.value)}

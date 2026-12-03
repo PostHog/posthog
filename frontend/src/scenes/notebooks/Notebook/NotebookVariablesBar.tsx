@@ -22,7 +22,7 @@ import {
     updateNotebookVariable,
     variableDisplayName,
 } from './notebookVariablesPanel'
-import { QuillNotebookVariablesPanel } from './QuillNotebookVariablesPanel'
+import { QuillNotebookVariablesBar } from './QuillNotebookVariablesBar'
 
 function NotebookVariableValueInput({
     variable,
@@ -120,12 +120,7 @@ export function NotebookVariablesPanel({
 
     if (quillSurface) {
         return (
-            <QuillNotebookVariablesPanel
-                variables={variables}
-                errors={errors}
-                disabled={disabled}
-                onChange={onChange}
-            />
+            <QuillNotebookVariablesBar variables={variables} errors={errors} disabled={disabled} onChange={onChange} />
         )
     }
 

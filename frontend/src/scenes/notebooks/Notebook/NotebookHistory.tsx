@@ -1,4 +1,4 @@
-import { useActions } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import {
     LemonBanner,
@@ -12,14 +12,9 @@ import {
 
 import { ActivityLogUserName, actorEmailForLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
-import {
-    NOTEBOOK_HISTORY_TITLE,
-    NotebookHistoryEntry,
-    useNotebookHistoryEntries,
-    useNotebookHistoryWarningActions,
-} from './notebookHistoryEntries'
+import { NOTEBOOK_HISTORY_TITLE, NotebookHistoryEntry, useNotebookHistoryEntries } from './notebookHistoryEntries'
 import { notebookLogic } from './notebookLogic'
 import { QuillNotebookHistory } from './QuillNotebookHistory'
 import { QuillNotebookHistoryWarning } from './QuillNotebookHistoryWarning'
@@ -87,9 +82,9 @@ function NotebookHistoryList(): JSX.Element {
 
 export function NotebookHistory(): JSX.Element {
     const { setShowHistory } = useActions(notebookLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
 
-    if (todayRailNav) {
+    if (quillSurface) {
         return <QuillNotebookHistory />
     }
 
@@ -108,14 +103,15 @@ export function NotebookHistory(): JSX.Element {
 }
 
 export function NotebookHistoryWarning(): JSX.Element | null {
-    const { previewContent, cancel, revert, copy } = useNotebookHistoryWarningActions()
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const { previewContent } = useValues(notebookLogic)
+    const { clearPreviewContent, revertToPreviewContent, duplicateNotebook } = useActions(notebookLogic)
+    const quillSurface = useQuillSurface()
 
     if (!previewContent) {
         return null
     }
 
-    if (todayRailNav) {
+    if (quillSurface) {
         return <QuillNotebookHistoryWarning />
     }
 
@@ -129,14 +125,14 @@ export function NotebookHistoryWarning(): JSX.Element | null {
                 </span>
 
                 <span className="flex items-center gap-2">
-                    <LemonButton type="secondary" onClick={cancel}>
+                    <LemonButton type="secondary" onClick={() => clearPreviewContent()}>
                         Cancel
                     </LemonButton>
 
-                    <LemonButton type="primary" onClick={revert}>
+                    <LemonButton type="primary" onClick={() => revertToPreviewContent()}>
                         Revert to this version
                     </LemonButton>
-                    <LemonButton type="primary" onClick={copy}>
+                    <LemonButton type="primary" onClick={() => duplicateNotebook()}>
                         Create a copy
                     </LemonButton>
                 </span>

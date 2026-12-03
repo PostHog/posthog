@@ -23,7 +23,6 @@ export type NotebookNodeTitleState = {
     title: string
     titlePlaceholder: string
     titleStatus: NotebookComponentToolbarTitleStatus | null
-    onTitleStatusClick: ((event: { stopPropagation: () => void }) => void) | undefined
     cellLabel: string | null
     customTitle: string | undefined
     cellTitle: string
@@ -81,21 +80,12 @@ export function useNotebookNodeTitle(): NotebookNodeTitleState {
         posthog.capture('notebook editing node title')
     }
 
-    const onTitleStatusClick =
-        titleStatus && !titleStatus.loading && titleStatus.onClick
-            ? (event: { stopPropagation: () => void }) => {
-                  event.stopPropagation()
-                  titleStatus.onClick?.()
-              }
-            : undefined
-
     return {
         mode: !isEditable || editableTitle === false ? 'readonly' : !isEditingTitle ? 'display' : 'editing',
         isTaskCreate: nodeType === NotebookNodeType.TaskCreate,
         title,
         titlePlaceholder,
         titleStatus,
-        onTitleStatusClick,
         cellLabel,
         customTitle,
         cellTitle,

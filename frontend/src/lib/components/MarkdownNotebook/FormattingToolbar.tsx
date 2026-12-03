@@ -88,7 +88,7 @@ export type FormattingToolbarState = {
     onMouseDown: (event: ReactMouseEvent<HTMLDivElement>) => void
 }
 
-const LINK_EDITOR_SELECTOR = '[data-format-link-editor]'
+const LINK_EDITOR_SELECTOR = '.MarkdownNotebook__format-link-editor, [data-format-link-editor]'
 
 function isInLinkEditor(target: EventTarget): boolean {
     return target instanceof HTMLElement && !!target.closest(LINK_EDITOR_SELECTOR)
@@ -323,11 +323,7 @@ export function FormattingToolbar(props: FormattingToolbarProps): JSX.Element {
 
     return (
         <div
-            className={clsx(
-                'MarkdownNotebook__format-toolbar',
-                'MarkdownNotebook__format-toolbar--lemon',
-                `MarkdownNotebook__format-toolbar--${placement}`
-            )}
+            className={clsx('MarkdownNotebook__format-toolbar', `MarkdownNotebook__format-toolbar--${placement}`)}
             contentEditable={false}
             ref={state.toolbarRef}
             style={state.toolbarStyle}
@@ -458,7 +454,7 @@ export function FormattingToolbar(props: FormattingToolbarProps): JSX.Element {
                 </LemonButton>
             ) : null}
             {showInlineActions && isLinkEditorOpen ? (
-                <div className="MarkdownNotebook__format-link-editor" data-format-link-editor>
+                <div className="MarkdownNotebook__format-link-editor">
                     <LemonInput
                         size="small"
                         type="url"

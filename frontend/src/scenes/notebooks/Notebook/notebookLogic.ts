@@ -571,6 +571,9 @@ export interface notebookLogicActions {
     reportMarkdownMergeConflicts: (conflicts: NotebookCollaborationConflict[]) => {
         conflicts: NotebookCollaborationConflict[]
     }
+    revertToPreviewContent: () => {
+        value: true
+    }
     saveNotebook: (notebook: Pick<NotebookType, 'content' | 'title'>) => {
         notebook: Pick<NotebookType, 'content' | 'title'>
     }
@@ -832,6 +835,8 @@ export const notebookLogic = kea<notebookLogicType>([
         notebookVariablesSaved: (variables: NotebookVariableApi[]) => ({ variables }),
         setPreviewContent: (jsonContent: JSONContent) => ({ jsonContent }),
         clearPreviewContent: true,
+        /** Make the previewed history version the local content and close the history panel. */
+        revertToPreviewContent: true,
         loadNotebook: true,
         scheduleNotebookRefresh: true,
         connectMarkdownUpdateStream: true,
@@ -2176,6 +2181,15 @@ export const notebookLogic = kea<notebookLogicType>([
             if (!showHistory) {
                 actions.clearPreviewContent()
             }
+        },
+
+        revertToPreviewContent: () => {
+            // Read before clearing, since `content` falls back to the local draft once the preview is gone.
+            // The historical doc is then saved through the normal markdown flow, same as any other edit.
+            const content = values.content
+            actions.clearPreviewContent()
+            actions.setLocalContent(content)
+            actions.setShowHistory(false)
         },
 
         saveNotebookSuccess: ({ payload }) => {

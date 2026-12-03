@@ -235,17 +235,15 @@ converted`)
         expect(logic.values.previewContent).toEqual(HISTORICAL_DOC)
         expect(logic.values.content).toEqual(historicalMarkdownContent)
 
-        // user clicks Revert — mirror the action sequence in NotebookHistoryWarning.onRevert
-        const contentToRestore = logic.values.content
-        logic.actions.clearPreviewContent()
-        logic.actions.setLocalContent(contentToRestore)
-        logic.actions.setShowHistory(false)
+        logic.actions.setShowHistory(true)
+        logic.actions.revertToPreviewContent()
 
         await expectLogic(logic)
             .delay(MARKDOWN_SYNC_DELAY + 100)
             .toFinishAllListeners()
 
         expect(logic.values.previewContent).toBeNull()
+        expect(logic.values.showHistory).toBe(false)
         expect(apiMarkdownSaveSpy).toHaveBeenCalledWith(
             SHORT_ID,
             expect.objectContaining({

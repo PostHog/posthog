@@ -40,11 +40,7 @@ export function QuillFormattingToolbar({
     return (
         <div
             data-quill
-            className={clsx(
-                'MarkdownNotebook__format-toolbar',
-                `MarkdownNotebook__format-toolbar--${placement}`,
-                'flex flex-wrap items-center gap-1 rounded-md border border-border bg-card p-1 text-card-foreground shadow-md'
-            )}
+            className={clsx('MarkdownNotebook__format-toolbar', `MarkdownNotebook__format-toolbar--${placement}`)}
             contentEditable={false}
             ref={state.toolbarRef}
             style={state.toolbarStyle}

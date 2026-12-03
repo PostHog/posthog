@@ -8,7 +8,7 @@ import { notebookLogic } from './notebookLogic'
 import { notebookRunLogic } from './notebookRunLogic'
 import { notebookSettingsLogic } from './notebookSettingsLogic'
 
-export const NO_CELL_REASON = 'Select a cell first'
+const NO_CELL_REASON = 'Select a cell first'
 
 export type NotebookJupyterCellType = 'code' | 'markdown'
 
@@ -43,6 +43,14 @@ export type NotebookJupyterToolbarState = {
     setCellType: (value: NotebookJupyterCellType | null) => void
     openShortcuts: () => void
     toggleKernelInfo: () => void
+}
+
+export type NotebookJupyterToolbarViewProps = {
+    state: NotebookJupyterToolbarState
+    isExpanded: boolean
+    onToggleExpanded: () => void
+    /** Whether the collapsed bar renders in the scene toolbar's container rather than above the cells. */
+    hasCollapsedContainer: boolean
 }
 
 /** Everything the Jupyter toolbar shows and does, shared by the LemonUI and quill toolbars. Null outside Jupyter mode. */

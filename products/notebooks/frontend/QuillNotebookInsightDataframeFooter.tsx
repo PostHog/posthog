@@ -1,6 +1,6 @@
 import { Button, Spinner, Text } from '@posthog/quill'
 
-export function QuillNotebookInsightDataframeStatus({
+export function QuillNotebookInsightDataframeFooter({
     returnVariable,
     validationError,
     isPreparing,

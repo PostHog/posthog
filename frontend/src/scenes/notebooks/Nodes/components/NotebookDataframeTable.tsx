@@ -29,6 +29,11 @@ export type NotebookDataframeTableProps = {
 }
 
 export const NotebookDataframeTable = (props: NotebookDataframeTableProps): JSX.Element => {
+    const quillSurface = useQuillSurface()
+    return quillSurface ? <QuillNotebookDataframeTable {...props} /> : <LemonNotebookDataframeTable {...props} />
+}
+
+function LemonNotebookDataframeTable(props: NotebookDataframeTableProps): JSX.Element {
     const {
         result,
         loading,
@@ -41,7 +46,6 @@ export const NotebookDataframeTable = (props: NotebookDataframeTableProps): JSX.
         onPreviousPage,
         onPageSizeChange,
     } = props
-    const quillSurface = useQuillSurface()
     const columns = useMemo<LemonTableColumn<Record<string, any>, keyof Record<string, any> | undefined>[]>(() => {
         return (
             result?.columns.map((column, index) => ({
@@ -54,11 +58,6 @@ export const NotebookDataframeTable = (props: NotebookDataframeTableProps): JSX.
     }, [result?.columns, truncateCells])
 
     const rowsWithIndex = useMemo(() => withRowIds(result?.rows, page, pageSize), [page, pageSize, result?.rows])
-
-    if (quillSurface) {
-        return <QuillNotebookDataframeTable {...props} />
-    }
-
     const { hasPrevious, hasNext, isInitialLoading, rangeLabel } = getNotebookDataframePagination({
         result,
         loading,

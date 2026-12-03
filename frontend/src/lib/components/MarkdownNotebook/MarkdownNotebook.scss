@@ -981,16 +981,13 @@ h3.MarkdownNotebook__text-block--heading {
     top: var(--markdown-notebook-format-toolbar-top);
     left: var(--markdown-notebook-format-toolbar-left);
     z-index: calc(var(--z-popover) + 2);
-    max-width: calc(100vw - 1rem);
-    margin: 0;
-}
-
-.MarkdownNotebook__format-toolbar--lemon {
     display: inline-flex;
     flex-wrap: wrap;
     gap: 0.125rem;
     align-items: center;
+    max-width: calc(100vw - 1rem);
     padding: 0.25rem;
+    margin: 0;
     color: var(--color-text-primary);
     background: var(--color-bg-surface-primary);
     border: 1px solid var(--color-border-primary);
@@ -1010,6 +1007,17 @@ h3.MarkdownNotebook__text-block--heading {
         calc(-50% + var(--markdown-notebook-format-toolbar-shift-x, 0px)),
         var(--markdown-notebook-format-toolbar-shift-y, 0)
     );
+}
+
+// The quill toolbar keeps the positioning above and takes its look from quill tokens.
+.MarkdownNotebook__format-toolbar[data-quill] {
+    display: flex;
+    gap: 0.25rem;
+    color: var(--card-foreground);
+    background: var(--card);
+    border-color: var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
 }
 
 .MarkdownNotebook__format-style-buttons {
@@ -1047,14 +1055,11 @@ h3.MarkdownNotebook__text-block--heading {
     width: var(--markdown-notebook-insert-menu-width);
     max-width: 24rem;
     max-height: var(--markdown-notebook-insert-menu-max-height);
+    padding: 0.375rem;
     margin: 0;
     overflow: auto;
-    visibility: hidden;
-}
-
-.MarkdownNotebook__insert-menu--lemon {
-    padding: 0.375rem;
     color: var(--color-text-primary);
+    visibility: hidden;
     background: var(--color-bg-surface-primary);
     border: 1px solid var(--color-border-primary);
     border-radius: var(--radius-lg);
@@ -1067,6 +1072,16 @@ h3.MarkdownNotebook__text-block--heading {
 
 .MarkdownNotebook__insert-menu--above {
     transform: translateY(-100%);
+}
+
+// The quill menu keeps the positioning above and takes its look from quill tokens.
+.MarkdownNotebook__insert-menu[data-quill] {
+    padding: 0.25rem;
+    color: var(--card-foreground);
+    background: var(--card);
+    border-color: var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
 }
 
 .MarkdownNotebook__insert-category + .MarkdownNotebook__insert-category {

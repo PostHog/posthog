@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner, LemonButton, LemonModal, Spinner } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -26,11 +26,11 @@ export function NotebookChangesNotice({
     })
     const { hasChanges, showChanges, previousVisit } = useValues(logic)
     const { setShowChanges, dismissChanges } = useActions(logic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
     if (!hasChanges || !previousVisit) {
         return null
     }
-    if (todayRailNav) {
+    if (quillSurface) {
         return (
             <QuillNotebookChangesNotice
                 previousMarkdown={previousVisit.markdown}

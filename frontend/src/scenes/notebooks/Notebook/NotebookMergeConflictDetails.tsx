@@ -5,7 +5,7 @@ import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import { MarkdownTextDiff } from 'lib/components/MarkdownNotebook'
 import type { NotebookCollaborationConflict } from 'lib/components/MarkdownNotebook'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { notebookLogic } from './notebookLogic'
 import {
@@ -43,9 +43,9 @@ function ConflictItem({ conflict }: { conflict: NotebookCollaborationConflict })
 export function NotebookMergeConflictDetails(): JSX.Element {
     const { markdownMergeConflictDetails } = useValues(notebookLogic)
     const { dismissMarkdownMergeConflictDetails } = useActions(notebookLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
 
-    if (todayRailNav) {
+    if (quillSurface) {
         return <QuillNotebookMergeConflictDetails />
     }
 

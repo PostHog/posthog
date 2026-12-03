@@ -1,17 +1,16 @@
-import { Badge, Input, Spinner, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { Badge, Input, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
-import { quillBadgeVariant } from 'lib/lemon-ui/LemonTag/quillBadgeVariant'
+import { NotebookComponentTitleStatus } from 'lib/components/MarkdownNotebook/NotebookComponentTitleStatus'
 
-import { useNotebookNodeTitle } from './useNotebookNodeTitle'
+import type { NotebookNodeTitleState } from './useNotebookNodeTitle'
 
-export function QuillNotebookNodeTitle(): JSX.Element {
+export function QuillNotebookNodeTitle({ state }: { state: NotebookNodeTitleState }): JSX.Element {
     const {
         mode,
         isTaskCreate,
         title,
         titlePlaceholder,
         titleStatus,
-        onTitleStatusClick,
         cellLabel,
         customTitle,
         cellTitle,
@@ -20,7 +19,7 @@ export function QuillNotebookNodeTitle(): JSX.Element {
         commitEdit,
         onKeyUp,
         startEditing,
-    } = useNotebookNodeTitle()
+    } = state
 
     if (mode === 'editing') {
         return (
@@ -51,18 +50,7 @@ export function QuillNotebookNodeTitle(): JSX.Element {
     ) : (
         <>
             <span className="truncate">{title}</span>
-            {titleStatus && mode === 'readonly' ? (
-                <Badge
-                    variant={quillBadgeVariant(titleStatus.type)}
-                    className="shrink-0 uppercase"
-                    title={titleStatus.tooltip}
-                    aria-busy={titleStatus.loading || undefined}
-                    render={onTitleStatusClick ? <button type="button" onClick={onTitleStatusClick} /> : undefined}
-                >
-                    {titleStatus.loading ? <Spinner /> : null}
-                    <span>{titleStatus.label}</span>
-                </Badge>
-            ) : null}
+            {titleStatus && mode === 'readonly' ? <NotebookComponentTitleStatus status={titleStatus} /> : null}
         </>
     )
     const titleText = isTaskCreate ? title : cellTitle

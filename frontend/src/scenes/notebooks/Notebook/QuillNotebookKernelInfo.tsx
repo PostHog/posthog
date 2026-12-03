@@ -37,12 +37,10 @@ import {
     FREE_PRICE_TOOLTIP,
     PRICE_TOOLTIP,
     formatCores,
+    NotebookKernelInfoState,
     formatMemory,
-    useNotebookKernelInfo,
 } from './notebookKernelInfoState'
 import { SandboxHourlyPrice } from './SandboxHourlyPrice'
-
-type KernelInfoState = ReturnType<typeof useNotebookKernelInfo>
 
 const BUSY_REASON = 'Another kernel action is running'
 const STATUS_BADGE_VARIANT = {
@@ -54,9 +52,9 @@ const STATUS_BADGE_VARIANT = {
 
 const sliderValue = (value: number | readonly number[]): number => (Array.isArray(value) ? value[0] : (value as number))
 
-function QuillKernelInfoDetails({ state }: { state: KernelInfoState }): JSX.Element | null {
+function QuillKernelInfoDetails({ state }: { state: NotebookKernelInfoState }): JSX.Element | null {
     const { kernelInfo } = state.values
-    if (!kernelInfo || !state.hasKernelInfoDetails) {
+    if (!kernelInfo || !state.values.hasKernelInfoDetails) {
         return null
     }
     return (
@@ -77,12 +75,12 @@ function QuillKernelInfoDetails({ state }: { state: KernelInfoState }): JSX.Elem
     )
 }
 
-function QuillKernelBadges({ state }: { state: KernelInfoState }): JSX.Element | null {
+function QuillKernelBadges({ state }: { state: NotebookKernelInfoState }): JSX.Element | null {
     const { kernelInfo, statusInfo } = state.values
     if (!kernelInfo) {
         return null
     }
-    const showSize = !state.isDockerKernel
+    const showSize = !state.values.isDockerKernel
     return (
         <div className="flex flex-wrap items-center gap-1">
             {statusInfo ? <Badge variant={STATUS_BADGE_VARIANT[statusInfo.tone]}>{statusInfo.label}</Badge> : null}
@@ -94,7 +92,7 @@ function QuillKernelBadges({ state }: { state: KernelInfoState }): JSX.Element |
     )
 }
 
-function QuillKernelPresets({ state }: { state: KernelInfoState }): JSX.Element | null {
+function QuillKernelPresets({ state }: { state: NotebookKernelInfoState }): JSX.Element | null {
     const { computePresets, selectedPresetKey, isSandboxComputeFree } = state.values
     if (!computePresets.length) {
         return null
@@ -161,7 +159,7 @@ function QuillKernelSizeSlider({
     )
 }
 
-function QuillKernelCompute({ state }: { state: KernelInfoState }): JSX.Element {
+function QuillKernelCompute({ state }: { state: NotebookKernelInfoState }): JSX.Element {
     const { values, actions } = state
     if (!values.isModalKernel) {
         return (
@@ -214,21 +212,21 @@ function QuillKernelCompute({ state }: { state: KernelInfoState }): JSX.Element 
     )
 }
 
-function QuillKernelLifecycleActions({ state }: { state: KernelInfoState }): JSX.Element {
+function QuillKernelLifecycleActions({ state }: { state: NotebookKernelInfoState }): JSX.Element {
     const { values, actions } = state
     const { actionInFlight, hasActionInFlight, isRunning } = values
     return (
         <div className="flex flex-wrap gap-2">
             <Button
                 variant="primary"
-                onClick={state.startOrRestartKernel}
-                loading={state.startActionInFlight}
+                onClick={() => actions.startOrRestartKernel()}
+                loading={values.startActionInFlight}
                 disabledReason={
                     values.computeBlockedReason ??
-                    (hasActionInFlight && !state.startActionInFlight ? BUSY_REASON : undefined)
+                    (hasActionInFlight && !values.startActionInFlight ? BUSY_REASON : undefined)
                 }
             >
-                {state.startActionLabel}
+                {values.startActionLabel}
             </Button>
             <Button
                 variant="outline"
@@ -257,7 +255,7 @@ function QuillKernelLifecycleActions({ state }: { state: KernelInfoState }): JSX
     )
 }
 
-function QuillKernelOutput({ state }: { state: KernelInfoState }): JSX.Element | null {
+function QuillKernelOutput({ state }: { state: NotebookKernelInfoState }): JSX.Element | null {
     const { executionResult } = state.values
     if (!executionResult) {
         return null
@@ -284,7 +282,7 @@ function QuillKernelOutput({ state }: { state: KernelInfoState }): JSX.Element |
     )
 }
 
-function QuillKernelExecute({ state }: { state: KernelInfoState }): JSX.Element {
+function QuillKernelExecute({ state }: { state: NotebookKernelInfoState }): JSX.Element {
     const { values, actions } = state
     const { code, actionInFlight, hasActionInFlight } = values
     return (
@@ -326,11 +324,11 @@ function QuillKernelExecute({ state }: { state: KernelInfoState }): JSX.Element 
     )
 }
 
-function QuillKernelInfoBody({ state }: { state: KernelInfoState }): JSX.Element {
+function QuillKernelInfoBody({ state }: { state: NotebookKernelInfoState }): JSX.Element {
     const { values } = state
     const { kernelInfo, selectedHourlyPrice, isSandboxComputeFree } = values
 
-    if (state.showLoadingState) {
+    if (values.showLoadingState) {
         return (
             <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading kernel status">
                 <Skeleton className="h-5 w-2/3" />
@@ -382,8 +380,7 @@ function QuillKernelInfoBody({ state }: { state: KernelInfoState }): JSX.Element
     )
 }
 
-export function QuillNotebookKernelInfo(): JSX.Element {
-    const state = useNotebookKernelInfo()
+export function QuillNotebookKernelInfo({ state }: { state: NotebookKernelInfoState }): JSX.Element {
     const { actionInFlight, hasActionInFlight } = state.values
 
     return (
@@ -396,7 +393,7 @@ export function QuillNotebookKernelInfo(): JSX.Element {
                 <CardAction className="flex items-center gap-1">
                     <Button
                         variant="outline"
-                        onClick={state.refresh}
+                        onClick={() => state.actions.loadKernelInfoAndComputeOptions()}
                         loading={actionInFlight.refresh}
                         disabledReason={hasActionInFlight && !actionInFlight.refresh ? BUSY_REASON : undefined}
                     >

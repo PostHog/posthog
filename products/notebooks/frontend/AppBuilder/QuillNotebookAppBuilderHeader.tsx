@@ -20,9 +20,9 @@ import {
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { QuillNotebookRunAllButton } from 'scenes/notebooks/Notebook/QuillNotebookRunAllButton'
 
-import type { NotebookAppBuilderChrome } from './notebookAppBuilderChrome'
+import type { NotebookAppBuilderChrome } from './notebookAppLogic'
 
-export interface QuillNotebookAppBuilderHeaderProps {
+interface QuillNotebookAppBuilderHeaderProps {
     shortId: string
     chrome: NotebookAppBuilderChrome
     canEdit: boolean
@@ -36,6 +36,7 @@ export interface QuillNotebookAppBuilderHeaderProps {
     onSave: () => void
     onPublish: () => void
     onAddFromTemplate: () => void
+    onCopyAppLink: () => void
     onUndo: () => void
     onRedo: () => void
     onAppSettings: () => void
@@ -49,6 +50,7 @@ function QuillNotebookAppBuilderMenu({
     emptyApp,
     published,
     onAddFromTemplate,
+    onCopyAppLink,
     onUndo,
     onRedo,
     onAppSettings,
@@ -80,7 +82,7 @@ function QuillNotebookAppBuilderMenu({
                             View published app
                         </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onClick={chrome.copyAppLink} disabledReason={chrome.copyLinkDisabledReason}>
+                    <DropdownMenuItem onClick={onCopyAppLink} disabledReason={chrome.copyLinkDisabledReason}>
                         Copy app link
                     </DropdownMenuItem>
                 </DropdownMenuGroup>

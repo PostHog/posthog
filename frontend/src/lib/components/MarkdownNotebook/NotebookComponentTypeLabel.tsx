@@ -4,7 +4,7 @@ import { Button, Text } from '@posthog/quill'
 
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
-import type { ComponentTitleDisplay } from './NotebookComponentShell'
+import type { ComponentTitleDisplay } from './types'
 
 /** The block's type ("SQL", "Trend") at the start of its header. In edit mode it folds the block. */
 export function NotebookComponentTypeLabel({

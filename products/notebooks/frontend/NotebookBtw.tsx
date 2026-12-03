@@ -10,7 +10,7 @@ import { SidePanelRunner } from 'products/posthog_ai/frontend/api/runner'
 
 import { getNotebookBtwContext } from './notebookBtwContext'
 import type { NotebookBtwSession } from './notebookBtwLogic'
-import { QuillNotebookBtwFrame } from './QuillNotebookBtwFrame'
+import { QuillNotebookBtw } from './QuillNotebookBtw'
 
 const CONVERSATION_DESCRIPTION =
     'Sent messages are saved in PostHog AI history, separately from this notebook. After a refresh, reopen the conversation from history.'
@@ -51,7 +51,7 @@ export function NotebookBtw({
     return (
         <>
             {quillSurface ? (
-                <QuillNotebookBtwFrame
+                <QuillNotebookBtw
                     presentation={presentation}
                     description={CONVERSATION_DESCRIPTION}
                     onClose={onClose}

@@ -3,11 +3,11 @@ import { useState } from 'react'
 import { IconInfo } from '@posthog/icons'
 import { LemonButton, LemonSelect, LemonTag, Popover, Tooltip } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonSlider } from 'lib/lemon-ui/LemonSlider'
 import { LemonTextArea } from 'lib/lemon-ui/LemonTextArea'
 import { LemonWidget } from 'lib/lemon-ui/LemonWidget'
 import { Spinner } from 'lib/lemon-ui/Spinner'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { SandboxHourlyPrice } from 'scenes/notebooks/Notebook/SandboxHourlyPrice'
 
 import { idleTimeoutOptions } from './notebookKernelInfoLogic'
@@ -15,26 +15,21 @@ import {
     FREE_PRICE_TOOLTIP,
     PRICE_TOOLTIP,
     formatCores,
+    NotebookKernelInfoState,
     formatMemory,
     useNotebookKernelInfo,
 } from './notebookKernelInfoState'
 import { QuillNotebookKernelInfo } from './QuillNotebookKernelInfo'
 
 export const NotebookKernelInfo = (): JSX.Element => {
-    const {
-        values,
-        actions,
-        closeKernelInfo,
-        refresh,
-        startOrRestartKernel,
-        startActionLabel,
-        startActionInFlight,
-        showLoadingState,
-        isDockerKernel,
-        hasKernelInfoDetails,
-    } = useNotebookKernelInfo()
+    const state = useNotebookKernelInfo()
+    const quillSurface = useQuillSurface()
+    return quillSurface ? <QuillNotebookKernelInfo state={state} /> : <LemonNotebookKernelInfo state={state} />
+}
+
+function LemonNotebookKernelInfo({ state }: { state: NotebookKernelInfoState }): JSX.Element {
+    const { values, actions, closeKernelInfo } = state
     const [isOpen, setIsOpen] = useState(false)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const {
         kernelInfo,
         executionResult,
@@ -58,6 +53,11 @@ export const NotebookKernelInfo = (): JSX.Element => {
         isSandboxComputeFree,
         computeBlockedReason,
         computeOptionsFailed,
+        startActionLabel,
+        startActionInFlight,
+        showLoadingState,
+        isDockerKernel,
+        hasKernelInfoDetails,
     } = values
     const {
         clearExecution,
@@ -69,11 +69,9 @@ export const NotebookKernelInfo = (): JSX.Element => {
         applyComputePreset,
         setIdleTimeoutSeconds,
         resetConfigToKernel,
+        startOrRestartKernel,
+        loadKernelInfoAndComputeOptions,
     } = actions
-
-    if (todayRailNav) {
-        return <QuillNotebookKernelInfo />
-    }
 
     const kernelInfoDetails =
         kernelInfo && hasKernelInfoDetails ? (
@@ -112,7 +110,7 @@ export const NotebookKernelInfo = (): JSX.Element => {
                 <LemonButton
                     size="xsmall"
                     type="secondary"
-                    onClick={refresh}
+                    onClick={() => loadKernelInfoAndComputeOptions()}
                     loading={actionInFlight.refresh}
                     disabled={hasActionInFlight && !actionInFlight.refresh}
                 >
@@ -261,7 +259,7 @@ export const NotebookKernelInfo = (): JSX.Element => {
                         <LemonButton
                             size="small"
                             type="primary"
-                            onClick={startOrRestartKernel}
+                            onClick={() => startOrRestartKernel()}
                             loading={startActionInFlight}
                             disabled={hasActionInFlight && !startActionInFlight}
                             disabledReason={computeBlockedReason ?? undefined}

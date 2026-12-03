@@ -153,8 +153,10 @@ export interface notebookKernelInfoLogicValues {
     executionResultLoading: boolean
     hasActionInFlight: boolean
     hasConfigChanges: boolean
+    hasKernelInfoDetails: boolean
     idleTimeoutSeconds: number
     isBusyStatus: boolean
+    isDockerKernel: boolean
     isEditingConfig: boolean
     isModalKernel: boolean
     isRunning: boolean
@@ -169,6 +171,9 @@ export interface notebookKernelInfoLogicValues {
     selectedHourlyPrice: number | null
     selectedMemory: number | null
     selectedPresetKey: string | null
+    showLoadingState: boolean
+    startActionInFlight: boolean
+    startActionLabel: 'Restart' | 'Start'
     statusInfo: {
         label: string
         tone: 'danger' | 'default' | 'success' | 'warning'
@@ -220,6 +225,9 @@ export interface notebookKernelInfoLogicActions {
         payload?: any
     }
     loadKernelInfo: () => any
+    loadKernelInfoAndComputeOptions: () => {
+        value: true
+    }
     loadKernelInfoFailure: (
         error: string,
         errorObject?: any
@@ -280,6 +288,9 @@ export interface notebookKernelInfoLogicActions {
     startKernel: () => {
         value: true
     }
+    startOrRestartKernel: () => {
+        value: true
+    }
     stopKernel: () => {
         value: true
     }
@@ -302,6 +313,11 @@ export interface notebookKernelInfoLogicMeta {
         isBusyStatus: (isStarting: boolean, actionInFlight: KernelActionInFlight) => boolean
         hasActionInFlight: (actionInFlight: KernelActionInFlight) => boolean
         isModalKernel: (kernelInfo: NotebookKernelInfo | null) => boolean
+        isDockerKernel: (kernelInfo: NotebookKernelInfo | null) => boolean
+        hasKernelInfoDetails: (kernelInfo: NotebookKernelInfo | null) => boolean
+        showLoadingState: (kernelInfoLoading: boolean, kernelInfo: NotebookKernelInfo | null) => boolean
+        startActionLabel: (isRunning: boolean) => 'Restart' | 'Start'
+        startActionInFlight: (actionInFlight: KernelActionInFlight, isStarting: boolean) => boolean
         localFrames: (kernelInfo: NotebookKernelInfo | null) => NotebookKernelFrame[]
         cpuOptions: (computeOptions: NotebookComputeOptionsResponseApi | null) => number[]
         memoryOptions: (computeOptions: NotebookComputeOptionsResponseApi | null) => number[]
@@ -366,6 +382,8 @@ export const notebookKernelInfoLogic = kea<notebookKernelInfoLogicType>([
         startKernel: true,
         stopKernel: true,
         restartKernel: true,
+        startOrRestartKernel: true,
+        loadKernelInfoAndComputeOptions: true,
         saveKernelConfig: (
             config: { cpu_cores?: number; memory_gb?: number; idle_timeout_seconds?: number },
             nextAction: 'start' | 'restart'
@@ -570,6 +588,33 @@ export const notebookKernelInfoLogic = kea<notebookKernelInfoLogicType>([
             (s) => [s.kernelInfo],
             (kernelInfo: NotebookKernelInfo | null) => kernelInfo?.backend === 'modal',
         ],
+        isDockerKernel: [
+            (s) => [s.kernelInfo],
+            (kernelInfo: NotebookKernelInfo | null) => kernelInfo?.backend === 'docker',
+        ],
+        hasKernelInfoDetails: [
+            (s) => [s.kernelInfo],
+            (kernelInfo: NotebookKernelInfo | null) =>
+                !!(
+                    kernelInfo?.last_used_at ||
+                    kernelInfo?.kernel_id ||
+                    kernelInfo?.kernel_pid ||
+                    kernelInfo?.sandbox_id
+                ),
+        ],
+        showLoadingState: [
+            (s) => [s.kernelInfoLoading, s.kernelInfo],
+            (kernelInfoLoading: boolean, kernelInfo: NotebookKernelInfo | null) => kernelInfoLoading && !kernelInfo,
+        ],
+        startActionLabel: [
+            (s) => [s.isRunning],
+            (isRunning: boolean): 'Restart' | 'Start' => (isRunning ? 'Restart' : 'Start'),
+        ],
+        startActionInFlight: [
+            (s) => [s.actionInFlight, s.isStarting],
+            (actionInFlight: KernelActionInFlight, isStarting: boolean) =>
+                actionInFlight.start || actionInFlight.restart || actionInFlight.save || isStarting,
+        ],
         localFrames: [(s) => [s.kernelInfo], (kernelInfo: NotebookKernelInfo | null) => kernelInfo?.frames ?? []],
         cpuOptions: [
             (s) => [s.computeOptions],
@@ -688,6 +733,24 @@ export const notebookKernelInfoLogic = kea<notebookKernelInfoLogicType>([
         ],
     }),
     listeners(({ actions, props, values }) => ({
+        startOrRestartKernel: () => {
+            const { isModalKernel, hasConfigChanges, selectedCpu, selectedMemory, idleTimeoutSeconds, isRunning } =
+                values
+            if (isModalKernel && hasConfigChanges && selectedCpu != null && selectedMemory != null) {
+                actions.saveKernelConfig(
+                    { cpu_cores: selectedCpu, memory_gb: selectedMemory, idle_timeout_seconds: idleTimeoutSeconds },
+                    isRunning ? 'restart' : 'start'
+                )
+            } else if (isRunning) {
+                actions.restartKernel()
+            } else {
+                actions.startKernel()
+            }
+        },
+        loadKernelInfoAndComputeOptions: () => {
+            actions.loadKernelInfo()
+            actions.loadComputeOptions()
+        },
         startKernel: async () => {
             try {
                 await api.notebooks.kernelStart(props.shortId)

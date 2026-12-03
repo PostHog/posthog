@@ -1,6 +1,6 @@
 import { LemonInput, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
-import { Spinner } from 'lib/lemon-ui/Spinner'
+import { NotebookComponentTitleStatus } from 'lib/components/MarkdownNotebook/NotebookComponentTitleStatus'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { QuillNotebookNodeTitle } from './QuillNotebookNodeTitle'
@@ -8,13 +8,18 @@ import { useNotebookNodeTitle } from './useNotebookNodeTitle'
 
 export function NotebookNodeTitle(): JSX.Element {
     const quillSurface = useQuillSurface()
+    const state = useNotebookNodeTitle()
+
+    if (quillSurface) {
+        return <QuillNotebookNodeTitle state={state} />
+    }
+
     const {
         mode,
         isTaskCreate,
         title,
         titlePlaceholder,
         titleStatus,
-        onTitleStatusClick,
         cellLabel,
         customTitle,
         cellTitle,
@@ -23,11 +28,7 @@ export function NotebookNodeTitle(): JSX.Element {
         commitEdit,
         onKeyUp,
         startEditing,
-    } = useNotebookNodeTitle()
-
-    if (quillSurface) {
-        return <QuillNotebookNodeTitle />
-    }
+    } = state
 
     const suggestedTaskTitle = (
         <span className="NotebookNodeTitle flex items-center gap-2" title={title}>
@@ -38,20 +39,6 @@ export function NotebookNodeTitle(): JSX.Element {
         </span>
     )
 
-    const titleStatusTag = titleStatus ? (
-        <LemonTag
-            type={titleStatus.type}
-            size="small"
-            className="uppercase shrink-0"
-            icon={titleStatus.loading ? <Spinner textColored /> : undefined}
-            disabledReason={titleStatus.loading ? 'Updating status' : undefined}
-            title={titleStatus.tooltip}
-            onClick={onTitleStatusClick}
-        >
-            {titleStatus.label}
-        </LemonTag>
-    ) : null
-
     const cellTitleDisplay = cellLabel ? (
         <span title={cellTitle} className="NotebookNodeTitle flex items-center gap-2 truncate">
             <span className="font-semibold">{cellLabel}</span>
@@ -60,7 +47,7 @@ export function NotebookNodeTitle(): JSX.Element {
     ) : (
         <span title={title} className="NotebookNodeTitle flex items-center gap-2 min-w-0">
             <span className="truncate">{title}</span>
-            {titleStatusTag}
+            {titleStatus ? <NotebookComponentTitleStatus status={titleStatus} /> : null}
         </span>
     )
 

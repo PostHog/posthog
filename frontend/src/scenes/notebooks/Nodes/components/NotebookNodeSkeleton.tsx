@@ -8,7 +8,8 @@ export function NotebookNodeSkeleton({ className }: { className?: string }): JSX
     const quillSurface = useQuillSurface()
 
     if (quillSurface) {
-        return <Skeleton className={className || 'h-4 w-full'} />
+        // Skeleton merges Tailwind classes, so the caller's size overrides this default
+        return <Skeleton className={`h-4 w-full ${className ?? ''}`} />
     }
 
     return <LemonSkeleton className={className} />

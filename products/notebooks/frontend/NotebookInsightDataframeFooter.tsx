@@ -7,7 +7,7 @@ import { NotebookCellOutputNameFooter } from 'scenes/notebooks/Nodes/components/
 import { returnVariableValidationError } from 'scenes/notebooks/Nodes/NotebookNodeSQLV2'
 
 import { notebookInsightDataframeLogic, NotebookInsightDataframeLogicProps } from './notebookInsightDataframeLogic'
-import { QuillNotebookInsightDataframeStatus } from './QuillNotebookInsightDataframeStatus'
+import { QuillNotebookInsightDataframeFooter } from './QuillNotebookInsightDataframeFooter'
 
 export function NotebookInsightDataframeFooter(props: NotebookInsightDataframeLogicProps): JSX.Element {
     const logic = notebookInsightDataframeLogic(props)
@@ -17,7 +17,7 @@ export function NotebookInsightDataframeFooter(props: NotebookInsightDataframeLo
     return (
         <NotebookCellOutputNameFooter returnVariable={returnVariable} onChange={setReturnVariable}>
             {quillSurface ? (
-                <QuillNotebookInsightDataframeStatus
+                <QuillNotebookInsightDataframeFooter
                     returnVariable={returnVariable}
                     validationError={returnVariableValidationError(returnVariable)}
                     isPreparing={isPreparing}

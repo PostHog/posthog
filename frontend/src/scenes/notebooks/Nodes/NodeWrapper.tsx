@@ -10,7 +10,6 @@ import { NotebookNodeLogicProps, notebookNodeLogic } from './notebookNodeLogic'
 import { KNOWN_NODES } from '../utils'
 import { NotebookNodeTitle } from './components/NotebookNodeTitle'
 import { NotebookNodeContext } from './NotebookNodeContext'
-import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { NodeWrapperActions } from './components/NodeWrapperActions'
 import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import {
@@ -54,7 +53,6 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
         unmountWhenOutOfView = false,
     } = props
 
-    const quillSurface = useQuillSurface()
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const [titleBadge, setTitleBadge] = useState<ReactNode>(null)
     const { isEditable, editingNodeIds, containerSize, isShared } = useValues(mountedNotebookLogic)
@@ -229,8 +227,8 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
                                 {!inView ? (
                                     <>
                                         <div className="h-10 p-2 flex justify-between">
-                                            <NotebookNodeSkeleton className={quillSurface ? 'h-4 w-1/4' : 'w-1/4'} />
-                                            <NotebookNodeSkeleton className={quillSurface ? 'h-4 w-20' : 'w-20'} />
+                                            <NotebookNodeSkeleton className="w-1/4" />
+                                            <NotebookNodeSkeleton className="w-20" />
                                         </div>
                                         {/* eslint-disable-next-line react/forbid-dom-props */}
                                         <div

@@ -25,69 +25,21 @@ export const FREE_PRICE_TOOLTIP =
 
 type KernelInfoLogic = ReturnType<typeof notebookKernelInfoLogic.build>
 
-/** The kernel panel's state and handlers, shared by the LemonUI and quill panels. */
-export function useNotebookKernelInfo(): {
+export type NotebookKernelInfoState = {
     values: KernelInfoLogic['values']
     actions: KernelInfoLogic['actions']
     closeKernelInfo: () => void
-    refresh: () => void
-    startOrRestartKernel: () => void
-    startActionLabel: string
-    startActionInFlight: boolean
-    showLoadingState: boolean
-    isDockerKernel: boolean
-    hasKernelInfoDetails: boolean
-} {
+}
+
+/** Mounts the kernel panel's logic once, for the dispatcher to hand to the LemonUI or quill panel. */
+export function useNotebookKernelInfo(): NotebookKernelInfoState {
     const { shortId, isShared } = useValues(notebookLogic)
     const { setShowKernelInfo } = useActions(notebookSettingsLogic)
     const logic = notebookKernelInfoLogic({ shortId, isShared })
     useAttachedLogic(logic, notebookLogic)
-    const values = useValues(logic)
-    const actions = useActions(logic)
-    const { kernelInfo, isModalKernel, hasConfigChanges, selectedCpu, selectedMemory, idleTimeoutSeconds, isRunning } =
-        values
-
-    const startOrRestartKernel = (): void => {
-        if (isModalKernel && hasConfigChanges && selectedCpu != null && selectedMemory != null) {
-            actions.saveKernelConfig(
-                {
-                    cpu_cores: selectedCpu,
-                    memory_gb: selectedMemory,
-                    idle_timeout_seconds: idleTimeoutSeconds,
-                },
-                isRunning ? 'restart' : 'start'
-            )
-            return
-        }
-        if (isRunning) {
-            actions.restartKernel()
-            return
-        }
-        actions.startKernel()
-    }
-
     return {
-        values,
-        actions,
+        values: useValues(logic),
+        actions: useActions(logic),
         closeKernelInfo: () => setShowKernelInfo(false),
-        refresh: () => {
-            actions.loadKernelInfo()
-            actions.loadComputeOptions()
-        },
-        startOrRestartKernel,
-        startActionLabel: isRunning ? 'Restart' : 'Start',
-        startActionInFlight:
-            values.actionInFlight.start ||
-            values.actionInFlight.restart ||
-            values.actionInFlight.save ||
-            values.isStarting,
-        showLoadingState: values.kernelInfoLoading && !kernelInfo,
-        isDockerKernel: kernelInfo?.backend === 'docker',
-        hasKernelInfoDetails: !!(
-            kernelInfo?.last_used_at ||
-            kernelInfo?.kernel_id ||
-            kernelInfo?.kernel_pid ||
-            kernelInfo?.sandbox_id
-        ),
     }
 }

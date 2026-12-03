@@ -11,7 +11,7 @@ import {
     Text,
 } from '@posthog/quill'
 
-export function QuillNotebookBtwFrame({
+export function QuillNotebookBtw({
     presentation,
     description,
     onClose,

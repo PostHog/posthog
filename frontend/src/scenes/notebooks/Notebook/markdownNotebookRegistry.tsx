@@ -47,13 +47,12 @@ import {
 import { useInView } from 'react-intersection-observer'
 
 import { IconComment, IconImage } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSelect, LemonTextArea, lemonToast } from '@posthog/lemon-ui'
+import { LemonButton, LemonSelect, lemonToast } from '@posthog/lemon-ui'
 import {
     Button,
     Field,
     FieldDescription,
     FieldLabel,
-    Input,
     Select,
     SelectContent,
     SelectItem,
@@ -61,7 +60,6 @@ import {
     SelectValue,
     Skeleton,
     Text,
-    Textarea,
 } from '@posthog/quill'
 
 import {
@@ -72,6 +70,7 @@ import {
 import { NotebookComponentToolbarExtrasContext } from 'lib/components/MarkdownNotebook/componentToolbarExtras'
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
 import { isDiscussionCommentProps } from 'lib/components/MarkdownNotebook/markdown'
+import { ComponentFormInput, EmbedEdit, LatexEdit } from 'lib/components/MarkdownNotebook/registry'
 import {
     NotebookComponentBlockNode,
     NotebookComponentDefinition,
@@ -336,7 +335,7 @@ export const MARKDOWN_NODE_DEFINITIONS: {
     { tagName: 'RecordingPlaylist', category: 'Data', label: 'Session recordings' },
     { tagName: 'Experiment', category: 'Experiment' },
     { tagName: 'Image', category: 'Media', EditComponent: ImageEdit },
-    { tagName: 'Embed', category: 'Media', EditComponent: EmbedEdit },
+    { tagName: 'Embed', category: 'Media', EditComponent: NotebookEmbedEdit },
     { tagName: 'Latex', category: 'Media', label: 'LaTeX', EditComponent: LatexEdit },
     { tagName: 'FeatureFlag', category: 'PostHog', label: 'Feature flag' },
     { tagName: 'Survey', category: 'PostHog' },
@@ -1055,13 +1054,10 @@ export function MountedRealNotebookNodeComponent({
     )
 }
 
-function useImageEditUpload(
-    updateProps: NotebookComponentRenderProps['updateProps'],
-    alt: string
-): Pick<ReturnType<typeof useUploadFiles>, 'setFilesToUpload' | 'filesToUpload' | 'uploading'> & {
-    uploadDisabledReason: string | undefined
-    uploadTooltip: string | null
-} {
+export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+    const src = typeof node.props.src === 'string' ? node.props.src : ''
+    const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
+    const formRef = useRef<HTMLDivElement | null>(null)
     const { objectStorageAvailable } = useValues(preflightLogic)
     const { setFilesToUpload, filesToUpload, uploading } = useUploadFiles({
         onUpload: (url, fileName) => {
@@ -1073,28 +1069,9 @@ function useImageEditUpload(
             lemonToast.error(`Error uploading image: ${detail}`)
         },
     })
-
-    return {
-        setFilesToUpload,
-        filesToUpload,
-        uploading,
-        uploadDisabledReason: objectStorageAvailable ? undefined : 'Enable object storage to upload images',
-        uploadTooltip: objectStorageAvailable ? 'Click here or drag and drop to upload an image' : null,
-    }
-}
-
-export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const src = typeof node.props.src === 'string' ? node.props.src : ''
-    const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
-    const formRef = useRef<HTMLDivElement | null>(null)
-    const { setFilesToUpload, filesToUpload, uploading, uploadDisabledReason, uploadTooltip } = useImageEditUpload(
-        updateProps,
-        alt
-    )
     const quillSurface = useQuillSurface()
-    const autoFocus = wasNotebookNodeJustInserted(node.id)
-    const changeSrc = (value: string): void => updateProps({ src: value })
-    const changeAlt = (value: string): void => updateProps({ alt: value })
+    const uploadDisabledReason = objectStorageAvailable ? undefined : 'Enable object storage to upload images'
+    const uploadTooltip = objectStorageAvailable ? 'Click here or drag and drop to upload an image' : undefined
 
     return (
         <div className="MarkdownNotebook__component-form" ref={formRef}>
@@ -1112,7 +1089,7 @@ export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): 
                             variant="outline"
                             loading={uploading}
                             disabledReason={uploadDisabledReason}
-                            tooltip={uploadTooltip ?? undefined}
+                            tooltip={uploadTooltip}
                         >
                             <IconImage />
                             Upload image
@@ -1130,96 +1107,19 @@ export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): 
                     )
                 }
             />
-            {quillSurface ? (
-                <>
-                    <Input
-                        aria-label="Image URL"
-                        value={src}
-                        onChange={(event) => changeSrc(event.target.value)}
-                        placeholder="Image URL"
-                        autoFocus={autoFocus}
-                    />
-                    <Input
-                        aria-label="Alt text"
-                        value={alt}
-                        onChange={(event) => changeAlt(event.target.value)}
-                        placeholder="Alt text"
-                    />
-                </>
-            ) : (
-                <>
-                    <LemonInput value={src} onChange={changeSrc} placeholder="Image URL" autoFocus={autoFocus} />
-                    <LemonInput value={alt} onChange={changeAlt} placeholder="Alt text" />
-                </>
-            )}
+            <ComponentFormInput
+                value={src}
+                onChange={(value) => updateProps({ src: value })}
+                placeholder="Image URL"
+                autoFocus={wasNotebookNodeJustInserted(node.id)}
+            />
+            <ComponentFormInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
         </div>
     )
 }
 
-export function EmbedEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const src = typeof node.props.src === 'string' ? node.props.src : ''
-    const title = typeof node.props.title === 'string' ? node.props.title : ''
-    const quillSurface = useQuillSurface()
-    const autoFocus = wasNotebookNodeJustInserted(node.id)
-    const changeTitle = (value: string): void => updateProps({ title: value })
-    const changeSrc = (value: string): void => updateProps({ src: value })
-
-    return (
-        <div className="MarkdownNotebook__component-form">
-            {quillSurface ? (
-                <>
-                    <Input
-                        aria-label="Title"
-                        value={title}
-                        onChange={(event) => changeTitle(event.target.value)}
-                        placeholder="Title"
-                        autoFocus={autoFocus}
-                    />
-                    <Input
-                        aria-label="URL"
-                        value={src}
-                        onChange={(event) => changeSrc(event.target.value)}
-                        placeholder="Enter URL or iframe URL"
-                    />
-                </>
-            ) : (
-                <>
-                    <LemonInput value={title} onChange={changeTitle} placeholder="Title" autoFocus={autoFocus} />
-                    <LemonInput value={src} onChange={changeSrc} placeholder="Enter URL or iframe URL" />
-                </>
-            )}
-        </div>
-    )
-}
-
-export function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const content = typeof node.props.content === 'string' ? node.props.content : ''
-    const quillSurface = useQuillSurface()
-    const autoFocus = wasNotebookNodeJustInserted(node.id)
-    const changeContent = (value: string): void => updateProps({ content: value })
-
-    return (
-        <div className="MarkdownNotebook__component-form">
-            {quillSurface ? (
-                <Textarea
-                    aria-label="LaTeX"
-                    className="field-sizing-content min-h-20 font-mono"
-                    value={content}
-                    onChange={(event) => changeContent(event.target.value)}
-                    placeholder="E = mc^2"
-                    autoFocus={autoFocus}
-                />
-            ) : (
-                <LemonTextArea
-                    value={content}
-                    onChange={changeContent}
-                    placeholder="E = mc^2"
-                    minRows={3}
-                    autoFocus={autoFocus}
-                />
-            )}
-        </div>
-    )
+function NotebookEmbedEdit(props: NotebookComponentRenderProps): JSX.Element {
+    return <EmbedEdit {...props} urlPlaceholder="Enter URL or iframe URL" />
 }
 
 export function getNodeAttributes(

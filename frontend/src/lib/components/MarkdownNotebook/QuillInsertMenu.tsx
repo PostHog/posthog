@@ -8,10 +8,7 @@ export function QuillInsertMenu({ id, view }: { id?: string; view: InsertMenuVie
     return (
         <div
             data-quill
-            className={clsx(
-                view.className,
-                'flex flex-col gap-1 rounded-md border border-border bg-card p-1 text-card-foreground shadow-md scroll-mask-y-4 scroll-py-4'
-            )}
+            className={clsx(view.className, 'flex flex-col gap-1 scroll-mask-y-4 scroll-py-4')}
             contentEditable={false}
             style={view.style}
             id={id}

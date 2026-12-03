@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { SCRATCHPAD_NOTEBOOK } from '~/models/notebooksModel'
 
@@ -11,12 +11,12 @@ import { QuillNotebookCallout } from './QuillNotebookCallout'
 export function NotebookNotices({ shortId }: { shortId: string }): JSX.Element {
     const { isTemplate } = useValues(notebookLogic)
     const { duplicateNotebook } = useActions(notebookLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
 
     return (
         <>
             {isTemplate &&
-                (todayRailNav ? (
+                (quillSurface ? (
                     <QuillNotebookCallout
                         actionLabel="Create copy"
                         onAction={duplicateNotebook}
@@ -37,7 +37,7 @@ export function NotebookNotices({ shortId }: { shortId: string }): JSX.Element {
                     </LemonBanner>
                 ))}
             {shortId === SCRATCHPAD_NOTEBOOK.short_id ? (
-                todayRailNav ? (
+                quillSurface ? (
                     <QuillNotebookCallout
                         actionLabel="Convert to notebook"
                         onAction={duplicateNotebook}

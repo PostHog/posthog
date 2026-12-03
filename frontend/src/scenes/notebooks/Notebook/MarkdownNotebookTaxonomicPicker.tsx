@@ -6,8 +6,8 @@ import {
     TaxonomicFilterGroupType,
     TaxonomicFilterValue,
 } from 'lib/components/TaxonomicFilter/types'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { QuillNotebookPickerDialog } from './QuillNotebookPickerDialog'
 
@@ -30,7 +30,7 @@ export function MarkdownNotebookTaxonomicPicker({
     onClose,
     onSelect,
 }: MarkdownNotebookTaxonomicPickerProps): JSX.Element {
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
     // Remount per open so a previous search query doesn't carry over
     const filter = isOpen ? (
         <TaxonomicFilter
@@ -44,7 +44,7 @@ export function MarkdownNotebookTaxonomicPicker({
         />
     ) : null
 
-    if (todayRailNav) {
+    if (quillSurface) {
         return (
             <QuillNotebookPickerDialog
                 isOpen={isOpen}

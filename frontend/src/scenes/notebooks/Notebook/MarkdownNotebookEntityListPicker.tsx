@@ -3,9 +3,9 @@ import { type ReactNode } from 'react'
 import { IconPlus } from '@posthog/icons'
 import { LemonButton, LemonInput, Tooltip } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { MarkdownNotebookEntityListPickerItem, useEntityListPickerItems } from './markdownNotebookEntityListPickerItems'
 import { QuillMarkdownNotebookEntityListPicker } from './QuillMarkdownNotebookEntityListPicker'
@@ -33,9 +33,9 @@ export function MarkdownNotebookEntityListPicker({
     onSelect,
 }: MarkdownNotebookEntityListPickerProps): JSX.Element {
     const { search, setSearch, filteredItems, isLoading } = useEntityListPickerItems(isOpen, loadItems)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillSurface = useQuillSurface()
 
-    if (todayRailNav) {
+    if (quillSurface) {
         return (
             <QuillMarkdownNotebookEntityListPicker
                 isOpen={isOpen}

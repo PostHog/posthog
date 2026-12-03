@@ -49,6 +49,8 @@ import { NotebookJupyterCellActions } from './NotebookJupyterCellActions'
 import { NotebookJupyterPromptButton } from './NotebookJupyterPromptButton'
 import { getMarkdownNotebookComponentDefinition } from './registry'
 import {
+    ComponentTitleDisplay,
+    ComponentTitleTone,
     NotebookBlockNode,
     NotebookComponentBlockNode,
     NotebookComponentDefinition,
@@ -60,14 +62,6 @@ import { getNodeFingerprint } from './utils'
 
 const EDIT_FOCUS_TIMEOUT_MS = 10_000
 const EDIT_FOCUS_RETRY_MS = 50
-
-export type ComponentTitleTone = 'default' | 'insight' | 'sql' | 'data' | 'media' | 'experiment' | 'code' | 'posthog'
-
-export type ComponentTitleDisplay = {
-    label: string
-    tone: ComponentTitleTone
-    icon: ReactNode
-}
 
 export type NotebookComponentShellProps = {
     node: NotebookComponentBlockNode
@@ -170,7 +164,6 @@ export function NotebookComponentShell({
         }),
         [componentPanels, showEditPanel, showViewPanel]
     )
-    const [titleDraft, setTitleDraft] = useState<string | null>(null)
     const [isEditingTitle, setIsEditingTitle] = useState(false)
     const toolbarMenuItems = withoutNotebookMenuIcons([
         showResourceLink
@@ -200,10 +193,6 @@ export function NotebookComponentShell({
         mode === 'edit' && onBtw ? { label: 'BTW', onClick: onBtw, disabledReason: askAIDisabledReason } : null,
     ])
     const hasToolbarMenu = toolbarMenuItems.some(Boolean)
-    // Escape blurs the input, which fires commitTitle synchronously before the titleDraft
-    // state update lands — this ref lets commitTitle see the cancel intent in that same tick
-    const cancellingTitleRef = useRef(false)
-    const titleInputValue = titleDraft ?? userTitle
     const titleStatusTag = titleStatus ? <NotebookComponentTitleStatus status={titleStatus} /> : null
     const setComponentPanels = (panels: ComponentPanelVisibility): void => {
         if (!persistComponentPanelVisibility) {
@@ -277,31 +266,6 @@ export function NotebookComponentShell({
         },
         [definition?.persistNodeId, node.id, updateNode]
     )
-    const commitTitle = (): void => {
-        if (cancellingTitleRef.current) {
-            cancellingTitleRef.current = false
-            return
-        }
-        if (titleDraft === null) {
-            return
-        }
-        const nextTitle = titleDraft.trim()
-        setTitleDraft(null)
-        if (nextTitle !== userTitle) {
-            updateProps({ title: nextTitle || undefined })
-        }
-    }
-    const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-        if (event.key === 'Enter') {
-            event.preventDefault()
-            event.currentTarget.blur()
-        } else if (event.key === 'Escape') {
-            event.preventDefault()
-            cancellingTitleRef.current = true
-            setTitleDraft(null)
-            event.currentTarget.blur()
-        }
-    }
     const isRunnableCell = !!runHandler
 
     const runFromKeyboard = (): boolean => {
@@ -836,17 +800,12 @@ export function NotebookComponentShell({
                             mode={mode}
                             isTitleEditable={isTitleEditable}
                             isEditingTitle={isEditingTitle}
-                            titleInputValue={titleInputValue}
+                            setIsEditingTitle={setIsEditingTitle}
+                            userTitle={userTitle}
                             titlePlaceholder={titlePlaceholder}
                             resolvedTitle={resolvedTitle}
                             hasOpenComponentPanel={hasOpenComponentPanel}
-                            onStartEditing={() => setIsEditingTitle(true)}
-                            onDraftChange={setTitleDraft}
-                            onFinishEditing={() => {
-                                commitTitle()
-                                setIsEditingTitle(false)
-                            }}
-                            onTitleKeyDown={handleTitleKeyDown}
+                            onCommitTitle={(title) => updateProps({ title })}
                             onToggleAllPanels={toggleAllComponentPanels}
                         />
                         {titleBadge}

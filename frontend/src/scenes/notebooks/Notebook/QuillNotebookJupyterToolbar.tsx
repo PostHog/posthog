@@ -1,6 +1,3 @@
-import { useState } from 'react'
-import { createPortal } from 'react-dom'
-
 import {
     IconChevronDown,
     IconFastForward,
@@ -26,11 +23,11 @@ import {
 
 import { IconArrowDown, IconArrowUp } from 'lib/lemon-ui/icons'
 
-import { NotebookJupyterShortcutsModal } from './NotebookJupyterShortcutsModal'
 import {
     NOTEBOOK_JUPYTER_CELL_TYPE_OPTIONS,
     NotebookJupyterCellType,
     NotebookJupyterToolbarState,
+    NotebookJupyterToolbarViewProps,
 } from './notebookJupyterToolbarState'
 
 type ToolButtonProps = {
@@ -146,65 +143,58 @@ function QuillJupyterExpandedTools({ state }: { state: NotebookJupyterToolbarSta
 
 export function QuillNotebookJupyterToolbar({
     state,
-    collapsedContainer,
-}: {
-    state: NotebookJupyterToolbarState
-    collapsedContainer?: HTMLElement | null
-}): JSX.Element {
-    const [isExpanded, setIsExpanded] = useState(false)
+    isExpanded,
+    onToggleExpanded,
+    hasCollapsedContainer,
+}: NotebookJupyterToolbarViewProps): JSX.Element {
     const toggleLabel = isExpanded ? 'Show fewer notebook controls' : 'Show more notebook controls'
 
-    const toolbar = (
-        <>
-            <Toolbar
-                aria-label="Notebook controls"
-                className={cn(
-                    'NotebookJupyterToolbar max-w-full rounded-md border border-border bg-card p-0.5',
-                    isExpanded ? 'sticky top-0 z-10 mb-2' : 'w-fit flex-nowrap',
-                    !isExpanded && !collapsedContainer && 'ms-auto mb-2'
-                )}
-                // Keeps focus, and with it command mode, on the selected cell while a button is clicked.
-                onMouseDown={(event) => event.preventDefault()}
-                data-attr="notebook-jupyter-toolbar"
+    return (
+        <Toolbar
+            aria-label="Notebook controls"
+            className={cn(
+                'NotebookJupyterToolbar max-w-full rounded-md border border-border bg-card p-0.5',
+                isExpanded ? 'sticky top-0 z-10 mb-2' : 'w-fit flex-nowrap',
+                !isExpanded && !hasCollapsedContainer && 'ms-auto mb-2'
+            )}
+            // Keeps focus, and with it command mode, on the selected cell while a button is clicked.
+            onMouseDown={(event) => event.preventDefault()}
+            data-attr="notebook-jupyter-toolbar"
+        >
+            <ToolButton
+                label="Run the selected cell"
+                tooltip="Run the selected cell and select the next one (Shift+Enter)"
+                icon={<IconPlayFilled />}
+                disabledReason={state.runCellDisabledReason}
+                onClick={state.runCell}
+                dataAttr="notebook-jupyter-run-cell"
+            />
+            <ToolButton
+                label="Interrupt the kernel"
+                tooltip="Interrupt the kernel (I, I)"
+                icon={<IconStopFilled />}
+                disabledReason={state.interruptDisabledReason}
+                onClick={state.interrupt}
+                dataAttr="notebook-jupyter-interrupt"
+            />
+            <ToolButton
+                label="Restart the kernel"
+                tooltip="Restart the kernel (0, 0)"
+                icon={<IconRefresh />}
+                disabledReason={state.restartDisabledReason}
+                onClick={state.restart}
+            />
+            {isExpanded && <QuillJupyterExpandedTools state={state} />}
+            <ToolbarButton
+                size="icon"
+                aria-label={toggleLabel}
+                tooltip={toggleLabel}
+                aria-expanded={isExpanded}
+                onClick={onToggleExpanded}
+                data-attr="notebook-jupyter-toggle-toolbar"
             >
-                <ToolButton
-                    label="Run the selected cell"
-                    tooltip="Run the selected cell and select the next one (Shift+Enter)"
-                    icon={<IconPlayFilled />}
-                    disabledReason={state.runCellDisabledReason}
-                    onClick={state.runCell}
-                    dataAttr="notebook-jupyter-run-cell"
-                />
-                <ToolButton
-                    label="Interrupt the kernel"
-                    tooltip="Interrupt the kernel (I, I)"
-                    icon={<IconStopFilled />}
-                    disabledReason={state.interruptDisabledReason}
-                    onClick={state.interrupt}
-                    dataAttr="notebook-jupyter-interrupt"
-                />
-                <ToolButton
-                    label="Restart the kernel"
-                    tooltip="Restart the kernel (0, 0)"
-                    icon={<IconRefresh />}
-                    disabledReason={state.restartDisabledReason}
-                    onClick={state.restart}
-                />
-                {isExpanded && <QuillJupyterExpandedTools state={state} />}
-                <ToolbarButton
-                    size="icon"
-                    aria-label={toggleLabel}
-                    tooltip={toggleLabel}
-                    aria-expanded={isExpanded}
-                    onClick={() => setIsExpanded(!isExpanded)}
-                    data-attr="notebook-jupyter-toggle-toolbar"
-                >
-                    <IconChevronDown className={isExpanded ? 'rotate-180' : undefined} />
-                </ToolbarButton>
-            </Toolbar>
-            <NotebookJupyterShortcutsModal />
-        </>
+                <IconChevronDown className={isExpanded ? 'rotate-180' : undefined} />
+            </ToolbarButton>
+        </Toolbar>
     )
-
-    return !isExpanded && collapsedContainer ? createPortal(toolbar, collapsedContainer) : toolbar
 }
