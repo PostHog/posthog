@@ -2141,6 +2141,7 @@ filters:
         - '!posthog/temporal/entitlement_reactions/test_*.py'
         - 'posthog/entitlements/**'
         - '!posthog/entitlements/test_*.py'
+        - 'products/*/backend/entitlement_reactors.py'
         - products/billing_alerts/backend/temporal/__init__.py
         - products/billing_alerts/backend/temporal/activities.py
         - products/billing_alerts/backend/temporal/retry_policy.py
