@@ -348,6 +348,10 @@ The coordinator's lifetime is seconds regardless of fan-out width; throttling ha
 
 **Per-scout holdback (`withheld_skills`).** The same flag payload carries a hard denylist for keeping an unreleased scout off the fleet while dogfooding it on a single project. A `withheld_skills` list (a `default_team_config` fleet-wide default, overridable per team via `team_configs[<id>].withheld_skills` with replace-not-merge semantics — set `[]` to release the full fleet to one team) names scouts that, for a held-back team, are never seeded into its `LLMSkill` rows (`sync_canonical_skills` skips them), never get a `SignalScoutConfig` (`register_missing_configs` drops them from its return), and are never dispatched. Resolved by `_resolve_withheld_skills`, most-specific-layer-first like the run caps. Unlike the soft `enabled_skills` seed allowlist (a default a user can still toggle on), this is a hard gate at the seed + dispatch layer — e.g. `default_team_config.withheld_skills = ["signals-scout-error-tracking"]` with `team_configs["2"].withheld_skills = []` dogfoods error tracking on project 2 only.
 
+**Percentage release of a withheld scout (`withheld_release_rollout`).** `default_team_config.withheld_release_rollout` is a `{skill_name: percent}` map that releases a scout withheld by the fleet default to a stable share of projects. A project is released when `withheld_release_bucket(canonical_team_id, skill_name)` (a sha256 bucket from 0 to 99, salted with the skill name) is below the percent, so a wider percent keeps every project a narrower one released. It applies only to a list that came from `default_team_config.withheld_skills`: a team whose own `team_configs[<id>].withheld_skills` names the scout stays withheld, and a team whose own list omits it stays released. A skill absent from the map, or a value that is not an integer from 0 to 100, reads as 0, and setting the percent back to 0 withholds the scout again on the next read, which is the kill switch. It resolves inside `_resolve_withheld_skills`, so the seed, dispatch, config API, profile, suggestions, and report-check paths agree without a change of their own. For example, `default_team_config.withheld_release_rollout = {"signals-scout-dreaming": 5}` releases memory upkeep to 5% of projects.
+
+**Fleet sweep (`fleet_sweep`).** The tick skips the canonical sync and config registration for wildcard projects, so a new canonical scout, a released withheld scout, or a removed canonical reaches those projects only when a sync runs there. Opening a scouts surface runs one. The periodic `sweep_signal_scout_fleet` Celery task (every 10 minutes, `scout_harness/fleet_sweep.py`) runs one for the rest. It is off unless the flag payload sets `fleet_sweep = {"enabled": true}`, and `max_projects_per_run` (default 50, capped at 500) bounds each run. Every sync stamps the project with the fleet fingerprint it synced at: the canonical fleet on disk, the fleet-shaping payload keys (`withheld_skills`, `withheld_release_rollout`, `enabled_skills`, `enabled_interval_minutes`, `max_enabled_scouts`), and the scouts past their sunset. The sweep syncs only the wildcard projects with an enabled scout whose stamp is stale, through the same `sync_scout_fleet` path as a visit, recorded as `surface=sweep` on `signals_scout_fleet_synced`. With no fingerprint change it does no per-project work. It refuses to start when the canonical fleet lost a mass prune's worth of scouts since the last completed sweep, and it stops at the first project whose sync trips the mass-prune wire. Both halt the sweep until the fingerprint changes again. The first enabled run syncs every project in the population once, because no project has a stamp yet.
+
 ### `RunSignalsScoutWorkflow`
 
 Child workflow per planned run. Defined in `backend/temporal/agentic/scout_scheduler.py`.
@@ -372,9 +376,20 @@ namespaces, so they single-flight independently at the Temporal server: the `run
 (`"manual"`) and a workflow's "Run scout" step (`"workflow"`, `backend/scout_harness/workflow_runs.py`,
 called from the workflows product's `workflow_scout_runs` endpoint). Neither stamps `last_run_at`,
 and neither feeds the failure-streak breaker whose threshold is sized on the schedule. The gates they
-share (enrolment kill switch, daily run budget, Signals quota, daily report limit, in-flight
-single-flight) live in `backend/scout_harness/run_gates.py`; the workflow path adds a 30-minute
+share (enrolment kill switch, daily run budget, Signals quota, daily report limit, the scout's own
+spend limit, in-flight single-flight) live in `backend/scout_harness/run_gates.py`; the workflow path adds a 30-minute
 per-`(team, skill)` cooldown, a backstop that does not have to trust the workflow's masking config.
+
+**Per-scout spend limits.** A scout config may carry `spend_limit_usd` with a rolling `spend_limit_window` (`day`, `week` or `month`: the trailing 24 hours, 7 days or 30 days), set together or both null.
+`backend/scout_harness/spend_limits.py` sums `SignalScoutRun.total_spend` (USD cents) over the config's runs created inside the window, with a null spend as zero and private trial runs left out, in one grouped query that runs only when a config has a limit.
+The coordinator drops an over-limit config from the due list before the per-project caps count it, and adds `skipped_spend_limit` to `signals_scout_capacity_tick` and `signals_scout_coordinator_tick`.
+Every other run path (the `run` endpoint, a workflow step and its queued fires, a trial, a report check, an onboarding run) refuses with the `scout_spend_limit_reached` rejection from `run_gates.check_scout_spend_limit`.
+The limit is soft: it is read before a run starts and never during one, so a scout can go over by the cost of one run.
+It is not a pause, so the scout keeps `enabled` and `status`, and runs again when earlier spend leaves the window or the limit is raised or removed.
+The config API returns `spend_in_window_usd` and `spend_limit_reached`, and refuses a change to the limit from a scout's own sandbox token.
+The `run` activity reads the limit again before paid work starts, because a planned run can start after a delay.
+On a scout with the lifecycle lock, a change to the limit needs the lock's owner-or-admin claim, because a low limit stops every run.
+The feature is behind the `scouts-spend-limit` flag, read per project: with the flag off the config API refuses to set a limit (clearing one still works), a stored limit is ignored on every run path, and the two read fields report no limit state.
 
 A workflow fire that the cooldown or the in-flight gate turns away is queued as a
 `SignalScoutPendingTrigger` row (`backend/scout_harness/workflow_trigger_queue.py`), unless the step
@@ -421,8 +436,11 @@ potential → candidate → in_progress → ready
 # RESOLVED is terminal and never re-promotes: a recurrence spawns a fresh report, linked back to the
 # resolved one via a recurrence_of report link (assign_and_emit_signal_activity). A report dismissed with a
 # reason that claims the issue is fixed (already_fixed, fixed_outside_posthog, pr_merged) makes the
-# same claim, so it forks the same way. A wrong_repo dismissal also forks so repository selection
-# can run again; every other dismissal reason absorbs later signals silently
+# same claim, so it forks the same way. A dismissal that rejects the report rather than the issue
+# (wrong_repo, wrong_assignee, report_unclear, analysis_wrong, no_action_needed, verified_manually,
+# other) also forks, so the issue can surface again; wrong_repo also lets repository selection run
+# again. Only wontfix_intentional and wontfix_irrelevant, which say the issue is unwanted, and
+# server-written or unknown codes absorb later signals silently
 # (recurrence.py). The pipeline records each successor with a typed recurrence_of link. Generic related_to
 # links do not control signal assignment. Matching follows this successor chain, including
 # preference-dismissed reports that must keep absorbing signals. Repeated feedback does not break
@@ -620,14 +638,15 @@ Notes:
 
 Per-team singleton config for Signals settings, including the default autonomy priority threshold.
 
-| Field                            | Type            | Description                                                                  |
-| -------------------------------- | --------------- | ---------------------------------------------------------------------------- |
-| `id`                             | UUID (PK)       | Primary key (UUIDModel)                                                      |
-| `team`                           | OneToOne → Team | Owning team (`related_name="signal_team_config"`)                            |
-| `default_autostart_priority`     | CharField       | Default severity threshold for auto-start (`P0`–`P4`, where `P0` is highest) |
-| `github_issue_writeback_enabled` | Boolean         | Opt-in public comments on source GitHub issues. Defaults to `false`.         |
-| `created_at`                     | DateTime        | Auto-set on creation                                                         |
-| `updated_at`                     | DateTime        | Auto-set on save                                                             |
+| Field                                    | Type            | Description                                                                      |
+| ---------------------------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `id`                                     | UUID (PK)       | Primary key (UUIDModel)                                                          |
+| `team`                                   | OneToOne → Team | Owning team (`related_name="signal_team_config"`)                                |
+| `default_autostart_priority`             | CharField       | Default severity threshold for auto-start (`P0`–`P4`, where `P0` is highest)     |
+| `github_issue_writeback_enabled`         | Boolean         | Opt-in public comments on source GitHub issues. Defaults to `false`.             |
+| `auto_close_inactive_reports_after_days` | SmallInt (null) | Days without activity before a report closes. 0 is off. Null means never chosen. |
+| `created_at`                             | DateTime        | Auto-set on creation                                                             |
+| `updated_at`                             | DateTime        | Auto-set on save                                                                 |
 
 Notes:
 
@@ -636,6 +655,11 @@ Notes:
 - A project that never set `autostart_enabled` and still stores `P4`, or has no row, runs on `P2` (`effective_autostart_priority` in `backend/models.py`). The API reads that threshold back. Setting the switch on such a project stores `P2`, and choosing `P4` also stores the switch as on. Other picks leave the switch null, because an explicit `true` waives the per-reviewer opt-in for trial PRs.
 - `SignalUserAutonomyConfig.autostart_priority` holds a per-user override (`null` = use the team default). The inbox UI exposes it as the "My threshold" control on the same card, where a "Default" segment maps to `null` and inherits the project threshold.
 - `github_issue_writeback_enabled` adds a report link to each source GitHub issue after the report notification completes. The comment contains no report title or research. The report requires project access.
+- `auto_close_inactive_reports_after_days` sets the window of the hourly inactivity sweep (`backend/report_auto_close.py`), and 0 turns the sweep off. The API accepts 0 and the windows in `SUPPORTED_INACTIVITY_DAYS`. The sweep moves a `ready` or `pending_input` report to `suppressed` when the report had no activity for that many days, and writes a `dismissal` artefact with the reason `inactive`.
+- Activity is a change to the report row (a new signal, a research pass), a work log artefact other than `ranking_score` that was written or edited, a `SignalReportAction` row (a person opened or rated the report), or a webhook event on a linked pull request. A person's conversation comment counts through the `signals_pull_request_comments` consumer (`backend/webhook_consumers.py`), and a bot's comment does not. Reports written by a person (`user_authored`) never close this way.
+- A null value means the team never chose. The sweep then covers the project only when the project was created on or after `AUTO_CLOSE_DEFAULT_ON_FROM`, so an older project keeps its backlog until the team turns the setting on. The API reads the applied number of days back.
+- The dismissal receiver queues `close_inactive_report_pr`, which closes the pull requests that PostHog opened on its own, with a comment that names the inactivity and the setting. A pull request under a person's claim stays open, also when a task that the person started opened it. It uses the batch GitHub lane and retries, because nobody waits on the close and the sweep never selects a dismissed report again. A step closed for inactivity does not roll up into its plan. A person can restore the report. A later matching signal starts a new report linked `recurrence_of`, because a suppressed report never promotes again (`backend/recurrence.py`).
+- One run closes at most `SWEEP_TEAM_BATCH_SIZE` reports per project, so a project that turns the setting on sees its backlog close over several runs. A run that stops at `SWEEP_BATCH_SIZE` or its deadline leaves the rest for the next run and counts in `signals_inactive_reports_sweep_stopped_at_bound_total`.
 - GitHub comments run in a separate Temporal activity on every settle, including settles after the first notification. GitHub failures cannot prevent the report notification.
 - `SignalReportGithubComment` holds one claim per report and issue, with a lowercase repository name. Completed claims prevent repeat comments. Pending claims expire after ten minutes.
 - A later settle checks existing comments for a stable marker before it retries an expired claim. An incomplete comment read leaves the claim pending. GitHub provides no atomic comment idempotency key, so this is best-effort recovery.
@@ -643,6 +667,7 @@ Notes:
 - A report's `source_issue` artefacts count as source issues too. Scout and user-authored reports skip research, so their writeback runs from a Celery task queued after the write commits (`source_issues.py`). A source issue gets a comment only after the team's GitHub source ingests that issue; grouping queues the writeback again when the issue's signal joins the report.
 - Grouping attaches a GitHub issue signal to the oldest open report whose `source_issue` names the same issue, before similarity matching and without the specificity check. Resolved, suppressed, failed, closed, and deleted reports do not take it.
 - Grouping records the issue of each GitHub issue signal as a `source_issue` on the report the signal opens or joins, in the assignment transaction. A scout that later files about the same issue can then find that report through `open_report_for_source_issue`.
+- A scout or member filing (`emit_report`) creates no report for an issue that an open report already names, and returns that report with `source_issue_already_reported`. A `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link to that report allows a separate report. The check runs again inside the create transaction under a per-issue advisory lock, so concurrent filings for one issue create one report.
 - See [GitHub issue comments](../../docs/internal/signals-github-writeback.md) for recovery limits and diagnostic logs.
 
 ### `SignalUserAutonomyConfig`
@@ -1051,6 +1076,8 @@ Important side effects:
 
 Source filters (`config.hogql_filter`) share one rollout gate, `source_filters.writable_sources`: a source appears in `filter_catalogs`, takes a preview, and accepts a saved filter only when its catalog is eligible and its rollout state lets the organization in.
 `filter_preview` (`source_filter_preview.py`) reads the records created in the last 7 days with emission's own window field, built-in conditions and saved scope allowlist, and binds the expression to the active catalog version the save would pin.
+Each emitting table's `SignalSourceTableConfig.preview_record` holds the HogQL expressions that show a record (id, identifier, title, URL).
+A source offers a preview (`preview_supported` in `filter_catalogs`) only when every table that emits its signals sets one.
 Unlike emission, it runs as the requester under warehouse access control, so a user without access to the source table gets `access_denied` and no rows.
 It creates no signals, calls no AI, and moves no sync cursor.
 A source config with a saved filter also returns a read-only `filter_status`, built from its `SignalSourceFilterState` rows: `failing` while a fetch failed and no later fetch succeeded, with the error, the time it failed, and the earliest window still to read again.
@@ -1483,7 +1510,7 @@ A pull request that already has an assignee is left alone, and so is one that so
 Without the flag the older rule stands: every suggested reviewer who opted in is added as an assignee, and there is no DRI.
 
 > [!WARNING]
-> Keep the `signals-pr-dri-assignee` flag on the PostHog organization only until a team-level off switch exists in the inbox settings. Assigning people on a customer's GitHub is that team's decision, and today a team cannot turn the rule off: removing `owners.yaml` only changes who gets picked.
+> Keep the `signals-pr-dri-assignee` flag on the PostHog organization only until a team-level off switch exists in the Self-driving settings. Assigning people on a customer's GitHub is that team's decision, and today a team cannot turn the rule off: removing `owners.yaml` only changes who gets picked.
 
 The ownership lookup reads the files through `posthog.ownership`, with the GitHub integration the team already connected, so a private repository resolves wherever that installation covers it. A repository no installation covers is still read anonymously, which answers for a public repository only. The lookup reads `owners.yaml` and nothing else, so a repository declaring ownership in CODEOWNERS alone falls back to the suggested reviewers. CODEOWNERS as a second format behind the same resolver interface is still open.
 
@@ -1861,6 +1888,7 @@ products/signals/
 │   │   ├── lazy_seed.py             # Canonical SKILL.md → LLMSkill sync (sync_canonical_skills)
 │   │   ├── limits.py                # DEFAULT_MAX_RUNTIME_S + ACTIVITY_SLACK_S + WORKFLOW_HARD_CEILING_S + trigger-source vocabulary
 │   │   ├── run_gates.py             # Pre-dispatch gates shared by the off-schedule run paths
+│   │   ├── spend_limits.py          # Per-scout rolling spend limit read, shared by the coordinator and run_gates
 │   │   ├── workflow_runs.py         # Dispatch for a workflow step that runs a scout
 │   │   ├── serializers.py           # DRF serializers for runs / scratchpad / project profile
 │   │   ├── views.py                 # SignalScoutRunViewSet, SignalScratchpadViewSet, SignalProjectProfileViewSet
@@ -1963,6 +1991,7 @@ products/signals/
 │   ├── signals-scout-logs/          # Scout fleet: logs anomaly watcher
 │   ├── signals-scout-error-tracking/         # Scout fleet: error tracking anomaly watcher
 │   ├── signals-scout-revenue-analytics/      # Scout fleet: revenue anomaly watcher
+│   ├── signals-scout-business-metrics/       # Scout fleet: warehouse business metrics + key driver analysis
 │   ├── signals-scout-surveys/                # Scout fleet: surveys anomaly + theme-aggregation watcher
 │   ├── signals-scout-observability-gaps/     # Scout fleet: structural-gap watcher (P3 recommendations)
 │   └── signals-scout-csp-violations/         # Scout fleet: CSP violation watcher

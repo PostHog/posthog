@@ -26,7 +26,7 @@ class PostHogConfig(AppConfig):
     name = "posthog"
     verbose_name = "PostHog"
 
-    def ready(self):
+    def ready(self) -> None:
         # Route all JSONField (jsonb) decode through orjson before any query runs.
         if settings.JSONFIELD_ORJSON_DECODE:
             from posthog.helpers.orjson_jsonfield import apply as apply_orjson_jsonfield  # noqa: PLC0415
@@ -53,10 +53,12 @@ class PostHogConfig(AppConfig):
         # shell) would lose them. They live in dedicated import-light modules — never wire
         # ready() through an API module, even one that looks light today.
         import posthog.checks  # noqa: F401, PLC0415
+        import posthog.proxy_signal_handlers  # noqa: F401, PLC0415
         import posthog.user_analytics_deletion  # noqa: F401, PLC0415
         import posthog.request_log_signal_handlers  # noqa: F401, PLC0415
         import posthog.workos_radar_signal_handlers  # noqa: F401, PLC0415
         import posthog.models.file_system.signal_handlers  # noqa: F401, PLC0415
+        import posthog.integrations.mirror.signal_handlers  # noqa: F401, PLC0415
         import posthog.caching.organization_serializer_cache  # noqa: F401, PLC0415
         import posthog.models.activity_logging.signal_handlers  # noqa: F401, PLC0415
 
@@ -151,15 +153,6 @@ class PostHogConfig(AppConfig):
         # load feature flag definitions if not already loaded
         if not posthoganalytics.disabled and posthoganalytics.feature_flag_definitions() is None:
             posthoganalytics.load_feature_flags()
-
-        if settings.SKIP_ASYNC_MIGRATIONS_SETUP:
-            logger.warning("Skipping async migrations setup. This is unsafe in production!")
-        else:
-            from posthog.async_migrations.setup import (
-                setup_async_migrations,  # noqa: PLC0415 — keeps the heavy dep off the import path
-            )
-
-            setup_async_migrations()
 
         from posthog.api.file_system import registrations as file_system_registrations
 

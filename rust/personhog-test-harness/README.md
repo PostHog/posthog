@@ -139,6 +139,36 @@ target/debug/personhog-test-harness gate --publish --pg-target-table posthog_per
   --kill-after 5s --identity-crash-after 7s --publisher-crash-after 9s
 ```
 
+### Changelog followers
+
+`--followers N` spawns N follower replicas and checks followed reads two ways: live, a read two seconds after each acked probe write must show it, and at the end every acked write must be visible through a followed read. A follower that cannot answer leaves the read to Postgres, so the stack runs on `posthog_person`, the table a replica reads, and `--followers` refuses any other `--pg-target-table`.
+The live check runs only when the sole chaos is a writer pause, where Postgres lacks the write and only a fresh follower can show it. Other runs have the end-of-run check only.
+
+```bash
+# Followed reads while Postgres does not hold the writes yet
+cargo run -p personhog-test-harness -- gate --followers 2 --pg-target-table posthog_person \
+  --writer-pause-after 1s --verify-followers-before-writer-resume
+
+# A follower crash and restart, and a partition-count migration
+cargo run -p personhog-test-harness -- gate --followers 2 --pg-target-table posthog_person \
+  --follower-crash-after 6s
+cargo run -p personhog-test-harness -- gate --followers 2 --pg-target-table posthog_person \
+  --partitions 4 --migrate-after 8s --migrate-to-partitions 8
+```
+
+`traffic` reads through followers when `TRAFFIC_FOLLOWER_ROUTER_URL` names a router that has them. Each probe write is read back there as a flag context two seconds after its ack. The reads are counted in `personhog_traffic_followed_reads_total` by who answered, a follower or Postgres, and whether the answer held the write. One rule is a violation, also while pods are being killed: a follower that was confirmed current after the ack must show the write. `stack --followers N` holds a stack whose router reads through followers, to run `traffic` against locally.
+
+```bash
+target/debug/personhog-test-harness stack --followers 2 --pg-target-table posthog_person \
+  --ready-file /tmp/personhog-stack.json
+# With the router and identity addresses from the ready file:
+TRAFFIC_ROUTER_URL=http://127.0.0.1:24054 TRAFFIC_FOLLOWER_ROUTER_URL=http://127.0.0.1:24054 \
+  TRAFFIC_IDENTITY_URL=http://127.0.0.1:24054 TRAFFIC_PG_TARGET_TABLE=posthog_person \
+  TRAFFIC_TEAM_IDS=900301,900302 TRAFFIC_HOSTILE_TEAM_ID=900399 \
+  TRAFFIC_PERSONS_DB_URL=postgres://posthog:posthog@localhost:5432/posthog_persons \
+  target/debug/personhog-test-harness traffic
+```
+
 ### Chaos disruptions
 
 Disruptions fire mid-traffic, scheduled relative to the start of the traffic phase (spawned stack only).

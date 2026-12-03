@@ -35,12 +35,29 @@ from temporalio import activity
 from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.temporal.common.heartbeat import Heartbeater
-from posthog.temporal.session_replay.rasterize_recording.types import NavigationChange, navigation_from_export_context
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
+from products.replay_vision.backend.core.scanners.base import (
+    STEP_CORE,
+    STEP_LOOKUPS,
+    STEP_MAX_OUTPUT_TOKENS,
+    STEP_SIGNALS,
+    TIMESTAMP_CITATION_RE,
+    BaseScanner,
+    BaseScannerOutput,
+    ChipSegment,
+    MissionStep,
+    Segment,
+    SignalFinding,
+    SignalsResponse,
+    TextSegment,
+    render_signals_instruction,
+)
+from products.replay_vision.backend.core.scanners.classifier import ClassifierScanner
+from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.gemini_client import AI_PRODUCT, replay_gemini_client
+from products.replay_vision.backend.gemini_client import AI_PRODUCT, hit_output_cap, replay_gemini_client
 from products.replay_vision.backend.learned_rules import ScanRules, load_scan_rules
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.tags import slugify_tag
@@ -73,24 +90,6 @@ from products.replay_vision.backend.temporal.network_capture import SessionNetwo
 from products.replay_vision.backend.temporal.network_tool import NetworkIndex, build_network_index
 from products.replay_vision.backend.temporal.pii_check import keep_unrequested_pii_out
 from products.replay_vision.backend.temporal.scanners import scanner_from_snapshot
-from products.replay_vision.backend.temporal.scanners.base import (
-    STEP_CORE,
-    STEP_LOOKUPS,
-    STEP_MAX_OUTPUT_TOKENS,
-    STEP_SIGNALS,
-    TIMESTAMP_CITATION_RE,
-    BaseScanner,
-    BaseScannerOutput,
-    ChipSegment,
-    MissionStep,
-    Segment,
-    SignalFinding,
-    SignalsResponse,
-    TextSegment,
-    render_signals_instruction,
-)
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierScanner
-from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.temporal.state import load_scanner_llm_inputs, load_session_network
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
@@ -100,6 +99,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
+from products.session_replay.backend.facade.api import navigation_from_export_context
+from products.session_replay.backend.facade.contracts import NavigationChange
 
 logger = structlog.get_logger(__name__)
 
@@ -909,7 +910,7 @@ async def _run_step(
 
         text = (response.text or "").strip()
         parsed, error = _parse_and_validate(step, text)
-        capped = error is not None and _hit_output_cap(response)
+        capped = error is not None and hit_output_cap(response)
         if capped:
             # The cap counts thoughts, so the usual "respond with raw JSON" correction would only re-run the
             # same reasoning into the same wall. Name the cause so the re-prompt asks for less thinking.
@@ -1007,11 +1008,6 @@ def _strip_control_chars(value: Any) -> Any:
     if isinstance(value, list):
         return [_strip_control_chars(item) for item in value]
     return value
-
-
-def _hit_output_cap(response: Any) -> bool:
-    candidates = getattr(response, "candidates", None) or []
-    return bool(candidates) and getattr(candidates[0], "finish_reason", None) == types.FinishReason.MAX_TOKENS
 
 
 def _step_config(step: MissionStep, cache_name: str | None) -> types.GenerateContentConfig:

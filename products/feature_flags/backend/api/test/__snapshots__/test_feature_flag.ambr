@@ -713,6 +713,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -809,8 +810,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1058,11 +1057,16 @@
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.15
   '''
-  SELECT "feature_flags_teamfeatureflagsconfig"."property_matching_version" AS "property_matching_version"
+  SELECT "feature_flags_teamfeatureflagsconfig"."team_id" AS "team_id",
+         "feature_flags_teamfeatureflagsconfig"."minimal_flag_called_events" AS "minimal_flag_called_events",
+         "feature_flags_teamfeatureflagsconfig"."property_matching_version" AS "property_matching_version",
+         "feature_flags_teamfeatureflagsconfig"."null_counts_as_not_set" AS "null_counts_as_not_set"
   FROM "feature_flags_teamfeatureflagsconfig"
-  WHERE "feature_flags_teamfeatureflagsconfig"."team_id" = 99999
-  ORDER BY "feature_flags_teamfeatureflagsconfig"."team_id" ASC
-  LIMIT 1
+  WHERE "feature_flags_teamfeatureflagsconfig"."team_id" IN (1,
+                                                             2,
+                                                             3,
+                                                             4,
+                                                             5 /* ... */)
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.16
@@ -1086,8 +1090,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1200,8 +1202,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1453,8 +1453,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",
@@ -1542,6 +1540,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1737,6 +1736,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1777,6 +1777,7 @@
          "T5"."uuid",
          "T5"."current_organization_id",
          "T5"."current_team_id",
+         "T5"."type",
          "T5"."email",
          "T5"."pending_email",
          "T5"."distinct_id",
@@ -1841,6 +1842,7 @@
          "posthog_user"."uuid",
          "posthog_user"."current_organization_id",
          "posthog_user"."current_team_id",
+         "posthog_user"."type",
          "posthog_user"."email",
          "posthog_user"."pending_email",
          "posthog_user"."distinct_id",
@@ -1935,14 +1937,15 @@
          "posthog_experiment"."name",
          "posthog_experiment"."feature_flag_id",
          "posthog_experiment"."start_date",
-         "posthog_experiment"."end_date"
+         "posthog_experiment"."end_date",
+         "posthog_experiment"."feature_flag_rule_id"
   FROM "posthog_experiment"
-  WHERE (NOT "posthog_experiment"."deleted"
-         AND "posthog_experiment"."feature_flag_id" IN (1,
-                                                        2,
-                                                        3,
-                                                        4,
-                                                        5 /* ... */))
+  WHERE ("posthog_experiment"."feature_flag_id" IN (1,
+                                                    2,
+                                                    3,
+                                                    4,
+                                                    5 /* ... */)
+         AND NOT "posthog_experiment"."deleted")
   '''
 # ---
 # name: TestFeatureFlag.test_creating_static_cohort.8
@@ -1966,8 +1969,6 @@
          "posthog_team"."ingested_production_event",
          "posthog_team"."ingested_production_event_last_checked_at",
          "posthog_team"."person_processing_opt_out",
-         "posthog_team"."secret_api_token",
-         "posthog_team"."secret_api_token_backup",
          "posthog_team"."session_recording_opt_in",
          "posthog_team"."session_recording_sample_rate",
          "posthog_team"."session_recording_minimum_duration_milliseconds",

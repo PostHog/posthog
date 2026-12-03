@@ -162,13 +162,15 @@ fn raw_v2_constraints_reject_duplicates_and_underflow_only_in_the_affected_flag(
         ("0e-400", true),
         ("-0.0", true),
     ] {
-        for property in [
-            format!(r#"{{"key":"example","type":"person","operator":"gt","value":{number}}}"#),
-            format!(r#"{{"key":"example","type":"person","value":{{"nested":[{number}]}}}}"#),
-        ] {
-            let raw = config()
+        for raw in [
+            config().to_string().replace(
+                "\"properties\":[]",
+                &format!(r#""properties":[{{"key":"example","type":"person","operator":"gt","value":{number}}}]"#),
+            ),
+            config()
                 .to_string()
-                .replace("\"properties\":[]", &format!("\"properties\":[{property}]"));
+                .replace("\"seed\":", &format!(r#""metadata":{{"nested":[{number}]}},"seed":"#)),
+        ] {
             let flag = read_raw(&raw);
             assert_eq!(result(&flag).is_ok(), valid, "{number}");
             if !valid {
@@ -371,7 +373,7 @@ fn semantic_limits_and_duplicate_ids_are_enforced() {
     let mut document = config();
     document["rules"][0]["targeting"]["properties"] = Value::Array(
         (0..100)
-            .map(|n| json!({"key": format!("tier-{n}"), "type": "person"}))
+            .map(|n| json!({"key": format!("tier-{n}"), "type": "person", "value": "preview"}))
             .collect(),
     );
     let flag = read(document.clone());
@@ -442,7 +444,11 @@ fn semantic_limits_and_duplicate_ids_are_enforced() {
 fn person_property_cases() -> Vec<(&'static str, Value)> {
     vec![
         ("exact", json!(["preview"])),
+        ("exact", json!("7.0")),
+        ("exact", json!(true)),
+        ("exact", json!("")),
         ("is_not", json!(false)),
+        ("is_not", json!([false, "7"])),
         ("is_set", Value::Null),
         ("is_not_set", Value::Null),
         ("regex", json!("^preview$")),
@@ -450,14 +456,18 @@ fn person_property_cases() -> Vec<(&'static str, Value)> {
         ("icontains", json!("view")),
         ("not_icontains", json!("view")),
         ("starts_with", json!("pre")),
+        ("starts_with", json!("7")),
         ("not_starts_with", json!("pre")),
         ("ends_with", json!("view")),
         ("not_ends_with", json!("view")),
         ("icontains_multi", json!(["a", "b"])),
+        ("icontains_multi", json!(["a", "7.0"])),
         ("not_icontains_multi", json!([])),
         ("gt", json!(2)),
         ("gte", json!("2")),
+        ("gte", json!(7.0)),
         ("lt", json!(3.5)),
+        ("lt", json!(-1.5)),
         ("lte", json!("3.5")),
         ("is_date_exact", json!("2024-01-01")),
         ("is_date_after", json!("-7d")),
@@ -501,8 +511,8 @@ fn person_properties_are_closed_before_reusing_operator_types() {
         );
     }
     for property in [
-        json!({"key": "tier", "type": "person"}),
-        json!({"key": "tier", "type": "person", "operator": null, "value": null, "negation": null}),
+        json!({"key": "tier", "type": "person", "value": "preview"}),
+        json!({"key": "tier", "type": "person", "operator": null, "value": "preview", "negation": null}),
     ] {
         let mut document = config();
         document["rules"][0]["targeting"]["properties"] = json!([property]);
@@ -529,6 +539,10 @@ fn person_properties_are_closed_before_reusing_operator_types() {
         ("cohort_name", json!([])),
         ("group_key_names", json!({"0": false})),
         ("extra", json!(true)),
+        // Without an operator the value is read as `exact`'s.
+        ("value", json!(7)),
+        ("value", json!([7])),
+        ("value", Value::Null),
     ] {
         let mut document = config();
         let mut property = json!({"key": "tier", "type": "person", "value": "preview"});
@@ -539,8 +553,34 @@ fn person_properties_are_closed_before_reusing_operator_types() {
             "{field}"
         );
     }
-    for (operator, value) in [
+    // A text operator compares JSON text, so a number is malformed; `person_property_cases` takes its text.
+    let numbers_on_text_operators = [
+        "exact",
+        "is_not",
+        "icontains",
+        "not_icontains",
+        "starts_with",
+        "not_starts_with",
+        "ends_with",
+        "not_ends_with",
+        "not_regex",
+    ]
+    .map(|operator| (operator, json!(7)));
+    for (operator, value) in numbers_on_text_operators.into_iter().chain([
         ("regex", json!(1)),
+        ("exact", json!(7.0)),
+        ("is_not", json!(["41", 42])),
+        ("icontains_multi", json!([7])),
+        ("not_icontains_multi", json!(["a", 7.0])),
+        ("exact", Value::Null),
+        ("is_not", json!({"plan": "pro"})),
+        ("exact", json!([])),
+        ("exact", json!(["pro", ["team"]])),
+        ("is_not", json!([{"plan": "pro"}])),
+        ("exact", json!(["pro", null])),
+        ("icontains_multi", json!(["a", true])),
+        ("not_icontains_multi", json!([null])),
+        ("not_icontains_multi", json!([["a"]])),
         ("icontains_multi", json!("x")),
         ("gt", json!(false)),
         ("is_date_exact", json!("not-a-date")),
@@ -560,15 +600,32 @@ fn person_properties_are_closed_before_reusing_operator_types() {
         ("semver_eq", json!("1.2.3-a_b")),
         ("semver_eq", json!("1_0.2.3")),
         ("semver_eq", json!("18446744073709551616.0.0")),
-    ] {
+    ]) {
+        let label = format!("{operator}: {value}");
         let mut document = config();
         document["rules"][0]["targeting"]["properties"] =
             json!([{"key": "example", "type": "person", "operator": operator, "value": value}]);
         assert_eq!(
-            result(&read(document)).as_ref().unwrap_err(),
-            &ParseError::Malformed("property.value")
+            result(&read(document)).as_ref().err(),
+            Some(&ParseError::Malformed("property.value")),
+            "{label}"
         );
     }
+}
+
+#[test]
+fn config_version_1_keeps_numbers_on_text_operators() {
+    let v1 = read(
+        json!({"groups": [{"rollout_percentage": 100, "properties": [
+            {"key": "build", "type": "person", "operator": "exact", "value": 7},
+            {"key": "plan", "type": "person", "operator": "icontains_multi", "value": [7, true]},
+            {"key": "plan", "type": "person"}
+        ]}]}),
+    );
+    assert!(v1.filters.non_v1.is_none());
+    let properties = v1.filters.groups[0].properties.as_ref().unwrap();
+    assert_eq!(properties[0].value, Some(json!(7)));
+    assert_eq!(properties[1].value, Some(json!([7, true])));
 }
 
 #[test]
@@ -664,7 +721,7 @@ fn preparation_reuses_parsing_and_accounts_for_raw_and_typed_data() {
     assert!(wrapper.flags[1].filters.non_v1.is_none());
     assert_eq!(wrapper.flags[1].filters.groups.len(), 1);
 
-    let values = vec![json!({"items": vec![Value::Null; 1000]}); 50];
+    let values = vec![json!(""); 50_000];
     let mut document = config();
     document["rules"][0]["targeting"]["properties"] =
         json!([{"key": "example", "type": "person", "value": values}]);

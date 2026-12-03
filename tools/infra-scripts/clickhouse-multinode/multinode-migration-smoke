@@ -2,7 +2,7 @@
 #
 # End-to-end smoke test for ClickHouse migrations against a multi-node topology.
 #
-# Boots one ClickHouse server per logical cluster (data + ai_events + aux + ops + sessions + logs),
+# Boots one ClickHouse server per logical cluster (data, the satellites, the ingestion layer, events and flags),
 # runs `manage.py migrate_clickhouse` with MULTINODE_CLICKHOUSE=1 (so migrations respect
 # their declared NodeRole instead of being collapsed to NodeRole.ALL), then runs the
 # verification script to assert each node ended up with the tables it should have.
@@ -25,7 +25,7 @@ cd "$SCRIPT_DIR/../../.."
 
 COMPOSE_FILE="docker-compose.multinode-clickhouse.yml"
 CH_SERVICES=(clickhouse-data clickhouse-ai-events clickhouse-aux clickhouse-ops clickhouse-sessions clickhouse-logs
-    clickhouse-ingestion-events clickhouse-ingestion-small clickhouse-ingestion-medium)
+    clickhouse-ingestion-events clickhouse-ingestion-small clickhouse-ingestion-medium clickhouse-events clickhouse-flags)
 INFRA_SERVICES=(zookeeper kafka db redis7)
 ALL_SERVICES=("${INFRA_SERVICES[@]}" "${CH_SERVICES[@]}")
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
@@ -172,10 +172,7 @@ export SECRET_KEY="${SECRET_KEY:-multinode-smoke-not-a-real-secret}"
 if [ -n "${PRIME_POSTGRES_FROM:-}" ] && [ -f "${PRIME_POSTGRES_FROM}" ]; then
     # CI primes Postgres from the master schema dump produced by the
     # "Validate migrations" job in ci-backend.yml. Loading via psql is much
-    # faster than running every Django migration from scratch. Pair this with
-    # SKIP_ASYNC_MIGRATIONS_SETUP=1 because PostHogConfig.ready() otherwise
-    # calls setup_async_migrations() and reads posthog_asyncmigration /
-    # posthog_instancesetting on every Django management command.
+    # faster than running every Django migration from scratch.
     #
     # The dump is created with `pg_dump --schema-only --clean --if-exists`
     # plus a data-only dump of django_migrations, so it's idempotent against
@@ -187,12 +184,8 @@ elif [ "${KEEP_POSTGRES:-0}" = "1" ]; then
     echo "==> KEEP_POSTGRES=1: skipping Django (Postgres) migrations"
 else
     SMOKE_STAGE="migrate_postgres"
-    # migrate_clickhouse itself doesn't query Postgres, but every Django
-    # management command runs PostHogConfig.ready(), which calls
-    # setup_async_migrations() and reads posthog_asyncmigration /
-    # posthog_instancesetting. Set SKIP_ASYNC_MIGRATIONS_SETUP=1 to skip that
-    # read path; CI does that and points PRIME_POSTGRES_FROM at a cached
-    # schema dump so this branch is only taken on cache miss.
+    # CI points PRIME_POSTGRES_FROM at a cached schema dump, so this branch
+    # is only taken on cache miss.
     echo "==> Running Django (Postgres) migrations..."
     # --skip-checks: the Django system check pass costs ~1 minute here and
     # runs in its own CI job already.

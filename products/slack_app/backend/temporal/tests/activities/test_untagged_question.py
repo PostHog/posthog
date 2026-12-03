@@ -89,6 +89,37 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
             ("channel never beats the authors auto", UntaggedFollowupMode.AUTO, True, False, [], "never", True),
             ("channel ask makes the authors auto ask first", UntaggedFollowupMode.AUTO, True, True, [], "ask", True),
             ("channel cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "ask", True),
+            ("channel auto cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "auto", True),
+            ("channel auto keeps the authors own ask first", UntaggedFollowupMode.ASK, True, True, [], "auto", True),
+            (
+                "channel auto answers an author who never picked",
+                None,
+                False,
+                False,
+                ["slack app unprompted answer started automatically"],
+                "auto",
+                True,
+            ),
+            (
+                "channel auto beats the workspace never for an author who never picked",
+                None,
+                False,
+                False,
+                ["slack app unprompted answer started automatically"],
+                "auto",
+                True,
+                UntaggedFollowupMode.NEVER,
+            ),
+            (
+                "workspace never stays without channel auto",
+                None,
+                True,
+                False,
+                [],
+                "ask",
+                True,
+                UntaggedFollowupMode.NEVER,
+            ),
             (
                 "channel mode ignored with the flag off",
                 UntaggedFollowupMode.AUTO,
@@ -101,8 +132,20 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         ]
     )
     def test_the_authors_mode_decides(
-        self, _name, user_mode, expect_stop, expect_prompt, expect_events, channel_mode=None, flag_on=False
+        self,
+        _name,
+        user_mode,
+        expect_stop,
+        expect_prompt,
+        expect_events,
+        channel_mode=None,
+        flag_on=False,
+        workspace_mode=None,
     ):
+        if workspace_mode is not None:
+            SlackSettings.objects.create(
+                slack_workspace_id="T_WS", slack_user_id=None, untagged_question_mode=workspace_mode
+            )
         if user_mode is not None:
             SlackSettings.objects.create(
                 slack_workspace_id="T_WS", slack_user_id="U_ALICE", untagged_question_mode=user_mode

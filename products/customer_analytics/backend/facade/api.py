@@ -61,6 +61,7 @@ from pydantic import ValidationError as PydanticValidationError
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager, IntegrationNotFound
@@ -68,11 +69,12 @@ from posthog.models import OrganizationMembership, Tag
 from posthog.models.activity_logging.activity_log import AuditableScope, Detail, Trigger, changes_between, log_activity
 from posthog.models.group.util import get_group_by_key
 from posthog.models.group_type_mapping import get_group_types_for_project
-from posthog.models.tag import tagify
+from posthog.models.tag import tag_assignment_transaction, tagify
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.team import Team
 from posthog.paging import Page, PageRequest
 from posthog.queryset_paging import select_page
+from posthog.tag_management import delete_unused_tags
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.conversations.backend.facade.api import (
@@ -147,6 +149,7 @@ from products.customer_analytics.backend.logic.book_activity_access import valid
 from products.customer_analytics.backend.logic.custom_property_definitions import (
     apply_option_side_effects,
     coerce_is_big_number,
+    get_available_custom_property_key,
     normalize_options,
 )
 from products.customer_analytics.backend.logic.custom_property_sync import sync_custom_properties_for_account
@@ -1079,33 +1082,32 @@ def _set_tags(
     renders its new tags without re-reading a stale prefetch (the mixin did the same)."""
     if tags is None:
         return
-    deduped_tags = list({tagify(t) for t in tags})
-    tagged_item_objects = []
-    added_tags: list[Tag] = []
-    for tag in deduped_tags:
-        tag_instance, _ = Tag.objects.get_or_create(name=tag, team_id=account.team_id)
-        tagged_item_instance, created = account.tagged_items.get_or_create(tag_id=tag_instance.id)
-        tagged_item_instance.tag = tag_instance
-        tagged_item_objects.append(tagged_item_instance)
-        if created:
-            added_tags.append(tag_instance)
-    removed_tags: list[Tag] = []
-    # Activity logging reads each deleted item's tag, its team and the tagged object.
-    removed_items = (
-        account.tagged_items.exclude(tag__name__in=deduped_tags)
-        .select_related("tag__team")
-        .prefetch_related("uuid_object")
-    )
-    for tagged_item in removed_items:
-        removed_tags.append(tagged_item.tag)
-        tagged_item.delete()
-    if removed_tags:
-        Tag.objects.filter(
-            Q(team_id=account.team_id) & Q(id__in=[tag.id for tag in removed_tags]) & Q(tagged_items__isnull=True)
-        ).delete()
-    account.prefetched_tags = tagged_item_objects  # type: ignore[attr-defined]
-    _schedule_account_tags_added(account, added_tags, actor, workflow_id=workflow_id)
-    _schedule_account_tags_removed(account, removed_tags, actor, workflow_id=workflow_id)
+    with tag_assignment_transaction([account.team_id]):
+        deduped_tags = list({tagify(t) for t in tags})
+        tagged_item_objects = []
+        added_tags: list[Tag] = []
+        for tag in deduped_tags:
+            tag_instance, _ = Tag.objects.get_or_create(name=tag, team_id=account.team_id)
+            tagged_item_instance, created = account.tagged_items.get_or_create(tag_id=tag_instance.id)
+            tagged_item_instance.tag = tag_instance
+            tagged_item_objects.append(tagged_item_instance)
+            if created:
+                added_tags.append(tag_instance)
+        removed_tags: list[Tag] = []
+        # Activity logging reads each deleted item's tag, its team and the tagged object.
+        removed_items = (
+            account.tagged_items.exclude(tag__name__in=deduped_tags)
+            .select_related("tag__team")
+            .prefetch_related("uuid_object")
+        )
+        for tagged_item in removed_items:
+            removed_tags.append(tagged_item.tag)
+            tagged_item.delete()
+        if removed_tags:
+            delete_unused_tags(account.team_id, [tag.id for tag in removed_tags])
+        account.prefetched_tags = tagged_item_objects  # type: ignore[attr-defined]
+        _schedule_account_tags_added(account, added_tags, actor, workflow_id=workflow_id)
+        _schedule_account_tags_removed(account, removed_tags, actor, workflow_id=workflow_id)
 
 
 def _schedule_account_tags_added(
@@ -1534,6 +1536,7 @@ def _to_custom_property_definition_view(
     return contracts.CustomPropertyDefinitionView(
         id=definition.id,
         name=definition.name,
+        key=definition.key,
         description=definition.description,
         display_type=definition.display_type,
         target_type=definition.target_type,
@@ -1715,7 +1718,7 @@ def create_custom_property_definition(
     options: list[dict[str, Any]] | None = None,
     target_type: str = TargetType.ACCOUNT.value,
     group_type_index: int | None = None,
-    organization_id,
+    organization_id: UUID,
     user: "User",
     was_impersonated: bool,
 ) -> contracts.CustomPropertyDefinitionView:
@@ -1724,6 +1727,7 @@ def create_custom_property_definition(
             team_id=team_id,
             created_by=user,
             name=name,
+            key=get_available_custom_property_key(team_id, name),
             description=description,
             display_type=display_type,
             target_type=target_type,
@@ -4472,6 +4476,7 @@ def _to_user_basic_info(user: "User | None") -> contracts.UserBasicInfo | None:
     if user is None:
         return None
     return contracts.UserBasicInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -4490,6 +4495,7 @@ def _notebook_user_to_basic_info(
     if user is None:
         return None
     return contracts.UserBasicInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -5326,7 +5332,7 @@ def _enforce_object_access(obj, user_access_control: "UserAccessControl", requir
 
 # --- Custom property values ---
 
-# Re-exported from logic so the presentation layer can catch them — hoglint forbids
+# Re-exported from logic so the presentation layer can catch them — Hoglint forbids
 # presentation importing logic directly, so these errors are part of the facade's surface.
 CustomPropertyDefinitionNotFound = _custom_property_values_logic.CustomPropertyDefinitionNotFound
 CustomPropertyValueHistoryTooLong = _custom_property_values_logic.CustomPropertyValueHistoryTooLong

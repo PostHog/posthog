@@ -37,8 +37,17 @@ func GetChecks() []Check {
 		{Name: "Disk space available", Run: checkDiskSpace},
 		{Name: "Network connectivity", Run: checkNetwork},
 		{Name: "Docker volumes", Run: checkDockerVolumes},
+		{Name: "Not a versioned release", Run: checkVersionedRelease},
 		{Name: "Object storage", Run: checkObjectStorage},
 	}
+}
+
+// Versioned releases ship posthog/version.py and may have async migrations pending, which current PostHog can no longer run.
+func checkVersionedRelease() CheckResult {
+	if FileExists("posthog/posthog/version.py") {
+		return CheckResult{Err: fmt.Errorf("this install is on a versioned PostHog release: complete every pending migration at /instance/async_migrations before upgrading")}
+	}
+	return CheckResult{Passed: true, Detail: "OK"}
 }
 
 func checkObjectStorage() CheckResult {

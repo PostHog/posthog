@@ -9,7 +9,7 @@ import contextlib
 import subprocess
 import dataclasses
 from collections.abc import Mapping
-from datetime import UTC
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,10 +17,16 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from django.db import connection
+from django.test import override_settings
 from django.utils import timezone
 
+from temporalio import activity
+from temporalio.client import WorkflowFailureError
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
 from posthog.egress.github.transport import GitHubRateLimitError
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import GitHubIntegrationError, Integration
 from posthog.storage import object_storage
 
@@ -51,6 +57,7 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     DRAFT_EVENT,
     LINK_BACK_START,
     OPEN_PULL_REQUESTS_OFF,
+    WriterPullRequestFailed,
     open_pull_request_for_run,
     settle_publication,
     source_github,
@@ -67,6 +74,12 @@ from products.knowledge_writer.backend.logic.records import (
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.merge_workflow import MergeCheckInputs, check_merge
+from products.knowledge_writer.backend.temporal.publish_workflow import (
+    MAX_FAILURE_CHARACTERS,
+    PublishInputs,
+    PublishWorkflow,
+    SettleInputs,
+)
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.models import Task, TaskRun
 
@@ -84,6 +97,11 @@ NEW_PAGE_PATH = "contents/docs/session-replay/retention-presets.mdx"
 NAV_PATH = "src/navs/index.js"
 BASE_SHA = "b" * 40
 BASE_TREE_SHA = "e" * 40
+FOREIGN_TREE_SHA = "f" * 40
+BRANCH_EXISTS_REFUSAL = '{"message":"Reference already exists","status":"422"}'
+UNSIGNED_COMMIT_REFUSAL = (
+    '{"message":"Repository rule violations found\\n\\nCommits must have verified signatures.\\n\\n","status":"422"}'
+)
 NEW_PAGE_NAV_LINE = "  { name: 'Retention presets', url: '/docs/session-replay/retention-presets' },"
 NAV_BASE = (
     "export default [\n"
@@ -122,7 +140,7 @@ KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
 START_PUBLISH = "products.knowledge_writer.backend.temporal.client.start_publish"
 CAPTURE_DRAFT = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
-GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_ai_gateway_anthropic_client"
+GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_anthropic_client"
 SHARING_PAGE_PATH = "contents/docs/session-replay/sharing.mdx"
 NEW_PAGE_HEADING = "# Retention presets"
 NEW_PAGE_LINE = "Pick a preset to keep recordings for 90 days."
@@ -261,6 +279,7 @@ class DocsGitHub:
         review_interruptions: int = 0,
         is_review_response_lost: bool = False,
         listing_status_code: int = 200,
+        is_signing_refused: bool = False,
     ) -> None:
         self.listed: list[dict] = [
             {
@@ -287,6 +306,7 @@ class DocsGitHub:
         self.is_review_response_lost = is_review_response_lost
         self.requested_reviewers: list[str] = []
         self.listing_status_code = listing_status_code
+        self.is_signing_refused = is_signing_refused
         self.trees: list[dict] = []
         self.commits: list[dict] = []
         self.commit_shas: list[str] = []
@@ -316,21 +336,17 @@ class DocsGitHub:
         if "/git/ref/heads/" in path:
             tip = self.branch_tip
             return MagicMock(status_code=404) if tip is None else _replied({"object": {"sha": tip}})
-        if f"/git/commits/{BASE_SHA}" in path:
-            return _replied({"sha": BASE_SHA, "tree": {"sha": BASE_TREE_SHA}})
+        if "/git/commits/" in path:
+            return _replied(self.read_commit(path.rsplit("/", 1)[1]))
         if path.endswith("/git/trees"):
             self.trees.append(kwargs["json_body"])
             return _created({"sha": _content_sha(kwargs["json_body"])})
         if path.endswith("/git/commits"):
             self.commits.append(kwargs["json_body"])
-            self.commit_shas.append(_content_sha(kwargs["json_body"]))
+            self.commit_shas.append(_content_sha({**kwargs["json_body"], "created": len(self.commits)}))
             return _created({"sha": self.commit_shas[-1]})
         if path.endswith("/git/refs"):
-            if self.branch_tip is not None:
-                return MagicMock(status_code=422)
-            self.created_branches.append(kwargs["json_body"])
-            self.branch_tip = kwargs["json_body"]["sha"]
-            return MagicMock(status_code=201)
+            return self.create_ref(kwargs["json_body"])
         if path.startswith("/repos/PostHog/posthog/commits/"):
             return MagicMock(status_code=200, text=SOURCE_DIFF)
         if "/contents/docs/published/docs/" in path:
@@ -350,6 +366,31 @@ class DocsGitHub:
         if head is not None:
             return _replied([listed for listed in self.listed if f"PostHog:{listed['head']['ref']}" == head])
         return _replied(self.listed)
+
+    def create_ref(self, ref: dict) -> MagicMock:
+        if self.branch_tip is not None:
+            return MagicMock(status_code=422, text=BRANCH_EXISTS_REFUSAL)
+        created_commit = self.created_commit(ref["sha"])
+        if self.is_signing_refused or created_commit.keys() & {"author", "committer"}:
+            return MagicMock(status_code=422, text=UNSIGNED_COMMIT_REFUSAL)
+        self.created_branches.append(ref)
+        self.branch_tip = ref["sha"]
+        return MagicMock(status_code=201)
+
+    def created_commit(self, sha: str) -> dict:
+        return dict(zip(self.commit_shas, self.commits))[sha]
+
+    def read_commit(self, sha: str) -> dict:
+        if sha == BASE_SHA:
+            return {"sha": BASE_SHA, "tree": {"sha": BASE_TREE_SHA}, "parents": []}
+        if sha not in self.commit_shas:
+            return {"sha": sha, "tree": {"sha": FOREIGN_TREE_SHA}, "parents": [{"sha": BASE_SHA}]}
+        created = self.created_commit(sha)
+        return {
+            "sha": sha,
+            "tree": {"sha": created["tree"]},
+            "parents": [{"sha": parent} for parent in created["parents"]],
+        }
 
     def requested_logins_payload(self) -> list[dict]:
         return [{"login": login} for login in self.requested_reviewers]
@@ -419,13 +460,21 @@ def _grounding_gateway(quote_by_line: Mapping[str, str] | None):
         ]
         return SimpleNamespace(stop_reason="end_turn", parsed_output=GroundingReply(lines=supports))
 
-    client = SimpleNamespace(messages=SimpleNamespace(parse=parse))
+    client = SimpleNamespace(messages=SimpleNamespace(parse=parse), default_headers={})
     client.with_options = lambda **_options: client
     return lambda **_client_options: client
 
 
 def _blob_oid(path: str) -> str:
     return hashlib.sha1(path.encode()).hexdigest()
+
+
+def _captured_drafts(scoped_capture: MagicMock) -> list[dict]:
+    return [
+        captured.kwargs["properties"]
+        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
+        if captured.args[0] == DRAFT_EVENT
+    ]
 
 
 def _replied(payload: object) -> MagicMock:
@@ -451,7 +500,7 @@ def writer_env(team, user):
         team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
     )
     with (
-        override_instance_config("GITHUB_APP_SLUG", "posthog-app"),
+        override_settings(GITHUB_APP_SLUG="posthog-app"),
         patch.dict(
             os.environ,
             {
@@ -535,10 +584,15 @@ SOURCE_DIFF_BACKING_RETENTION = "+DEFAULT_RETENTION = 90  # Retention lasts 90 d
 def _run_publish_workflow_inline(task_run_id, *, team_id: int) -> None:
     try:
         open_pull_request_for_run(task_run_id, team_id=team_id)
-    except Exception:
-        settle_publication(task_run_id, team_id=team_id, has_failed=True)
+    except Exception as error:
+        settle_publication(task_run_id, team_id=team_id, has_failed=True, failure=str(error)[:MAX_FAILURE_CHARACTERS])
         return
     settle_publication(task_run_id, team_id=team_id, has_failed=False)
+
+
+def _run_publish_attempt_that_is_retried(task_run_id, *, team_id: int) -> None:
+    with contextlib.suppress(WriterPullRequestFailed):
+        open_pull_request_for_run(task_run_id, team_id=team_id, is_final_attempt=False)
 
 
 def _issued_branch(task_id) -> str:
@@ -952,9 +1006,10 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         assert tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY) == refusal
     published_base_files = {**BASE_FILES, SHARING_PAGE_PATH: "Share a recording.\n"}
     docs_github = DocsGitHub(graphql_text_limit=40, base_files=published_base_files, **docs_github_state)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_attempt_that_is_retried)
     with (
         patch(CREATE_PULL_REQUEST, return_value={"success": False, "status_code": 502}) as create_for_new_page,
-        patch(CAPTURE_DRAFT) as failed_capture,
+        patch(CAPTURE_DRAFT) as retried_attempt_capture,
     ):
         _finish_run(
             started.task_id,
@@ -962,9 +1017,9 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
             change=_change(published_files, base_files=published_base_files, enforcer_entry=published_enforcer),
             github=docs_github,
         )
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
     create_for_new_page.assert_called_once()
-    [failed_draft] = failed_capture.return_value.__enter__.return_value.call_args_list
-    assert failed_draft.kwargs["properties"]["outcome"] == "failed"
+    assert _captured_drafts(retried_attempt_capture) == []
     issued_branch = _issued_branch(started.task_id)
     if create_reply is ALREADY_EXISTS:
         docs_github.listed.append(
@@ -987,24 +1042,12 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
                 TaskRun.objects.get(task_id=started.task_id).save(update_fields=["output"])
 
     assert issued_branch.startswith("knowledge-writer/")
-    commit_sha = docs_github.commit_shas[0]
-    assert docs_github.commit_shas == [commit_sha, commit_sha]
-    assert docs_github.created_branches == [{"ref": f"refs/heads/{issued_branch}", "sha": commit_sha}]
+    first_commit_sha, _retried_commit_sha = docs_github.commit_shas
+    assert docs_github.created_branches == [{"ref": f"refs/heads/{issued_branch}", "sha": first_commit_sha}]
     tree = docs_github.trees[0]
     assert tree["base_tree"] == BASE_TREE_SHA
     assert [entry["path"] for entry in tree["tree"]] == sorted(published_files)
-    commit = docs_github.commits[0]
-    run_created_at = TaskRun.objects.get(task_id=started.task_id).created_at
-    assert commit["parents"] == [BASE_SHA]
-    assert (
-        commit["author"]
-        == commit["committer"]
-        == {
-            "name": WRITER_APP_LOGIN,
-            "email": f"{WRITER_APP_LOGIN}@users.noreply.github.com",
-            "date": run_created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-    )
+    assert docs_github.commits[0]["parents"] == [BASE_SHA]
     create_pull_request.assert_called_once()
     assert create_pull_request.call_args.args == ("posthog.com",)
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
@@ -1028,14 +1071,8 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     assert isinstance(stored, dict)
     assert stored["number"] == OPENED_PULL_REQUEST_NUMBER
     assert docs_github.review_requests == ([{"reviewers": [author_login]}] if author_login else [])
-    [opened_draft] = [
-        captured
-        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
-        if captured.args[0] == DRAFT_EVENT
-    ]
-    draft_properties = opened_draft.kwargs["properties"]
+    [draft_properties] = _captured_drafts(scoped_capture)
     assert draft_properties["outcome"] == "opened"
-    assert opened_draft.kwargs["uuid"] != failed_draft.kwargs["uuid"]
     assert (
         draft_properties["grounding_ran"],
         draft_properties["unsupported_lines"],
@@ -1072,7 +1109,7 @@ def test_a_source_owner_without_a_github_integration_is_grounded(
 
 
 @pytest.mark.django_db
-def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_why_and_calls_no_github(
+def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_why_and_sends_no_draft_event(
     team, writer_env, django_capture_on_commit_callbacks, monkeypatch
 ) -> None:
     monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
@@ -1085,6 +1122,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     with (
         patch(START_PUBLISH, side_effect=TimeoutError("Temporal unreachable")),
         patch(CREATE_PULL_REQUEST) as create_pull_request,
+        patch(CAPTURE_DRAFT) as scoped_capture,
     ):
         docs_github = _finish_run(started.task_id, django_capture_on_commit_callbacks)
 
@@ -1092,6 +1130,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     create_pull_request.assert_not_called()
     failure = tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY)
     assert failure == "publish_not_started"
+    assert _captured_drafts(scoped_capture) == []
 
 
 @pytest.mark.django_db
@@ -1099,7 +1138,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     "open_pull_requests_reply, author_login, author_reply, expected_outcomes, expected_failure",
     [
         pytest.param(False, "octo-person", True, ["logged"], OPEN_PULL_REQUESTS_OFF, id="pull_requests_off"),
-        pytest.param(None, "octo-person", True, [], None, id="pull_requests_flag_unreadable"),
+        pytest.param(None, "octo-person", True, ["failed"], None, id="pull_requests_flag_unreadable"),
         pytest.param(True, "octo-person", False, ["logged"], AUTHOR_NOT_OPTED_IN, id="author_not_opted_in"),
         pytest.param(True, None, True, ["logged"], AUTHOR_NOT_OPTED_IN, id="no_human_author"),
         pytest.param(
@@ -1393,22 +1432,79 @@ def test_a_request_whose_every_page_is_sourced_from_its_own_repository_starts_no
 
 @pytest.mark.django_db
 def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integration_is_unconfigured(
-    team, writer_env
+    team, writer_env, django_capture_on_commit_callbacks, monkeypatch
 ) -> None:
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
     with (
         patch(FLAG_CHECK, return_value=True),
         patch(START_WORKFLOW) as start_workflow,
         patch(CAPTURE_ALERT) as capture_alert,
+        patch(CAPTURE_DRAFT) as scoped_capture,
     ):
         for failing_github in (DocsGitHub(graphql_status_code=502), DocsGitHub(default_branch_head=None)):
             with patch(GITHUB_REQUEST, side_effect=failing_github), pytest.raises(intake.WriterLaunchDeferred):
                 intake.submit(_verdict(), team_id=team.id)
+        with patch(START_WORKFLOW):
+            refused_branch_task, missing_change_task, missing_app_slug_task, missing_integration_task = (
+                intake.submit(
+                    _verdict(pull_request_number, (RETENTION_PAGE,), author_login="octo-person"), team_id=team.id
+                ).task_id
+                for pull_request_number in (201, 202, 203, 204)
+            )
+        _finish_run(refused_branch_task, django_capture_on_commit_callbacks, github=DocsGitHub(is_signing_refused=True))
+        _finish_run(missing_change_task, django_capture_on_commit_callbacks, change=None)
+        with override_settings(GITHUB_APP_SLUG=""):
+            github_without_app_slug = _finish_run(missing_app_slug_task, django_capture_on_commit_callbacks)
         Integration.objects.filter(team=team, kind="github").delete()
+        _finish_run(missing_integration_task, django_capture_on_commit_callbacks)
         without_integration = intake.submit(_verdict(), team_id=team.id)
 
     assert without_integration.status == "unconfigured"
     start_workflow.assert_not_called()
     capture_alert.assert_not_called()
+    drafts = _captured_drafts(scoped_capture)
+    assert [(draft["task_id"], draft["outcome"], draft["refusal"]) for draft in drafts] == [
+        (str(refused_branch_task), "failed", "publish_failed"),
+        (str(missing_change_task), "failed", "no_writer_change"),
+        (str(missing_app_slug_task), "failed", "no_github_app_slug"),
+        (str(missing_integration_task), "failed", "no_github_integration"),
+    ]
+    assert github_without_app_slug.created_branches == []
+    assert "Commits must have verified signatures." in drafts[0]["failure"]
+    assert [changed_file["filename"] for changed_file in drafts[0]["files"]] == [DOCS_PAGE_PATH]
+    assert drafts[0]["grounding_ran"] is not None
+
+
+async def test_a_publish_that_runs_out_of_attempts_hands_settle_its_failure() -> None:
+    settled: list[SettleInputs] = []
+
+    @activity.defn(name="publish_docs_pull_request_activity")
+    async def refused_publish(inputs: PublishInputs) -> None:
+        raise ApplicationError(UNSIGNED_COMMIT_REFUSAL, non_retryable=True)
+
+    @activity.defn(name="settle_publication_activity")
+    async def recorded_settle(inputs: SettleInputs) -> None:
+        settled.append(inputs)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="knowledge-writer-publish-test",
+            workflows=[PublishWorkflow],
+            activities=[refused_publish, recorded_settle],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            with pytest.raises(WorkflowFailureError):
+                await env.client.execute_workflow(
+                    PublishWorkflow.run,
+                    PublishInputs(task_run_id=str(uuid.uuid4()), team_id=1),
+                    id=f"knowledge-writer-publish-{uuid.uuid4()}",
+                    task_queue="knowledge-writer-publish-test",
+                    execution_timeout=timedelta(minutes=30),
+                )
+
+    assert [(inputs.has_failed, inputs.failure) for inputs in settled] == [(True, UNSIGNED_COMMIT_REFUSAL)]
 
 
 RECORDED_PULL_REQUEST = (PULL_REQUEST_STATE_KEY, {"number": 1})
@@ -1571,6 +1667,8 @@ NAV_HEAD_TEXT = """export const docsMenu = [
 CREDENTIALED_ORIGIN_URL = "https://x-access-token:ghs_example@github.com/acme/docs.git"
 FAKE_UVX = """#!/bin/sh
 [ -z "$GH_TOKEN" ] && [ -z "$BASH_ENV" ] && [ -z "$AWS_ACCESS_KEY_ID" ] && [ "$PIP_ONLY_BINARY" = ":all:" ] || exit 3
+[ "$NODE_USE_ENV_PROXY" = 1 ] && [ "$COREPACK_ON_UNVERIFIED_DOWNLOAD" = strict-error ] || exit 3
+[ -d "$COREPACK_HOME" ] && [ -z "$(ls -A "$COREPACK_HOME")" ] && touch "$COREPACK_HOME/planted" || exit 3
 git remote get-url origin | grep -q ghs_ && exit 3
 case "$*" in *install-hooks*) exit 0 ;; esac
 [ -f .git/fake-uvx-ran ] && exit 0

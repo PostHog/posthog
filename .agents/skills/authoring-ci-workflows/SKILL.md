@@ -1,7 +1,7 @@
 ---
 name: authoring-ci-workflows
 description: >
-  Use when adding or editing a GitHub Actions workflow, composite action, reusable workflow, or `actions.lock` under `.github/`: new CI jobs, triggers, matrices, checkout/clone tuning, action pinning and lockfiles, GitHub App token auth, concurrency groups, `timeout-minutes`, `paths` filters, reusing an earlier passing result, caching, or runner choice.
+  Use when adding or editing a GitHub Actions workflow, composite action, reusable workflow, or `actions.lock` under `.github/`: new CI jobs, triggers, matrices, checkout/clone tuning, action pinning and lockfiles, GitHub App token auth, concurrency groups, `timeout-minutes`, `paths` filters, reusing an earlier passing result, caching, runner choice, or a new host CI downloads from (Depot egress allow list).
   Covers PostHog's workflow-authoring conventions and the reasons behind them: the 500-runs/10s dispatch cap, shallow vs full clone, per-SHA push concurrency, dedicated App-token rate-limit buckets, and fork-safe secrets on a public repo.
   Points to the linters (`bin/hogli lint:workflows`, actionlint) that enforce the mechanical rules, and to the narrower skills for production deploys, secrets, and Depot runners.
   Not for debugging red CI (use debugging-ci-failures) or wiring a new secret end to end (use managing-github-actions-secrets).
@@ -30,7 +30,7 @@ The linters own the mechanical rules (below); this skill is the **judgment calls
 
 Run `bin/hogli lint:workflows` and `actionlint` before pushing — they gate CI, and they (not this list) are the source of truth for what's enforced.
 Today that's: `timeout-minutes` on every job, the canonical PR concurrency block, a repo-wide budget for unscoped PR event dispatches, `dorny/paths-filter` negation safety, justification for full-depth checkouts, cache-write gating, semgrep service coverage, MCP path-filter coverage of the trees the MCP build compiles, Storybook path-filter coverage of every `staticDirs` source, required-check gate hygiene, secrets a reusable workflow reads being declared and passed by its callers, runner labels that name an OS version rather than a floating `-latest` alias, `#`-free values for the action inputs an inner shell re-parses, and generic GHA correctness (bad `secrets.*` / `needs:` refs, deprecated `::set-output`, unknown runner labels).
-Renovate does not bump actions. Action bumps are manual.
+Renovate bumps actions in a weekly PR and regenerates `actions.lock` in the same PR.
 
 ## Check what a condition does before you push it
 
@@ -299,8 +299,8 @@ Measured checkout-step durations, from the GitHub API on real runs:
 ## Pinning and tool versions
 
 - **Pin third-party actions to full 40-character commit SHAs** with `# vX.Y.Z` comments.
-  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits.
-  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md).
+  Workflows already listed in `.github/workflows/actions.lock` may use exact version tags backed by locked commits, or keep a locked branch name when `gh-actions-lock` rewrites a branch-tip commit.
+  Before editing one or the lockfile, read [Maintaining workflow lockfiles](references/workflow-lockfiles.md) for the exact rule and follow-up.
   Keep inline SHA pins elsewhere: copying an onboarded workflow does not onboard its copy.
   The other sanctioned exception is a debug-only action.
   In-repo composites use a local path with no ref (`uses: ./.github/actions/pnpm-install`).
@@ -342,6 +342,12 @@ curl -fsSL --retry 5 --retry-all-errors --retry-max-time 60 --connect-timeout 10
 - Drop it on GitHub API calls: with `-f` it also retries 403 and 404, spending five more requests on an already-empty token bucket.
 - No `--retry-delay` (it replaces exponential backoff with a fixed wait). Keep `-f`, or an error page lands in your output file at exit 0.
 - Don't retry anything non-idempotent (webhook posts, telemetry), or where a shell loop or readiness wait already retries.
+
+### New hosts need the egress allow list
+
+Depot runners reach only the hosts on the organization's egress allow list, which devex keeps in Depot, outside this repo.
+When a change makes a Depot job contact a host it did not before (a download, a new action or image, a webhook, a redirect target), tell the developer, add an `Egress:` line to the PR description, and send it to devex with `hogli devex:feedback`.
+[The egress reference](references/egress-allow-list.md) has the steps, what to try before asking for a rule, and how to see what a job contacts.
 
 ## Tokens — dedicated App tokens for high-volume calls
 
@@ -413,9 +419,34 @@ Copy the three steps (compute keys, `actions/cache/restore`, prime) from `ci-age
 A miss falls through to the full migrate, so the restore is never a correctness risk.
 The only sanctioned exception is a job whose purpose is validating the migration history itself (ci-backend's `check-migrations`), where a restored dump would mask what it checks.
 
+## Token scopes
+
+Declare `permissions:` in the workflow, either one top-level block or one per job (stricter, and what most workflows here do).
+The repository default is read-only, so a workflow without a block works today and silently inherits whatever the default becomes next.
+`hogli lint:workflows` runs `WF015-explicit-permissions` over every workflow on an untrusted trigger (`pull_request`, `pull_request_target`, `issue_comment`, `workflow_run`).
+
+A trusted-context trigger (`pull_request_target`, `issue_comment`, `workflow_run`) runs with the base repository's token and secrets, so it must never check out the pull request head: that puts contributor code one `run:` step away from those credentials.
+Check out the base ref and read the head commit as data instead.
+`WF016-untrusted-trigger-checkout` fails closed: on a trusted trigger, a checkout's `ref:` and `repository:` may only be literals or read base-side contexts (`github.sha`, `github.ref`, `github.event.pull_request.base.*`, `github.event.repository.*`, `vars.*`).
+`env.*`, `matrix.*`, `needs.*.outputs`, `steps.*.outputs` and event payload fields are reported, because any of them can carry the head SHA.
+Local reusable workflows are followed to any depth, and a callee's `inputs.<name>` is judged by what its caller passes, or by the input's `default:`.
+A job that builds the head on purpose, behind its own approval gate, puts `# hogli-lint: allow-trusted-checkout -- <reason>` above its job key (`canary-flags-enable.yml` does).
+
+A reusable-workflow call is exempt from `WF015` only while every job the callee runs declares its own `permissions:`, following the callee's own local calls; a bare job anywhere in that chain is reported on the caller, because at that point it inherits the default.
+
+## Required status checks
+
+The checks that gate a merge live in the `master` branch ruleset, outside this repository, and a renamed job that produces one leaves every pull request waiting for a check that will never report.
+`.github/required-status-checks.txt` mirrors that list so a change to it is a diff, and `WF017-required-status-checks` fails when a listed name has no producing job, or when the job producing it sets `continue-on-error` (which reports the check green whatever the job did).
+A check posted from a step through the checks API, like `Backend CI on Depot / Test results`, counts as produced only when the name sits inside a step that calls the checks API (`check-runs`), so a leftover `echo` of a renamed check does not hide the rename.
+
+After changing the ruleset, run `bin/refresh-required-status-checks` and commit the result with the ruleset change.
+
 ## Runners
 
-`depot-ubuntu-<version>[-<vCPU>]` for build/compute-heavy jobs (the `-4`/`-8` suffix bumps CPU from the 2-vCPU default); GitHub-hosted for light jobs, except light jobs on the critical path of a merge-queue required check, which pick Depot on `trunk-merge/` runs only because GitHub-hosted runners queue longer at busy hours.
+`depot-ubuntu-<version>[-<vCPU>]` for build/compute-heavy jobs (the `-4`/`-8` suffix bumps CPU from the 2-vCPU default); GitHub-hosted for light jobs.
+Two kinds of light job go on Depot instead, because their GitHub-hosted queue costs more than their work: one on the critical path of a merge-queue required check, which picks Depot on `trunk-merge/` runs only, and one whose queue lands on a required-check lane a pull request waits on. The second kind is any job whose `started_at - created_at` is minutes for seconds of work: a `changes` detector first in its workflow, or a gate that only reads `needs` results.
+A job that runs fork-controlled code keeps the GitHub-hosted fallback, because Depot injects cache credentials ambiently and withheld fork secrets do not cover it. The expression in `ci-frontend.yml` is the shape to copy.
 **Name the OS version, never `ubuntu-latest`.**
 GitHub moves the `-latest` aliases to a new image on its own schedule (24.04 became `latest` in 2025, 26.04 follows), which changes the toolchain and system packages under every job at once with nothing in this repo to bisect.
 `WF011` rejects `ubuntu-latest`, `macos-latest`, `windows-latest` and the `depot-*-latest` mirrors in `runs-on` and in `strategy.matrix`, so use `ubuntu-24.04` (or `depot-ubuntu-24.04`) and land an image bump as its own PR.
@@ -424,6 +455,13 @@ New Depot labels must be added to the allow-list in `.github/actionlint.yaml` or
 **Size a test job from its own queue, not from its average.** A shard count that hides setup work, or a runner that cannot host the workers a test phase needs, is a wall-clock floor no cache removes. Compare the same job on the two sizes before you pick one: the merge queue and a pull request run the same suite, so a queue run is the A/B.
 
 Sizing the Playwright job: the E2E `playwright` job runs on `depot-ubuntu-24.04-16` with 12 Playwright workers and 8 Granian workers in the merge queue, and on `depot-ubuntu-24.04-8` with 6 and 4 on a pull request. Ten full runs a side, the test step takes a median 426s at 6 workers on 8 vCPU against 252s at 12 workers on 16 vCPU, and the job wall 12.6 min against 9.1 min. Workers scale together: extra Playwright workers without extra Granian workers added test failures and no speedup, so the size is what buys the wall. The larger runner costs about 45% more billed vCPU minutes for that job, which is why it stays with the queue: a queue run's wall gates a merge, and a pull request mostly runs selected specs where setup dominates. Sizing every pull request run up was measured at about +$1.9k a month, so it needs a week of `runner_billing_multiplier` telemetry from the capture job before anyone proposes it again.
+
+**A job that runs on `push`, `schedule` or `workflow_run` also runs in the private mirror.**
+That mirror gets every master commit and is the repository with `CD_DEPLOY_ENABLED`, but it is private, so its GitHub-hosted minutes are billed where this repository's are free.
+Give such a job `runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}`, the way the fan-in gates and the CD jobs do.
+Key the expression on this repository and never name the mirror in a workflow.
+The owner check keeps personal forks on GitHub-hosted runners, because Depot serves only repositories the organization owns.
+Do not guard CD out of the mirror with `github.repository == 'PostHog/posthog'`: deploys run there.
 
 Details: `/depot-github-runners`.
 
@@ -444,7 +482,7 @@ What draft state _does_ decide is the fallback when a selection cannot be truste
 
 The real test is not draft-vs-ready, it is whether a later run on this PR exists to defer to.
 So **draft → skip is only valid when the workflow lists `ready_for_review` in its `pull_request` types and its "... Tests Pass" aggregator treats `skipped` as success.**
-Otherwise the fallback is full on drafts too: `ci-nodejs.yml` has a bare `pull_request:` trigger, so a skipped draft would never get a second run, and `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
+Otherwise the fallback is full on drafts too: `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
 
 `turbo-discover.js` (`draft ? 'skip' : 'full'`) and `ci-frontend.yml`'s `fall_back` are the two reference implementations of the draft/ready split; `ci-nodejs.yml` and `ci-e2e-playwright.yml` are the reference for always-full.
 Foot-gun: if the job that selects tests is cancelled mid-flight, its `mode` output is empty — normalize empty-mode **on a draft** to `skip`, or the draft grabs the full matrix and serializes the ready run behind it.
@@ -549,7 +587,7 @@ The judgment calls when you adopt or change it:
   After a reuse, `false` means "unchanged since a green run", not "nothing here".
   Backend's coverage cleanup is the example: it clears stale coverage only when `needs.changes.outputs.reused != 'true'`.
 - **Without `ready_for_review` in the trigger types, the first push after a draft is marked ready always runs.**
-  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` and `ci-nodejs.yml` have a bare `pull_request:` trigger.
+  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` has a bare `pull_request:` trigger.
 - **Declaring outputs in the action's `action.yml` changes the object type** that the ignore pattern in `.github/actionlint.yaml` anchors on.
   Update both patterns in the same change, or actionlint fails on every per-filter output.
 
@@ -633,6 +671,7 @@ Before that date, fix or add to the baseline every violation that landed during 
 - [ ] Third-party actions SHA-pinned, or the already-onboarded workflow's lockfile regenerated and verified.
 - [ ] Node from `.nvmrc`; `setup-uv` version pinned; runner labels name an OS version (`ubuntu-24.04`, never `ubuntu-latest`).
 - [ ] External fetches retry (`--retry-all-errors`), except where a repeat has a side effect.
+- [ ] Any host a Depot job did not contact before is flagged to the developer and devex ([egress allow list](references/egress-allow-list.md)).
 - [ ] High-volume API calls on a dedicated App token with `|| github.token` fork fallback.
 - [ ] Fork PRs handled: secret-needing steps guarded with the same-repo `if:`; no secret-injecting build runs on forks.
 - [ ] No step pushes to a `trunk-merge/` branch: a step that commits to the PR head fails there instead.

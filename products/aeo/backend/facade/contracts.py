@@ -67,15 +67,25 @@ class CheckMode(LabeledStrEnum):
 
 
 class CheckFrequency(LabeledStrEnum):
-    """How often an engine checks each prompt. Weekly checks spread the prompt set over the week."""
-
     DAILY = "daily", "Daily"
+    EVERY_3_DAYS = "every_3_days", "Every 72 hours"
     WEEKLY = "weekly", "Weekly"
 
 
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
+DEFAULT_MAX_ACTIVE_PROMPTS = 100
+# A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
+# carry this much of each answer, stored when the check is written.
+ANSWER_SNIPPET_CHARS = 300
+PROMPT_LIMIT_ERROR_CODE = "prompt_limit_reached"
+
+OUT_OF_AI_CREDITS_MESSAGE = (
+    "Your organization reached its AI credit usage limit. "
+    "Increase the limits in Billing settings, or ask an org admin to do so."
+)
 PROMPT_TOPIC_MAX_LENGTH = 200
+MAX_TOPIC_PROMPT_IDS = 500
 PROMPT_VERSION_DESCRIPTION_MAX_LENGTH = 400
 MAX_RANKED_COMPETITORS = 10
 MAX_RANKED_DOMAINS = 20
@@ -135,6 +145,14 @@ class PromptTopic:
 
 
 @frozen
+class PromptTopicChange:
+    """What a topic edit rewrote: the prompts that now carry the new topic, and the past checks relabeled with them."""
+
+    prompts: int
+    checks: int
+
+
+@frozen
 class BrandSentimentSentence:
     """One sentence of an answer that names the brand, with its own sentiment."""
 
@@ -163,7 +181,11 @@ class PromptCheck:
     target_best_position: int | None
     top_cited_domains: tuple[str, ...]
     search_queries: tuple[str, ...]
+    # The whole answer, only on a single check's read. Lists carry the snippet alone.
     answer_text: str | None
+    # The first ANSWER_SNIPPET_CHARS characters of the answer, and whether the answer goes on past them.
+    answer_snippet: str | None
+    answer_truncated: bool
     prompt_version: int | None
     # Sentiment of the sentences that name the brand. None until scored, and when the brand is not named.
     brand_sentiment: str | None = None
@@ -341,6 +363,166 @@ class PromptSetSearch:
     top_prompts: tuple[PromptSetSearchPrompt, ...]
 
 
+# The length of each list in a search detail.
+MAX_DETAIL_DOMAINS = 10
+MAX_RELATED_SEARCHES = 8
+MAX_DETAIL_PROMPTS = 10
+
+
+@frozen
+class PromptSetRelatedSearch:
+    """Another search the engines ran in the same answers as the search a detail is for."""
+
+    query: str
+    answers: int
+    share_of_answers: float
+
+
+@frozen
+class PromptSetSearchDetail:
+    """What the answers that ran one web search in the window cited, searched for next to it, and came from.
+
+    The fact rows tie a citation to the answer, not to one of its searches, so `domains` counts the sites
+    those answers cited, whichever of their searches surfaced them."""
+
+    query: str
+    window_from: dt.date
+    window_to: dt.date
+    answers: int
+    prompts: int
+    cited: int
+    engines: tuple[str, ...]
+    domains_cited: int
+    # Place of the best-ranked own domain among every cited domain, from 1. None when no answer cited one.
+    target_rank: int | None
+    domains: tuple[PromptSetDomain, ...]
+    related_searches: tuple[PromptSetRelatedSearch, ...]
+    keywords: tuple[str, ...]
+    top_prompts: tuple[PromptSetSearchPrompt, ...]
+
+
+# The length of each list in a brand detail.
+MAX_BRAND_PROMPTS = 100
+MAX_BRAND_SITES = 20
+MAX_BRAND_SITE_PAGES = 10
+MAX_BRAND_SEARCHES = 20
+# Example sentences per sentiment label.
+MAX_BRAND_SENTIMENT_EXAMPLES = 2
+
+
+class CitedSiteRelation(LabeledStrEnum):
+    """Whose site a domain cited next to a brand is, from the brand's side."""
+
+    OWNED = "owned", "Owned"
+    COMPETITOR = "competitor", "Competitor"
+    OTHER = "other", "Other"
+
+
+@frozen
+class BrandRates:
+    """How the answers in one stretch of days treated a brand. A rate is None when it has no base."""
+
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    citation_rate: float | None
+    # Mean of the brand's best place among the sources of the answers that cite it, from 1.
+    average_position: float | None
+    positive_share: float | None
+
+
+@frozen
+class BrandPrompt:
+    """A prompt whose answers name or cite the brand."""
+
+    id: str
+    text: str
+    topic: str | None
+    answers: int
+    answers_mentioning: int
+    mention_rate: float
+    engines: tuple[str, ...]
+
+
+@frozen
+class BrandCitedPage:
+    """A page the answers naming a brand cited, without its tracking parameters."""
+
+    url: str
+    answers: int
+    share_of_answers: float
+
+
+@frozen
+class BrandCitedSite:
+    """A registrable domain the answers naming a brand cited, with its pages cited most."""
+
+    domain: str
+    answers: int
+    share_of_answers: float
+    relation: CitedSiteRelation
+    pages: tuple[BrandCitedPage, ...]
+
+
+@frozen
+class BrandSentimentExample:
+    """One sentence of an answer that names the brand, with the sentiment it was scored."""
+
+    sentence: str
+    sentiment: str
+    engine: str
+    prompt_id: str
+
+
+@frozen
+class BrandSentiment:
+    """How the scored answers naming a brand speak about it. Shares are None while no answer is scored."""
+
+    scored: int
+    positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
+    examples: tuple[BrandSentimentExample, ...]
+
+
+@frozen
+class BrandSearch:
+    """A web search the engines ran in answers that name the brand."""
+
+    query: str
+    answers: int
+    share_of_answers: float
+    prompts: int
+    engines: tuple[str, ...]
+
+
+@frozen
+class BrandDetail:
+    """What the answers from `window_from` to `window_to` say about one brand of the catalog.
+
+    The project's own brands count as one, as on the rankings, so `domains` lists every own domain."""
+
+    brand: Brand
+    domains: tuple[str, ...]
+    window_from: dt.date
+    window_to: dt.date
+    days: int
+    branded: BrandedSegment
+    engine: str | None
+    topic: str | None
+    current: BrandRates
+    # The `days` days before, or None when they have too few answers to compare with.
+    previous: BrandRates | None
+    # The last day of the window with answers, and its rates.
+    latest_date: dt.date | None
+    latest: BrandRates | None
+    days_with_answers: int
+    prompts: tuple[BrandPrompt, ...]
+    cited_sites: tuple[BrandCitedSite, ...]
+    sentiment: BrandSentiment
+    searches: tuple[BrandSearch, ...]
+
+
 @frozen
 class PromptSetOverview:
     """How the whole prompt set did from `window_from` to `window_to`, against the `days` days before."""
@@ -366,6 +548,8 @@ class PromptSetOverview:
     engine_topics: tuple[PromptSetEngineTopicCounts, ...]
     top_domains: tuple[PromptSetDomain, ...]
     top_searches: tuple[PromptSetSearch, ...]
+    avg_mention_place: float | None
+    tracked_competitors: int
 
 
 class PromptOrigin(LabeledStrEnum):
@@ -420,7 +604,45 @@ class PromptNotFoundError(Exception):
     pass
 
 
+class PromptCheckNotFoundError(Exception):
+    pass
+
+
+@frozen
+class PromptLimit:
+    max_active_prompts: int
+    active_prompts: int
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.max_active_prompts - self.active_prompts)
+
+
+class PromptLimitError(Exception):
+    def __init__(self, limit: PromptLimit, adding: int) -> None:
+        if limit.remaining == 0:
+            message = (
+                f"You're tracking {limit.active_prompts} prompts, and this project can track up to "
+                f"{limit.max_active_prompts}. Turn off some prompts first."
+            )
+        else:
+            message = (
+                f"This would turn on {adding} prompts, but only {limit.remaining} more fit in this project's limit "
+                f"of {limit.max_active_prompts} tracked prompts. Turn off some prompts first."
+            )
+        super().__init__(message)
+
+
 BRAND_NAME_MAX_LENGTH = 200
+
+
+def is_findable_brand_name(name: str) -> bool:
+    """Whether answers are searched for this brand name or alias. One character, or a name without a letter
+    or digit, occurs in almost every answer, so it would match everywhere."""
+    name = name.strip()
+    return len(name) > 1 and any(char.isalnum() for char in name)
+
+
 KEYWORD_MAX_LENGTH = 100
 MAX_KEYWORDS_PER_TEAM = 200
 BRAND_DOMAIN_MAX_LENGTH = 253
@@ -546,6 +768,13 @@ class EngineSetting:
 
 
 @frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
+
+
+@frozen
 class EngineSettingUpdate:
     """A partial edit of one engine's setting. None leaves the field as it is."""
 
@@ -563,6 +792,22 @@ class PromptUpdateError(Exception):
 
 class PromptTextConflictError(Exception):
     """The new text matches another prompt in the set. The message is safe to show the user."""
+
+
+class PromptTopicNotFoundError(Exception):
+    """No prompt in the set has the topic. The message is safe to show the user."""
+
+
+class PromptTopicError(Exception):
+    """The topic edit is not valid. The message is safe to show the user."""
+
+
+class PromptTopicConflictError(Exception):
+    """The new topic name is taken by another topic. The message is safe to show the user."""
+
+
+class OutOfAICreditsError(Exception):
+    pass
 
 
 class PromptSuggestionError(Exception):
@@ -611,6 +856,19 @@ class SuggestionJobStatus(LabeledStrEnum):
     PENDING = "pending"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+MAX_SUGGESTED_COMPETITORS = 5
+
+
+@frozen
+class SuggestedCompetitor:
+    """A competitor the model named while it researched the site. `domain` is empty when a person gave only a name
+    and the model did not find its site."""
+
+    name: str
+    domain: str
 
 
 @frozen
@@ -618,6 +876,7 @@ class PromptSuggestionJob:
     id: str
     status: SuggestionJobStatus
     suggestions: tuple[PromptSuggestion, ...] = ()
+    competitors: tuple[SuggestedCompetitor, ...] = ()
     error: str = ""
 
 
@@ -633,6 +892,8 @@ class RankedBrand:
     domain: str
     name: str
     is_target: bool
+    # The catalog brand the row stands for: for the target, the first own brand. Opens its brand detail.
+    brand_id: str | None
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
@@ -672,6 +933,51 @@ class RankedPage:
 
 
 @frozen
+class RankedTopicBrand:
+    """One brand's visibility and mention order in the answers to one topic's prompts."""
+
+    topic: str
+    domain: str
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    # Answers whose text names the brand: the base of `average_place`. An answer that only cites it has no place.
+    answers_placed: int
+    average_place: float | None
+
+
+@frozen
+class TopicBrandPrompt:
+    """One prompt of a topic, with the project's visibility and mention order next to one brand's."""
+
+    prompt_id: str
+    prompt: str
+    answers: int
+    target_answers_mentioning: int
+    target_visibility: float | None
+    target_average_place: float | None
+    brand_answers_mentioning: int
+    brand_visibility: float | None
+    brand_average_place: float | None
+
+
+@frozen
+class PromptSetTopicBrandPrompts:
+    """The prompts of one topic, comparing the project with one ranked brand, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    is_target: bool
+    prompts: tuple[TopicBrandPrompt, ...]
+
+
+@frozen
 class PromptSetRankings:
     """Brand visibility against competitors, and the domains and pages the engines cite, from
     `window_from` to `window_to`."""
@@ -688,6 +994,7 @@ class PromptSetRankings:
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
     top_pages: tuple[RankedPage, ...]
+    topic_brands: tuple[RankedTopicBrand, ...]
 
 
 @frozen
@@ -884,6 +1191,7 @@ SETUP_PROMPT_COUNT = 20
 SETUP_KEYWORD_COUNT = 20
 # A project that already has this many active prompts or keywords keeps its own list, and setup skips the step.
 SETUP_ENOUGH_PROMPTS = 10
+SETUP_PROMPT_COUNT_MAX = 50
 SETUP_ENOUGH_KEYWORDS = 10
 SETUP_WEBSITE_DAYS = 7
 MAX_SETUP_WEBSITES = 5
@@ -907,12 +1215,19 @@ class WebsiteCandidate:
 
 
 @frozen
+class EngineCheckCount:
+    engine: str
+    checks: int
+
+
+@frozen
 class SetupContext:
     """What PostHog already knows about the project, so setup can start from it."""
 
     websites: tuple[WebsiteCandidate, ...]
     own_domains: tuple[str, ...]
     active_prompts: int
+    max_active_prompts: int
     # Unarchived prompts that are turned off, which no run checks.
     paused_prompts: int
     keywords: int
@@ -921,14 +1236,17 @@ class SetupContext:
     first_run_available: bool
     # The engines as the project runs them now, defaults included, for choosing which ones to track.
     engines: tuple[EngineSetting, ...]
-    # How many prompts setup asks for, so a client can show how many checks one run makes.
     prompt_target: int
+    prompt_count_max: int
     # The window, in days, of the pageview hosts among the websites.
     website_days: int
+    checks_running: bool = False
+    first_run_checks: tuple[EngineCheckCount, ...] = ()
 
 
 class SetupStep(LabeledStrEnum):
     BRAND = "brand"
+    RESEARCH = "research"
     PROMPTS = "prompts"
     KEYWORDS = "keywords"
     FIRST_RUN = "first_run"
@@ -948,6 +1266,7 @@ class SetupStepState:
     status: SetupStepStatus
     # How many prompts or keywords the step added.
     added: int = 0
+    requested: int = 0
     detail: str = ""
 
 
@@ -964,6 +1283,7 @@ class SetupRequest:
     only_first_run: bool = False
     # With only_first_run, turn on every paused prompt first, such as the ones a configure-only setup saved.
     activate_paused_prompts: bool = False
+    prompt_count: int = SETUP_PROMPT_COUNT
 
 
 @frozen

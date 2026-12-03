@@ -82,6 +82,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.alerts.backend.models.alert import AlertConfiguration, AlertSubscription, Threshold
 from products.dashboards.backend.facade.access import DashboardAccessMethod
+from products.dashboards.backend.facade.api import apply_dashboard_template
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
@@ -237,6 +238,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "email": self.user.email,
             "is_email_verified": None,
             "hedgehog_config": None,
+            "type": "human",
             "role_at_organization": None,
         }
         alt_user_basic_serialized = {
@@ -248,6 +250,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "email": alt_user.email,
             "is_email_verified": None,
             "hedgehog_config": None,
+            "type": "human",
             "role_at_organization": None,
         }
 
@@ -428,10 +431,10 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertEqual(len(response.json()["results"][0]["short_id"]), 8)
 
     def test_dashboard_template_insights_default_to_saved(self) -> None:
-        from posthog.helpers.dashboard_templates import create_dashboard_from_template
-
         dashboard = Dashboard.objects.create(team=self.team, name="Test")
-        create_dashboard_from_template("DEFAULT_APP", dashboard)
+        apply_dashboard_template(
+            team_id=self.team.id, dashboard_id=dashboard.id, template_key="DEFAULT_APP", user_id=None
+        )
 
         insights = Insight.objects.filter(dashboard_tiles__dashboard=dashboard)
         self.assertGreater(insights.count(), 0)
@@ -866,6 +869,18 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             f"unsaved-on-unlisted-dashboard ({unsaved_on_unlisted.short_id}) and unsaved-no-dashboard "
             f"({unsaved_no_dashboard.short_id}) must be excluded."
         )
+
+    @parameterized.expand([("mixed_case", '["Finance"]'), ("upper_case_with_whitespace", '[" FINANCE "]')])
+    def test_list_tag_filter_matches_stored_tag_names(self, _name: str, tags: str) -> None:
+        from posthog.models.tag import Tag
+
+        tagged = Insight.objects.create(short_id="tagged", team=self.team, filters={"events": [{"id": "$pageview"}]})
+        Insight.objects.create(short_id="untagged", team=self.team, filters={"events": [{"id": "$pageview"}]})
+        tagged.tagged_items.create(tag=Tag.objects.create(name="finance", team=self.team))
+
+        response = self.client.get(f"/api/projects/{self.team.id}/insights/?tags={tags}")
+        assert response.status_code == status.HTTP_200_OK
+        assert [r["short_id"] for r in response.json()["results"]] == ["tagged"]
 
     @parameterized.expand(
         [
@@ -1376,6 +1391,12 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertEqual(any_on_dashboard_one.status_code, status.HTTP_200_OK)
         matched_insights = [insight["id"] for insight in any_on_dashboard_one.json()["results"]]
         assert sorted(matched_insights) == [insight_one_id]
+
+        # "²" passes str.isdigit() but int() rejects it.
+        for not_an_id in ("[null]", '["²"]'):
+            response = self.client.get(f"/api/projects/{self.team.id}/insights/", {"dashboards": not_an_id})
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, not_an_id)
+            assert response.json()["attr"] == "dashboards"
 
     @time_machine.travel("2012-01-14T03:21:34.000Z", tick=False)
     def test_create_insight_items(self) -> None:
@@ -4327,6 +4348,29 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"properties": "not json"})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_listing_insights_filtered_by_event_name(self):
+        def insight_with_events(*names: str) -> Insight:
+            # No query, so the save hook keeps the seeded metadata.
+            return Insight.objects.create(
+                team=self.team,
+                created_by=self.user,
+                query_metadata={"events": list(names), "properties": [], "updated_at": "2026-01-01T00:00:00Z"},
+            )
+
+        pageview_insight = insight_with_events("$pageview")
+        pageview_and_signup_insight = insight_with_events("$pageview", "signed_up")
+        insight_with_events("signed_up")
+
+        def listed_ids(events_param: str) -> list[int]:
+            response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"events": events_param})
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            return [insight["id"] for insight in response.json()["results"]]
+
+        self.assertCountEqual(
+            listed_ids(json.dumps(["$pageview"])), [pageview_insight.id, pageview_and_signup_insight.id]
+        )
+        self.assertCountEqual(listed_ids(json.dumps(["$pageview", "signed_up"])), [pageview_and_signup_insight.id])
 
     def test_updating_insight_with_no_query_changes_does_not_update_query_metadata(self):
         """

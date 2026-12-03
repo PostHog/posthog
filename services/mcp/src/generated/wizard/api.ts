@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 2 enabled ops
+ * PostHog API - MCP 4 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -62,4 +62,43 @@ export const WizardInstallsRetrieveParams = () => zod.object({
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
     run_id: zod.string().regex(wizardInstallsRetrievePathRunIdRegExp),
+})
+
+/**
+ * List Wizard runs for this project, ordered from newest to oldest.
+ */
+export const WizardRunsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const wizardRunsListQueryLimitMax = 100
+
+export const WizardRunsListQueryParams = () => zod.object({
+    created_after: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe('Only return runs created after this timestamp.'),
+    created_by_id: zod.number().optional().describe('Only return runs created by this user.'),
+    limit: zod.number().max(wizardRunsListQueryLimitMax).optional().describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    status: zod
+        .array(zod.enum(['cancelled', 'completed', 'created', 'failed', 'running']))
+        .optional()
+        .describe('Filter by one or more comma-separated run statuses.'),
+})
+
+/**
+ * Retrieve a Wizard run in this project.
+ */
+export const WizardRunsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    run_id: zod.string(),
 })

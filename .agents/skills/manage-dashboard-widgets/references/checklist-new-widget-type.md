@@ -96,12 +96,12 @@ Use when introducing a new **`groupId`**, not just another variant in an existin
 | Product module          | Import query runner from `products/<product>/backend/…`   | Import list/UI from `products/<product>/frontend/…`     | `error_tracking_list` |
 | Scenes / posthog helper | Import shared helper (e.g. `posthog.session_recordings…`) | Import from `scenes/<area>/…` when UI still lives there | `session_replay_list` |
 
-- [ ] Backend: import another product's code only through its facade (`products/<product>/backend/facade/…`). hoglint's `public-surface` rule reports a new import past it
+- [ ] Backend: import another product's code only through its facade (`products/<product>/backend/facade/…`). Hoglint's `public-surface` rule reports a new import past it
 - [ ] RBAC: extend `DashboardWidgetProductAccess`, `WIDGET_PRODUCT_ACCESS_CHECKS`, BE `WidgetSpec.required_product_access` (+ optional `product_access_denied_message`)
 - [ ] Availability: new `WidgetAvailabilityRequirementId` in `widgetAvailability.ts` + BE `WidgetSpec.availability_requirements` when catalog uses `availability`; optional branch in `WidgetAvailabilitySetupPrompt`
 - [ ] Optional **`titleHref`** on catalog — product scene route for header "View" link (`urls.*` or scene path)
 - [ ] Optional **`DASHBOARD_WIDGET_GROUP_PRODUCT_INTRO`** entry in `catalog.ts` (`{ productKey, requirement, valueProp, ctaLabel, docsHref }`) — surfaces a group-level nudge in the Add widget picker (value-prop one-liner + explore CTA). The `requirement` (a `WidgetAvailabilityRequirementId`) gates it directly: shown only while that requirement is unmet, so it's only meaningful for products that gate on a project setting (skip for areas with no requirement, e.g. `experiments`, `activity`)
-- [ ] Net-new product: see [`products/README.md`](../../../products/README.md) for product bootstrap before wiring the widget
+- [ ] Net-new product: see [`products/README.md`](../../../../products/README.md) for product bootstrap before wiring the widget
 
 ## 5. Frontend widget component
 

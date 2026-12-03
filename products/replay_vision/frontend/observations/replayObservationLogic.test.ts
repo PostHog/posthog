@@ -105,6 +105,15 @@ describe('replayObservationLogic', () => {
                 labeled: 'true',
             },
         },
+        {
+            params: { watch_group: 'group-1', watch_category: 'failure' },
+            expected: {
+                highlight_group: 'group-1',
+                highlight_category: 'failure',
+                watch_group: 'group-1',
+                watch_category: 'failure',
+            },
+        },
     ])('preserves detail request semantics for $params', async ({ params, expected }) => {
         router.actions.push('/replay-vision/observations/obs-1', params)
         const logic = replayObservationLogic({ id: 'obs-1' })
@@ -174,12 +183,16 @@ describe('replayObservationLogic', () => {
 
     // The list view rides along in the observation URL, so the back crumb restores the tab, filters,
     // sort, and page the reader opened the observation from rather than the scanner overview.
-    it('back returns to the filtered observations list the reader came from', async () => {
+    it.each([
+        ['current', { highlight_group: 'group-1' }],
+        ['pre-rename', { watch_group: 'group-1' }],
+    ])('back returns to the filtered observations list the reader came from, with a %s link', async (_, group) => {
         router.actions.push(urls.replayVisionObservation('obs-1'), {
             tab: 'observations',
             verdict: 'yes',
             sort: 'score',
             page: 2,
+            ...group,
         })
         const logic = replayObservationLogic({ id: 'obs-1' })
         logic.mount()
@@ -187,7 +200,7 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             const { breadcrumbs } = sceneLogic.values
             expect(breadcrumbs[breadcrumbs.length - 2].path).toBe(
-                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes'
+                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes&highlight_group=group-1'
             )
         } finally {
             logic.unmount()
@@ -346,6 +359,41 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             expect(logic.values.nextObservationId).toBe('next-from-retrieve')
             expect(retrieveUrls).toEqual([expect.stringContaining('verdict=yes')])
+        } finally {
+            logic.unmount()
+        }
+    })
+
+    it('keeps the settled result when a slower poll response lands after the stream completes', async () => {
+        observationStatus = 'running'
+        const logic = replayObservationLogic({ id: 'obs-1' })
+        logic.mount()
+        try {
+            await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
+            let releasePoll: () => void = () => {}
+            const pollHeld = new Promise<void>((resolve) => (releasePoll = resolve))
+            let calls = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team/vision/observations/:id/': async () => {
+                        calls += 1
+                        if (calls === 1) {
+                            await pollHeld
+                            return [200, { id: 'obs-1', session_id: 'sess-1', status: 'running' }]
+                        }
+                        return [200, { id: 'obs-1', session_id: 'sess-1', status: 'succeeded' }]
+                    },
+                },
+            })
+
+            logic.actions.loadObservation()
+            logic.actions.streamCompleted()
+            await waitFor(() => expect(logic.values.observation?.status).toBe('succeeded'))
+            releasePoll()
+            await waitFor(() => expect(calls).toBe(2))
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.observation?.status).toBe('succeeded')
         } finally {
             logic.unmount()
         }
