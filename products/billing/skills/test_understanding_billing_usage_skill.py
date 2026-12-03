@@ -28,6 +28,7 @@ def test_permission_errors_point_to_access_recovery() -> None:
     assert "If a billing tool returns a permission error, read the error detail" in normalized_skill_content
     assert "Stop only when it says the user does not have billing access" in normalized_skill_content
     assert "does not have billing access for this organization" in normalized_skill_content
+    assert "If the error says the API key or token is limited to specific projects" in normalized_skill_content
     assert "If the permission error points to requested projects or `team_ids`" in normalized_skill_content
 
 

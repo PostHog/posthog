@@ -55,15 +55,20 @@ workflow. Briefly say that billing usage investigation is not enabled for this
 organization or MCP session.
 
 Self-host and build-your-own questions are the exception. If the billing tools are
-not available or return a permission error, still follow
-`references/self-host-or-build.md` with the volumes and spend the user gives you,
-and say the numbers are theirs, not measured.
+not available, or a permission error below stops them, do not end the answer.
+Follow `references/self-host-or-build.md` with the volumes and spend the user
+gives you, and say the numbers are theirs, not measured.
 
 If a billing tool returns a permission error, read the error detail before
 deciding what to do. Stop only when it says the user does not have billing
-access, except for self-host and build-your-own questions (see above). Say the
+access. Then do not call the billing tools again in this conversation. Say the
 current PostHog user does not have billing access for this organization and
 should ask someone with billing access to run it or update their role.
+
+If the error says the API key or token is limited to specific projects, these
+billing tools cannot work on this connection, and more project access does not
+fix it. Do not call them again in this conversation. Say the user needs a
+personal API key or OAuth connection with organization access.
 
 If the permission error points to requested projects or `team_ids`, correct the
 project filter once if the user provided the wrong project context. Do not
