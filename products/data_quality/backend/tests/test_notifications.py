@@ -17,6 +17,7 @@ from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade import api as authorization
 from products.data_catalog.backend.facade.models import Metric
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_quality.backend.facade.enums import (
@@ -185,6 +186,16 @@ class TestDataQualityNotifications(BaseTest):
         assert not [query for query in queries.captured_queries if f'"{User._meta.db_table}"."id" = ' in query["sql"]]
         assert self.user.id in recipients
         assert blocked.id not in recipients
+        with authorization.authorization_session():
+            notification.resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
+            with CaptureQueriesContext(connection) as repeat:
+                notification.resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
+        rule_reads = [
+            query["sql"]
+            for query in repeat.captured_queries
+            if f'FROM "{AccessControl._meta.db_table}"' in query["sql"] and "resource\" = 'project'" not in query["sql"]
+        ]
+        assert not rule_reads
 
     @parameterized.expand([("metric",), ("view",)])
     def test_a_subject_deleted_before_the_notice_sends_nothing(self, subject_type: str) -> None:
