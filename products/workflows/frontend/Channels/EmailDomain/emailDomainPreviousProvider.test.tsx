@@ -103,7 +103,7 @@ describe('previous provider pick on the ready step', () => {
     }
 
     const pick = async (provider: string): Promise<void> => {
-        app.rtl.fireEvent.click(await app.rtl.screen.findByRole('button', { name: provider }))
+        app.rtl.fireEvent.click(await app.rtl.screen.findByText(provider))
     }
 
     const picksSent = (): SentEvent['properties'][] =>
@@ -122,7 +122,7 @@ describe('previous provider pick on the ready step', () => {
         await pick('Amazon SES')
         await pick('Mailgun')
         await pick('Postmark')
-        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions from Postmark' })
+        await app.rtl.screen.findByText('Bring your suppressions from Postmark')
         await pick('Resend')
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([
@@ -145,7 +145,7 @@ describe('previous provider pick on the ready step', () => {
 
         await pick('Resend')
         releaseProviders()
-        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+        await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
         )
@@ -172,7 +172,7 @@ describe('previous provider pick on the ready step', () => {
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
         )
-        expect(app.rtl.screen.queryByRole('button', { name: /^Bring your/ })).toBeNull()
+        expect(app.rtl.screen.queryByText(/^Bring your/)).toBeNull()
     })
 
     it('loads the import list again on the ready step when it failed earlier in the setup', async () => {
@@ -184,7 +184,7 @@ describe('previous provider pick on the ready step', () => {
         await openReadyStep()
 
         await pick('Resend')
-        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+        await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
         )

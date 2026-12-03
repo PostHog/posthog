@@ -19,12 +19,14 @@ const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOpti
     suppressions: {
         label: 'Suppressed addresses',
         description: 'Adds the addresses the provider bounced or got a spam report for to the suppression list.',
+        opt_in: false,
         needs: [],
         counts_as_events: false,
     },
     contacts: {
         label: 'Contacts',
         description: 'Imports each contact list as a static cohort.',
+        opt_in: false,
         needs: [],
         counts_as_events: false,
     },
