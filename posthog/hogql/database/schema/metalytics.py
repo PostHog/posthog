@@ -1,3 +1,4 @@
+import re
 from typing import TYPE_CHECKING, Optional, cast
 
 from posthog.hogql import ast
@@ -5,9 +6,11 @@ from posthog.hogql.base import Expr
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import (
     DateTimeDatabaseField,
+    FieldOrTable,
     IntegerDatabaseField,
     LazyTableToAdd,
     StringDatabaseField,
+    UUIDDatabaseField,
 )
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE, AppMetrics2Table
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
@@ -17,6 +20,8 @@ from posthog.hogql.visitor import clone_expr
 from posthog.scopes.catalog import APIScopeObject
 
 if TYPE_CHECKING:
+    from posthog.hogql.database.database import Database
+
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 # The frontend writes `<activity scope>:<object id>` as the instance id, with the scopes of `ActivityScope` in
@@ -197,6 +202,9 @@ def _requested_object_ids(node: ast.SelectQuery, context: HogQLContext) -> list[
 
     Rows outside those ids never reach the result, so the readable-id reads below can skip every other object.
     """
+    # With a join, a condition can pin another copy of this table, so pin nothing.
+    if node.select_from is None or node.select_from.next_join is not None:
+        return None
     conjuncts = node.where.exprs if isinstance(node.where, ast.And) else [node.where] if node.where else []
     for condition in conjuncts:
         if not isinstance(condition, ast.CompareOperation) or not _is_own_instance_id(condition.left, context):
@@ -213,20 +221,44 @@ def _requested_object_ids(node: ast.SelectQuery, context: HogQLContext) -> list[
     return None
 
 
+_UUID_PATTERN = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _requested_column_filter(column: str, field: Optional[FieldOrTable], ids: list[str]) -> ast.Expr:
+    """Keeps the column's rows among the requested ids. An integer or UUID column is compared to values of its own
+    type, which ClickHouse pushes to Postgres. Another column can hold a UUID that a string does not compare to, so it
+    is compared as a string."""
+    typed: list[int] | list[str]
+    if isinstance(field, IntegerDatabaseField):
+        typed = [int(value) for value in ids if value.isascii() and value.isdigit() and len(value) < 19]
+    elif isinstance(field, UUIDDatabaseField):
+        typed = [value.lower() for value in ids if _UUID_PATTERN.match(value)]
+    else:
+        return ast.CompareOperation(
+            op=ast.CompareOperationOp.In,
+            left=ast.Call(name="toString", args=[ast.Field(chain=[column])]),
+            right=ast.Constant(value=ids),
+        )
+    if not typed:
+        return ast.Constant(value=False)
+    return ast.CompareOperation(
+        op=ast.CompareOperationOp.In, left=ast.Field(chain=[column]), right=ast.Constant(value=typed)
+    )
+
+
 def _readable_by_table(
-    object_type: str, table: str, id_columns: tuple[str, ...], requested_ids: list[str] | None
+    database: "Database", object_type: str, table: str, id_columns: tuple[str, ...], requested_ids: list[str] | None
 ) -> ast.Expr:
-    # `toString` keeps one set type for every row: object ids are strings, and a table id can be a number or a UUID.
+    chain = list[str | int](table.split("."))
+    fields = database.get_table(table.split(".")).fields
+
     def readable_ids(column: str) -> ast.SelectQuery:
-        column_id = ast.Call(name="toString", args=[ast.Field(chain=[column])])
+        where = None if requested_ids is None else _requested_column_filter(column, fields.get(column), requested_ids)
+        # `toString` keeps one set type for every row: object ids are strings, and a table id can be a number or a UUID.
         return ast.SelectQuery(
-            select=[column_id],
-            select_from=ast.JoinExpr(table=ast.Field(chain=list[str | int](table.split(".")))),
-            where=None
-            if requested_ids is None
-            else ast.CompareOperation(
-                op=ast.CompareOperationOp.In, left=clone_expr(column_id), right=ast.Constant(value=requested_ids)
-            ),
+            select=[ast.Call(name="toString", args=[ast.Field(chain=[column])])],
+            select_from=ast.JoinExpr(table=ast.Field(chain=chain)),
+            where=where,
         )
 
     not_listed = [
@@ -265,7 +297,7 @@ def object_access_guards(context: HogQLContext, requested_ids: list[str] | None 
         if not database.has_table(table) or (checked and not _postgres_reads_available()):
             guards.append(_hidden(object_type))
         elif checked:
-            guards.append(_readable_by_table(object_type, table, id_columns, requested_ids))
+            guards.append(_readable_by_table(database, object_type, table, id_columns, requested_ids))
     for object_type, resource in RESOURCE_GATED_OBJECT_TYPES:
         if user_access_control is None or (narrowed is not None and resource in narrowed):
             guards.append(_hidden(object_type))
