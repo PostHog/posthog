@@ -2,6 +2,7 @@ import { LemonTag, Link } from '@posthog/lemon-ui'
 
 import { urls } from 'scenes/urls'
 
+import { isNotionSource } from '../../sourceFormUtils'
 import { KnowledgeSource } from './businessKnowledgeLogic'
 
 function inAppPath(url: string): string {
@@ -60,6 +61,8 @@ export function KnowledgeSourceNameCell({ source }: { source: KnowledgeSource })
                         Learned from ticket #{source.learned_from_ticket_number}
                     </span>
                 )
+            ) : isNotionSource(source) ? (
+                <span className="text-xs text-muted truncate">Notion workspace</span>
             ) : source.source_type === 'url' && source.source_url ? (
                 <Link
                     to={source.source_url}

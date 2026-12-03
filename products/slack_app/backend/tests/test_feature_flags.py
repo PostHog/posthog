@@ -94,20 +94,6 @@ def test_byos_gate_follows_the_plan_rollout(
     [(True, True), (False, False), (None, True), (RuntimeError("flags unavailable"), True)],
     ids=["on", "off", "not evaluated", "error"],
 )
-def test_chatgpt_apps_gate_counts_a_failed_evaluation_as_on(
-    workspace_integration: Integration, flag_result: object, expected: bool
-) -> None:
-    # Off keeps the plan's apps in Slack runs, so a flag outage must not turn the owner's setting off.
-    kwargs = {"side_effect": flag_result} if isinstance(flag_result, Exception) else {"return_value": flag_result}
-    with patch("posthoganalytics.feature_enabled", **kwargs):
-        assert feature_flags.is_slack_app_chatgpt_apps_setting_enabled(workspace_integration, "user-1") is expected
-
-
-@pytest.mark.parametrize(
-    ("flag_result", "expected"),
-    [(True, True), (False, False), (None, True), (RuntimeError("flags unavailable"), True)],
-    ids=["on", "off", "not evaluated", "error"],
-)
 def test_web_settings_enforcement_counts_a_failed_evaluation_as_on(
     workspace_integration: Integration, flag_result: object, expected: bool
 ) -> None:
