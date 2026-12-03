@@ -279,50 +279,6 @@ describe('GuidanceEngine', () => {
         ])
     })
 
-    it('lets no later rule fire when an earlier rule cannot reserve its per-user notice', async () => {
-        const capped: GuidanceRule = { ...rule, id: 'capped-rule', threshold: 1, oncePerUserDays: 30 }
-        const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second', threshold: 1 }
-        const redis = makeGuidanceRedis()
-        vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error('redis down'))
-        const engine = new GuidanceEngine(redis, [capped, second])
-        const state = makeState({
-            toolFeatureFlags: { [rule.flag]: true, [second.flag]: true },
-            carriedContextHandle: true,
-            requestContext: { ...makeState().requestContext, mcpConversationId: 'conv-1' },
-        })
-
-        await expect(engine.evaluate(state, replayQuery)).resolves.toBeUndefined()
-    })
-
-    it('ends the evaluation within the budget when a per-user write fails late', async () => {
-        vi.useFakeTimers()
-        try {
-            const capped: GuidanceRule = { ...rule, id: 'capped-rule', threshold: 1, oncePerUserDays: 30 }
-            const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second', threshold: 1 }
-            const redis = makeGuidanceRedis()
-            const evaluateScript = redis.eval.bind(redis)
-            vi.spyOn(redis, 'eval')
-                .mockImplementation(() => new Promise(() => {}))
-                .mockImplementationOnce((script, keys, ...args) => evaluateScript(script, keys, ...args))
-            vi.spyOn(redis, 'set').mockImplementationOnce(async () => {
-                await new Promise((resolve) => setTimeout(resolve, 290))
-                throw new Error('redis down')
-            })
-            const engine = new GuidanceEngine(redis, [capped, second])
-            const state = makeState({
-                toolFeatureFlags: { [rule.flag]: true, [second.flag]: true },
-                carriedContextHandle: true,
-                requestContext: { ...makeState().requestContext, mcpConversationId: 'conv-1' },
-            })
-
-            const pending = engine.evaluate(state, replayQuery)
-            await vi.advanceTimersByTimeAsync(310)
-            await expect(pending).resolves.toBeUndefined()
-        } finally {
-            vi.useRealTimers()
-        }
-    })
-
     it.each([
         ['impersonated session', { isImpersonated: true }],
         ['analytics suppressed', { suppressAnalytics: true }],
@@ -698,43 +654,6 @@ describe('GuidanceEngine', () => {
                 'cohorts-create-messaging:shown',
                 'cohorts-create-messaging:shown',
             ])
-        })
-
-        it('holds the result to the budget when the per-user write stalls, and shows no hint after it', async () => {
-            vi.useFakeTimers()
-            try {
-                const redis = makeGuidanceRedis()
-                const write = redis.set.bind(redis)
-                const evaluateScript = redis.eval.bind(redis)
-                vi.spyOn(redis, 'eval').mockImplementationOnce(async (script, keys, ...args) => {
-                    await new Promise((resolve) => setTimeout(resolve, 200))
-                    return evaluateScript(script, keys, ...args)
-                })
-                vi.spyOn(redis, 'set').mockImplementationOnce(async (key, value, ...options) => {
-                    await new Promise((resolve) => setTimeout(resolve, 400))
-                    return write(key, value, ...options)
-                })
-                const engine = new GuidanceEngine(redis, [messagingRule])
-                const inConversation = (id: string): ResolvedState => {
-                    const state = messagingState('after_cohorts_create')
-                    return {
-                        ...state,
-                        carriedContextHandle: true,
-                        requestContext: { ...state.requestContext, mcpConversationId: id },
-                    }
-                }
-
-                const stalled = engine.evaluate(inConversation('conv-1'), cohortsCreate)
-                await vi.advanceTimersByTimeAsync(310)
-                await expect(stalled).resolves.toBeUndefined()
-                await vi.advanceTimersByTimeAsync(1000)
-
-                await expect(run(engine, inConversation('conv-2'), [cohortsCreate])).resolves.toEqual([
-                    'cohorts-create-messaging:already_shown',
-                ])
-            } finally {
-                vi.useRealTimers()
-            }
         })
 
         it.each([

@@ -213,10 +213,7 @@ export class GuidanceEngine {
             for (const rule of rules) {
                 const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
-                    winner = await this.firedNotice(rule, state, call, productState)
-                    if (winner === undefined) {
-                        return activation
-                    }
+                    winner = await this.firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
@@ -232,26 +229,18 @@ export class GuidanceEngine {
         }
     }
 
-    private async firedNotice(
-        rule: GuidanceRule,
-        state: ResolvedState,
-        call: GuidanceCall,
-        productState: GuidanceProductState
-    ): Promise<GuidanceNotice | undefined> {
+    private async firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): Promise<GuidanceNotice> {
         const notice = ruleNotice(rule, state, call)
         if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
             return notice
         }
-        if (!productState.hasBudgetLeft()) {
-            return undefined
-        }
-        const days = rule.oncePerUserDays
-        const reserved = await productState.withinBudget('rule_user_cap', () =>
-            this.redis.set(userShownKey(state, rule), '1', 'EX', days * 24 * 60 * 60, 'NX')
+        const reserved = await this.redis.set(
+            userShownKey(state, rule),
+            '1',
+            'EX',
+            rule.oncePerUserDays * 24 * 60 * 60,
+            'NX'
         )
-        if (reserved === undefined || !productState.hasBudgetLeft()) {
-            return undefined
-        }
         return reserved === 'OK' ? notice : { ruleId: rule.id, outcome: 'already_shown' }
     }
 
