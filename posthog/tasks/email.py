@@ -1017,9 +1017,10 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     message.send()
 
 
-# With workflow names capped at 400 characters, these bound one email however many workflows or steps break.
+# These bound one email however many workflows or steps break. Names are cut after sanitizing, which can grow them.
 WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
 WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
+WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX = 400
 WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX = 200
 
 
@@ -1072,11 +1073,14 @@ def _send_workflow_email_sender_unusable(
     )
     listed = [
         {
-            "name": _without_links(single_line(workflow.name or "an unnamed workflow")),
+            "name": _shortened(
+                _without_links(single_line(workflow.name or "an unnamed workflow")),
+                WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX,
+            ),
             "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
             "steps": [
                 {
-                    "name": _without_links(_shortened(step.name or "", WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX)),
+                    "name": _shortened(_without_links(step.name or ""), WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX),
                     "no_sender": step.has_no_sender,
                     "missing": any(not sender.unverified for sender in step.senders),
                     "unverified": any(sender.unverified for sender in step.senders),

@@ -1,5 +1,6 @@
 import re
 import html
+import json
 from typing import Any
 
 from unittest.mock import patch
@@ -349,6 +350,20 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             notify_unusable_workflow_email_senders()
 
         assert len(mail.outbox) == 1
+
+    def test_one_email_fits_the_workflows_transport_however_its_names_grow(self) -> None:
+        # NFKC turns this one character into 18, so a name within its limit can grow after sanitizing.
+        grows = "\ufdfa"
+        for _ in range(25):
+            self.workflow(grows * 400, *[email_step(f"step_{step}", grows * 1000, self.deleted) for step in range(4)])
+
+        notify_unusable_workflow_email_senders()
+
+        [message] = mail.outbox
+        assert isinstance(message, EmailMultiAlternatives)
+        content = {"subject": message.subject, "html": message.alternatives[0][0], "text": message.body}
+        # The Workflows intake refuses a message over 1.5 MiB (INTAKE_MESSAGE_MAX_BYTES in nodejs/src/cdp/intake).
+        assert len(json.dumps(content, ensure_ascii=False).encode()) < 1.5 * 1024 * 1024
 
     @parameterized.expand(
         [
