@@ -1185,6 +1185,56 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
         ]
 
+    @parameterized.expand(
+        [
+            ("no_goals", False, None, "google:primary", "Google Ads primary conversions"),
+            ("marked_goal", True, "user signed up", "posthog:signups", "PostHog goals: Sign ups"),
+            ("marked_goal_that_cannot_be_counted", True, None, "google:primary", "Google Ads primary conversions"),
+        ]
+    )
+    def test_target_cpa_accounts_carry_the_unit_a_target_is_measured_in(
+        self, _name: str, marked: bool, event: str | None, unit: str, label: str
+    ) -> None:
+        if marked:
+            self.team.marketing_analytics_config.conversion_goals = [
+                {
+                    "kind": "EventsNode",
+                    "event": event,
+                    "name": event or "All events",
+                    "conversion_goal_id": "signups",
+                    "conversion_goal_name": "Sign ups",
+                    "use_in_recommendations": True,
+                    "schema_map": {"utm_campaign_name": "utm_campaign", "utm_source_name": "utm_source"},
+                }
+            ]
+            self.team.marketing_analytics_config.save()
+        campaigns = self._table(
+            "campaign",
+            {"campaign_id": "Int64", "customer_id": "Int64", "campaign_name": "String"},
+            "campaign_id,customer_id,campaign_name\n1,1234567890,Search\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {"campaign_id": "Int64", "segments_date": "Date", "customer_currency_code": "String"},
+            "campaign_id,segments_date,customer_currency_code\n1,2026-01-15,EUR\n",
+        )
+
+        accounts = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds", campaignTable=campaigns, campaignStatsTable=stats
+                    )
+                ]
+            ),
+            team=self.team,
+            user=self.user,
+        ).target_cpa_accounts()
+
+        assert [(a.customer_id, a.currency, a.conversion_unit, a.conversion_label) for a in accounts] == [
+            ("1234567890", "EUR", unit, label)
+        ]
+
     def test_brand_name_suggestions_read_sites_campaign_names_and_search_terms(self) -> None:
         campaigns = self._table(
             "campaign",
@@ -1346,6 +1396,33 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 None,
             ),
             ("unusable_goal_falls_back", True, None, None, (), None, [], ["posthog_conversion_goals_unusable"], None),
+            # Unlike late conversions, unusable goals keep Google Ads conversions, so a PostHog target no longer fits.
+            (
+                "google_target_used_when_goals_cannot_be_counted",
+                True,
+                None,
+                None,
+                (),
+                None,
+                [],
+                ["posthog_conversion_goals_unusable"],
+                None,
+                False,
+                "google:primary",
+            ),
+            (
+                "target_saved_for_goals_that_cannot_be_counted",
+                True,
+                None,
+                None,
+                (),
+                None,
+                [],
+                ["posthog_conversion_goals_unusable", "team_target_cpa_mismatch"],
+                None,
+                False,
+                "posthog:signups",
+            ),
             (
                 "partly_unusable_goals_count_the_others",
                 True,

@@ -130061,6 +130061,24 @@ export namespace Schemas {
       tag: TagDefinition;
     }
 
+    export interface TargetCpaAccount {
+      /** Google Ads customer id, the key of the account in target_cpa_by_account. */
+      customer_id: string;
+      /** Name of the ad account. */
+      name: string;
+      /** Currency code of the ad account, empty when the synced data does not say. */
+      currency: string;
+      /** The conversionUnit recommendations use for this account when no conversion actions are selected: the conversions they count. */
+      conversion_unit: string;
+      /** The conversions a target saved now counts, as people read them. */
+      conversion_label: string;
+    }
+
+    export interface TargetCpaAccountsResponse {
+      /** Google Ads accounts a target CPA can be saved for. */
+      accounts: TargetCpaAccount[];
+    }
+
     /**
      * Response shape for one task in the requester's activity feed (one row per task).
      */

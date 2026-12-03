@@ -9,6 +9,7 @@ import { BrandNamesSettings } from './BrandNamesSettings'
 import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
+import { TargetCpaSettings } from './TargetCpaSettings'
 
 export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBaseCurrency: boolean }): JSX.Element {
     return (
@@ -23,6 +24,7 @@ export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBase
                 <>
                     <Separator />
                     <BrandNamesSettings />
+                    <TargetCpaSettings />
                 </>
             </FlaggedFeature>
             {!hideBaseCurrency && (

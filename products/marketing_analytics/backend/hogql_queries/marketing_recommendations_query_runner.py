@@ -59,6 +59,9 @@ from products.marketing_analytics.backend.hogql_queries.brand_suggestions import
 from products.marketing_analytics.backend.hogql_queries.constants import INTEGRATION_PRIMARY_SOURCE
 from products.marketing_analytics.backend.hogql_queries.conversion_goal_conditions import conversion_goal_condition
 from products.marketing_analytics.backend.hogql_queries.conversion_goal_processor import goal_sums_a_property
+from products.marketing_analytics.backend.hogql_queries.marketing_analytics_base_query_runner import (
+    SkippedConversionGoal,
+)
 from products.marketing_analytics.backend.hogql_queries.marketing_analytics_table_query_runner import (
     MarketingAnalyticsTableQueryRunner,
 )
@@ -155,10 +158,27 @@ POSTHOG_CONVERSIONS_FAILED_GAP = (
     "PostHog conversions could not be counted for this period, so CPAs use the conversions Google Ads reports."
 )
 NO_CAMPAIGN_ID = "-"
+# A target saved for PostHog conversions waits for these instead of reading as saved for other conversions.
+TRANSIENT_POSTHOG_GAPS = frozenset(
+    {
+        MarketingAnalyticsRecommendationsDataGapKind.POSTHOG_CONVERSIONS_NOT_READY,
+        MarketingAnalyticsRecommendationsDataGapKind.POSTHOG_CONVERSIONS_FAILED,
+    }
+)
 POSTHOG_CONVERSIONS_NOT_READY_GAP = (
     "PostHog conversions for this period are still being computed, so CPAs count the conversions Google Ads reports. "
     "Check again in a few minutes."
 )
+
+
+@frozen
+class TargetCpaAccount:
+    customer_id: str
+    name: str
+    currency: str
+    conversion_unit: str
+    # The conversions a target saved now would count, as people read them.
+    conversion_label: str
 
 
 @frozen
@@ -374,9 +394,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         ]
 
     @cached_property
-    def _posthog_conversions(self) -> PostHogConversions | None:
-        if not self._recommendation_goals:
-            return None
+    def _goals_runner(self) -> _RecommendationGoalsTableQueryRunner:
         date_range = self.query_date_range
         runner = _RecommendationGoalsTableQueryRunner(
             query=MarketingAnalyticsTableQuery(
@@ -398,7 +416,23 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         )
         # Share one HogQL database, so the request pays Database.create_for once.
         runner.__dict__["_shared_hogql_database"] = self.hogql_database
-        goals, skipped = runner._filter_invalid_conversion_goals(runner._get_team_conversion_goals())
+        return runner
+
+    @cached_property
+    def _countable_goals(
+        self,
+    ) -> tuple[
+        list[ConversionGoalFilter1 | ConversionGoalFilter2 | ConversionGoalFilter3], list[SkippedConversionGoal]
+    ]:
+        runner = self._goals_runner
+        return runner._filter_invalid_conversion_goals(runner._get_team_conversion_goals())
+
+    @cached_property
+    def _posthog_conversions(self) -> PostHogConversions | None:
+        if not self._recommendation_goals:
+            return None
+        runner = self._goals_runner
+        goals, skipped = self._countable_goals
         if not goals:
             return PostHogConversions(
                 by_campaign=None,
@@ -517,10 +551,15 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             currency = self._currency(source)
             customer_id = self._customer_id(source)
             target = (
-                # PostHog conversions fell back to Google Ads in this run, and their own gap says why.
+                # PostHog conversions are late or failed in this run, and their own gap says why.
                 ResolvedTargetCpa(value=None, mismatched=False)
-                if posthog is not None and posthog_by_campaign is None
-                else self._target_cpa(customer_id, posthog.counted_goal_ids if posthog else None, actions, currency)
+                if posthog is not None and posthog.gap in TRANSIENT_POSTHOG_GAPS
+                else self._target_cpa(
+                    customer_id,
+                    posthog.counted_goal_ids if posthog and posthog_by_campaign is not None else None,
+                    actions,
+                    currency,
+                )
             )
             if target.mismatched:
                 data_gaps.append(
@@ -595,6 +634,29 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             project_name=self.team.name,
             saved=self.team.marketing_analytics_config.brand_names or [],
         )
+
+    def target_cpa_accounts(self) -> list[TargetCpaAccount]:
+        goals = self._countable_goals[0] if self._recommendation_goals else []
+        unit = conversion_unit([str(goal.conversion_goal_id) for goal in goals] if goals else None, None)
+        label = (
+            f"PostHog goals: {', '.join(goal.conversion_goal_name for goal in goals)}"
+            if goals
+            else "Google Ads primary conversions"
+        )
+        accounts = []
+        for source in self.sources:
+            if source.sourceType != "GoogleAds" or not (customer_id := self._customer_id(source)):
+                continue
+            accounts.append(
+                TargetCpaAccount(
+                    customer_id=customer_id,
+                    name=self._account_name(source),
+                    currency=self._currency(source) or "",
+                    conversion_unit=unit,
+                    conversion_label=label,
+                )
+            )
+        return accounts
 
     def _campaign_names(self, source: MarketingAnalyticsRecommendationsSource) -> dict[str, str]:
         if not self._readable(source.campaignTable):
