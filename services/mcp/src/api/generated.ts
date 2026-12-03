@@ -73259,6 +73259,16 @@ export namespace Schemas {
       Never: 'never',
     } as const;
 
+    export type LastMessageFromEnum = typeof LastMessageFromEnum[keyof typeof LastMessageFromEnum];
+
+
+    export const LastMessageFromEnum = {
+      Customer: 'customer',
+      Teammate: 'teammate',
+      Ai: 'ai',
+      Workflow: 'workflow',
+    } as const;
+
     export type LatestClusterRunStatus = typeof LatestClusterRunStatus[keyof typeof LatestClusterRunStatus];
 
 
@@ -91599,6 +91609,13 @@ export namespace Schemas {
       readonly last_message_at: string | null;
       /** @nullable */
       readonly last_message_text: string | null;
+      /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+      readonly last_message_from: LastMessageFromEnum | null;
+      /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         * @nullable
+         */
+      readonly last_message_author_id: number | null;
       readonly unread_team_count: number;
       readonly unread_customer_count: number;
       /** @nullable */
@@ -93662,6 +93679,7 @@ export namespace Schemas {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts
      */
@@ -93672,9 +93690,95 @@ export namespace Schemas {
       Dispatching: 'dispatching',
       Provisioning: 'provisioning',
       PreparingWorkspace: 'preparing_workspace',
+      SelectingApp: 'selecting_app',
       ExecutingWizard: 'executing_wizard',
       CreatingArtifacts: 'creating_artifacts',
     } as const;
+
+    export interface WizardRunAppOption {
+      /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
+      readonly path: string;
+      /**
+         * Framework the setup agent detected, or null.
+         * @nullable
+         */
+      readonly framework: string | null;
+      /**
+         * Display name of that framework, or null.
+         * @nullable
+         */
+      readonly framework_name: string | null;
+      /** Whether the program can run in this app. */
+      readonly eligible: boolean;
+      /** Whether a person can pick this app although the program is not known to run in it. */
+      readonly pickable: boolean;
+      /**
+         * Why the app is not eligible, as a code. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_reason: string | null;
+      /**
+         * Why the app is not eligible, in words. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_label: string | null;
+      /** Whether the setup agent ranked this app as the main app. */
+      readonly is_main_app: boolean;
+      /** Whether the run started in this app. For a cloud run it is the repository root. */
+      readonly is_run_app: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default
+     */
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
+
+
+    export const WizardAppPickedByEnum = {
+      Person: 'person',
+      Caller: 'caller',
+      Default: 'default',
+    } as const;
+
+    export interface WizardRunAppSelection {
+      /** Program the options were worked out for. */
+      readonly program_id: string;
+      /** The options: each app the setup agent found, as this program sees it. At most 25. */
+      readonly apps: readonly WizardRunAppOption[];
+      /**
+         * App the run takes when nobody picks one.
+         * @nullable
+         */
+      readonly default_app: string | null;
+      /**
+         * App the run works in. Null until that is settled.
+         * @nullable
+         */
+      readonly selected_app: string | null;
+      /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      readonly picked_by: WizardAppPickedByEnum | null;
+      /**
+         * When the run stops waiting for a pick. Null when the run is not waiting.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+      /**
+         * Why the run has nothing to set up, as a code. Null when the run has an app.
+         * @nullable
+         */
+      readonly nothing_to_set_up_reason: string | null;
+      /**
+         * Why the run has nothing to set up, in words. Null when the run has an app.
+         * @nullable
+         */
+      readonly nothing_to_set_up_message: string | null;
+    }
 
     export interface WizardRun {
       /** Unique ID of the Wizard run. */
@@ -93720,6 +93824,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -93745,6 +93850,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
+      /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+      readonly app_selection: WizardRunAppSelection | null;
     }
 
     export interface PaginatedWizardRunList {
@@ -116385,20 +116492,6 @@ export namespace Schemas {
       is_main_app: boolean;
     }
 
-    /**
-     * * `person` - person
-     * * `caller` - caller
-     * * `default` - default
-     */
-    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
-
-
-    export const WizardAppPickedByEnum = {
-      Person: 'person',
-      Caller: 'caller',
-      Default: 'default',
-    } as const;
-
     export interface WizardAppDiscoverySelection {
       /**
          * The program whose app selection this is, such as `posthog-integration`.
@@ -139011,6 +139104,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -139033,6 +139127,14 @@ export namespace Schemas {
       readonly tasks: readonly WizardInstallTask[];
       /** What happens next, in a sentence to relay to the user. */
       readonly next_step: string;
+    }
+
+    export interface WizardRunAppPickRequest {
+      /**
+         * Path of the app to work in, as one of the selection's options gives it.
+         * @maxLength 512
+         */
+      app_path: string;
     }
 
     export interface WizardRunCreateRequest {
