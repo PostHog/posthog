@@ -1869,7 +1869,7 @@ class FeatureFlagSerializer(
         return self.instance is not None and version != -1 and version != (self.instance.version or 0)
 
     def _lock_flag_rows(
-        self, own_id: Optional[int], *filter_documents: object, dependent_ids: AbstractSet[int] = frozenset()
+        self, own_id: Optional[int], *filter_documents: object, extra_ids: AbstractSet[int] = frozenset()
     ) -> list[FeatureFlag]:
         """Lock the flag being written and the flags that the given filter documents depend on, in id order.
 
@@ -1878,7 +1878,7 @@ class FeatureFlagSerializer(
         for a concurrent write that adds a dependent. Whichever runs second then reads the other's committed state.
 
         A save that changes the flag's definition bumps the version of every flag that depends on it, so a writer
-        locks those `dependent_ids` in the same pass. Locking them after the flag would let two writers each hold
+        locks those `extra_ids` in the same pass. Locking them after the flag would let two writers each hold
         one row of a dependent and dependency pair while they wait for the other.
         """
         dependency_ids = {
@@ -1887,7 +1887,7 @@ class FeatureFlagSerializer(
             if isinstance(filters, Mapping)
             for dependency_id in flag_dependency_ids(filters)
         }
-        wanted = Q(id__in=dependency_ids | set(dependent_ids), team__project_id=self.context["project_id"])
+        wanted = Q(id__in=dependency_ids | set(extra_ids), team__project_id=self.context["project_id"])
         if own_id is not None:
             wanted |= Q(id=own_id)
         return list(
@@ -1901,6 +1901,13 @@ class FeatureFlagSerializer(
             return
         locked = {row.pk: row for row in self._lock_flag_rows(instance.pk, instance.filters)}
         self._validate_dependency_runtimes({"active": True}, locked.get(instance.pk, instance))
+
+    def lock_flags_with_dependencies(self, flag_ids: Sequence[int]) -> None:
+        """Lock the flags, their stored dependencies and their dependents in id order, for a write that skips update()."""
+        project_id = self.context["project_id"]
+        stored = list(FeatureFlag.objects_including_soft_deleted.filter(id__in=flag_ids, team__project_id=project_id))
+        dependents = {dependent for flag in stored for dependent in dependent_flag_ids(flag, project_id)}
+        self._lock_flag_rows(None, *(flag.filters for flag in stored), extra_ids={*flag_ids, *dependents})
 
     @staticmethod
     def _reraise_deadlock(error: OperationalError) -> None:
@@ -3317,7 +3324,7 @@ class FeatureFlagSerializer(
                 dependent_ids = (
                     dependent_flag_ids(instance, self.context["project_id"]) if changes_definition else frozenset()
                 )
-                locked_rows = self._lock_flag_rows(instance.pk, *documents, dependent_ids=dependent_ids)
+                locked_rows = self._lock_flag_rows(instance.pk, *documents, extra_ids=dependent_ids)
                 locked_instance = next((row for row in locked_rows if row.pk == instance.pk), None)
                 if locked_instance is None:
                     raise FeatureFlag.DoesNotExist

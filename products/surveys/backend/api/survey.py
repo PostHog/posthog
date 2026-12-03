@@ -93,7 +93,12 @@ from products.feature_flags.backend.api.feature_flag import (
     MinimalFeatureFlagSerializer,
     assert_feature_flag_write_scope,
 )
-from products.feature_flags.backend.facade.api import create_flag, lock_and_check_flag_activation, update_flag
+from products.feature_flags.backend.facade.api import (
+    create_flag,
+    lock_and_check_flag_activation,
+    lock_flags_with_dependencies,
+    update_flag,
+)
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import FLAG_OWNER_SURVEY, assert_flag_available_for
@@ -503,6 +508,10 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
         flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
     }
     with transaction.atomic():
+        # Lock the flags with their dependencies and dependents in id order, as the flag serializer does.
+        lock_flags_with_dependencies(
+            [flag_id for flag_id in flag_ids.values() if flag_id is not None], team=survey.team, user=user
+        )
         # Lock the flags before reading the survey's lifecycle fields. The sync that takes the locks last then sees
         # every start, end or archive write committed before it, so racing lifecycle changes converge on the
         # survey's latest state. Fresh rows also keep the activity log, which diffs against the stored row, from
@@ -2721,8 +2730,9 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
 
         previous_start = survey.start_date
         survey.start_date = now
-        survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
-        sync_survey_flags_active_state(survey, cast(User, request.user))
+        with transaction.atomic():
+            survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
+            sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,

@@ -30,6 +30,7 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 from datetime import datetime
 from typing import Any, Literal
 
+from django.db import OperationalError
 from django.db.models import F
 
 import structlog
@@ -208,7 +209,26 @@ def lock_and_check_flag_activation(flag_id: int, *, team: Team, user: User) -> N
     flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id, team__project_id=team.project_id)
     context = _serializer_context(team, user, None, method="PATCH")
     serializer = FeatureFlagSerializer(flag, data={"active": True}, partial=True, context=context)
-    serializer.lock_and_check_activation()
+    try:
+        serializer.lock_and_check_activation()
+    except OperationalError as error:
+        serializer._reraise_deadlock(error)
+        raise
+
+
+def lock_flags_with_dependencies(flag_ids: list[int], *, team: Team, user: User) -> None:
+    """Lock flags, their stored dependencies and their dependents in the order every serializer write uses.
+
+    For a caller that saves several flags without the gated serializer and then calls
+    `lock_and_check_flag_activation`. Call it first inside the transaction, before the caller locks any flag
+    itself, so no two writers wait on each other. Raises a `Conflict` when the database reports a deadlock.
+    """
+    serializer = FeatureFlagSerializer(context=_serializer_context(team, user, None, method="PATCH"))
+    try:
+        serializer.lock_flags_with_dependencies(flag_ids)
+    except OperationalError as error:
+        serializer._reraise_deadlock(error)
+        raise
 
 
 def archive_flag(

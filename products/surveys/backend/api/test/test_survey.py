@@ -2750,7 +2750,8 @@ class TestSurvey(APIBaseTest):
         assert FeatureFlag.objects.get(id=targeting_flag_id).active is False
         assert FeatureFlag.objects.get(id=internal_flag_id).active is False
 
-    def test_resuming_a_survey_checks_the_runtime_of_its_targeting_flag_dependencies(self):
+    @parameterized.expand([("patch_start_date", False), ("launch_action", True)])
+    def test_starting_a_survey_checks_the_runtime_of_its_targeting_flag_dependencies(self, _name, use_launch):
         survey = self.client.post(
             f"/api/projects/{self.team.id}/surveys/",
             data={
@@ -2793,10 +2794,13 @@ class TestSurvey(APIBaseTest):
             evaluation_runtime="server",
         )
 
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/surveys/{survey['id']}/",
-            data={"start_date": datetime.now() - timedelta(days=1)},
-        )
+        if use_launch:
+            response = self.client.post(f"/api/projects/{self.team.id}/surveys/{survey['id']}/launch/")
+        else:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/surveys/{survey['id']}/",
+                data={"start_date": datetime.now() - timedelta(days=1)},
+            )
 
         assert response.status_code == 400, response.json()
         assert "client-side only" in str(response.json())
