@@ -70,6 +70,8 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.broken import 
     clear_recovered_self_managed_lag,
     clear_slot_loss_markers,
     mark_cdc_broken,
+    mark_lost_slot_broken,
+    marks_slot_loss,
     restore_missing_extraction_schedule,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import (
@@ -125,6 +127,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.mas
     protected_masked_columns,
     value_masker,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
@@ -222,6 +225,10 @@ class ValidateCDCPrerequisitesInput:
     schema: str
     slot_name: str | None
     publication_name: str | None
+
+
+# Capture writes each change's own position once every extraction worker drops it from the consolidated table.
+CDC_CHANGE_POSITION_FLAG = "warehouse-cdc-change-position"
 
 
 class CDCExtractActivity:
@@ -572,9 +579,11 @@ class CDCExtractActivity:
             self._load_pk_columns()
             self._read_changes_loop()
             # A read that got this far proves the slot is back, so a reset held for it can finish on
-            # the next run even if recovery never runs again.
+            # the next run even if recovery never runs again, and a marker that reports the slot lost is stale.
             for schema in self.cdc_schemas:
                 self._release_reset_awaiting_slot(schema)
+            if self.source is not None and any(marks_slot_loss(schema) for schema in self.cdc_schemas):
+                clear_slot_loss_markers(self.source)
 
             self.log.info("wal_changes_read", event_count=self.event_count, tables=list(self.all_table_names))
 
@@ -862,6 +871,7 @@ class CDCExtractActivity:
             operation=event.operation,
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=filtered,
             column_types=event.column_types,
@@ -912,6 +922,7 @@ class CDCExtractActivity:
             operation="D",
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=old_key,
             column_types=event.column_types,
@@ -980,7 +991,11 @@ class CDCExtractActivity:
         assert self._run_started_at is not None
         assert self.adapter is not None
         event_name_to_schema_name = self._build_event_name_map()
-        self.batcher = ChangeEventBatcher(position_to_seq=self.adapter.position_to_seq)
+        assert self.source is not None
+        self.batcher = ChangeEventBatcher(
+            position_to_seq=self.adapter.position_to_seq,
+            writes_change_positions=is_source_flag_enabled(self.source, CDC_CHANGE_POSITION_FLAG),
+        )
         on_row = self._make_read_heartbeat()
 
         limit = CDC_MAX_CHANGES_PER_READ
@@ -1916,6 +1931,12 @@ def cleanup_orphan_slots_activity() -> None:
             try:
                 with adapter.management_connection(source, connect_timeout=10) as conn:
                     lag = adapter.get_lag(conn, source)
+                    # No lag also means a slot that has not confirmed a position yet, so check the slot itself.
+                    slot_lost = (
+                        lag is None
+                        and cdc_config.management_mode == "posthog"
+                        and not adapter.stream_exists(conn, source)
+                    )
             except Exception:
                 source_log.exception("failed_to_check_slot_lag")
                 metrics.get_sweeper_source_errors_metric().add(1)
@@ -1923,7 +1944,15 @@ def cleanup_orphan_slots_activity() -> None:
                 continue
 
             if lag is None:
-                source_log.warning("slot_not_found_or_no_flush_lsn")
+                source_log.warning("slot_not_found_or_no_flush_lsn", slot_lost=slot_lost)
+                if slot_lost:
+                    try:
+                        if mark_lost_slot_broken(source, adapter):
+                            source_log.warning("cdc_lost_slot_marked_broken")
+                    except Exception:
+                        source_log.exception("failed_to_mark_lost_slot_broken")
+                        metrics.get_sweeper_source_errors_metric().add(1)
+                        sources_errored += 1
                 continue
 
             metrics.record_wal_lag(source.team_id, str(source.id), lag.behind_bytes)

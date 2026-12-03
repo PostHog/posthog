@@ -144,6 +144,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/event-filtering': ['EventFiltering', 'eventFiltering'],
     '/feature-flags/staff/cohorts': ['CohortsStaffTools', 'cohortsStaffTools'],
     '/support': ['SupportOverview', 'supportOverview'],
+    '/support/handoffs': ['SupportAiHandoffs', 'supportAiHandoffs'],
     '/support/tickets': ['SupportTickets', 'supportTickets'],
     '/support/tickets/:ticketId': ['SupportTicketDetail', 'supportTicketDetail'],
     '/support/settings': ['SupportSettings', 'supportSettings'],
@@ -169,6 +170,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/customer_analytics/configuration': ['CustomerAnalyticsConfiguration', 'customerAnalyticsConfiguration'],
     '/data-management/warehouse-properties': ['WarehouseProperties', 'warehouseProperties'],
     '/data-management/warehouse-properties/:tab': ['WarehouseProperties', 'warehouseProperties'],
+    '/dashboards-v2': ['DashboardV2List', 'dashboardsV2'],
     '/dashboard-v2': ['DashboardV2', 'dashboardV2'],
     '/dashboard-v2/:uid': ['DashboardV2', 'dashboardV2'],
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
@@ -177,6 +179,16 @@ export const productRoutes: Record<string, [string, string]> = {
     '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
+    '/warehouse': ['Warehouse', 'warehouse'],
+    '/warehouse/overview': ['WarehouseOverview', 'warehouseOverview'],
+    '/warehouse/usage': ['WarehouseUsage', 'warehouseUsage'],
+    '/warehouse/queries': ['WarehouseQueries', 'warehouseQueries'],
+    '/warehouse/storage': ['WarehouseStorage', 'warehouseStorage'],
+    '/warehouse/posthog-data': ['WarehousePostHogData', 'warehousePostHogData'],
+    '/warehouse/source-data': ['WarehouseSourceData', 'warehouseSourceData'],
+    '/warehouse/access': ['WarehouseAccess', 'warehouseAccess'],
+    '/warehouse/connect': ['WarehouseConnect', 'warehouseConnect'],
+    '/warehouse/settings': ['WarehouseSettings', 'warehouseSettings'],
     '/data-ops': ['DataOps', 'dataOps'],
     '/data-management/sources': ['Sources', 'sources'],
     '/data-management/sources/:sourceId/schemas/:schemaId': ['DataWarehouseSourceSchema', 'dataWarehouseSourceSchema'],
@@ -192,6 +204,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/sources/:id/:tab': ['DataWarehouseSource', 'dataWarehouseSource'],
     '/data-warehouse/new-source': ['DataWarehouseSourceNew', 'dataWarehouseSourceNew'],
     '/data-warehouse/connect': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
+    '/data-warehouse/connect/:kind': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
     '/data-warehouse/migrate/connect': ['DataWarehouseMigrationConnect', 'dataWarehouseMigrationConnect'],
     '/data-warehouse/connect-destination': ['WarehouseDestinationConnect', 'warehouseDestinationConnect'],
     '/early_access_features': ['EarlyAccessFeatures', 'earlyAccessFeatures'],
@@ -384,13 +397,13 @@ export const productRoutes: Record<string, [string, string]> = {
     '/etl': ['PipelineOverview', 'pipelineOverview'],
     '/web/ai-visibility': ['WebAnalytics', 'webAnalyticsContentAutopilot'],
     '/web/ai-visibility/prompts/:promptId': ['WebAnalytics', 'webAnalyticsContentAutopilotPrompt'],
+    '/web/ai-visibility/brands/:brandId': ['WebAnalytics', 'webAnalyticsContentAutopilotBrand'],
     '/heatmaps': ['Heatmaps', 'heatmaps'],
     '/heatmaps/new': ['HeatmapNew', 'heatmapNew'],
     '/heatmaps/recording': ['HeatmapRecording', 'heatmapRecording'],
     '/heatmaps/:id': ['Heatmap', 'heatmap'],
     '/wizard/runs': ['WizardRuns', 'wizardRuns'],
     '/workflows': ['Workflows', 'workflows'],
-    '/workflows/advent': ['WorkflowsAdventCalendar', 'workflowsAdventCalendar'],
     '/workflows/:tab': ['Workflows', 'workflows'],
     '/workflows/channels/email/:id': ['WorkflowsEmailDomain', 'workflowsEmailDomain'],
     '/workflows/:id/:tab': ['Workflow', 'workflowTab'],
@@ -901,6 +914,7 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         docsHref: 'https://posthog.com/docs/support',
     },
+    SupportAiHandoffs: { name: 'AI handoffs', projectBased: true, layout: 'app-container' },
     SupportTicketDetail: { name: 'Ticket detail', projectBased: true, layout: 'app-container' },
     SupportSettings: { name: 'Support settings', projectBased: true, layout: 'app-container' },
     MyTickets: { name: 'Your tickets', projectBased: true, layout: 'app-container' },
@@ -937,7 +951,8 @@ export const productConfiguration: Record<string, any> = {
         description: 'Add properties to your people and groups from a data warehouse table.',
         iconType: 'data_warehouse',
     },
-    DashboardV2: { name: 'Dashboard v2', projectBased: true },
+    DashboardV2: { name: 'Dashboard v2', projectBased: true, activityScope: ActivityScope.DASHBOARD },
+    DashboardV2List: { name: 'Dashboards v2', projectBased: true },
     DataCatalog: {
         projectBased: true,
         name: 'Data catalog',
@@ -981,7 +996,7 @@ export const productConfiguration: Record<string, any> = {
     },
     DataWarehouseSource: { projectBased: true, name: 'Data warehouse source' },
     DataWarehouseSourceNew: { projectBased: true, name: 'New data warehouse source' },
-    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source' },
+    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source', layout: 'plain' },
     DataWarehouseMigrationConnect: { projectBased: true, name: 'Import from Fivetran' },
     DataWarehouseSourceSchema: { projectBased: true, name: 'Data warehouse schema' },
     WarehouseDestinations: {
@@ -991,6 +1006,66 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'data_warehouse',
     },
     WarehouseDestinationConnect: { projectBased: true, name: 'Connect warehouse destination' },
+    Warehouse: {
+        name: 'Warehouse',
+        projectBased: true,
+        description: 'Query your PostHog and source data with SQL in PostHog or from your own tools.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseOverview: {
+        name: 'Overview',
+        projectBased: true,
+        description: 'See your warehouse spend, usage and pipeline health at a glance.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseUsage: {
+        name: 'Usage',
+        projectBased: true,
+        description: "See what your organization's warehouse uses.",
+        iconType: 'data_warehouse',
+    },
+    WarehouseQueries: {
+        name: 'Queries',
+        projectBased: true,
+        description: "Review the queries that run on your organization's warehouse.",
+        iconType: 'data_warehouse',
+    },
+    WarehouseStorage: {
+        name: 'Storage',
+        projectBased: true,
+        description: "See how much data your organization's warehouse stores.",
+        iconType: 'data_warehouse',
+    },
+    WarehousePostHogData: {
+        name: 'PostHog data',
+        projectBased: true,
+        description: 'Check that your events and persons are landing in your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseSourceData: {
+        name: 'Source data',
+        projectBased: true,
+        description: 'Check that the tables your sources sync are landing in your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseAccess: {
+        name: 'Access',
+        projectBased: true,
+        description: 'See the login that connects tools to your warehouse and reset its password.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseConnect: {
+        name: 'Connect',
+        projectBased: true,
+        description: 'Connect the Trino CLI, Python, dbt, Metabase or Hex to your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseSettings: {
+        name: 'Settings',
+        projectBased: true,
+        description: "Set up, check and remove your organization's warehouse.",
+        iconType: 'data_warehouse',
+    },
     EarlyAccessFeatures: {
         name: 'Early access features',
         projectBased: true,
@@ -1076,6 +1151,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'experiment',
         docsHref: 'https://posthog.com/docs/experiments',
     },
+    ExperimentsSharedMetric: { projectBased: true, name: '', activityScope: ActivityScope.EXPERIMENT },
     ExperimentsStaffTools: { instanceLevel: true, name: 'Experiments staff tools' },
     FeatureFlagTemplates: { projectBased: true, name: 'Feature flag templates' },
     FeatureFlagsStaffTools: { instanceLevel: true, name: 'Flags staff tools' },
@@ -1430,7 +1506,6 @@ export const productConfiguration: Record<string, any> = {
     TransactionalEmailLogEntry: { name: 'Transactional', iconType: 'transactional', projectBased: true },
     TransactionalCodeEmail: { name: 'Transactional', iconType: 'transactional', projectBased: true },
     WorkflowsEmailDomain: { name: 'Workflows', iconType: 'workflows', projectBased: true },
-    WorkflowsAdventCalendar: { name: 'Advent calendar', iconType: 'workflows', projectBased: true },
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -1607,6 +1682,7 @@ export const productUrls = {
     cohortsStaffTools: (cohortId?: number): string =>
         `/feature-flags/staff/cohorts${cohortId ? `?cohort_id=${cohortId}` : ''}`,
     supportDashboard: (): string => '/support',
+    supportAiHandoffs: (): string => '/support/handoffs',
     supportTickets: (): string => '/support/tickets',
     supportTicketDetail: (ticketId: string | number): string => `/support/tickets/${ticketId}`,
     supportSettings: (): string => '/support/settings',
@@ -1647,6 +1723,7 @@ export const productUrls = {
     dashboardSubscription: (id: string | number, subscriptionId: string): string =>
         `/dashboard/${id}/subscriptions/${subscriptionId}`,
     sharedDashboard: (shareToken: string): string => `/shared_dashboard/${shareToken}`,
+    dashboardsV2: (): string => '/dashboards-v2',
     dashboardV2: (uid?: string): string => (uid ? `/dashboard-v2/${encodeURIComponent(uid)}` : '/dashboard-v2'),
     dataCatalog: (tab?: string): string => `/data-catalog${tab ? `?tab=${tab}` : ''}`,
     dataCatalogNewMetric: (): string => '/data-catalog/new-metric',
@@ -1654,6 +1731,16 @@ export const productUrls = {
         `/data-catalog/metrics/${name}${tab && tab !== 'definition' ? `?tab=${tab}` : ''}`,
     models: (tab?: ModelsSceneTab): string => (tab && tab !== 'overview' ? `/models?tab=${tab}` : '/models'),
     nodeDetail: (id: string, tab?: NodeDetailSceneTab): string => `/models/${id}${tab ? `/${tab}` : ''}`,
+    warehouse: (): string => '/warehouse',
+    warehouseOverview: (): string => '/warehouse/overview',
+    warehouseUsage: (): string => '/warehouse/usage',
+    warehouseQueries: (): string => '/warehouse/queries',
+    warehouseStorage: (): string => '/warehouse/storage',
+    warehousePostHogData: (): string => '/warehouse/posthog-data',
+    warehouseSourceData: (): string => '/warehouse/source-data',
+    warehouseAccess: (): string => '/warehouse/access',
+    warehouseConnect: (): string => '/warehouse/connect',
+    warehouseSettings: (): string => '/warehouse/settings',
     dataOps: (tab?: string): string => {
         const params = new URLSearchParams()
         if (tab) {
@@ -1707,7 +1794,7 @@ export const productUrls = {
     warehouseDestination: (id: string): string =>
         `/data-management/warehouse-destinations?destination=${encodeURIComponent(id)}`,
     dataWarehouseSourceConnect: (kind?: string): string =>
-        `/data-warehouse/connect${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+        `/data-warehouse/connect${kind ? `/${encodeURIComponent(kind)}` : ''}`,
     dataWarehouseMigrationConnect: (): string => '/data-warehouse/migrate/connect',
     warehouseDestinationConnect: (kind?: string): string =>
         `/data-warehouse/connect-destination${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
@@ -2017,13 +2104,23 @@ export const productUrls = {
     insightAlert: (insightShortId: InsightShortId, alertId: AlertType['id']): string =>
         `/insights/${insightShortId}/alerts?alert_id=${alertId}`,
     insightQuickStart: (): string => '/insights/quick-start',
-    productTours: (): string => '/product_tours',
-    productTour: (id: string): string => `/product_tours/${id}`,
     pulse: (): string => '/pulse',
     releases: (): string => '/releases',
     releaseCalendar: (): string => '/releases/calendar',
     releaseList: (): string => '/releases/list',
     release: (id: string): string => `/releases/${id}`,
+    replayVision: (id?: string): string => (id ? `/replay-vision/${id}` : '/replay-vision'),
+    replayVisionTab: (tab: 'search' | 'usage'): string => `/replay-vision?tab=${tab}`,
+    replayVisionNewScanner: (): string => '/replay-vision/new/goal',
+    replayVisionScannerGoal: (id: string): string => `/replay-vision/${id}/goal`,
+    replayVisionScannerOverview: (id: string): string => `/replay-vision/${id}/overview`,
+    replayVisionScannerDetails: (id: string): string => `/replay-vision/${id}/details`,
+    replayVisionScannerConfigure: (id: string): string => `/replay-vision/${id}/configure`,
+    replayVisionScannerTriggers: (id: string): string => `/replay-vision/${id}/triggers`,
+    replayVisionScannerBudget: (id: string): string => `/replay-vision/${id}/budget`,
+    replayVisionObservation: (observationId: string): string => `/replay-vision/observations/${observationId}`,
+    codeReview: (tab?: 'approval_history' | 'code_you_own' | 'settings' | 'approval_settings'): string =>
+        tab ? `/code-review?tab=${tab}` : '/code-review',
     replay: (
         tab?: ReplayTabs,
         filters?: Partial<RecordingUniversalFilters>,
@@ -2054,18 +2151,6 @@ export const productUrls = {
     replayFilePlayback: (): string => '/replay/file-playback',
     replayKiosk: (): string => '/replay/kiosk',
     replaySettings: (sectionId?: string): string => `/replay/settings${sectionId ? `?sectionId=${sectionId}` : ''}`,
-    replayVision: (id?: string): string => (id ? `/replay-vision/${id}` : '/replay-vision'),
-    replayVisionTab: (tab: 'search' | 'usage'): string => `/replay-vision?tab=${tab}`,
-    replayVisionNewScanner: (): string => '/replay-vision/new/goal',
-    replayVisionScannerGoal: (id: string): string => `/replay-vision/${id}/goal`,
-    replayVisionScannerOverview: (id: string): string => `/replay-vision/${id}/overview`,
-    replayVisionScannerDetails: (id: string): string => `/replay-vision/${id}/details`,
-    replayVisionScannerConfigure: (id: string): string => `/replay-vision/${id}/configure`,
-    replayVisionScannerTriggers: (id: string): string => `/replay-vision/${id}/triggers`,
-    replayVisionScannerBudget: (id: string): string => `/replay-vision/${id}/budget`,
-    replayVisionObservation: (observationId: string): string => `/replay-vision/observations/${observationId}`,
-    codeReview: (tab?: 'approval_history' | 'code_you_own' | 'settings' | 'approval_settings'): string =>
-        tab ? `/code-review?tab=${tab}` : '/code-review',
     inbox: (tab?: InboxTabKey | ':tab'): string => `/inbox${tab ? `/${tab}` : ''}`,
     inboxActivate: (): string => '/inbox/activate',
     inboxActivateWithoutGithub: (): string => '/inbox/activate/without-github',
@@ -2156,6 +2241,7 @@ export const productUrls = {
     webAnalyticsLive: (): string => `/web/live`,
     webAnalyticsContentAutopilot: (): string => `/web/ai-visibility`,
     webAnalyticsContentAutopilotPrompt: (id: string): string => `/web/ai-visibility/prompts/${id}`,
+    webAnalyticsContentAutopilotBrand: (id: string): string => `/web/ai-visibility/brands/${id}`,
     heatmaps: (params?: string): string =>
         `/heatmaps${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     heatmapNew: (params?: string): string =>
@@ -2168,7 +2254,6 @@ export const productUrls = {
     workflow: (id: string, tab: string): string => `/workflows/${id}/${tab}`,
     workflowNew: (): string => '/workflows/new/workflow',
     workflowsEmailDomain: (id: string | number): string => `/workflows/channels/email/${id}`,
-    workflowsAdventCalendar: (): string => '/workflows/advent',
     workflowsLibraryMessage: (id: string): string => `/workflows/library/messages/${id}`,
     workflowsLibraryTemplate: (id?: string): string => `/workflows/library/templates/${id}`,
     workflowsLibraryTemplateNew: (): string => '/workflows/library/templates/new',
@@ -2278,15 +2363,6 @@ export const fileSystemTypes = {
         iconType: 'notebook',
         href: (ref: string) => urls.notebook(ref),
         filterKey: 'notebook',
-    },
-    product_tour: {
-        name: 'Product tour',
-        iconType: 'product_tour',
-        href: (ref: string) => urls.productTour(ref),
-        listHref: () => urls.productTours(),
-        iconColor: ['var(--color-product-product-tours-light)', 'var(--color-product-product-tours-dark)'],
-        filterKey: 'product_tour',
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
     },
     session_recording_playlist: {
         name: 'Replay playlist',
@@ -2505,17 +2581,6 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
     },
     { path: `Notebook`, type: 'notebook', href: urls.notebook('new'), iconType: 'notebook' },
     {
-        path: `Product tour`,
-        type: 'product_tour',
-        href: urls.productTour('new'),
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
-    },
-    {
         path: `Survey`,
         type: 'survey',
         href: urls.surveyWizard('new'),
@@ -2566,7 +2631,6 @@ export type ProductTreePath =
     | 'Platform alerts'
     | 'Playground'
     | 'Product analytics'
-    | 'Product tours'
     | 'Prompts'
     | 'Pulse'
     | 'Replay vision'
@@ -2645,7 +2709,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -2673,7 +2736,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         tags: ['beta'],
         iconType: 'business_knowledge',
         iconColor: ['var(--color-product-business-knowledge-light)', 'var(--color-product-business-knowledge-dark)'],
-        flag: FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE,
         sceneKey: 'BusinessKnowledge',
         sceneKeys: [
             'BusinessKnowledge',
@@ -2858,6 +2920,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchTabs: [{ name: 'Monitoring', href: urls.dataOps('monitoring') }],
         flag: FEATURE_FLAGS.DATA_WAREHOUSE_SCENE,
         alternativeFlags: [FEATURE_FLAGS.MANAGED_TRINO_QUERY],
+        hiddenWhenFlags: [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE, FEATURE_FLAGS.DATA_AREA],
         iconType: 'data_warehouse',
         iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
         sceneKey: 'DataOps',
@@ -3187,7 +3250,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                 flag: FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
             },
         ],
-        tags: ['beta'],
         sceneKey: 'MCPAnalytics',
         sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail', 'MCPAnalyticsUser'],
     },
@@ -3318,22 +3380,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKeys: ['SavedInsights', 'Insight'],
     },
     {
-        path: 'Product tours',
-        intents: [ProductKey.PRODUCT_TOURS],
-        category: ProductItemCategory.PRODUCT_ENGINEERING,
-        type: 'product_tour',
-        href: urls.productTours(),
-        searchKeywords: ['walkthrough', 'onboarding flows', 'tooltips'],
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        sceneKey: 'ProductTours',
-        sceneKeys: ['ProductTour', 'ProductTours'],
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
-    },
-    {
         path: 'Prompts',
         intents: [ProductKey.LLM_PROMPTS],
         category: ProductItemCategory.AI_ENGINEERING,
@@ -3451,7 +3497,14 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'conversations',
         iconColor: ['var(--color-product-support-light)', 'var(--color-product-support-dark)'] as FileSystemIconColor,
         sceneKey: 'SupportTickets',
-        sceneKeys: ['SupportOverview', 'SupportTickets', 'SupportTicketDetail', 'SupportSettings', 'MyTickets'],
+        sceneKeys: [
+            'SupportOverview',
+            'SupportTickets',
+            'SupportAiHandoffs',
+            'SupportTicketDetail',
+            'SupportSettings',
+            'MyTickets',
+        ],
     },
     {
         path: 'Surveys',
@@ -3514,7 +3567,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'transactional',
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
-        flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         sceneKeys: [
             'Workflows',
             'Workflow',
@@ -3525,7 +3577,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
     {
@@ -3650,7 +3701,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'TransactionalEmailLogEntry',
             'TransactionalCodeEmail',
             'WorkflowsEmailDomain',
-            'WorkflowsAdventCalendar',
         ],
     },
 ]

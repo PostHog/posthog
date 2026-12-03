@@ -21,6 +21,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthValueKey,
 )
 from products.experiments.backend.health.checks.metric_all_zero import (
+    WAITS_FOR_CALCULATION,
     WAITS_FOR_DATA,
     metric_all_zero,
     metric_all_zero_rows,
@@ -76,6 +77,7 @@ def _metric(**changes: Any) -> ZeroMetric:
         "has_blank_event": False,
         "has_filters": False,
         "stopped_events": {},
+        "events_after_data": (),
     }
     return ZeroMetric(**{**fields, **changes})
 
@@ -329,6 +331,21 @@ class TestMetricAllZero(TestCase):
         assert isinstance(outcome, ExperimentHealthFinding)
         self.assertEqual(outcome.severity, ExperimentHealthFindingSeverity.INFO)
 
+    def test_waits_for_a_calculation_that_counts_an_event_that_arrived_since(self) -> None:
+        arrived_since = _metric(events_after_data=("purchase",))
+
+        self.assertEqual(_outcome(arrived_since), not_applicable(WAITS_FOR_CALCULATION))
+        other = _outcome(arrived_since, _metric(metric_id="other", name="Signups", events=("signup",)))
+        assert isinstance(other, ExperimentHealthFinding)
+        self.assertEqual(other.evidence["metric_1"], "Signups")
+        self.assertNotIn("metric_2", other.evidence)
+        # After the end, no calculation counts an event that first arrived after it.
+        self.assertIsInstance(_outcome(arrived_since, **ENDED), ExperimentHealthFinding)
+        # The next calculation doesn't report a secondary metric without a cause either.
+        secondary = _metric(metric_id="secondary", role="secondary", events_after_data=("purchase",))
+        self.assertIsNone(_outcome(secondary))
+        self.assertEqual(_outcome(_metric(exposures=10), secondary), not_applicable(WAITS_FOR_DATA))
+
     @parameterized.expand([("before_the_gate", 119, False), ("at_the_gate", 120, True)])
     def test_a_retention_metric_counts_its_hours_from_the_window_start(
         self, _name: str, hours_of_data: float, reports: bool
@@ -498,8 +515,14 @@ class TestMetricAllZeroFromStoredRuns(BaseTest):
             "denominator": {"kind": "EventsNode", "event": "added"},
         }
 
-    def _seen(self, event: str, last_seen_at: datetime) -> None:
-        EventDefinition.objects.create(team=self.team, project=self.team.project, name=event, last_seen_at=last_seen_at)
+    def _seen(self, event: str, last_seen_at: datetime, *, first_seen_at: datetime | None = None) -> None:
+        EventDefinition.objects.create(
+            team=self.team,
+            project=self.team.project,
+            name=event,
+            created_at=first_seen_at or timezone.now() - timedelta(days=30),
+            last_seen_at=last_seen_at,
+        )
 
     @parameterized.expand(
         [
@@ -603,6 +626,17 @@ class TestMetricAllZeroFromStoredRuns(BaseTest):
         [finding] = self._findings(experiment)
 
         self.assertIsNone(finding.subcode)
+
+    @parameterized.expand([("before_the_end_of_the_data", -1, True), ("after_the_end_of_the_data", 1, False)])
+    def test_waits_for_a_calculation_after_the_event_first_arrived(
+        self, _name: str, hours_after_data: int, reports: bool
+    ) -> None:
+        experiment = self._experiment([self._mean("primary")])
+        query_to = timezone.now() - timedelta(hours=2)
+        self._seen("purchase", timezone.now(), first_seen_at=query_to + timedelta(hours=hours_after_data))
+        self._store(experiment, {"primary": _result(samples=1000, total=0)}, query_to=query_to)
+
+        self.assertEqual(bool(self._findings(experiment)), reports)
 
     @parameterized.expand([("under_the_data_floor", 71, False), ("at_the_data_floor", 72, True)])
     def test_measures_the_data_at_the_calculation_that_the_page_shows(

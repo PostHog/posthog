@@ -46,6 +46,7 @@ from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.agent_runtime import AgentRuntime
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
@@ -78,12 +79,7 @@ from products.signals.backend.scout_harness.limits import (
     TRIGGERED_BY_WORKFLOW,
     failure_streak_pause_threshold,
 )
-from products.signals.backend.scout_harness.message_routes import (
-    MAX_MESSAGE_TITLE_LENGTH,
-    MAX_MESSAGES_PER_SCOUT_PER_WINDOW,
-    MessageRoute,
-    MessageTarget,
-)
+from products.signals.backend.scout_harness.message_routes import MAX_MESSAGE_TITLE_LENGTH, MessageRoute, MessageTarget
 from products.signals.backend.scout_harness.model_selection import ScoutModel
 from products.signals.backend.scout_harness.prompt import (
     _EXTERNAL_MCP_LISTING_CAP,
@@ -585,6 +581,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
                 started_at=started_at,
                 message_routes=_MESSAGE_ROUTES,
                 messages_dry_run=dry_run,
+                message_cap=12,
             )
             start = prompt.index("# Messages")
             return prompt[start : prompt.index("# Your run identity", start)]
@@ -597,10 +594,13 @@ class TestPromptCacheablePrefix(SimpleTestCase):
         assert ("leave `report_id` out" in first) is dry_run
         assert "Silence is the normal outcome" in first
         assert "The cap is a safety limit, never a target" in first
-        assert f"{MAX_MESSAGES_PER_SCOUT_PER_WINDOW} messages" not in first
+        assert "12 messages" not in first
         assert f"at most {MAX_MESSAGE_TITLE_LENGTH} characters" in first
 
-    def test_messages_section_is_absent_without_routes(self) -> None:
+    @parameterized.expand([("no_routes", (), 5), ("cap_of_zero", _MESSAGE_ROUTES, 0)])
+    def test_messages_section_is_absent_when_the_scout_cannot_send(
+        self, _name: str, routes: tuple, message_cap: int
+    ) -> None:
         prompt = build_run_prompt(
             LoadedSkill(
                 name="signals-scout-routes",
@@ -616,6 +616,8 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             run_id="00000000-0000-0000-0000-000000000001",
             team_id=1,
             started_at=datetime(2026, 5, 1, tzinfo=UTC),
+            message_routes=routes,
+            message_cap=message_cap,
         )
 
         assert "# Messages" not in prompt
@@ -691,6 +693,44 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             assert f"- not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: 17" in prompt
 
 
+class TestMemoryUpkeepSkillGate(BaseTest):
+    @parameterized.expand(
+        [
+            ("team_authored_row", None, False, False),
+            ("seeded_then_edited", HARNESS_SEEDED_BY, False, False),
+            ("seeded_unedited", HARNESS_SEEDED_BY, True, True),
+        ]
+    )
+    def test_upkeep_entries_count_only_from_the_unedited_seeded_skill(
+        self, _name: str, seeded_by: str | None, hash_matches: bool, expected: bool
+    ) -> None:
+        from products.signals.backend.scout_harness.tools.scratchpad import remember
+
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": seeded_by} if seeded_by else {},
+        )
+        if seeded_by:
+            skill.metadata["canonical_hash"] = _compute_row_hash(skill, []) if hash_matches else "0" * 64
+            skill.save()
+        SignalScoutConfig.objects.unscoped().create(
+            team_id=self.team.id, skill_name=MEMORY_UPKEEP_SCOUT, status=SignalScoutConfig.Status.ACTIVE, enabled=True
+        )
+        run = SignalScoutRun.objects.create(
+            team=self.team, task_run=_make_task_run(self.team), skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
+        )
+        remember(team_id=self.team.id, key="learned:person:octocat", content="pattern", run_id=str(run.id))
+
+        with patch(
+            "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+            return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+        ):
+            assert _memory_upkeep_is_live(self.team) is expected
+
+
 class TestMemoryUpkeepCheck(SimpleTestCase):
     @parameterized.expand(
         [
@@ -736,16 +776,18 @@ class TestOwnScratchpadCountsQuery(BaseTest):
 class TestMemoryUpkeepGate(BaseTest):
     @parameterized.expand(
         [
-            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, True),
-            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, True),
-            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False),
-            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False),
-            ("no_config_with_entry", None, True, False),
-            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False),
+            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, False, True),
+            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, False, True),
+            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False, False),
+            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False, False),
+            ("no_config_with_entry", None, True, False, False),
+            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False, False),
+            # Withholding a released scout stops its dispatch but leaves its config enabled.
+            ("withheld_again_with_entry", SignalScoutConfig.Status.ACTIVE, True, True, False),
         ]
     )
     def test_section_is_live_only_while_the_upkeep_scout_is_enabled_and_has_written(
-        self, _name: str, status: str | None, has_entry: bool, expected: bool
+        self, _name: str, status: str | None, has_entry: bool, withheld: bool, expected: bool
     ) -> None:
         from products.signals.backend.scout_harness.tools.scratchpad import remember
 
@@ -767,9 +809,28 @@ class TestMemoryUpkeepGate(BaseTest):
                 task_run=_make_task_run(self.team), team=self.team, skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
             )
             remember(team_id=self.team.id, key="learned:area:checkout", content="pattern", run_id=str(run.id))
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": HARNESS_SEEDED_BY},
+        )
+        skill.metadata["canonical_hash"] = _compute_row_hash(skill, [])
+        skill.save()
 
         # The runner calls the check from a Temporal activity, which sets no team scope.
-        with unscoped():
+        with (
+            unscoped(),
+            patch(
+                "products.signals.backend.scout_harness.runner.withheld_skills_for_team",
+                return_value={MEMORY_UPKEEP_SCOUT} if withheld else set(),
+            ),
+            patch(
+                "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+                return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+            ),
+        ):
             assert _memory_upkeep_is_live(self.team) is expected
 
 
@@ -1471,6 +1532,8 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "notes on Customer analytics accounts" in note_granted
         assert "Account notes carry your name" in note_granted
         assert "context-core" in note_granted
+        assert "Feature requests are a shared backlog" not in granted
+        assert "Feature requests are a shared backlog" in _prompt(write_scopes=["feature_request:write"])
         assert "Ticket messages: private notes only" not in granted
         assert "Ticket messages: private notes only" in _prompt(write_scopes=["ticket:write"])
         # A scout run cannot create a canvas, so the canvas grant has to steer it at an existing one.
@@ -1655,11 +1718,18 @@ class TestPromptBuilder(BaseTest):
             "team_id": self.team.id,
             "started_at": datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
             "github_read_access": True,
+            "repositories": ["PostHog/posthog"],
+            "activity_summary_search_available": True,
         }
         strict = build_run_prompt(loaded, **kwargs, strict_reviewer_selection=True)
         legacy = build_run_prompt(loaded, **kwargs)
 
         assert "No code evidence? Route to the most plausible owner." in strict
+        assert "Use one best match when exact ownership is unknown." in strict
+        assert f"`{BEST_MATCH_REASON_PREFIX}" in strict
+        assert "Return an empty list only when no relevant signal exists at all" in strict
+        assert "git log -S'<symbol-or-literal>'" in strict
+        assert 'use `mode: "building"` or the matching `product` filter' in strict
         assert "it is a route, not only evidence" in strict
         assert "Inspect relevant work." in strict
         assert "Always try to set it." not in strict
@@ -1750,6 +1820,27 @@ class TestPromptBuilder(BaseTest):
         )
 
         assert "# Memory upkeep" not in prompt
+
+    @parameterized.expand([("signal_channel", [], False), ("report_channel", ["emit_report"], True)])
+    def test_memory_upkeep_person_read_renders_only_for_a_report_scout(
+        self, name: str, allowed_tools: list[str], person_read: bool
+    ) -> None:
+        skill_name = f"signals-scout-upkeep-{name.replace('_', '-')}"
+        LLMSkill.objects.create(
+            team=self.team, name=skill_name, description="d", body="watch", allowed_tools=allowed_tools
+        )
+
+        prompt = build_run_prompt(
+            load_skill_for_run(self.team, skill_name),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=self.team.id,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            memory_upkeep_is_live=True,
+        )
+
+        assert "# Memory upkeep" in prompt
+        assert ("learned:person:<github-login>" in prompt) is person_read
+        assert "never outranks a human correction" in prompt
 
     @parameterized.expand(
         [
@@ -2086,6 +2177,7 @@ class TestPromptBuilder(BaseTest):
         # An edit-only scout can still rescue an unrouted report's reviewers, so the editing guidance
         # carries the in-run member lookup too — even though the standalone author-time deep-dive drops.
         assert "scout-members-list" in prompt
+        assert "recent_reviewer_corrections" in prompt
         # An edit-only scout searches the inbox to find the report to update, so it needs the same
         # dedup nuance — else the default ordering hides the most recently updated match.
         assert "ordering=-updated_at" in prompt

@@ -63,9 +63,9 @@
                                 "description": "A folder or file to scan, relative to posthog.json. It must be inside the project."
                             },
                             "kind": {
-                                "description": "The artifact type. hog detects it from the files when this is not set.",
+                                "description": "The artifact type. hog detects it from the files when this is not set. Set `jvm` on a folder of Java or Kotlin source files, which hog never detects, so it uploads source code only when asked to.",
                                 "type": "string",
-                                "enum": ["js", "hermes", "proguard", "dsym", "elf"]
+                                "enum": ["js", "hermes", "proguard", "dsym", "elf", "jvm"]
                             },
                             "ignore": {
                                 "description": "Glob patterns of files to skip, relative to `path`.",
@@ -82,7 +82,7 @@
                         },
                         "required": ["path"],
                         "additionalProperties": false,
-                        "description": "A place where the build writes artifacts with symbols, such as bundles and their sourcemaps."
+                        "description": "A place where the build writes artifacts with symbols, such as bundles and their sourcemaps, or a folder of Java or Kotlin source files."
                     }
                 }
             },
@@ -141,9 +141,9 @@
                         "description": "Where the generated module goes, relative to posthog.json."
                     },
                     "sdk": {
-                        "description": "TypeScript only: the SDK the module wraps. `none` generates only the event types. Without it, `posthog-js`.",
+                        "description": "The SDK the module wraps. TypeScript: `none` generates only the event types; without it, `posthog-js`. Go: `posthog-go` for 1.x or `posthog-go-v2` for 2.x; without it, hog reads the posthog-go version from go.mod.",
                         "type": "string",
-                        "enum": ["posthog-js", "none"]
+                        "enum": ["posthog-js", "none", "posthog-go", "posthog-go-v2"]
                     },
                     "schema_hash": {
                         "description": "The hash of the event definitions the module was generated from.",

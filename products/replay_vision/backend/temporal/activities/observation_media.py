@@ -13,7 +13,6 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.storage_keys import content_location_from_s3_uri
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
@@ -31,6 +30,7 @@ from products.replay_vision.backend.temporal.media_types import (
     PrepareObservationMediaOutput,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
+from products.session_replay.backend.facade.api import content_location_from_s3_uri
 
 logger = structlog.get_logger(__name__)
 
@@ -73,13 +73,14 @@ def _first_citation_video_s(model_output: dict[str, Any] | None, clock: VideoClo
 def _clamp_to_video(picked_s: float, duration_s: float) -> float:
     if duration_s <= 2 * _EDGE_MARGIN_S:
         return duration_s / 2
-    return min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S)
+    return float(min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S))
 
 
 def _pick_video_time_s(
     inputs: ObservationMediaInputs, model_output: dict[str, Any] | None, clock: VideoClock | None, duration_s: float
 ) -> float:
-    picked = float(inputs.thumbnail_video_s) if inputs.thumbnail_video_s is not None else None
+    # Not cast to float here: the model can return an integer too large for one, and the clamp below bounds it.
+    picked: float | None = inputs.thumbnail_video_s
     if picked is None:
         picked = _first_citation_video_s(model_output, clock)
     if picked is None and inputs.signal_video_times:

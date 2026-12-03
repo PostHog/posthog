@@ -14,15 +14,15 @@ from products.experiments.backend.facade.api import (
     viewable_experiment_names,
 )
 from products.experiments.backend.facade.contracts import EndedExperiment, RunningExperiment, StoredPrimaryResult
-from products.today.backend.facade.contracts import (
+from products.highlights.backend.facade.api import short, users
+from products.highlights.backend.facade.contracts import (
     HighlightCandidate,
     HighlightContext,
     HighlightExperimentResult,
     HighlightFindings,
     HighlightMetric,
 )
-from products.today.backend.facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit
-from products.today.backend.facade.highlight_helpers import short, users
+from products.highlights.backend.facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit
 
 ENDED = "Experiment ‘{experiment}’ ended {when}"
 ENDED_DETAIL = "Read the results and decide whether to release the change"

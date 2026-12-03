@@ -2,6 +2,8 @@ import { MakeLogicType, actions, connect, kea, key, listeners, path, props, redu
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import { escapeRegex } from 'lib/utils/actions'
+import { objectsEqual } from 'lib/utils/objects'
 
 import type { CyclotronJobInvocationGlobals, HogFunctionTemplateType } from '../../../../../../frontend/src/types'
 import { WorkflowLogicProps, sanitizeWorkflow, workflowLogic } from '../../workflowLogic'
@@ -43,6 +45,150 @@ const RESERVED_AGENT_FIELD_NAMES = new Set([
     'commit_push',
 ])
 
+// Results the task returns on its own. Every AI task step keeps one row for each, under a key the author can rename.
+export const AI_TASK_BUILT_IN_RESULTS = [
+    { key: 'final_message', result_path: 'final_message', label: 'Final message' },
+    { key: 'pr_urls', result_path: 'pr_urls', label: 'PR links' },
+]
+const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
+// The final message is text, so a saved path into it, such as `final_message.dates`, never reads a value.
+const READS_INTO_FINAL_MESSAGE = /^(final_message|\[["']final_message["']\])(\.|\[["'])/
+const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
+const NESTED_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)[.[]/
+// The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
+const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const MAX_AGENT_FIELDS = 20
+
+function isAiTaskAction(action: HogFlowAction): boolean {
+    return action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
+}
+
+// Whether another row's path reads the agent field `field`, whole or a part of it.
+function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number): boolean {
+    return rows.some(
+        (row, i) =>
+            i !== exceptIndex &&
+            [`output.${field}`, `output["${field}"]`, `output['${field}']`].some(
+                (prefix) =>
+                    row.result_path === prefix ||
+                    row.result_path.startsWith(`${prefix}.`) ||
+                    row.result_path.startsWith(`${prefix}[`)
+            )
+    )
+}
+
+// One key per row: the agent returns a field named after the variable it fills. A saved `final_message.<x>`
+// row asks the agent for its key instead; every other saved row stays as it is.
+function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
+    const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
+    const requested = new Set(fields)
+    // A row reading into a field no row asks for supplies nothing, so it does not take the key from a legacy row.
+    const suppliesNothing = (m: OutputMapping): boolean => {
+        const nested = NESTED_FIELD.exec(m.result_path)?.[1]
+        return READS_INTO_FINAL_MESSAGE.test(m.result_path) || (!!nested && !requested.has(nested))
+    }
+    const keys = new Set(mappings.filter((m) => !suppliesNothing(m)).map((m) => m.key))
+    const converted = new Set<string>()
+    const rows = mappings
+        .flatMap((mapping) => {
+            if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
+                return [mapping]
+            }
+            // The row never stored a value, so another row that writes its variable keeps it.
+            if (keys.has(mapping.key)) {
+                return []
+            }
+            if (
+                !AGENT_FIELD_NAME.test(mapping.key) ||
+                RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
+                fields.has(mapping.key) ||
+                fields.size >= MAX_AGENT_FIELDS
+            ) {
+                return [mapping]
+            }
+            keys.add(mapping.key)
+            fields.add(mapping.key)
+            converted.add(mapping.key)
+            return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
+        })
+        // The engine stores rows in order, so a row that supplies nothing would overwrite the converted value.
+        .filter((row) => !(converted.has(row.key) && suppliesNothing(row)))
+    const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
+    for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
+        if (!rows.some((row) => row.result_path === builtIn.result_path)) {
+            let key = builtIn.key
+            for (let n = 2; taken.has(key); n++) {
+                key = `${builtIn.key}_${n}`
+            }
+            rows.push({ key, result_path: builtIn.result_path })
+        }
+    }
+    return rows
+}
+
+function keysOtherStepsWrite(workflow: HogFlow, actionId: string | undefined): Set<string> {
+    return new Set(
+        workflow.actions
+            .filter((action) => action.id !== actionId)
+            .flatMap((action) => normalizeOutputVariable(action.output_variable))
+            .map((mapping) => mapping.key)
+    )
+}
+
+// The step's own key when another step's config reads `{variables.<key>}`.
+function keysOtherStepsRead(workflow: HogFlow, actionId: string | undefined, key: string | undefined): Set<string> {
+    if (!key) {
+        return new Set()
+    }
+    const others = JSON.stringify(workflow.actions.filter((action) => action.id !== actionId))
+    return new RegExp(`variables\\.${escapeRegex(key)}(?![A-Za-z0-9_])`).test(others) ? new Set([key]) : new Set()
+}
+
+function renameVariable(variables: NonNullable<HogFlow['variables']>, from: string, to: string): HogFlow['variables'] {
+    return variables.map((variable) =>
+        variable.key === from
+            ? { ...variable, key: to, label: variable.label === from ? to : variable.label }
+            : variable
+    )
+}
+
+// Renaming a key another step writes, or an agent field another row reads into, would leave that writer or reader behind.
+// Renaming a key that later steps read, or that another row of this step also writes, would leave them behind.
+function isSharedKey(
+    row: OutputMapping,
+    index: number,
+    rows: OutputMapping[],
+    otherStepsKeys: Set<string>,
+    referencedKeys: Set<string>
+): boolean {
+    return (
+        !!row.key &&
+        (otherStepsKeys.has(row.key) ||
+            referencedKeys.has(row.key) ||
+            rows.some((mapping, i) => i !== index && mapping.key === row.key) ||
+            (row.result_path === `output.${row.key}` && isFieldInUse(row.key, rows, index)))
+    )
+}
+
+function isRefusedKey(
+    name: string,
+    index: number,
+    rows: OutputMapping[],
+    variables: HogFlow['variables'],
+    otherStepsKeys: Set<string>,
+    referencedKeys: Set<string>
+): boolean {
+    const row = rows[index]
+    return (
+        rows.some((mapping, i) => i !== index && mapping.key === name) ||
+        (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
+        otherStepsKeys.has(name) ||
+        isSharedKey(row, index, rows, otherStepsKeys, referencedKeys) ||
+        (!BUILT_IN_RESULT_PATHS.has(row.result_path) && isFieldInUse(name, rows, index)) ||
+        (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
+    )
+}
+
 // The tasks API also rejects a leading digit, so an agent field name gets an underscore in front.
 export function sanitizeAgentFieldName(name: string): string {
     return sanitizeVariableKey(name).replace(/^(\d)/, '_$1').slice(0, 64)
@@ -67,6 +213,7 @@ export interface hogFlowOutputMappingLogicValues {
     accumulatedVariables: Record<string, any> // hogFlowEditorTestLogic
     sampleGlobals: CyclotronJobInvocationGlobals | null // hogFlowEditorTestLogic
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType> // workflowLogic
+    isViewOnly: boolean // workflowLogic
     workflow: HogFlow // workflowLogic
     mappings: OutputMapping[]
     pendingPath: string | null
@@ -219,7 +366,7 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
     connect((props: WorkflowLogicProps) => ({
         values: [
             workflowLogic(props),
-            ['workflow', 'hogFunctionTemplatesById'],
+            ['workflow', 'hogFunctionTemplatesById', 'isViewOnly'],
             hogFlowEditorLogic,
             ['selectedNode'],
             hogFlowEditorTestLogic(props),
@@ -308,24 +455,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                     updated[index] = { ...updated[index], key }
                     return updated
                 },
-                setAgentField: (state, { index, name }) => {
-                    const path = name ? `output.${name}` : ''
-                    // A new field names its variable too; an existing one keeps the variable later steps read.
-                    const key = state[index].key || name
-                    // Clearing a saved field's name would turn it into a mapping of the whole result.
-                    if ((!name && state[index].key) || RESERVED_AGENT_FIELD_NAMES.has(name)) {
-                        return state
-                    }
-                    const isNew = !state[index].key
-                    const taken = (m: OutputMapping, i: number): boolean =>
-                        i !== index && (m.result_path === path || (isNew && m.key === key))
-                    if (name && state.some(taken)) {
-                        return state
-                    }
-                    const updated = [...state]
-                    updated[index] = { ...updated[index], key, result_path: path }
-                    return updated
-                },
                 addMapping: (state) => [...state, { key: '', result_path: '' }],
                 removeMapping: (state, { index }) => state.filter((_, i) => i !== index),
                 assignPendingPathToMapping: (state) => state,
@@ -381,7 +510,7 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values, props, selectors }) => {
+    listeners(({ actions, values, props }) => {
         const persistMappings = (newMappings: OutputMapping[]): void => {
             const selectedNode = values.selectedNode
             if (!selectedNode) {
@@ -424,7 +553,23 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             setSelectedActionId: () => {
                 const selectedNode = values.selectedNode
                 if (selectedNode) {
-                    actions.initMappings(normalizeOutputVariable(selectedNode.data.output_variable))
+                    const mappings = normalizeOutputVariable(selectedNode.data.output_variable)
+                    if (isAiTaskAction(selectedNode.data) && !values.isViewOnly) {
+                        const rows = toKeyRows(
+                            mappings,
+                            new Set([
+                                ...keysOtherStepsWrite(values.workflow, selectedNode.data.id),
+                                ...(values.workflow.variables ?? []).map((variable) => variable.key),
+                            ])
+                        )
+                        actions.initMappings(rows)
+                        if (!objectsEqual(rows, mappings)) {
+                            rows.forEach((row) => row.key && ensureVariable(row.key, row.key))
+                            persistMappings(rows)
+                        }
+                    } else {
+                        actions.initMappings(mappings)
+                    }
                     actions.loadSuggestions({})
                 }
             },
@@ -441,17 +586,37 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                 }
                 persistMappings(values.mappings)
             },
-            setAgentField: ({ index }, _, __, previousState) => {
-                const mapping = values.mappings[index]
-                if (mapping === selectors.mappings(previousState)[index]) {
-                    return // refused
+            setAgentField: ({ index, name }) => {
+                const row = values.mappings[index]
+                const variables = values.workflow.variables ?? []
+                const otherStepsKeys = keysOtherStepsWrite(values.workflow, values.selectedNode?.data.id)
+                if (
+                    !row ||
+                    !name ||
+                    name === row.key ||
+                    isRefusedKey(
+                        name,
+                        index,
+                        values.mappings,
+                        variables,
+                        otherStepsKeys,
+                        keysOtherStepsRead(values.workflow, values.selectedNode?.data.id, row?.key)
+                    )
+                ) {
+                    return
                 }
-                const key = mapping?.key
-                // Also brings back a variable deleted in the variables tab, so type and description edits land.
-                if (key) {
-                    ensureVariable(key, key)
+                if (row.key && variables.some((variable) => variable.key === row.key)) {
+                    workflowLogic(props).actions.setWorkflowInfo({
+                        variables: renameVariable(variables, row.key, name),
+                    })
+                } else {
+                    ensureVariable(name, name)
                 }
-                persistMappings(values.mappings)
+                const updated = [...values.mappings]
+                updated[index] = BUILT_IN_RESULT_PATHS.has(row.result_path)
+                    ? { ...row, key: name }
+                    : { ...row, key: name, result_path: `output.${name}` }
+                actions.setMappings(updated)
             },
             setVariableType: ({ key, type }) => updateVariable(key, { type }),
             setVariableDescription: ({ key, description }) => updateVariable(key, { description }),

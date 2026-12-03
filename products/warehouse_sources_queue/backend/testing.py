@@ -99,6 +99,10 @@ def ensure_queue_tables(conn: psycopg.Connection[Any]) -> None:
             ON {STATUS_TABLE} (batch_id, created_at DESC, id DESC, job_state)
     """)
     conn.execute(f"""
+        CREATE INDEX IF NOT EXISTS sbs_created_at_brin_idx
+            ON {STATUS_TABLE} USING brin (created_at) WITH (autosummarize = on)
+    """)
+    conn.execute(f"""
         CREATE TABLE IF NOT EXISTS {LEASE_TABLE} (
             id BIGSERIAL PRIMARY KEY,
             team_id BIGINT NOT NULL,

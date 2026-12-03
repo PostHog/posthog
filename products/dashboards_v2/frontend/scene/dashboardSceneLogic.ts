@@ -1,8 +1,8 @@
 import {
     MakeLogicType,
     actions,
-    afterMount,
     beforeUnmount,
+    connect,
     kea,
     key,
     listeners,
@@ -11,100 +11,89 @@ import {
     reducers,
     selectors,
 } from 'kea'
-import { loaders } from 'kea-loaders'
 import { actionToUrl, router, urlToAction } from 'kea-router'
+import posthog from 'posthog-js'
 
-import { ApiError } from 'lib/api-error'
-import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
+import { SIDE_PANEL_CONTEXT_KEY, type SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
+import { ActivityScope } from '~/types'
 
-import type { DashboardAction } from '../dashboard/dashboardContext'
-import type { UnavailableReason } from '../dashboard/DashboardUnavailable'
+import type { DashboardAction } from '../dashboard/core/dashboardContext'
 import { type Dashboard, type GridTab, activeGridTab } from '../dashboard/document/dashboardTypes'
-import { loadDashboard, saveDashboard } from '../dashboard/document/sharedPanels'
-import { isDashboardDocument } from '../dashboard/document/validateDashboard'
-import { describeChanges } from '../dashboard/edits/dashboardChanges'
-import { type DashboardEdit, type View, applyEdit, settleDashboard } from '../dashboard/edits/dashboardEdits'
-import {
-    type DashboardHistory,
-    recordEdit,
-    redoEdit,
-    startHistory,
-    undoEdit,
-} from '../dashboard/edits/dashboardHistory'
+import type { DashboardEdit, View } from '../dashboard/edits/dashboardEdits'
+import type { Board } from '../dashboard/saved/boardApi'
+import { createBoard } from '../dashboard/saved/createBoard'
+import { type SavedDashboardLogicProps, savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
+import { withFilterValue } from '../filters/filtersContext'
+import { isPresetFilter } from '../filters/presets/filterPresets'
+import { kitchenSinkContents } from '../fixtures/custom/kitchenSinkContents'
 import { kitchenSinkDashboard } from '../fixtures/kitchenSinkDashboard'
-import { sizeOfPanels } from '../panels/core/panelSpec'
+import { createCustomPanel } from '../panels/custom/createCustomPanel'
 import { DEFAULT_PANELS } from '../panels/defaultPanels'
-import { type Board, getBoard, updateBoard } from './boardApi'
-
-// The scene's panel lists share these specs, so edits here and the grid on screen use the same sizes.
-const sizeOf = sizeOfPanels(DEFAULT_PANELS)
-
-const SAVE_DELAY_MS = 1000
 
 export interface DashboardSceneLogicProps {
-    /** The board to load and save. Without one, the scene shows the kitchen sink fixture and saves nothing. */
+    /** The board to load and save. Without one, the scene shows the kitchen sink fixture until saved as a board. */
     uid?: string
 }
 
-export type SaveState = 'saved' | 'unsaved' | 'saving' | 'failed' | 'conflict'
+// TODO(2026-11-26): Remove with the kitchen sink fixture, once a product renders its own custom content in a dashboard.
+export const KITCHEN_SINK_CUSTOM_PANEL = createCustomPanel({ packages: [kitchenSinkContents] })
 
-/** Someone else saved the board after this person's last save. Nothing of theirs is saved until they pick a side. */
-export type BoardConflict = {
-    theirs: Board
-    /** The dashboard both sides started from: the one this person last loaded or saved. */
-    base: Dashboard
-}
+/** Sizes tiles for edits the same way as the scene's grid. The scene's own chart panel runs queries but sizes alike. */
 
-// The boards API stores a document as the client sent it, so a board can lack the shape of a dashboard.
-async function getDashboardBoard(uid: string): Promise<Board> {
-    const board = await getBoard(uid)
-    if (!isDashboardDocument(board.spec)) {
-        throw new Error('The board is not a dashboard document')
-    }
-    return board
-}
+const SCENE_PANEL_SIZES = [...DEFAULT_PANELS, KITCHEN_SINK_CUSTOM_PANEL]
 
-function dashboardOf(board: Board): Dashboard {
-    // Anyone who saves the board writes its spec, so an access level in it is not this viewer's. Dropping it here
-    // also keeps it out of every save.
-    const { user_access_level: _, ...spec } = board.spec
-    return settleDashboard(loadDashboard(spec), sizeOf)
-}
-
-function unavailableReason(error: unknown): UnavailableReason {
-    const status = error instanceof ApiError ? error.status : undefined
-    if (status === 404) {
-        return 'notFound'
-    }
-    return status === 403 ? 'noAccess' : 'error'
+export function savedDashboardLogicProps({ uid }: DashboardSceneLogicProps): SavedDashboardLogicProps {
+    // TODO(2026-11-23): Delete the kitchen sink fixture once the board list can open saved boards.
+    // Without a board in the URL, edits stay in memory until the person saves a board.
+    return uid
+        ? { uid, panels: SCENE_PANEL_SIZES }
+        : { initialDashboard: kitchenSinkDashboard, panels: SCENE_PANEL_SIZES }
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface dashboardSceneLogicValues {
+    featureFlags: FeatureFlagsSet // featureFlagLogic
+    board: Board | null // saved
+    dashboard: Dashboard | null // saved
+    savedDisabledReasonFor: (action: DashboardAction) => string | null // saved
+    currentTeamId: number | null // teamLogic
     activeTab: GridTab | null
     activeTabId: string | null
-    board: Board | null
-    boardLoading: boolean
-    canRedo: boolean
-    canUndo: boolean
-    conflict: BoardConflict | null
-    conflictChanges: {
-        theirs: string[]
-        yours: string[]
-    } | null
-    dashboard: Dashboard | null
+    boardCreationStatus: 'creating' | 'failed' | 'idle'
     disabledReasonFor: (action: DashboardAction) => string | null
-    history: DashboardHistory | null
-    saveState: SaveState | null
-    saveStatus: 'failed' | 'idle' | 'saving'
-    savedDashboard: Dashboard | null
-    unavailable: UnavailableReason | null
+    filterValues: Record<string, unknown>
+    isCreatingBoard: boolean
+    isUnsavedBoard: boolean
+    saveAsBoardDisabledReason: string | null
+    sidePanelContext: SidePanelSceneContext | null
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface dashboardSceneLogicActions {
+    applySavedEdit: (
+        edit: DashboardEdit,
+        view?: View | undefined
+    ) => {
+        edit: DashboardEdit
+        view: View | undefined
+    } // saved
+    openSavedDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
+    } // saved
+    redoSavedEdit: () => {
+        value: true
+    } // saved
+    stepHistory: (step: 'back' | 'forward') => {
+        step: 'back' | 'forward'
+    } // saved
+    undoSavedEdit: () => {
+        value: true
+    } // saved
     applyDashboardEdit: (
         edit: DashboardEdit,
         view?: View
@@ -112,68 +101,33 @@ export interface dashboardSceneLogicActions {
         edit: DashboardEdit
         view: View | undefined
     }
-    boardConflicted: (conflict: BoardConflict) => {
-        conflict: BoardConflict
-    }
-    boardSaved: (
-        board: Board,
-        dashboard: Dashboard
-    ) => {
-        board: Board
-        dashboard: Dashboard
-    }
-    commitDashboard: (dashboard: Dashboard) => {
-        dashboard: Dashboard
-    }
-    keepMyVersion: () => {
-        value: true
-    }
-    keepTheirVersion: () => {
-        value: true
-    }
-    loadBoard: () => any
-    loadBoardFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadBoardSuccess: (
-        board: Board | null,
-        payload?: any
-    ) => {
-        board: Board | null
-        payload?: any
-    }
-    rebaseOnBoard: (board: Board) => {
-        board: Board
+    openDashboard: (dashboard: Dashboard) => {
         dashboard: Dashboard
     }
     redo: () => {
         value: true
     }
-    resetToBoard: (board: Board) => {
-        board: Board
-        dashboard: Dashboard
-    }
-    saveBoard: () => {
+    saveAsBoard: () => {
         value: true
     }
-    saveFailed: () => {
+    setActiveTab: (tabId: string | null) => {
+        tabId: string | null
+    }
+    setBoardCreationStatus: (status: 'creating' | 'failed' | 'idle') => {
+        status: 'creating' | 'failed' | 'idle'
+    }
+    setFilterValue: (
+        id: string,
+        value: unknown
+    ) => {
+        id: string
+        value: unknown
+    }
+    setFilterValues: (values: Record<string, unknown>) => {
+        values: Record<string, unknown>
+    }
+    syncFilterValues: () => {
         value: true
-    }
-    saveStarted: () => {
-        value: true
-    }
-    scheduleSave: () => {
-        value: true
-    }
-    setActiveTab: (tabId: string) => {
-        tabId: string
-    }
-    stepHistory: (step: 'back' | 'forward') => {
-        step: 'back' | 'forward'
     }
     undo: () => {
         value: true
@@ -184,29 +138,19 @@ export interface dashboardSceneLogicActions {
 export interface dashboardSceneLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        dashboard: (history: DashboardHistory | null) => Dashboard | null
-        canUndo: (history: DashboardHistory | null) => boolean
-        canRedo: (history: DashboardHistory | null) => boolean
-        saveState: (
-            board: Board | null,
-            dashboard: Dashboard | null,
-            savedDashboard: Dashboard | null,
-            saveStatus: 'failed' | 'idle' | 'saving',
-            conflict: BoardConflict | null
-        ) => SaveState | null
-        conflictChanges: (
-            conflict: BoardConflict | null,
-            dashboard: Dashboard | null
-        ) => {
-            theirs: string[]
-            yours: string[]
-        } | null
-        disabledReasonFor: (
-            dashboard: Dashboard | null,
-            board: Board | null,
-            conflict: BoardConflict | null
-        ) => (action: DashboardAction) => string | null
+        sidePanelContext: (board: Board | null) => SidePanelSceneContext | null
         activeTab: (dashboard: Dashboard | null, activeTabId: string | null) => GridTab | null
+        isCreatingBoard: (boardCreationStatus: 'creating' | 'failed' | 'idle') => boolean
+        disabledReasonFor: (
+            isCreatingBoard: boolean,
+            savedDisabledReasonFor: (action: DashboardAction) => string | null
+        ) => (action: DashboardAction) => string | null
+        saveAsBoardDisabledReason: (
+            dashboard: Dashboard | null,
+            currentTeamId: number | null,
+            featureFlags: FeatureFlagsSet,
+            disabledReasonFor: (action: DashboardAction) => string | null
+        ) => string | null
     }
 }
 
@@ -217,282 +161,273 @@ export type dashboardSceneLogicType = MakeLogicType<
     dashboardSceneLogicMeta
 >
 
+/** The scene's own layer over `savedDashboardLogic`: which tab shows, kept in the URL. */
+// History holds only boards, so stepping onto a board whose tabs don't include the selected one (an import and its
+// undo) reselects the tab last shown on that board.
+const tabWhenLeft = new WeakMap<Dashboard, string>()
+
 export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     props({} as DashboardSceneLogicProps),
     key((props) => props.uid ?? 'fixture'),
     path((key) => ['products', 'dashboardsV2', 'scene', 'dashboardSceneLogic', key]),
+    connect((props: DashboardSceneLogicProps) => {
+        const saved = savedDashboardLogic(savedDashboardLogicProps(props))
+        return {
+            values: [
+                saved,
+                ['board', 'dashboard', 'disabledReasonFor as savedDisabledReasonFor'],
+                teamLogic,
+                ['currentTeamId'],
+                featureFlagLogic,
+                ['featureFlags'],
+            ],
+            actions: [
+                saved,
+                [
+                    'applyDashboardEdit as applySavedEdit',
+                    'undo as undoSavedEdit',
+                    'redo as redoSavedEdit',
+                    'openDashboard as openSavedDashboard',
+                    'stepHistory',
+                ],
+            ],
+        }
+    }),
     actions({
-        /** The one entry point for edits to the layout. Drags and menus call it, so the permission check lives here only. */
         applyDashboardEdit: (edit: DashboardEdit, view?: View) => ({ edit, view }),
-        commitDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        setActiveTab: (tabId: string | null) => ({ tabId }),
+        saveAsBoard: true,
+        setBoardCreationStatus: (status: 'idle' | 'creating' | 'failed') => ({ status }),
         undo: true,
         redo: true,
-        stepHistory: (step: 'back' | 'forward') => ({ step }),
-        setActiveTab: (tabId: string) => ({ tabId }),
-        scheduleSave: true,
-        saveBoard: true,
-        saveStarted: true,
-        boardSaved: (board: Board, dashboard: Dashboard) => ({ board, dashboard }),
-        saveFailed: true,
-        boardConflicted: (conflict: BoardConflict) => ({ conflict }),
-        keepTheirVersion: true,
-        keepMyVersion: true,
-        /** Starts over from a board as stored, with no undo steps. */
-        resetToBoard: (board: Board) => ({ board, dashboard: dashboardOf(board) }),
-        /** Keeps the dashboard on screen, but saves it over `board`, the version someone else saved. */
-        rebaseOnBoard: (board: Board) => ({ board, dashboard: dashboardOf(board) }),
+        /** Shows an imported dashboard in place of this one, on its first tab. */
+        openDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        setFilterValue: (id: string, value: unknown) => ({ id, value }),
+        setFilterValues: (values: Record<string, unknown>) => ({ values }),
+        /** Drops the values of filters the board no longer has, and brings back those of filters undo or redo restored. */
+        syncFilterValues: true,
     }),
-    loaders(({ props }) => ({
-        board: [
-            null as Board | null,
-            {
-                loadBoard: async () => (props.uid ? await getDashboardBoard(props.uid) : null),
-            },
-        ],
-    })),
-    reducers(({ props }) => ({
-        board: {
-            boardSaved: (_, { board }) => board,
-            resetToBoard: (_, { board }) => board,
-            rebaseOnBoard: (_, { board }) => board,
-        },
-        history: [
-            // TODO(2026-11-23): Delete the kitchen sink fixture once the board list can open saved boards.
-            // Without a board in the URL, the scene shows the fixture and saves nothing.
-            (props.uid ? null : startHistory(settleDashboard(kitchenSinkDashboard, sizeOf))) as DashboardHistory | null,
-            {
-                resetToBoard: (_, { dashboard }) => startHistory(dashboard),
-                commitDashboard: (state, { dashboard }) => state && recordEdit(state, dashboard),
-                stepHistory: (state, { step }) => state && (step === 'back' ? undoEdit(state) : redoEdit(state)),
-            },
-        ],
-        /** The dashboard as the board last stored it from this person, so an edit since then is unsaved. */
-        savedDashboard: [
-            null as Dashboard | null,
-            {
-                boardSaved: (_, { dashboard }) => dashboard,
-                resetToBoard: (_, { dashboard }) => dashboard,
-                rebaseOnBoard: (_, { dashboard }) => dashboard,
-            },
-        ],
-        unavailable: [
-            null as UnavailableReason | null,
-            {
-                loadBoard: () => null,
-                loadBoardFailure: (_, { errorObject }) => unavailableReason(errorObject),
-            },
-        ],
-        saveStatus: [
-            'idle' as 'idle' | 'saving' | 'failed',
-            {
-                saveStarted: () => 'saving',
-                boardSaved: () => 'idle',
-                saveFailed: () => 'failed',
-                boardConflicted: () => 'idle',
-            },
-        ],
-        conflict: [
-            null as BoardConflict | null,
-            {
-                boardConflicted: (_, { conflict }) => conflict,
-                resetToBoard: () => null,
-                rebaseOnBoard: () => null,
-            },
-        ],
+    reducers({
         activeTabId: [null as string | null, { setActiveTab: (_, { tabId }) => tabId }],
-    })),
-    selectors({
-        dashboard: [
-            (s) => [s.history],
-            (history: DashboardHistory | null): Dashboard | null => history?.present ?? null,
-        ],
-        canUndo: [(s) => [s.history], (history: DashboardHistory | null): boolean => !!history?.past.length],
-        canRedo: [(s) => [s.history], (history: DashboardHistory | null): boolean => !!history?.future.length],
-        saveState: [
-            (s) => [s.board, s.dashboard, s.savedDashboard, s.saveStatus, s.conflict],
-            (
-                board: Board | null,
-                dashboard: Dashboard | null,
-                savedDashboard: Dashboard | null,
-                saveStatus: 'idle' | 'saving' | 'failed',
-                conflict: BoardConflict | null
-            ): SaveState | null => {
-                if (!board) {
-                    return null
-                }
-                if (conflict) {
-                    return 'conflict'
-                }
-                if (saveStatus !== 'idle') {
-                    return saveStatus
-                }
-                return dashboard === savedDashboard ? 'saved' : 'unsaved'
+        filterValues: [
+            {} as Record<string, unknown>,
+            {
+                setFilterValue: (state, { id, value }) => withFilterValue(state, id, value),
+                setFilterValues: (_, { values }) => values,
             },
         ],
-        conflictChanges: [
-            (s) => [s.conflict, s.dashboard],
-            (
-                conflict: BoardConflict | null,
-                dashboard: Dashboard | null
-            ): { theirs: string[]; yours: string[] } | null =>
-                conflict && dashboard
+        boardCreationStatus: [
+            'idle' as 'idle' | 'creating' | 'failed',
+            { setBoardCreationStatus: (_, { status }) => status },
+        ],
+    }),
+    selectors(({ props }) => ({
+        [SIDE_PANEL_CONTEXT_KEY]: [
+            (s) => [s.board],
+            (board: Board | null): SidePanelSceneContext | null =>
+                board
                     ? {
-                          theirs: describeChanges(conflict.base, dashboardOf(conflict.theirs)),
-                          yours: describeChanges(conflict.base, dashboard),
+                          activity_scope: ActivityScope.DASHBOARD,
+                          activity_item_id: board.id,
+                          // Access control and comments go through classic dashboard endpoints and links, which
+                          // don't know boards yet, so the side panel shows only the activity log.
+                          discussions_disabled: true,
                       }
                     : null,
-        ],
-        disabledReasonFor: [
-            (s) => [s.dashboard, s.board, s.conflict],
-            // Every edit needs Editor, as on v1 dashboards. When the dashboard has no `user_access_level`, this
-            // falls back to the project-wide dashboard level.
-            (
-                dashboard: Dashboard | null,
-                board: Board | null,
-                conflict: BoardConflict | null
-            ): ((action: DashboardAction) => string | null) =>
-                () => {
-                    if (board && board.managed_by !== 'native') {
-                        return 'This dashboard is managed outside PostHog, so it can only be changed there'
-                    }
-                    if (conflict) {
-                        return 'Someone else saved this dashboard. Choose which version to keep first'
-                    }
-                    return getAccessControlDisabledReason(
-                        AccessControlResourceType.Dashboard,
-                        AccessControlLevel.Editor,
-                        dashboard?.user_access_level,
-                        false
-                    )
-                },
         ],
         activeTab: [
             (s) => [s.dashboard, s.activeTabId],
             (dashboard: Dashboard | null, activeTabId: string | null): GridTab | null =>
                 dashboard && activeGridTab(dashboard, activeTabId),
         ],
-    }),
-    listeners(({ actions, values, props }) => ({
-        applyDashboardEdit: ({ edit, view }) => {
-            const { dashboard, history, activeTab } = values
-            if (!dashboard || !history || values.disabledReasonFor(edit.edit)) {
+        isCreatingBoard: [
+            (s) => [s.boardCreationStatus],
+            (status: 'idle' | 'creating' | 'failed'): boolean => status === 'creating',
+        ],
+        isUnsavedBoard: [() => [], (): boolean => !props.uid],
+        disabledReasonFor: [
+            (s) => [s.isCreatingBoard, s.savedDisabledReasonFor],
+            (
+                creating: boolean,
+                savedDisabledReasonFor: (action: DashboardAction) => string | null
+            ): ((action: DashboardAction) => string | null) =>
+                (action) =>
+                    creating ? 'Wait for the board to finish saving' : savedDisabledReasonFor(action),
+        ],
+        saveAsBoardDisabledReason: [
+            (s) => [s.dashboard, s.currentTeamId, s.featureFlags, s.disabledReasonFor],
+            (
+                dashboard: Dashboard | null,
+                currentTeamId: number | null,
+                featureFlags: FeatureFlagsSet,
+                disabledReasonFor: (action: DashboardAction) => string | null
+            ): string | null => {
+                if (
+                    props.uid ||
+                    !dashboard ||
+                    !currentTeamId ||
+                    !featureFlags[FEATURE_FLAGS.DASHBOARD_V2] ||
+                    !featureFlags[FEATURE_FLAGS.DASHBOARD_V2_USERS]
+                ) {
+                    return 'This dashboard cannot be saved as a new board'
+                }
+                return disabledReasonFor('addTile')
+            },
+        ],
+    })),
+    listeners(({ actions, values, cache }) => ({
+        saveAsBoard: async () => {
+            if (values.saveAsBoardDisabledReason) {
                 return
             }
-            const next = applyEdit(dashboard, edit, sizeOf, view)
-            if (recordEdit(history, next) === history) {
-                return
-            }
-            // With no tab in the URL the first tab shows, so a reorder would switch tabs unless the shown one is pinned.
-            if (edit.edit === 'moveTab' && values.activeTabId === null && activeTab) {
-                actions.setActiveTab(activeTab.id)
-            }
-            actions.commitDashboard(next)
-            if (edit.edit === 'addTab') {
-                actions.setActiveTab(next.tabs[next.tabs.length - 1].id)
+            const request = Symbol()
+            cache.boardCreationRequest = request
+            const pathname = router.values.location.pathname
+            const teamId = values.currentTeamId
+            actions.setBoardCreationStatus('creating')
+            posthog.capture('dashboard v2 board creation', { status: 'started' })
+            try {
+                const uid = await createBoard(values.dashboard!)
+                posthog.capture('dashboard v2 board creation', { status: 'succeeded' })
+                if (cache.boardCreationRequest !== request) {
+                    return
+                }
+                actions.setBoardCreationStatus('idle')
+                if (router.values.location.pathname === pathname && values.currentTeamId === teamId) {
+                    router.actions.push(urls.dashboardV2(uid), { tab: values.activeTabId ?? undefined })
+                }
+            } catch {
+                posthog.capture('dashboard v2 board creation', { status: 'failed' })
+                if (cache.boardCreationRequest === request) {
+                    actions.setBoardCreationStatus('failed')
+                }
             }
         },
         undo: () => {
             if (!values.disabledReasonFor('undo')) {
-                actions.stepHistory('back')
+                actions.undoSavedEdit()
             }
         },
         redo: () => {
             if (!values.disabledReasonFor('redo')) {
-                actions.stepHistory('forward')
+                actions.redoSavedEdit()
             }
         },
-        loadBoardSuccess: ({ board }) => {
-            if (board) {
-                actions.resetToBoard(board)
-            }
-        },
-        commitDashboard: () => actions.scheduleSave(),
-        stepHistory: () => actions.scheduleSave(),
-        scheduleSave: async (_, breakpoint) => {
-            await breakpoint(SAVE_DELAY_MS)
-            actions.saveBoard()
-        },
-        saveBoard: async () => {
-            const { board, dashboard, saveState } = values
-            if (!props.uid || !board || !dashboard || (saveState !== 'unsaved' && saveState !== 'failed')) {
+        openDashboard: ({ dashboard }) => {
+            if (values.disabledReasonFor('addTab')) {
                 return
             }
-            actions.saveStarted()
-            try {
-                actions.boardSaved(await updateBoard(props.uid, saveDashboard(dashboard), board.version), dashboard)
-            } catch (error) {
-                if (!(error instanceof ApiError) || error.status !== 409) {
-                    actions.saveFailed()
+            const { dashboard: before, activeTab } = values
+            actions.openSavedDashboard(dashboard)
+            const next = values.dashboard
+            if (!next || next === before) {
+                return
+            }
+            if (before && activeTab) {
+                tabWhenLeft.set(before, activeTab.id)
+            }
+            actions.setActiveTab(activeGridTab(next, null).id)
+        },
+        setActiveTab: ({ tabId }) => {
+            if (values.dashboard && tabId !== null) {
+                tabWhenLeft.set(values.dashboard, tabId)
+            }
+        },
+        syncFilterValues: () => {
+            const ids = new Set((values.dashboard?.filters ?? []).map((filter) => filter.id))
+            const parked: Record<string, unknown> = (cache.parkedFilterValues ??= {})
+            let next = values.filterValues
+            for (const [id, value] of Object.entries(values.filterValues)) {
+                // A preset's own filter is never on the board, so its value stays.
+                if (!ids.has(id) && !isPresetFilter(id)) {
+                    parked[id] = value
+                    next = withFilterValue(next, id, undefined)
+                }
+            }
+            for (const id of ids) {
+                if (next[id] === undefined && parked[id] !== undefined) {
+                    next = withFilterValue(next, id, parked[id])
+                    delete parked[id]
+                }
+            }
+            if (next !== values.filterValues) {
+                actions.setFilterValues(next)
+            }
+        },
+        stepHistory: () => {
+            actions.syncFilterValues()
+            const { activeTabId, dashboard } = values
+            if (dashboard && activeTabId !== null && !dashboard.tabs.some((tab) => tab.id === activeTabId)) {
+                actions.setActiveTab(tabWhenLeft.get(dashboard) ?? activeGridTab(dashboard, null).id)
+            }
+        },
+        applyDashboardEdit: ({ edit, view }) => {
+            if (values.disabledReasonFor(edit.edit)) {
+                return
+            }
+            const { dashboard, activeTab, activeTabId } = values
+            actions.applySavedEdit(edit, view)
+            const next = values.dashboard
+            if (!next || next === dashboard) {
+                return
+            }
+            actions.syncFilterValues()
+            // With no tab in the URL the first tab shows, so a reorder would switch tabs unless the shown one is pinned.
+            if (edit.edit === 'moveTab' && activeTabId === null && activeTab) {
+                actions.setActiveTab(activeTab.id)
+            }
+            if (edit.edit === 'addTab') {
+                actions.setActiveTab(next.tabs[next.tabs.length - 1].id)
+            }
+        },
+    })),
+    actionToUrl(({ values }) => {
+        // Filters, time range included, live in the URL so a shared or reloaded link shows the same view.
+        const filtersUrl = (): [string, Record<string, any>, Record<string, any>, { replace: boolean }] => {
+            const { filters: _, ...rest } = router.values.searchParams
+            const filters = values.filterValues
+            return [
+                router.values.location.pathname,
+                Object.keys(filters).length > 0 ? { ...rest, filters } : rest,
+                router.values.hashParams,
+                { replace: true },
+            ]
+        }
+        return {
+            setFilterValue: filtersUrl,
+            setFilterValues: filtersUrl,
+            setActiveTab: ({ tabId }) => {
+                if (tabId === null) {
                     return
                 }
-                try {
-                    const theirs = await getDashboardBoard(props.uid)
-                    actions.boardConflicted({ theirs, base: values.savedDashboard ?? dashboard })
-                } catch {
-                    actions.saveFailed()
-                }
-                return
-            }
-            // One save runs at a time, so an edit made while it ran is saved now, against the version it returned.
-            if (values.dashboard !== dashboard) {
-                actions.saveBoard()
-            }
-        },
-        keepTheirVersion: () => {
-            const { conflict } = values
-            if (conflict) {
-                actions.resetToBoard(conflict.theirs)
-            }
-        },
-        keepMyVersion: () => {
-            const { conflict } = values
-            if (conflict) {
-                actions.rebaseOnBoard(conflict.theirs)
-                actions.saveBoard()
-            }
-        },
-    })),
-    actionToUrl(({ values }) => ({
-        setActiveTab: ({ tabId }) => [
-            router.values.location.pathname,
-            // While the board loads there is no tab to check the id against, so the requested one stays in the URL.
-            { ...router.values.searchParams, tab: values.dashboard ? values.activeTab?.id : tabId },
-            router.values.hashParams,
-            { replace: true },
-        ],
-    })),
+                return [
+                    router.values.location.pathname,
+                    // While the board loads there is no tab to check the id against, so the requested one stays in the URL.
+                    { ...router.values.searchParams, tab: values.dashboard ? values.activeTab?.id : tabId },
+                    router.values.hashParams,
+                    { replace: true },
+                ]
+            },
+        }
+    }),
+    beforeUnmount(({ cache }) => {
+        cache.boardCreationRequest = null
+    }),
     urlToAction(({ actions, values }) => ({
         '*': (_, searchParams) => {
-            if (searchParams.tab && searchParams.tab !== values.activeTabId) {
-                actions.setActiveTab(searchParams.tab)
+            const filters = searchParams.filters
+            const nextFilters =
+                filters && typeof filters === 'object' && !Array.isArray(filters)
+                    ? (filters as Record<string, unknown>)
+                    : {}
+            if (JSON.stringify(nextFilters) !== JSON.stringify(values.filterValues)) {
+                actions.setFilterValues(nextFilters)
+            }
+            // A link to the board with no tab shows its first tab, not the one that was open.
+            const tabId = searchParams.tab ?? null
+            if (tabId !== values.activeTabId) {
+                actions.setActiveTab(tabId)
             }
         },
     })),
-    afterMount(({ actions, props, values, cache }) => {
-        if (props.uid) {
-            actions.loadBoard()
-        }
-        cache.disposables.add(
-            () => {
-                const warnIfUnsaved = (event: BeforeUnloadEvent): void => {
-                    if (values.saveState && values.saveState !== 'saved') {
-                        event.preventDefault()
-                    }
-                }
-                window.addEventListener('beforeunload', warnIfUnsaved)
-                return () => window.removeEventListener('beforeunload', warnIfUnsaved)
-                // A tab closed while hidden still has its edits to lose.
-            },
-            'warnIfUnsaved',
-            { pauseOnPageHidden: false }
-        )
-    }),
-    beforeUnmount(({ props, values }) => {
-        // Leaving the scene cancels the save that waits out `SAVE_DELAY_MS`, so it is sent now. Nothing is left to show
-        // whether it worked.
-        const { board, dashboard, saveState } = values
-        if (props.uid && board && dashboard && (saveState === 'unsaved' || saveState === 'failed')) {
-            void updateBoard(props.uid, saveDashboard(dashboard), board.version).catch(() => {})
-        }
-    }),
 ])
