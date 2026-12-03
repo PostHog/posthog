@@ -15,11 +15,10 @@ import { BusinessKnowledgeTabs } from '../../components/BusinessKnowledgeTabs/Bu
 
 export const BUSINESS_KNOWLEDGE_SETTINGS_LOGIC_KEY = 'businessKnowledgeSettings'
 
-const DEFAULT_SETTING_ID: SettingId = 'business-knowledge-learn-from-support'
 const SETTING_IDS: SettingId[] = [
-    DEFAULT_SETTING_ID,
-    'business-knowledge-github-repos',
     'business-knowledge-connect-agent',
+    'business-knowledge-learn-from-support',
+    'business-knowledge-github-repos',
 ]
 
 export const scene: SceneExport = {
@@ -47,7 +46,7 @@ export function BusinessKnowledgeSettingsScene(): JSX.Element {
             <Settings
                 logicKey={BUSINESS_KNOWLEDGE_SETTINGS_LOGIC_KEY}
                 sectionId="environment-business-knowledge"
-                settingId={linkedSettingId ?? DEFAULT_SETTING_ID}
+                settingId={linkedSettingId ?? 'business-knowledge-connect-agent'}
                 handleLocally
             />
         </SceneContent>

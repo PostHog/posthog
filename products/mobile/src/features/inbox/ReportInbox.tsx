@@ -124,14 +124,7 @@ export function ReportInbox({ selectedReportId, active }: { selectedReportId: st
                 keyExtractor={(item) => item.id}
                 renderItem={({ item }) => (
                     <View style={item.reportId === selectedReportId && styles.selected} onLayout={scheduleReveal}>
-                        <InboxRow
-                            titleLines={3}
-                            item={item}
-                            now={now}
-                            onOpen={open}
-                            onLongPress={onMenu}
-                            onSetRead={onRead}
-                        />
+                        <InboxRow paired item={item} now={now} onOpen={open} onLongPress={onMenu} onSetRead={onRead} />
                     </View>
                 )}
                 ListEmptyComponent={

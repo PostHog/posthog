@@ -285,6 +285,15 @@ class MovedAlertSettings:
     threshold_name: str | None = None
 
 
+@frozen
+class NewAlertThreshold:
+    """The threshold an insight API create asked for, before it is known whether the platform takes the alert."""
+
+    configuration: dict[str, Any]
+    name: str
+    created_by_id: int | None
+
+
 class PlatformCannotOwn(ValueError):
     """An edit that would leave an alert the platform owns in a shape the platform cannot evaluate."""
 

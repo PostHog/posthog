@@ -6,7 +6,16 @@ export const googleAds: ProviderSpec = {
     kind: 'google-ads',
     label: 'Google Ads',
     authTypes: { default: 'oauth', others: [] },
-    authorize: { ...GOOGLE_AUTHORIZE, scope: `https://www.googleapis.com/auth/adwords ${GOOGLE_USERINFO_EMAIL_SCOPE}` },
+    authorize: {
+        ...GOOGLE_AUTHORIZE,
+        // `select_account` always shows the account chooser, so a user whose signed-in account can't reach the
+        // customer ID can reconnect with the one that can.
+        extraParams: [
+            ['access_type', 'offline'],
+            ['prompt', 'consent select_account'],
+        ],
+        scope: `https://www.googleapis.com/auth/adwords ${GOOGLE_USERINFO_EMAIL_SCOPE}`,
+    },
     token: GOOGLE_TOKEN,
     clientSecretKeys: {
         clientId: '__PROVIDER_GOOGLE_ADS_APP_CLIENT_ID',

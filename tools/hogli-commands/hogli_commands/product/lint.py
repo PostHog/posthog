@@ -7,9 +7,9 @@ from pathlib import Path
 
 import click
 
-from .baseline import check_baseline
 from .checks import CHECKS, CheckContext, ProductYamlOwnersCheck, has_contracts_module
-from .paths import ISOLATION_BASELINE, PRODUCTS_DIR, REPO_ROOT, backend_product_dirs, load_structure
+from .isolation_check import check_isolation
+from .paths import PRODUCTS_DIR, backend_product_dirs, load_structure
 
 _IN_GH_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
@@ -28,7 +28,7 @@ def lint_product(name: str, verbose: bool = True, structure: dict | None = None)
       strict  — all structure rules enforced
       lenient — subset of rules enforced (see product_structure.yaml)
 
-    The boundaries between products are hoglint's (`hoglint check`), not this lint's.
+    The boundaries between products are Hoglint's (`hoglint check`), not this lint's.
 
     Pass structure= to avoid re-parsing product_structure.yaml on every call (useful in --all mode).
     """
@@ -76,7 +76,7 @@ def lint_product(name: str, verbose: bool = True, structure: dict | None = None)
     return issues
 
 
-def lint_all_products() -> None:
+def lint_all_products(base: str | None) -> None:
     product_dirs = backend_product_dirs()
 
     strict = [d.name for d in product_dirs if has_contracts_module(d / "backend")]
@@ -85,7 +85,8 @@ def lint_all_products() -> None:
     click.echo(f"Linting {len(product_dirs)} products ({len(strict)} strict, {len(lenient)} lenient)")
     click.echo(
         "Checks: product.yaml, required root files, backend package marker, package.json scripts, "
-        "misplaced files (strict), file/folder conflicts, test file coverage, system checks, isolation baseline\n"
+        "contract-check task, misplaced files (strict), file/folder conflicts, test file coverage, system checks, "
+        "isolation check against the base\n"
     )
 
     structure = load_structure()
@@ -98,24 +99,25 @@ def lint_all_products() -> None:
             failed.append(product_dir.name)
         click.echo("")
 
-    click.echo("─ isolation baseline")
-    baseline_issues = check_baseline()
-    if baseline_issues:
-        click.echo(f"  ✗ {len(baseline_issues)} issue(s)")
-        for issue in baseline_issues:
+    click.echo("─ isolation check")
+    isolation = check_isolation(base)
+    if isolation.issues:
+        click.echo(f"  ✗ {len(isolation.issues)} issue(s)")
+        for issue in isolation.issues:
             click.echo(f"    → {issue}")
-            _gh_annotation(
-                "error", "products", "isolation baseline", issue, file=str(ISOLATION_BASELINE.relative_to(REPO_ROOT))
-            )
+            _gh_annotation("error", "products", "isolation check", issue)
     else:
         click.echo("  ✓ ok")
+    for hint in isolation.hints:
+        click.echo(f"    · {hint}")
+        _gh_annotation("notice", "products", "isolation check", hint)
     click.echo("")
 
-    if failed or baseline_issues:
+    if failed or isolation.issues:
         if failed:
             click.echo(f"✗ {len(failed)} product(s) failed: {', '.join(failed)}")
-        if baseline_issues:
-            click.echo(f"✗ {len(baseline_issues)} isolation baseline issue(s)")
+        if isolation.issues:
+            click.echo(f"✗ {len(isolation.issues)} isolation check issue(s)")
         raise SystemExit(1)
 
     click.echo(f"✓ All {len(product_dirs)} products passed")

@@ -93,8 +93,9 @@ class AgentEgressProbeWorkflow(PostHogWorkflow):
                 publication = workflow.start_activity(
                     initialize_agent_egress_git_grant,
                     execution,
-                    start_to_close_timeout=timedelta(seconds=60),
+                    start_to_close_timeout=timedelta(minutes=3),
                     schedule_to_close_timeout=timedelta(minutes=3),
+                    heartbeat_timeout=timedelta(seconds=10),
                     retry_policy=RetryPolicy(maximum_attempts=3, non_retryable_error_types=["ValueError"]),
                 )
                 tasks.append(publication)

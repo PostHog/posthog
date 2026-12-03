@@ -194,6 +194,38 @@ export const SettingsOrganizationMembers: Story = { args: { sectionId: 'organiza
 
 export const SettingsOrganizationMembersQuill: Story = withTodayRailNav(SettingsOrganizationMembers)
 
+export const SettingsOrganizationServiceAccounts: Story = {
+    args: { sectionId: 'organization-service-accounts' },
+    parameters: {
+        testOptions: {
+            waitForSelector: ['[data-attr="settings-story-ready"]', 'text=Build runner'],
+        },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:project_id/wizard/scans/detected_sources/': [],
+                '/api/organizations/:organization_id/service_accounts/': {
+                    results: [
+                        {
+                            id: '11111111-1111-4111-8111-111111111111',
+                            name: 'Build runner',
+                            is_active: true,
+                            created_at: '2023-05-20T00:00:00Z',
+                        },
+                    ],
+                    next: null,
+                },
+            },
+            post: {
+                '/api/projects/:project_id/file_system/home_folder/': { id: 'home', path: 'Users/Example' },
+            },
+        }),
+    ],
+}
+
+export const SettingsOrganizationServiceAccountsQuill: Story = withTodayRailNav(SettingsOrganizationServiceAccounts)
+
 export const SettingsOrganizationRoles: Story = { args: { sectionId: 'organization-roles' } }
 
 export const SettingsOrganizationRolesQuill: Story = withTodayRailNav(SettingsOrganizationRoles)

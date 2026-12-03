@@ -2,12 +2,15 @@ import { humanFriendlyDuration } from 'lib/utils/durations'
 
 import { SessionRecordingType } from '~/types'
 
+import sessionLimits from '../../shared/session_limits.json'
 import { IneligibleKind, ineligibleKindLabel } from '../replay_scanners/types'
 
-// Mirror: keep in sync with products/replay_vision/backend/session_limits.py, which the scan-time gate reads.
-const MIN_SESSION_DURATION_S = 15
-const MIN_ACTIVE_SECONDS_S = 10
-const MAX_ACTIVE_SECONDS_S = 3600
+// The scan-time gate in the backend reads the same file.
+const {
+    min_session_duration_s: MIN_SESSION_DURATION_S,
+    min_active_seconds_s: MIN_ACTIVE_SECONDS_S,
+    max_active_seconds_s: MAX_ACTIVE_SECONDS_S,
+} = sessionLimits
 
 export interface ScanBlock {
     kind: IneligibleKind

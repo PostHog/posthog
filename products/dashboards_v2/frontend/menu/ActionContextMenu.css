@@ -1,0 +1,10 @@
+/* The trigger only catches the right-click, so the tile it wraps lays out as if it were not there. */
+.ActionContextMenu__trigger {
+    display: contents;
+}
+
+/* Quill draws an extra small button's icon at 10px, too small to read as a menu on a tile. */
+.ActionContextMenu__icon {
+    width: 0.875rem;
+    height: 0.875rem;
+}

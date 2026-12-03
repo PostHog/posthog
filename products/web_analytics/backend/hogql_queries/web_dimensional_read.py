@@ -10,10 +10,9 @@ generation.
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum, auto
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Union
 from uuid import UUID
 
-from django.conf import settings
 from django.utils import timezone
 
 import structlog
@@ -22,11 +21,10 @@ from dateutil.relativedelta import relativedelta
 from posthog.schema import WebStatsBreakdown
 
 from posthog.hogql import ast
-from posthog.hogql.parser import parse_select
-from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
+from posthog.hogql.parser import parse_expr, parse_select
+from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.clickhouse.query_tagging import clear_tag, tag_queries
-from posthog.cloud_utils import is_cloud
 from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.models.team.event_retention import events_retention_months_for_team
 from posthog.ph_client import feature_enabled_or_false
@@ -66,6 +64,10 @@ logger = structlog.get_logger(__name__)
 WEB_ANALYTICS_QUERY_MODIFIERS_FLAG = "web-analytics-query-modifiers"
 # Kill switch for dimensional reads. The writer keeps filling the tables, so turning reads back on serves at once.
 WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG = "web-analytics-dimensional-reads-disabled"
+# Turns the top-K path read on for a project when the request leaves useDimensionalTopKPaths unset. The read pays for
+# itself on teams with about 1M or more distinct paths over 30 days. Below that it costs a second round trip, and the
+# exact read is already fast.
+WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG = "web-analytics-dimensional-top-k-paths"
 DIMENSIONAL_INELIGIBLE_REASON_TAG = "web_analytics_dimensional_ineligible_reason"
 
 # The tables have no column for these keys, or store a session-level value that differs from what the
@@ -84,14 +86,19 @@ _INEXACT_PROPERTY_KEYS = frozenset(
 
 
 # Page tiles group by path, and their cost grows with the number of distinct paths times the days read. The
-# dimensional tables keep every path, so past a week a page tile reads slower than today's path. A "last 7 days"
-# range spans 8 calendar days, because it includes today.
-DIMENSIONAL_PAGE_TILES_MAX_RANGE = timedelta(days=8)
-# Teams with so many distinct paths that their page tiles read slower than today's path at any range.
-LIVE_PAGE_TILES_TEAM_IDS_BY_REGION: dict[str, list[int]] = {
-    "EU": [1589],
-}
-_PAGE_BREAKDOWNS = frozenset({WebStatsBreakdown.PAGE, WebStatsBreakdown.INITIAL_PAGE, WebStatsBreakdown.EXIT_PAGE})
+# dimensional tables keep every path, so past a month a page tile can read slower than today's path. A "last 30 days"
+# range spans 31 calendar days, because it includes today.
+DIMENSIONAL_PAGE_TILES_MAX_RANGE = timedelta(days=31)
+# The path breakdowns group every path of the range, while the page directory reads only the paths under the
+# requested keys, so on a team with many paths a month of a path breakdown outruns the query timeout.
+DIMENSIONAL_PATH_BREAKDOWNS_MAX_RANGE = timedelta(days=8)
+_PATH_BREAKDOWNS = frozenset({WebStatsBreakdown.PAGE, WebStatsBreakdown.INITIAL_PAGE, WebStatsBreakdown.EXIT_PAGE})
+DIMENSIONAL_TOP_K_PATHS = 500
+# Phase 1 groups every path in the range, so its hash table grows with the team's path count. Spilling at this size
+# instead of the stats reads' MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY bounds its memory and costs about the same time,
+# because a hash table that large spills either way.
+DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY = 8 * 1024**3
+_TOP_K_ORDER_COLUMNS = frozenset({"context.columns.visitors", "context.columns.views"})
 
 
 class DimensionalIneligibleReason(StrEnum):
@@ -101,6 +108,7 @@ class DimensionalIneligibleReason(StrEnum):
     MODIFIER_OVERRIDE = "modifier_override"
     PARTIAL_HOUR_RANGE = "partial_hour_range"
     PAGE_TILE_RANGE = "page_tile_range"
+    PATH_BREAKDOWN_RANGE = "path_breakdown_range"
     RETENTION_FLOOR = "retention_floor"
     SESSIONS_COVERAGE_FLOOR = "sessions_coverage_floor"
     NOT_READY = "not_ready"
@@ -154,8 +162,9 @@ def _ready_job_ids_or_reason(
     if not all(_fits_whole_hour_buckets(period.date_from(), period.date_to()) for period in periods):
         return None, DimensionalIneligibleReason.PARTIAL_HOUR_RANGE
 
-    if _page_tile_stays_live(runner, periods):
-        return None, DimensionalIneligibleReason.PAGE_TILE_RANGE
+    page_tile_reason = _page_tile_range_reason(runner, periods)
+    if page_tile_reason is not None:
+        return None, page_tile_reason
 
     start = min(period.date_from() for period in periods)
     if _crosses_events_retention_floor(runner, start):
@@ -227,9 +236,13 @@ def _team_enrolled(runner: "DimensionalReadRunner") -> bool:
 
 
 def _dimensional_reads_disabled(runner: "DimensionalReadRunner") -> bool:
+    return _project_flag_enabled(WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG, runner)
+
+
+def _project_flag_enabled(flag: str, runner: "DimensionalReadRunner") -> bool:
     team = runner.team
     return feature_enabled_or_false(
-        WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG,
+        flag,
         str(team.uuid),
         groups={"organization": str(team.organization_id), "project": str(team.id)},
         group_properties={
@@ -258,29 +271,40 @@ def _query_modifiers_flag_enabled(runner: "DimensionalReadRunner") -> bool:
     )
 
 
-def _page_tile_stays_live(runner: "DimensionalReadRunner", periods: list["QueryDateRange"]) -> bool:
-    if not _reads_page_tile(runner):
-        return False
-    if runner.team.pk in _live_page_tiles_team_ids():
-        return True
-    return any(period.date_to() - period.date_from() > DIMENSIONAL_PAGE_TILES_MAX_RANGE for period in periods)
-
-
-def _reads_page_tile(runner: "DimensionalReadRunner") -> bool:
+def _page_tile_range_reason(
+    runner: "DimensionalReadRunner", periods: list["QueryDateRange"]
+) -> DimensionalIneligibleReason | None:
     if runner.query.kind == "WebPageDirectoryQuery":
-        return True
+        max_range, reason = DIMENSIONAL_PAGE_TILES_MAX_RANGE, DimensionalIneligibleReason.PAGE_TILE_RANGE
+    elif _reads_path_breakdown(runner):
+        max_range, reason = DIMENSIONAL_PATH_BREAKDOWNS_MAX_RANGE, DimensionalIneligibleReason.PATH_BREAKDOWN_RANGE
+    else:
+        return None
+    if any(period.date_to() - period.date_from() > max_range for period in periods):
+        return reason
+    return None
+
+
+def top_k_paths_requested(runner: "DimensionalReadRunner") -> bool:
+    web_query_modifiers = runner.query.webQueryModifiers
+    requested = web_query_modifiers.useDimensionalTopKPaths if web_query_modifiers else None
+    if requested is not None:
+        return requested
+    return _project_flag_enabled(WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG, runner)
+
+
+def reads_top_k_paths(runner: "DimensionalReadRunner") -> bool:
+    """Whether a path breakdown may take the two-phase read. Its fill fractions differ from the exact read's, so
+    the runner puts this in its cache key."""
+    return reads_dimensional(runner) and _reads_path_breakdown(runner) and top_k_paths_requested(runner)
+
+
+def _reads_path_breakdown(runner: "DimensionalReadRunner") -> bool:
     if runner.query.kind != "WebStatsTableQuery":
         return False
     # The stats runner can remap the requested breakdown, and the remapped one decides what the query groups by.
     effective_breakdown = getattr(runner, "_effective_breakdown", None)
-    return effective_breakdown is not None and effective_breakdown() in _PAGE_BREAKDOWNS
-
-
-def _live_page_tiles_team_ids() -> list[int]:
-    # Team IDs are not unique across regions, and a self-hosted team can share an ID with a cloud team.
-    if not is_cloud():
-        return []
-    return LIVE_PAGE_TILES_TEAM_IDS_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper(), [])
+    return effective_breakdown is not None and effective_breakdown() in _PATH_BREAKDOWNS
 
 
 def _has_inexact_property_filter(runner: "DimensionalReadRunner") -> bool:
@@ -362,6 +386,148 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         super().__init__(runner)
         self.job_ids = job_ids
 
+    top_k_candidates: list[str] | None = None
+    top_k_last_candidate_views: int | None = None
+    top_k_total_views: int = 0
+    top_k_disabled: bool = False
+
+    def wants_top_k_paths(self) -> bool:
+        if self.top_k_disabled or not top_k_paths_requested(self.runner) or self.runner.query.conversionGoal:
+            return False
+        if self.runner._effective_breakdown() not in _PATH_BREAKDOWNS:
+            return False
+        # The candidates are the paths with the most views. A page sorted by bounce rate or in ascending order can
+        # start outside them, so it takes the full read.
+        order = self._get_order_by()
+        if (
+            not isinstance(order.expr, ast.Field)
+            or order.expr.chain[0] not in _TOP_K_ORDER_COLUMNS
+            or order.order != "DESC"
+        ):
+            return False
+        paginator = self.runner.paginator
+        return (paginator.limit or 0) + (paginator.offset or 0) <= DIMENSIONAL_TOP_K_PATHS
+
+    @property
+    def top_k_active(self) -> bool:
+        return self.top_k_candidates is not None and not self.top_k_disabled
+
+    def top_k_candidates_query(self) -> ast.SelectQuery:
+        """Phase 1: the paths with the most views under the query's own table and filters, with their views and the
+        current period's views of every path."""
+        query = super().get_query()
+        breakdown = query.select[0]
+        assert isinstance(breakdown, ast.Alias) and query.select_from is not None and query.where is not None
+        table = query.select_from.table
+        assert isinstance(table, ast.Field)
+        table_name = str(table.chain[0])
+        return ast.SelectQuery(
+            select=[
+                ast.Alias(alias="value", expr=clone_expr(breakdown.expr)),
+                ast.Alias(
+                    alias="views", expr=ast.Call(name="sumMerge", args=[ast.Field(chain=["pageviews_count_state"])])
+                ),
+                ast.Alias(
+                    alias="total_current_views",
+                    expr=parse_expr(
+                        "sum(sumMergeIf(pageviews_count_state, {current_period})) OVER ()",
+                        placeholders={"current_period": self.get_date_ranges(table_name=table_name).current_period},
+                    ),
+                ),
+            ],
+            select_from=ast.JoinExpr(table=clone_expr(table)),
+            # Live shows no row for sessions without a path, such as an exit page breakdown's app sessions, so a NULL
+            # path is never a candidate and its views stay out of the total.
+            where=ast.And(
+                exprs=[
+                    clone_expr(query.where),
+                    ast.CompareOperation(
+                        op=ast.CompareOperationOp.NotEq,
+                        left=clone_expr(breakdown.expr),
+                        right=ast.Constant(value=None),
+                    ),
+                ]
+            ),
+            group_by=[ast.Field(chain=["value"])],
+            order_by=[
+                ast.OrderExpr(expr=ast.Field(chain=["views"]), order="DESC"),
+                ast.OrderExpr(expr=ast.Field(chain=["value"]), order="ASC"),
+            ],
+            limit=ast.Constant(value=DIMENSIONAL_TOP_K_PATHS),
+        )
+
+    def set_top_k_candidates(self, rows: list[Any]) -> None:
+        self.top_k_candidates = [str(row[0]) for row in rows]
+        # Fewer candidates than K means every path is a candidate and the read is exact by construction.
+        self.top_k_last_candidate_views = int(rows[-1][1]) if len(rows) >= DIMENSIONAL_TOP_K_PATHS else None
+        self.top_k_total_views = int(rows[0][2]) if rows else 0
+
+    def top_k_bound_holds(self, results: list[Any], columns: list[str] | None) -> bool:
+        """Whether the page is exact: no path outside the candidates can reach it.
+
+        Visitors and sessions never exceed views, so every path outside the candidates has at most the last
+        candidate's views of the sort metric. The page is exact when its last shown row beats that."""
+        if self.top_k_last_candidate_views is None or not results or not columns:
+            return True
+        order = self._get_order_by()
+        assert isinstance(order.expr, ast.Field)
+        column = columns.index(str(order.expr.chain[0]))
+        # Metric columns hold (current, previous) tuples and the rows are sorted by the current value.
+        last_shown = min(_current_value(row[column]) for row in results)
+        return self.top_k_last_candidate_views < last_shown
+
+    def get_query(self) -> ast.SelectQuery:
+        query = super().get_query()
+        if self.top_k_active:
+            self._restrict_to_top_paths(query)
+        return query
+
+    def _restrict_to_top_paths(self, query: ast.SelectQuery) -> None:
+        """Filter the breakdown rows to the candidate paths before they are aggregated. The bounce-rate join gets
+        the same filter on its own side, which turns the join of two full path aggregates into a join of two small
+        ones."""
+        assert self.top_k_candidates is not None
+        breakdown = query.select[0]
+        assert isinstance(breakdown, ast.Alias) and query.select_from is not None and query.where is not None
+        query.where = _with_top_paths(query.where, breakdown.expr, self.top_k_candidates)
+        join = query.select_from.next_join
+        if join is not None and isinstance(join.table, ast.SelectQuery):
+            bounce_breakdown = join.table.select[0]
+            assert isinstance(bounce_breakdown, ast.Alias) and join.table.where is not None
+            join.table.where = _with_top_paths(join.table.where, bounce_breakdown.expr, self.top_k_candidates)
+        self._fill_from_all_paths(query)
+
+    def _fill_from_all_paths(self, query: ast.SelectQuery) -> None:
+        """The exact read divides each row's sort metric by its sum over every path, and phase 2 sees only the
+        candidates. Phase 1 sums every path's views, which is exact for a views sort. Summing every path's visitors
+        would cost what phase 1 saves, so a visitors sort counts each hidden path's views in place of its visitors.
+        A path never has more visitors than views, so a bar can be a little shorter than the exact read's, never
+        longer."""
+        order = self._get_order_by()
+        assert isinstance(order.expr, ast.Field)
+        total_views = ast.Constant(value=self.top_k_total_views)
+        denominator: ast.Expr = total_views
+        numerator = "context.columns.views"
+        if order.expr.chain[0] != "context.columns.views":
+            numerator = "context.columns.visitors"
+            denominator = parse_expr(
+                "sum({visitors}.1) OVER () + ({total_views} - sum({views}.1) OVER ())",
+                placeholders={
+                    "visitors": ast.Field(chain=["context.columns.visitors"]),
+                    "views": ast.Field(chain=["context.columns.views"]),
+                    "total_views": total_views,
+                },
+            )
+        for index, column in enumerate(query.select):
+            if isinstance(column, ast.Alias) and column.alias == "context.columns.ui_fill_fraction":
+                query.select[index] = ast.Alias(
+                    alias=column.alias,
+                    expr=parse_expr(
+                        "{metric}.1 / {denominator}",
+                        placeholders={"metric": ast.Field(chain=[numerator]), "denominator": denominator},
+                    ),
+                )
+
     def _initial_page_query(self) -> ast.SelectQuery:
         # Visitors and views come from the stats table, which stores host per event, so a host filter counts only the
         # matching pageviews, as live does. The bounces table has one row per session and counts all its pageviews.
@@ -430,6 +596,17 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
             else ast.Constant(value=None)
         )
         return ast.Tuple(exprs=[bounce_rate(period_filters.current_period), previous])
+
+
+def _with_top_paths(where: ast.Expr, breakdown_value: ast.Expr, candidates: list[str]) -> ast.And:
+    membership = ast.CompareOperation(
+        op=ast.CompareOperationOp.In, left=clone_expr(breakdown_value), right=ast.Constant(value=list(candidates))
+    )
+    return ast.And(exprs=[where, membership])
+
+
+def _current_value(value: Any) -> float:
+    return float(value[0] if isinstance(value, list | tuple) else value)
 
 
 class DimensionalWebOverviewQueryBuilder(DimensionalTablesMixin, WebOverviewPreAggregatedQueryBuilder):

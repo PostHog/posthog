@@ -44,6 +44,7 @@ workflows:
         - 'depot/setup-action@v1.7.1'
         - 'docker/metadata-action@v6.0.0'
         - 'peter-evans/repository-dispatch@v4.0.1'
+        - 'posthog/.github@main'
     '.github/workflows/ci-actionlint.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/upload-artifact@v6.0.0'
@@ -64,8 +65,6 @@ workflows:
     '.github/workflows/ci-clickhouse-util-udfs.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/setup-go@v6.4.0'
-    '.github/workflows/ci-depot-action-mirrors.yml':
-        - 'actions/checkout@v6.0.2'
     '.github/workflows/ci-dev-setup.yml':
         - 'actions/checkout@v6.0.2'
         - 'flox/install-flox-action@v2.7.0'
@@ -402,6 +401,11 @@ dependencies:
         commit: 'sha1-4907a6ddec9925e35a0a9e82d7399ccc52663121'
         owner_id: 5429470
         repo_id: 287743349
+    'docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf':
+        ref: 'v6.0.0'
+        commit: 'sha1-030e881283bb7a6894de51c315a6bfe6a94e05cf'
+        owner_id: 5429470
+        repo_id: 306769011
     'docker/metadata-action@v6.0.0':
         ref: 'v6.0.0'
         commit: 'sha1-030e881283bb7a6894de51c315a6bfe6a94e05cf'
@@ -472,6 +476,13 @@ dependencies:
         commit: 'sha1-0ebf47130e4866e96fce0953f49152a61190b271'
         owner_id: 21320719
         repo_id: 262289747
+    'posthog/.github@main':
+        ref: 'main'
+        commit: 'sha1-335ee20a71b4d77bd927855a5e1bf39940bdab1d'
+        owner_id: 60330232
+        repo_id: 470707464
+        uses:
+            - 'docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf'
     'rust-lang/crates-io-auth-action@v1.0.4':
         ref: 'v1.0.4'
         commit: 'sha1-bbd81622f20ce9e2dd9622e3218b975523e45bbe'

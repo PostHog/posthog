@@ -9,6 +9,7 @@ const NODE = 'Build and deploy node container image'
 const RUST = 'Build and deploy rust container images'
 const CONTAINERS = 'Container Images CD'
 const CREDENTIALS = 'Credentials Service Container Image CD'
+const LLM_ANALYTICS = 'LLM Analytics Container Image CD'
 const ALIAS = 'Publish ordered image alias'
 const CHANNELS = 'Publish eligible shared-image channels'
 
@@ -218,6 +219,16 @@ test('limits the credentials consequence to the affected registry', async () => 
     assert.equal(messages.length, 1)
     assert.ok(messages[0].endsWith(
         'A missing or unverified ordered alias can leave Kargo without Freight for the credentials service image in the affected registry, so deploys using that registry stay on the previous build.'
+    ))
+})
+
+test('scopes the LLM analytics consequence to workers promoted by ordered tag', async () => {
+    const run = (id) => entry(id, { [ALIAS]: 'failure' }, LLM_ANALYTICS)
+    const messages = await messagesFor(run(103), [run(102), run(101)])
+    assert.equal(messages.length, 1)
+    assert.match(messages[0], /^LLM analytics \(LLM Analytics Container Image CD\) failed in 3/)
+    assert.ok(messages[0].endsWith(
+        'Ordered image alias publication did not complete cleanly for the LLM analytics image. Workers promoted by ordered tag may remain on their previous image. Check the linked run for the failure.'
     ))
 })
 
@@ -529,6 +540,7 @@ test('the alert trigger and lane names match the publisher workflows', () => {
         'ci-nodejs-container.yml',
         'rust-docker-build.yml',
         'cd-credentials-service-image.yml',
+        'cd-llm-analytics-image.yml',
     ].map(workflow)
     const trigger = workflow('ordered-image-alias-alerts.yml').on.workflow_run.workflows
     const names = publishers.map(({ name }) => name).sort()

@@ -1,3 +1,4 @@
+from products.warehouse_sources.sources.open_meteo.settings import ENSEMBLE_MEMBER_COUNT, PREVIOUS_RUNS_MAX_DAYS
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 # Stamped onto every row by the connector; not part of the raw Open-Meteo response.
@@ -54,6 +55,41 @@ _DAILY_WEATHER_COLUMNS = {
     "et0_fao_evapotranspiration": "Daily reference evapotranspiration for a well watered grass field (FAO-56).",
 }
 
+_FORECAST_HOURLY_EXTRA_COLUMNS = {
+    "precipitation_probability": "Probability of precipitation in the hour, as a percentage.",
+    "showers": "Convective shower precipitation for the preceding hour.",
+    "visibility": "Horizontal visibility at ground level, in metres.",
+    "uv_index": "UV index, accounting for cloud cover.",
+    "is_day": "1 while the sun is above the horizon at this location, 0 otherwise.",
+}
+
+_PREVIOUS_RUNS_COLUMNS = {
+    f"{variable}{suffix}": f"{description[:-1]}{note}"
+    for variable, description in (
+        (name, _HOURLY_WEATHER_COLUMNS[name])
+        for name in ("temperature_2m", "precipitation", "cloud_cover", "wind_speed_10m", "weather_code")
+    )
+    for suffix, note in (
+        ("", ", from the latest forecast."),
+        *(
+            (f"_previous_day{day}", f", as forecast {day} day{'s' if day > 1 else ''} before the hour.")
+            for day in range(1, PREVIOUS_RUNS_MAX_DAYS + 1)
+        ),
+    )
+}
+
+_ENSEMBLE_COLUMNS = {
+    f"{variable}{suffix}": f"{_HOURLY_WEATHER_COLUMNS[variable][:-1]}{note}"
+    for variable in ("temperature_2m", "relative_humidity_2m", "precipitation", "cloud_cover", "wind_speed_10m")
+    for suffix, note in (
+        ("", ", from the ensemble control run."),
+        *(
+            (f"_member{member:02d}", f", from ensemble member {member}.")
+            for member in range(1, ENSEMBLE_MEMBER_COUNT + 1)
+        ),
+    )
+}
+
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "weather_archive_hourly": {
         "description": "Hourly historical weather for each configured location, from the Open-Meteo Historical Weather API (ERA5 and ERA5-Land reanalysis, 1940 onwards). One row per location per hour.",
@@ -79,11 +115,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             **_INJECTED_COLUMNS,
             **_HOURLY_WEATHER_COLUMNS,
-            "precipitation_probability": "Probability of precipitation in the hour, as a percentage.",
-            "showers": "Convective shower precipitation for the preceding hour.",
-            "visibility": "Horizontal visibility at ground level, in metres.",
-            "uv_index": "UV index, accounting for cloud cover.",
-            "is_day": "1 while the sun is above the horizon at this location, 0 otherwise.",
+            **_FORECAST_HOURLY_EXTRA_COLUMNS,
         },
     },
     "weather_forecast_daily": {
@@ -126,6 +158,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "uv_index_clear_sky": "UV index assuming clear sky.",
             "european_aqi": "European Air Quality Index, on a 0 (good) to over 100 (extremely poor) scale.",
             "us_aqi": "United States Air Quality Index, on a 0 (good) to over 300 (hazardous) scale.",
+        },
+    },
+    "historical_forecast_hourly": {
+        "description": "Hourly archive of past weather forecasts for each configured location, from the Open-Meteo Historical Forecast API (2016 onwards). Built from the first hours of each model run, so it shows what was forecast rather than what was observed. One row per location per hour.",
+        "docs_url": "https://open-meteo.com/en/docs/historical-forecast-api",
+        "columns": {
+            **_INJECTED_COLUMNS,
+            **_HOURLY_WEATHER_COLUMNS,
+            **_FORECAST_HOURLY_EXTRA_COLUMNS,
+        },
+    },
+    "previous_runs_hourly": {
+        "description": "Hourly forecasts for each configured location as issued 1 to 7 days before each hour, from the Open-Meteo Previous Runs API (2016 onwards). Each `_previous_day<N>` column holds the forecast made N days ahead. One row per location per hour.",
+        "docs_url": "https://open-meteo.com/en/docs/previous-runs-api",
+        "columns": {
+            **_INJECTED_COLUMNS,
+            **_PREVIOUS_RUNS_COLUMNS,
+        },
+    },
+    "ensemble_hourly": {
+        "description": "Hourly ensemble forecast from the NOAA GEFS model for each configured location, from the Open-Meteo Ensemble API, covering the past 7 days and the next 16 days. Each `_member<NN>` column holds one ensemble member. Replaced on every sync, because the values are revised on every model run.",
+        "docs_url": "https://open-meteo.com/en/docs/ensemble-api",
+        "columns": {
+            **_INJECTED_COLUMNS,
+            **_ENSEMBLE_COLUMNS,
+        },
+    },
+    "marine_hourly": {
+        "description": "Hourly marine forecast for each configured location, from the Open-Meteo Marine Weather API, covering the past 7 days and the next 7 days. Values are empty for locations on land. Replaced on every sync, because the values are revised on every model run.",
+        "docs_url": "https://open-meteo.com/en/docs/marine-weather-api",
+        "columns": {
+            **_INJECTED_COLUMNS,
+            "wave_height": "Significant mean wave height (wind waves and swell combined), in metres.",
+            "wave_direction": "Mean direction of the combined waves, in degrees.",
+            "wave_period": "Mean period of the combined waves, in seconds.",
+            "wind_wave_height": "Significant height of wind waves, in metres.",
+            "wind_wave_direction": "Mean direction of wind waves, in degrees.",
+            "wind_wave_period": "Mean period of wind waves, in seconds.",
+            "swell_wave_height": "Significant height of swell waves, in metres.",
+            "swell_wave_direction": "Mean direction of swell waves, in degrees.",
+            "swell_wave_period": "Mean period of swell waves, in seconds.",
+            "sea_level_height_msl": "Sea level height relative to mean sea level, including tides, in metres.",
+            "sea_surface_temperature": "Sea surface temperature.",
+            "ocean_current_velocity": "Velocity of ocean currents, including tidal currents.",
+            "ocean_current_direction": "Direction of ocean currents, in degrees.",
         },
     },
 }
