@@ -18,7 +18,6 @@ import dataclasses
 import importlib.util
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -38,6 +37,7 @@ from django.test.utils import get_unique_databases_and_mirrors
 import psycopg
 from psycopg import sql
 
+from posthog.dataclasses import frozen
 from posthog.product_db_config import PRODUCT_DB_ROUTING_FILE
 
 ENABLE_ENV_VAR = "POSTHOG_TEST_DB_TEMPLATE_CACHE"
@@ -81,36 +81,46 @@ def _file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-@dataclass(frozen=True)
+@frozen
+class MigrationFile:
+    name: str
+    digest: str
+
+
+@frozen
 class MigrationSet:
     """The migrations of one Django app or of the persons sqlx directory, sorted by name."""
 
-    migrations: tuple[tuple[str, str], ...]
+    migrations: tuple[MigrationFile, ...]
     support_digest: str
 
     @classmethod
     def read_django(cls, directory: Path) -> MigrationSet:
         # Matches what Django's MigrationLoader imports as a migration: top-level modules whose names do not
         # start with "_" or "~". The other files, such as helpers the migrations import, count as support.
-        migrations: list[tuple[str, str]] = []
+        migrations: list[MigrationFile] = []
         support: list[str] = []
         for path in sorted(directory.rglob("*")):
             if not path.is_file() or "__pycache__" in path.parts or path.name in IGNORED_MIGRATION_DIR_FILES:
                 continue
             relative = path.relative_to(directory).as_posix()
             if path.parent == directory and path.suffix == ".py" and not path.name.startswith(("_", "~")):
-                migrations.append((path.stem, _file_digest(path)))
+                migrations.append(MigrationFile(name=path.stem, digest=_file_digest(path)))
             else:
                 support.append(f"{relative} {_file_digest(path)}")
         return cls(migrations=tuple(migrations), support_digest=_digest(support))
 
     @classmethod
     def read_sqlx(cls, directory: Path) -> MigrationSet:
-        migrations = tuple((path.name, _file_digest(path)) for path in sorted(directory.iterdir()) if path.is_file())
+        migrations = tuple(
+            MigrationFile(name=path.name, digest=_file_digest(path))
+            for path in sorted(directory.iterdir())
+            if path.is_file()
+        )
         return cls(migrations=migrations, support_digest=_digest([]))
 
     def prefix_digest(self, count: int) -> str:
-        return _digest(f"{name} {file_digest}" for name, file_digest in self.migrations[:count])
+        return _digest(f"{migration.name} {migration.digest}" for migration in self.migrations[:count])
 
     def summary(self) -> MigrationSetSummary:
         return MigrationSetSummary(
@@ -129,14 +139,14 @@ class MigrationSet:
         )
 
 
-@dataclass(frozen=True)
+@frozen
 class MigrationSetSummary:
     count: int
     digest: str
     support_digest: str
 
 
-@dataclass(frozen=True)
+@frozen
 class SchemaInputs:
     """Everything that decides what a test database holds after setup.
 
@@ -202,7 +212,7 @@ def read_schema_inputs(repo_root: Path, setup_sources: Sequence[str]) -> SchemaI
     return SchemaInputs(base_digest=base_digest, migration_sets=migration_sets)
 
 
-@dataclass(frozen=True)
+@frozen
 class TemplateLabel:
     fingerprint: str
     base_digest: str
@@ -377,6 +387,10 @@ class TemplateCache:
             return False
         # A `migrate` run outside this cache, for example with the cache turned off, keeps the label.
         return self._migration_rows(self.test_databases[DEFAULT_ROLE]) == label.migration_rows
+
+    def drop_test_databases(self) -> None:
+        connections.close_all()
+        self._drop(self.test_databases.values())
 
     def forget_test_databases(self) -> None:
         """Remove the label of the test databases, so that no later session trusts them as they are."""
@@ -588,8 +602,18 @@ def setup_test_databases(
                             cache.forget_test_databases()
                         raise
                     return True
-                run_django_setup(False)
-                provision_postgres()
+                try:
+                    run_django_setup(False)
+                    provision_postgres()
+                except BaseException:
+                    # The half-built databases are dropped. There is no fallback to a full build here, because a
+                    # broken migration fails a full build too, only many minutes later.
+                    with suppress(Exception):
+                        cache.drop_test_databases()
+                    report(
+                        "test database setup failed, so the test databases were dropped; --create-db builds without a template"
+                    )
+                    raise
                 try:
                     cache.save_template()
                     cache.collect_garbage()

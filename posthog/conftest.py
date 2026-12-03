@@ -17,6 +17,7 @@ from posthog.test.base import PostHogTestCase, _selective_flush, run_clickhouse_
 
 import requests
 from _pytest.junitxml import ET, bin_xml_escape, mangle_test_address
+from pytest_django.fixtures import _get_databases_for_setup
 
 if TYPE_CHECKING:
     from _pytest.terminal import TerminalReporter
@@ -30,6 +31,7 @@ from django.conf import settings
 from django.core.management.commands.flush import Command as FlushCommand
 from django.db import connections
 from django.test import TransactionTestCase
+from django.test.utils import setup_databases
 
 from clickhouse_driver.errors import NetworkError, SocketTimeoutError
 from infi.clickhouse_orm import Database
@@ -510,6 +512,10 @@ def _django_db_setup(django_db_keepdb: bool, django_db_blocker: Any, postgres_re
         _drop_test_clickhouse_database()
 
 
+# products/ and ee/ star-import the fixtures of this file, so each of them gets its own session-scoped copy
+# of the fixture below. Django's setup renames the database aliases, so it must run only once per process.
+_template_cache_outcome: list[bool] = []
+
 if db_template_cache.is_enabled():
 
     @pytest.fixture(scope="session")
@@ -522,9 +528,8 @@ if db_template_cache.is_enabled():
     ) -> bool:
         # Replaces pytest-django's session-scoped `django_db_setup`. Every database alias is set up, so
         # that a template holds every database a later session can need.
-        from django.test.utils import setup_databases
-
-        from pytest_django.fixtures import _get_databases_for_setup
+        if _template_cache_outcome:
+            return _template_cache_outcome[0]
 
         _aliases, serialized_aliases = _get_databases_for_setup(request.session.items)
         terminal_reporter = request.config.pluginmanager.get_plugin("terminalreporter")
@@ -551,7 +556,7 @@ if db_template_cache.is_enabled():
             _seed_migration_defaults(django_db_blocker)
 
         with django_db_blocker.unblock():
-            return db_template_cache.setup_test_databases(
+            postgres_ready = db_template_cache.setup_test_databases(
                 force_rebuild=django_db_createdb,
                 run_django_setup=run_django_setup,
                 provision_postgres=provision_postgres,
@@ -561,6 +566,8 @@ if db_template_cache.is_enabled():
                 ],
                 report=report,
             )
+        _template_cache_outcome.append(postgres_ready)
+        return postgres_ready
 
     @pytest.fixture(scope="package")
     def django_db_setup(
