@@ -427,6 +427,32 @@ describe('PersonMergeService store-owned merges', () => {
             expect(await counterTotal(mergeNotAppliedRetriesCounter)).toBe(0)
         })
 
+        it('counts a merge as exhausted when the leader goes away as the refused wait runs out', async () => {
+            // Without jitter, the last re-send lands exactly when the 5 s wait ends.
+            const random = jest.spyOn(Math, 'random').mockReturnValue(1)
+            const start = Date.now()
+            store.mergePersons.mockImplementation(() =>
+                Promise.reject(
+                    Date.now() - start >= 5_000
+                        ? leaderUnavailable()
+                        : new PersonMergeNotAppliedError('refused before it ran', 'load_shed', new Error('shed'))
+                )
+            )
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            try {
+                const merging = service.handleIdentifyOrAlias()
+                await jest.advanceTimersByTimeAsync(10_000)
+                await merging
+            } finally {
+                random.mockRestore()
+            }
+
+            expect(warningTypes()).toEqual(['merge_settled_failure'])
+            expect(await outcomes()).toEqual({ exhausted: 1 })
+            expect(await counterTotal(mergeNotAppliedRetriesCounter)).toBe(0)
+        })
+
         it.each([
             { name: 'an internal error', failure: new ConnectError('saga failed', Code.Internal) },
             { name: 'a deadline', failure: new ConnectError('deadline exceeded', Code.DeadlineExceeded) },

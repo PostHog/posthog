@@ -427,7 +427,7 @@ export class PersonMergeService {
             if (isLeaderUnavailable(outcome.error)) {
                 // The refusal cleared and the leader then went away. Both waits share the batch
                 // deadline, so this continues the same wait and adds no time to it.
-                return await this.waitOutLeaderUnavailable(unavailableAttempt, outcome.error)
+                return await this.waitOutLeaderUnavailable(unavailableAttempt, outcome.error, true)
             }
             mergeNotAppliedRetriesCounter.labels({ call, outcome: 'accepted_failed' }).inc()
             throw outcome.error
@@ -448,7 +448,9 @@ export class PersonMergeService {
 
     private async waitOutLeaderUnavailable(
         attempt: () => Promise<PersonMergeResult>,
-        failure: PersonMergeCallFailedError
+        failure: PersonMergeCallFailedError,
+        // A merge handed over from the refused wait has waited, even when no budget is left to wait here.
+        alreadyWaited = false
     ): Promise<PersonMergeResult> {
         const call = this.context.event.event
         const outcome = await this.resendUntilBatchDeadline(attempt, failure, isLeaderUnavailable)
@@ -460,7 +462,7 @@ export class PersonMergeService {
             mergeUnavailableRetriesCounter.labels({ call, outcome: 'failed' }).inc()
             throw outcome.error
         }
-        if (outcome.waited) {
+        if (outcome.waited || alreadyWaited) {
             mergeUnavailableRetriesCounter.labels({ call, outcome: 'exhausted' }).inc()
         }
         throw outcome.last
