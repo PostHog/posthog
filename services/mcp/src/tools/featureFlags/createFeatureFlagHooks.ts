@@ -39,6 +39,14 @@ export const OFF_FLAG_NOTE =
     'the next step: now, once its code is live, or at a set time with `scheduled-changes-create`. Turn it on or ' +
     'schedule it only after the user confirms.'
 
+export const OFF_KILL_SWITCH_NOTE =
+    'This flag is off, and its `disable-` key makes it a kill switch: turning it on hides the feature. Leave it off, ' +
+    'and do not recommend turning it on. Tell the user it stays off until they need to hide the feature.'
+
+export const NO_AUDIENCE_NOTE =
+    'This flag is on, but it serves nobody yet: no release condition rolls out to anyone. Tell the user, and offer ' +
+    'to set the rollout they want with `update-feature-flag`.'
+
 export const PARTIAL_ROLLOUT_NOTE =
     'This flag is on for part of its audience as soon as its code ships. Offer a rollout plan, with when to widen it ' +
     'and what to check first, and offer to schedule the next change with `scheduled-changes-create`.'
@@ -46,9 +54,26 @@ export const PARTIAL_ROLLOUT_NOTE =
 export const FULL_ROLLOUT_NOTE =
     'This flag is on and serves everyone its conditions match as soon as its code ships. Tell the user who that is.'
 
+export const SCHEDULE_TIME_ZONE_NOTE =
+    " A scheduled change runs in the project's time zone. When the user gives a time without a zone, use the zone " +
+    'from `project-get`, not UTC.'
+
+export const OFF_CHECK_NOTE =
+    ' `feature-flags-test-evaluation-create` cannot see a flag that is off. Check who this flag will reach with ' +
+    '`feature-flags-user-blast-radius-create` on each release condition, and multiply `affected` by that ' +
+    "condition's rollout percentage. Use test evaluation once the user turns the flag on."
+
+export const CLIENT_CHECK_NOTE =
+    ' `feature-flags-test-evaluation-create` cannot see a flag that evaluates only on the client. Check who this ' +
+    'flag reaches with `feature-flags-user-blast-radius-create` on each release condition, and multiply ' +
+    "`affected` by that condition's rollout percentage."
+
+export const ON_CHECK_NOTE =
+    ' Check who gets the flag with `feature-flags-test-evaluation-create`, not the live /flags API.'
+
 export const NEXT_STEP_TAIL =
-    ' Check the flag with `feature-flags-test-evaluation-create`, not the live /flags API. End your reply with one ' +
-    'question for the user about the next step. For the full flow, load the creating-feature-flags skill.'
+    ' End your reply with one question for the user about the next step. For the full flow, load the ' +
+    '`posthog:creating-feature-flags` skill.'
 
 function rolloutPercentages(flag: Record<string, unknown>): number[] {
     const filters = isRecord(flag.filters) ? flag.filters : {}
@@ -58,19 +83,38 @@ function rolloutPercentages(flag: Record<string, unknown>): number[] {
     )
 }
 
-export function nextStepNote(flag: Record<string, unknown>): string {
+function stateNote(flag: Record<string, unknown>): string {
     if (flag.active === false) {
-        return OFF_FLAG_NOTE + NEXT_STEP_TAIL
+        return typeof flag.key === 'string' && flag.key.startsWith('disable-')
+            ? OFF_KILL_SWITCH_NOTE
+            : OFF_FLAG_NOTE + SCHEDULE_TIME_ZONE_NOTE
     }
-    const partial = rolloutPercentages(flag).some((rollout) => rollout > 0 && rollout < 100)
-    return (partial ? PARTIAL_ROLLOUT_NOTE : FULL_ROLLOUT_NOTE) + NEXT_STEP_TAIL
+    const rollouts = rolloutPercentages(flag)
+    if (rollouts.every((rollout) => rollout <= 0)) {
+        return NO_AUDIENCE_NOTE
+    }
+    return rollouts.some((rollout) => rollout > 0 && rollout < 100)
+        ? PARTIAL_ROLLOUT_NOTE + SCHEDULE_TIME_ZONE_NOTE
+        : FULL_ROLLOUT_NOTE
+}
+
+function checkNote(flag: Record<string, unknown>): string {
+    if (flag.evaluation_runtime === 'client') {
+        return CLIENT_CHECK_NOTE
+    }
+    return flag.active === false ? OFF_CHECK_NOTE : ON_CHECK_NOTE
+}
+
+export function nextStepNote(flag: Record<string, unknown>): string {
+    return stateNote(flag) + checkNote(flag) + NEXT_STEP_TAIL
 }
 
 async function withReleaseSuggestions(
     context: Context,
-    flag: Record<string, unknown> & { id: number }
+    flag: Record<string, unknown>,
+    flagId: number
 ): Promise<Record<string, unknown>> {
-    const releases = await fetchFlagReleases(context, flag.id).catch(() => null)
+    const releases = await fetchFlagReleases(context, flagId).catch(() => null)
     if (!releases || releases.current.length > 0 || releases.suggestions.length === 0) {
         return flag
     }
@@ -89,7 +133,7 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
         return flag
     }
     const [withReleases, launchFlagOn] = await Promise.all([
-        withReleaseSuggestions(context, flag as Record<string, unknown> & { id: number }),
+        withReleaseSuggestions(context, flag, flag.id),
         isLaunchFlagOn(context),
     ])
     return launchFlagOn ? withAgentNote(withReleases, nextStepNote(flag)) : withReleases
