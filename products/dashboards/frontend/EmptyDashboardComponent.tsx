@@ -2,7 +2,6 @@ import { useActions, useValues } from 'kea'
 
 import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { IconPlus, IconSparkles } from '@posthog/icons'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
@@ -94,24 +93,20 @@ function EmptyDashboardContent({ canEdit }: { canEdit: boolean }): JSX.Element {
         (dataProcessingApprovalDisabledReason ?? 'Approve AI data processing to use PostHog AI')
 
     return (
-        <Empty className="border-none py-16" data-attr="dashboard-empty-state">
-            <EmptyHeader>
-                <EmptyMedia>
-                    <HedgehogIdea size="8rem" />
-                </EmptyMedia>
-                <EmptyTitle>Every great dashboard starts with one tile</EmptyTitle>
-                {!canEdit && <EmptyDescription>Tiles show up here once someone adds them.</EmptyDescription>}
-            </EmptyHeader>
-            <EmptyContent>
-                <DashboardEmptyActions
-                    canEdit={canEdit}
-                    dashboard={dashboard}
-                    aiDisabledReason={aiDisabledReason}
-                    onAddInsight={showAddInsightToDashboardModal}
-                    onStartWithAi={() => openSidePanel(SidePanelTab.Max)}
-                />
-            </EmptyContent>
-        </Empty>
+        <div className="flex flex-col items-center gap-4 py-16 text-center" data-attr="dashboard-empty-state">
+            <HedgehogIdea size="8rem" />
+            <div className="flex flex-col gap-1">
+                <h2 className="text-lg font-semibold mb-0">Every great dashboard starts with one tile</h2>
+                {!canEdit && <p className="text-secondary mb-0">Tiles show up here once someone adds them.</p>}
+            </div>
+            <DashboardEmptyActions
+                canEdit={canEdit}
+                dashboard={dashboard}
+                aiDisabledReason={aiDisabledReason}
+                onAddInsight={showAddInsightToDashboardModal}
+                onStartWithAi={() => openSidePanel(SidePanelTab.Max)}
+            />
+        </div>
     )
 }
 

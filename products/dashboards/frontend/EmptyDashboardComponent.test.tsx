@@ -7,9 +7,9 @@ import { BindLogic } from 'kea'
 import { dashboardLogic } from 'scenes/dashboard/dashboardLogic'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { AccessControlLevel, DashboardType, SidePanelTab } from '~/types'
 
 import { addInsightToDashboardLogic } from './addInsightToDashboardModalLogic'
