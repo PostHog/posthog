@@ -118,11 +118,11 @@ def digest_date_for(moment: datetime) -> date:
 
 
 def report_failure(failure: MessagingFailure) -> ReportOutcome:
-    # One spelling per workflow, so episodes and access rules match the stored id.
-    failure = replace(failure, resource_id=str(UUID(failure.resource_id)))
     team = Team.objects.select_related("organization").get(id=failure.team_id)
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
+    # One spelling per workflow, so episodes and access rules match the stored id.
+    failure = replace(failure, resource_id=str(UUID(failure.resource_id)))
     scope_id = resolve_effective_team_id(team.id)
     recipients = _audience(team, failure.resource_id, failure.creator_user_id)
     if not recipients:

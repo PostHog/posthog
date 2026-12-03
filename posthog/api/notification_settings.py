@@ -93,7 +93,7 @@ _DICT_KEY_VALIDATORS = {
 
 
 def _reject_projects_outside_the_credential(
-    request: Request | None, incoming: Notifications, current: Mapping[str, Any]
+    request: Request | None, incoming: Notifications, current: Notifications
 ) -> None:
     # `/api/users/@me/` skips the token's project check, so a token scoped to one project could mute another.
     if request is None:
@@ -112,7 +112,7 @@ def _reject_projects_outside_the_credential(
 def validate_notification_settings(
     instance: User, notification_settings: Notifications, request: Request | None = None
 ) -> Notifications:
-    stored_settings: dict[str, Any] = dict(instance.notification_settings)
+    stored_settings = instance.notification_settings
     current_settings: dict[str, Any] = dict(stored_settings)
 
     _reject_locked_notification_settings(instance, notification_settings, current_settings)

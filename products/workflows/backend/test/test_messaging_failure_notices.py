@@ -1,6 +1,6 @@
 import re
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 import time_machine
@@ -248,6 +248,10 @@ class TestMessagingFailureNotices(BaseTest):
         report_messaging_recovered(self.team.id, MessagingFailureKind.WORKFLOW_FAILING, str(self.workflow.id))
 
         assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.FLAG_OFF)
+        assert (
+            report_messaging_failure(replace(self.failure(), resource_id="not-a-uuid")).reason
+            == NoticeSkipReason.FLAG_OFF
+        )
         assert len(stored_notifications_for_team(self.team.id)) == 1
         self.flag_on = True
         assert report_messaging_failure(self.failure()).notified
@@ -415,6 +419,19 @@ class TestMessagingFailureNotices(BaseTest):
         entries = MessagingFailureDigestEntry.objects.for_team(self.team.id).filter(digest__user=self.admin)
         assert entries.count() == 2
         assert entries.values("digest_id").distinct().count() == 1
+
+    def test_a_failure_after_the_days_digest_went_out_waits_for_the_next_one(self) -> None:
+        other = HogFlow.objects.create(team=self.team, name="Nurture", actions=[], created_by=self.creator)
+        report_messaging_failure(self.failure())
+        MessagingFailureDigest.objects.filter(user=self.admin).update(sent_at=timezone.now())
+
+        report_messaging_failure(replace(self.failure(), resource_id=str(other.id), resource_name="Nurture"))
+
+        late_entry = MessagingFailureDigestEntry.objects.for_team(self.team.id).get(
+            digest__user=self.admin, resource_name="Nurture"
+        )
+        assert late_entry.digest.sent_at is None
+        assert late_entry.digest.digest_date == date(2026, 12, 4)
 
     @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
     def test_a_sender_notice_reaches_muted_admins_by_email_and_bell(self) -> None:
