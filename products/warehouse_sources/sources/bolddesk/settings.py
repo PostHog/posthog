@@ -223,6 +223,19 @@ BOLDDESK_ENDPOINTS: dict[str, BoldDeskEndpointConfig] = {
             partition_key="createdOn",
             data_selector="items",
         ),
+        # Neither list documents a time filter, so both are full refresh.
+        BoldDeskEndpointConfig(
+            name="roles",
+            path="/roles",
+            primary_keys=["roleId"],
+            order_by="roleId",
+        ),
+        BoldDeskEndpointConfig(
+            name="canned_responses",
+            path="/canned_responses",
+            primary_keys=["cannedResponseId"],
+            order_by="cannedResponseId",
+        ),
     ]
 }
 

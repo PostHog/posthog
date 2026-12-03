@@ -28,6 +28,7 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    mark_edited_and_swept,
     snapshot_for,
     update_experiment,
 )
@@ -319,12 +320,9 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
         # Swept since an edit a day ago and matched after it, so only a viewer shown no observations would read `no_matches`.
         ReplayObservation.objects.create(scanner=scanner, session_id="matched", scanner_snapshot=snapshot_for(scanner))
-        edited = timezone.now() - dt.timedelta(days=2)
-        ReplayScanner.objects.filter(id=scanner.id).update(
-            **state, created_at=edited - dt.timedelta(days=1), updated_at=edited, version_changed_at=edited
-        )
+        mark_edited_and_swept(scanner)
+        ReplayScanner.objects.filter(id=scanner.id).update(**state)
         ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            last_swept_at=timezone.now() - dt.timedelta(minutes=5),
             sweep_paused_until=timezone.now() + dt.timedelta(hours=1) if pause_reason else None,
             sweep_pause_reason=pause_reason,
         )
@@ -809,7 +807,15 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
     def test_a_reader_of_the_recording_gets_the_frame(self) -> None:
         self.client.force_login(self.other_user)
 
-        self.assertEqual(self.client.get(self.url).status_code, 302)
+        # A presigned URL on localhost makes the export read the object, which this test never writes.
+        with patch(
+            "products.exports.backend.models.exported_asset.object_storage.get_presigned_url",
+            return_value="https://storage.example.com/presigned",
+        ):
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "https://storage.example.com/presigned")
 
     def test_a_reader_denied_the_recording_does_not(self) -> None:
         # Object-level access keys on the row id, which is what `check_access_level_for_object` reads.

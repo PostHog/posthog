@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-12-02 10:04:54 UTC
+// Generated at: 2026-12-03 10:05:11 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -63,7 +63,6 @@ export type CanonicalProvider =
     | 'darkbloom-int4'
     | 'darkbloom-nvfp4'
     | 'decart-fp4'
-    | 'decart-mxfp4'
     | 'deepinfra-bf16'
     | 'deepinfra-bf16-flex'
     | 'deepinfra-bf16-priority'
@@ -109,7 +108,7 @@ export type CanonicalProvider =
     | 'inceptron-fp4'
     | 'inceptron-fp8'
     | 'inceptron-int4'
-    | 'inferact-vllm-mxfp8'
+    | 'inferact-vllm'
     | 'inferact-vllm-nvfp4'
     | 'inference-net-bf16'
     | 'inference-net-fast'
@@ -135,12 +134,14 @@ export type CanonicalProvider =
     | 'mancer-fp4'
     | 'mancer-fp8'
     | 'meta'
+    | 'minimax'
     | 'mistral'
     | 'mistral-eu'
     | 'mistral-fp8'
     | 'mistral-nvfp4-eu'
     | 'mistral-zdr'
     | 'modal'
+    | 'modal-fast'
     | 'modal-fp4'
     | 'modal-mxfp4'
     | 'modal-nvfp4'
@@ -165,7 +166,6 @@ export type CanonicalProvider =
     | 'nextbit-fp4'
     | 'nextbit-fp8'
     | 'nextbit-int4'
-    | 'novita-fp8'
     | 'nvidia'
     | 'nvidia-bf16'
     | 'nvidia-nvfp4'
@@ -183,7 +183,6 @@ export type CanonicalProvider =
     | 'parasail-fp4'
     | 'parasail-fp8'
     | 'parasail-int4'
-    | 'pareto-alpha-us'
     | 'pareto-inference-fp8'
     | 'pareto-inference-mxfp4'
     | 'pareto-inference-nvfp4'

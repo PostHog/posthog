@@ -177,7 +177,7 @@ from products.feature_flags.backend.flag_status import (
     exclude_archived_unless_requested,
     filter_flags_by_active_param,
 )
-from products.feature_flags.backend.models.evaluation_context import normalize_context_name
+from products.feature_flags.backend.models.evaluation_context import normalize_context_names
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
@@ -317,6 +317,51 @@ def _mirror_stored_fields(source: FeatureFlag, target: FeatureFlag) -> None:
     """Bring a stale copy of a flag up to date with the row that was just written."""
     for field in source._meta.concrete_fields:
         setattr(target, field.attname, getattr(source, field.attname))
+
+
+_NO_STORED_VALUE = object()
+
+
+def _stale_check_comparable(field: str, value: object) -> object:
+    """The form in which the stale-write check compares a submitted, original, or stored value of ``field``.
+
+    Tags, evaluation contexts and dashboard links are sets, so a reordered list is not a change. Tag and
+    context names are compared the way they are stored, so a change of case alone is not a change either.
+    ``original_flag`` is client JSON, so a value of another type is returned unchanged and compares unequal.
+    """
+    if not isinstance(value, list):
+        return value
+    if field == "tags":
+        return normalize_tag_names([tag for tag in value if isinstance(tag, str)])
+    if field == "evaluation_contexts":
+        return normalize_context_names(value)
+    if field == "analytics_dashboards":
+        return {str(dashboard_id) for dashboard_id in value}
+    return value
+
+
+def _unchanged_from_original(field: str, value: object, original_flag: dict) -> bool:
+    return field in original_flag and _stale_check_comparable(field, value) == _stale_check_comparable(
+        field, original_flag[field]
+    )
+
+
+def _stored_value_for_stale_check(instance: FeatureFlag, field: str) -> object:
+    """The stored value of ``field`` as the serializer reads it, or ``_NO_STORED_VALUE``.
+
+    Tags, evaluation contexts and dashboard links live in other tables, so they come back as lists. Any other
+    field must be a column of the flag row, because only a column holds a value to compare. A write-only
+    serializer field has no stored value.
+    """
+    if field == "tags":
+        return list(current_tag_names(instance))
+    if field == "evaluation_contexts":
+        return list(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
+    if field == "analytics_dashboards":
+        return list(instance.analytics_dashboards.values_list("id", flat=True))
+    if field not in {model_field.name for model_field in FeatureFlag._meta.concrete_fields}:
+        return _NO_STORED_VALUE
+    return getattr(instance, field)
 
 
 def _carry_loaded_state(source: FeatureFlag, target: FeatureFlag) -> None:
@@ -561,16 +606,16 @@ def _validate_behavioral_cohort_for_feature_flag(
             return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a realtime cohort, so feature flags can't target it. Open the cohort's page to see why it isn't realtime.",
+                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Realtime is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn realtime on, or to see why it can't be turned on.",
+                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
                 code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as realtime.",
+            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
             code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
@@ -606,6 +651,20 @@ def flag_version_conflict_message(sent_version: int, current_version: int) -> st
         f"This feature flag has changed since version {sent_version}; it is now at version {current_version}. "
         "Nothing was written. Read the flag again and decide the change against its current definition."
     )
+
+
+def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> str:
+    next_step = "Load the latest version and save again."
+    if last_modified_by is None:
+        return f"This feature flag changed since you started editing it. {next_step}"
+    # One account also writes through other tabs, PostHog AI, the API, and linked experiments and
+    # surveys, so its own email read back to it does not say where the newer change came from.
+    if last_modified_by.pk == getattr(editor, "pk", None):
+        return (
+            "Your account changed this feature flag since you started editing it, from another tab, "
+            f"PostHog AI, the API, or a linked experiment or survey. {next_step}"
+        )
+    return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
 
 
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
@@ -951,7 +1010,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
                 for item in raw:
                     if not isinstance(item, str) or len(item) > 255:
                         raise serializers.ValidationError("Invalid evaluation context name.")
-                attrs["evaluation_contexts"] = list(dict.fromkeys(raw))
+                # The requirement check and the write must see the same names. A list of blank names must
+                # count as empty.
+                attrs["evaluation_contexts"] = sorted(normalize_context_names(raw))
 
         return attrs
 
@@ -962,7 +1023,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 
         return EvaluationTagsChecker.is_enabled(self.context["request"])
 
-    def _attempt_set_evaluation_contexts(self, evaluation_contexts, obj):
+    def _attempt_set_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag | None) -> None:
         """Update evaluation contexts for a feature flag using efficient diff logic."""
         if not obj:
             return
@@ -970,12 +1031,15 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
         if not self._is_evaluation_contexts_feature_enabled():
             return
 
+        self._write_evaluation_contexts(evaluation_contexts, obj)
+
+    def _write_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag) -> None:
         from products.feature_flags.backend.models.evaluation_context import (
             EvaluationContext,
             FeatureFlagEvaluationContext,
         )
 
-        deduped_set = {normalize_context_name(t) for t in evaluation_contexts or []}
+        deduped_set = normalize_context_names(evaluation_contexts or [])
 
         current_context_names = set(
             FeatureFlagEvaluationContext.objects.filter(feature_flag=obj)
@@ -992,7 +1056,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             ).delete()
 
         if to_add:
-            for name in to_add:
+            # Updates insert inside the flag's transaction. One insert order keeps saves of different flags that add
+            # the same names from deadlocking on the unique name index.
+            for name in sorted(to_add):
                 ctx, _ = EvaluationContext.objects.get_or_create(name=name, team_id=obj.team_id)
                 FeatureFlagEvaluationContext.objects.create(feature_flag=obj, evaluation_context=ctx)
 
@@ -2898,7 +2964,6 @@ class FeatureFlagSerializer(
         if not isinstance(request_data, dict):
             request_data = {}
 
-        validated_data["last_modified_by"] = request.user
         # These are not flag fields, so they never reach the model. They come from the data this serializer validates,
         # not from the request body, because a service caller can pass a request whose body is for another endpoint.
         initial_data = getattr(self, "initial_data", None)
@@ -2907,8 +2972,10 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
-        # Prevent DRF from attempting to set reverse FK relation directly
-        validated_data.pop("evaluation_contexts", None)
+        # The gate check can call the flags service. It runs before the row lock to keep that call out of the lock.
+        # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
+        if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
+            validated_data.pop("evaluation_contexts")
 
         if "deleted" in validated_data and validated_data["deleted"] is True:
             # Check for linked early access features
@@ -2935,31 +3002,6 @@ class FeatureFlagSerializer(
             # here keeps the guard reading live state if the annotation ever widens.
             if teams_gating_replay_on_flag(instance, key=instance.key).exists():
                 raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
-
-            # If the flag is linked to any experiment, rename the key to free it up.
-            # Append ID to the key when soft-deleting to prevent key conflicts.
-            # Experiments reference the flag by FK, so referential integrity is preserved.
-            if instance.experiment_set.exists():
-                validated_data["key"] = instance.tombstoned_key()
-
-        if "deleted" in validated_data and validated_data["deleted"] is False:
-            # Restoring a soft-deleted flag — if the key was renamed during
-            # soft-delete, restore the original key. If the original key has
-            # been claimed by another flag, append a numeric suffix.
-            original_key = instance.key_without_tombstone()
-            if original_key != instance.key:
-                candidate = original_key
-                counter = 2
-                while (
-                    FeatureFlag.objects_including_soft_deleted.filter(
-                        key=candidate, team__project_id=self.context["project_id"]
-                    )
-                    .exclude(pk=instance.pk)
-                    .exists()
-                ):
-                    candidate = f"{original_key}-{counter}"
-                    counter += 1
-                validated_data["key"] = candidate
 
         # Check for dependency conflicts when disabling a flag
         if "active" in validated_data and validated_data["active"] is False and instance.active is True:
@@ -3019,10 +3061,11 @@ class FeatureFlagSerializer(
                         original_flag,
                     )
                     if len(conflicting_changes) > 0:
-                        raise Conflict(
-                            f"The feature flag was updated by {locked_instance.last_modified_by.email if locked_instance.last_modified_by else 'another user'} since you started editing it. Please refresh and try again."
-                        )
+                        raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
+
+                # Evaluation contexts are a reverse relation. The model update below cannot set them.
+                evaluation_contexts = validated_data.pop("evaluation_contexts", None)
 
                 if not self._v2_write:
                     rollback = rollback_input.validated_data
@@ -3036,6 +3079,19 @@ class FeatureFlagSerializer(
 
                 # Continue with the update
                 validated_data["version"] = locked_version + 1
+                # The server sets these fields after the stale-write check. The check treats a value that differs
+                # from `original_flag` as the client's change, so a server-set value there conflicts with every
+                # change another writer made to the field.
+                validated_data["last_modified_by"] = request.user
+                # A stale save drops `deleted` when it matches `original_flag`. Reading it here keeps an echoed
+                # `deleted: false` from restoring the key of a flag that another writer deleted.
+                deleted = validated_data.get("deleted")
+                # Deleting a flag that an experiment links renames its key, so a new flag can take the key.
+                # Experiments reference the flag by foreign key, so the rename keeps them linked.
+                if deleted is True and not locked_instance.deleted and locked_instance.experiment_set.exists():
+                    validated_data["key"] = locked_instance.tombstoned_key()
+                elif deleted is False and (restored_key := self._restored_key(locked_instance)) is not None:
+                    validated_data["key"] = restored_key
                 # Every read and the save below use the locked row, not the instance loaded
                 # before the lock. `save()` writes every field, so applying this request to the
                 # stale copy would restore whatever another writer changed in the meantime for
@@ -3051,9 +3107,22 @@ class FeatureFlagSerializer(
                     self._free_key_held_by_soft_deleted_flags(new_key, exclude_pk=locked_instance.pk)
 
                 _carry_loaded_state(instance, locked_instance)
+                if (instance.version or 0) != locked_version:
+                    # Another writer saved between the pre-lock read and the lock, so the relations that read loaded
+                    # are old. A stale save does not write the relations it leaves unchanged. The response reads
+                    # them again, because the next save sends back what this response returns, with the new version.
+                    locked_instance.__dict__.pop("prefetched_tags", None)
+                    locked_instance.__dict__.pop("_prefetched_objects_cache", None)
 
                 with ImpersonatedContext(request):
-                    saved_instance = super().update(locked_instance, validated_data)
+                    # TaggedItemSerializerMixin.update writes the tags of initial_data. A stale save keeps unchanged
+                    # tags in initial_data after the stale-write check drops them from validated_data. Writing them
+                    # would revert the tags of another writer.
+                    saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
+                    self._attempt_set_tags(validated_data.get("tags"), saved_instance)
+                    # The stale-write check is only valid under this lock.
+                    if evaluation_contexts is not None:
+                        self._write_evaluation_contexts(evaluation_contexts, saved_instance)
 
                 # The write landed on the locked row, which is a different object from the one
                 # the caller handed us. A caller that keeps its own reference and re-serializes
@@ -3067,13 +3136,6 @@ class FeatureFlagSerializer(
         # Continue with the update outside of the transaction. This is an intentional choice
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
         # updates were already occurring outside of a transaction.
-
-        # Handle evaluation contexts (uses initial_data like TaggedItemSerializerMixin does)
-        # Only update if explicitly provided in request, otherwise preserve existing contexts
-        # Accept both field names; prefer evaluation_contexts if provided
-        if "evaluation_contexts" in self.initial_data:
-            evaluation_data = self.initial_data.get("evaluation_contexts")
-            self._attempt_set_evaluation_contexts(evaluation_data, instance)
 
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
@@ -3180,6 +3242,28 @@ class FeatureFlagSerializer(
         )
         return structural.validated_data if structural.is_valid() else stored
 
+    def _restored_key(self, flag: FeatureFlag) -> str | None:
+        """The key to restore a soft-deleted flag with, or None when deleting it kept its key.
+
+        Deleting a flag that an experiment links renames its key. Restoring it brings back the original key, or the
+        original key with a numeric suffix when another flag has claimed it.
+        """
+        original_key = flag.key_without_tombstone()
+        if original_key == flag.key:
+            return None
+        candidate = original_key
+        counter = 2
+        while (
+            FeatureFlag.objects_including_soft_deleted.filter(
+                key=candidate, team__project_id=self.context["project_id"]
+            )
+            .exclude(pk=flag.pk)
+            .exists()
+        ):
+            candidate = f"{original_key}-{counter}"
+            counter += 1
+        return candidate
+
     def _discard_unchanged_stale_fields(self, validated_data: dict, original_flag: dict | None) -> dict:
         if not original_flag:
             return validated_data
@@ -3187,7 +3271,7 @@ class FeatureFlagSerializer(
         return {
             field: new_value
             for field, new_value in validated_data.items()
-            if field not in original_flag or new_value != original_flag[field]
+            if not _unchanged_from_original(field, new_value, original_flag)
         }
 
     def _get_conflicting_changes(
@@ -3204,29 +3288,25 @@ class FeatureFlagSerializer(
         is trying to change it.
 
         If a field that the user is trying to change is different in the current_instance, then
-        there is a conflict.
+        there is a conflict. A field without a stored value never conflicts.
         """
 
         if original_flag is None or original_flag == {}:
             return []
 
-        # Get the fields that the user is trying to change
-        user_changes = [
-            field
-            for field, new_value in validated_data.items()
-            if field in original_flag and new_value != original_flag[field]
-        ]
-
-        # Return the fields that have conflicts
-        # Only include fields where the user's intended change is different from the current value
-        # AND the original value is different from the current value (indicating someone else changed it)
-        return [
-            field
-            for field in user_changes
-            if field in original_flag
-            and original_flag[field] != getattr(current_instance, field)
-            and validated_data[field] != getattr(current_instance, field)
-        ]
+        conflicts = []
+        for field, new_value in validated_data.items():
+            if field not in original_flag or _unchanged_from_original(field, new_value, original_flag):
+                continue
+            stored = _stored_value_for_stale_check(current_instance, field)
+            if stored is _NO_STORED_VALUE:
+                continue
+            stored = _stale_check_comparable(field, stored)
+            # The original value differs from the stored one when another writer changed the field.
+            original = _stale_check_comparable(field, original_flag[field])
+            if original != stored and _stale_check_comparable(field, new_value) != stored:
+                conflicts.append(field)
+        return conflicts
 
     def _find_disabled_dependencies(self, flag_to_check: FeatureFlag) -> list[FeatureFlag]:
         """Find all disabled flags that the given flag depends on."""
@@ -3544,7 +3624,7 @@ class EvaluationReasonSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Carries the extra signal when the "
-            "reason code is coarse, for example a non-match decided by a behavioral or realtime cohort "
+            "reason code is coarse, for example a non-match decided by a behavioral or real-time cohort "
             "whose membership is not fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -3745,7 +3825,7 @@ class FeatureFlagTestEvaluationResponseSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Set when the reason code is coarse, "
-            "for example a non-match decided by a behavioral or realtime cohort whose membership is not "
+            "for example a non-match decided by a behavioral or real-time cohort whose membership is not "
             "fully evaluated here, which can disagree with the cohort's member list."
         ),
     )

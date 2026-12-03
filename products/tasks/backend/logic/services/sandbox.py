@@ -578,6 +578,7 @@ AGENT_SERVER_CAPABILITY_TOKENS: dict[str, str] = {
     "launch_before_repo_ready": "launchBeforeRepoReady",
     "pi_runtime": "POSTHOG_AGENT_RUNTIME",
     "prewarmed_resume_message_driven": "prewarmedResumeMessageDriven",
+    "tool_only": "features.shell_tool=false",
 }
 
 
@@ -921,7 +922,7 @@ class SandboxBase(ABC):
     def create_snapshot(self, *, timeout_seconds: int | None = None) -> str: ...
 
     @abstractmethod
-    def create_directory_snapshot(self, path: str) -> str: ...
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str: ...
 
     @abstractmethod
     def prune_snapshot_heavy_dirs(self, path: str) -> None: ...

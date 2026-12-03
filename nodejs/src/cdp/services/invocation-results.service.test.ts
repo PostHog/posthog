@@ -119,7 +119,10 @@ const realSinks = (): {
         new HogInvocationResultsService(outputs, { HOG_INVOCATION_RESULTS_ENABLED: true }),
         new WarehouseWebhooksService(outputs),
         new CapturedEventsService(
-            new InternalCaptureService({ CAPTURE_INTERNAL_URL: 'http://capture.posthog.invalid/i/v0/e' }),
+            new InternalCaptureService({
+                CAPTURE_INTERNAL_URL: 'http://capture.posthog.invalid/i/v0/e',
+                CAPTURE_AI_INTERNAL_URL: '',
+            }),
             teamManager
         ),
         new MessageAssetsService(outputs),
@@ -140,7 +143,10 @@ const realSinks = (): {
             [WAREHOUSE_SOURCE_WEBHOOKS_OUTPUT]: recording.produced(WAREHOUSE_SOURCE_WEBHOOKS_OUTPUT),
             [MESSAGE_ASSETS_OUTPUT]: recording.produced(MESSAGE_ASSETS_OUTPUT),
             [EMAIL_STATUS_OUTPUT]: recording.produced(EMAIL_STATUS_OUTPUT),
-            capture: mockInternalFetch.mock.calls.map(([, init]) => parseJSON(String(init?.body))),
+            capture: mockInternalFetch.mock.calls.map(([, init]) => ({
+                authorization: (init?.headers as Record<string, string>)?.Authorization,
+                ...parseJSON(String(init?.body)),
+            })),
             conversion_watchers: watchers.rows,
         }
     }
@@ -292,7 +298,10 @@ describe('InvocationResultsService', () => {
                     [MESSAGE_ASSETS_OUTPUT]: eachRun((run) => [{ invocation_id: run.invocation.id, subject: 'Hello' }]),
                     [EMAIL_STATUS_OUTPUT]: eachRun((run) => [{ message_id: run.invocation.id, status: 'failed' }]),
                     capture: eachRun((run) => [
-                        { api_key: team.api_token, distinct_id: run.capturedPostHogEvents[0].distinct_id },
+                        {
+                            authorization: `Bearer ${team.api_token}`,
+                            batch: [expect.objectContaining({ distinct_id: run.capturedPostHogEvents[0].distinct_id })],
+                        },
                     ]),
                     conversion_watchers: eachRun((run) => [{ run_id: run.invocation.id }]),
                 })
