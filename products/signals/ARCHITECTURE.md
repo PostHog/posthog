@@ -374,9 +374,20 @@ namespaces, so they single-flight independently at the Temporal server: the `run
 (`"manual"`) and a workflow's "Run scout" step (`"workflow"`, `backend/scout_harness/workflow_runs.py`,
 called from the workflows product's `workflow_scout_runs` endpoint). Neither stamps `last_run_at`,
 and neither feeds the failure-streak breaker whose threshold is sized on the schedule. The gates they
-share (enrolment kill switch, daily run budget, Signals quota, daily report limit, in-flight
-single-flight) live in `backend/scout_harness/run_gates.py`; the workflow path adds a 30-minute
+share (enrolment kill switch, daily run budget, Signals quota, daily report limit, the scout's own
+spend limit, in-flight single-flight) live in `backend/scout_harness/run_gates.py`; the workflow path adds a 30-minute
 per-`(team, skill)` cooldown, a backstop that does not have to trust the workflow's masking config.
+
+**Per-scout spend limits.** A scout config may carry `spend_limit_usd` with a rolling `spend_limit_window` (`day`, `week` or `month`: the trailing 24 hours, 7 days or 30 days), set together or both null.
+`backend/scout_harness/spend_limits.py` sums `SignalScoutRun.total_spend` (USD cents) over the config's runs created inside the window, with a null spend as zero and private trial runs left out, in one grouped query that runs only when a config has a limit.
+The coordinator drops an over-limit config from the due list before the per-project caps count it, and adds `skipped_spend_limit` to `signals_scout_capacity_tick` and `signals_scout_coordinator_tick`.
+Every other run path (the `run` endpoint, a workflow step and its queued fires, a trial, a report check, an onboarding run) refuses with the `scout_spend_limit_reached` rejection from `run_gates.check_scout_spend_limit`.
+The limit is soft: it is read before a run starts and never during one, so a scout can go over by the cost of one run.
+It is not a pause, so the scout keeps `enabled` and `status`, and runs again when earlier spend leaves the window or the limit is raised or removed.
+The config API returns `spend_in_window_usd` and `spend_limit_reached`, and refuses a change to the limit from a scout's own sandbox token.
+The `run` activity reads the limit again before paid work starts, because a planned run can start after a delay.
+On a scout with the lifecycle lock, a change to the limit needs the lock's owner-or-admin claim, because a low limit stops every run.
+The feature is behind the `scouts-spend-limit` flag, read per project: with the flag off the config API refuses to set a limit (clearing one still works), a stored limit is ignored on every run path, and the two read fields report no limit state.
 
 A workflow fire that the cooldown or the in-flight gate turns away is queued as a
 `SignalScoutPendingTrigger` row (`backend/scout_harness/workflow_trigger_queue.py`), unless the step
@@ -1875,6 +1886,7 @@ products/signals/
 │   │   ├── lazy_seed.py             # Canonical SKILL.md → LLMSkill sync (sync_canonical_skills)
 │   │   ├── limits.py                # DEFAULT_MAX_RUNTIME_S + ACTIVITY_SLACK_S + WORKFLOW_HARD_CEILING_S + trigger-source vocabulary
 │   │   ├── run_gates.py             # Pre-dispatch gates shared by the off-schedule run paths
+│   │   ├── spend_limits.py          # Per-scout rolling spend limit read, shared by the coordinator and run_gates
 │   │   ├── workflow_runs.py         # Dispatch for a workflow step that runs a scout
 │   │   ├── serializers.py           # DRF serializers for runs / scratchpad / project profile
 │   │   ├── views.py                 # SignalScoutRunViewSet, SignalScratchpadViewSet, SignalProjectProfileViewSet
