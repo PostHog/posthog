@@ -61,8 +61,8 @@
 
 .TaxonomyPicker__tabCount {
     font-size: var(--text-xs);
-    line-height: var(--text-xs--line-height);
     font-variant-numeric: tabular-nums;
+    line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
 }
 
@@ -165,8 +165,8 @@
 .TaxonomyPicker__rowCount {
     flex: none;
     font-size: var(--text-xs);
-    line-height: var(--text-xs--line-height);
     font-variant-numeric: tabular-nums;
+    line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
 }
 
@@ -200,8 +200,8 @@
 .TaxonomyPicker__coverageValue {
     min-width: 2.25rem;
     font-size: var(--text-xs);
-    line-height: var(--text-xs--line-height);
     font-variant-numeric: tabular-nums;
+    line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
     text-align: right;
 }
