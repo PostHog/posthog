@@ -28,7 +28,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-const SEAWEEDFS_ENDPOINT: &str = "http://localhost:8333";
+const SEAWEEDFS_ENDPOINT: &str = "http://localhost:19000";
 const TEST_BUCKET: &str = "posthog";
 const TEAM_ID: i32 = 1;
 // Small enough to split the ~100-byte test lines across chunk boundaries.
@@ -59,9 +59,8 @@ fn seaweedfs_store() -> Arc<dyn ObjectStore> {
         .with_region("us-east-1")
         .with_allow_http(true)
         .with_virtual_hosted_style_request(false)
-        // SeaweedFS dev runs in open-access mode; any credentials are accepted.
-        .with_access_key_id("any")
-        .with_secret_access_key("any")
+        .with_access_key_id("object_storage_root_user")
+        .with_secret_access_key("object_storage_root_password")
         .build()
         .expect("failed to build SeaweedFS object_store");
     Arc::new(store)
@@ -107,8 +106,8 @@ impl TrialRun {
         config.trial_bucket_name = TEST_BUCKET.to_string();
         config.trial_bucket_endpoint = SEAWEEDFS_ENDPOINT.to_string();
         config.trial_bucket_region = "us-east-1".to_string();
-        config.trial_bucket_access_key_id = "any".to_string();
-        config.trial_bucket_secret_access_key = "any".to_string();
+        config.trial_bucket_access_key_id = "object_storage_root_user".to_string();
+        config.trial_bucket_secret_access_key = "object_storage_root_password".to_string();
         config.trial_bucket_force_path_style = true;
         config.trial_bucket_prefix = "trial-e2e-test/".to_string();
         config.trial_records_per_page = RECORDS_PER_PAGE;

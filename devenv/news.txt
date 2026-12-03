@@ -1,3 +1,6 @@
+2026-12-03
+the separate seaweedfs service (:8333) is gone; recordings now live in objectstorage (:19000), so old local recordings no longer show; free the space with: docker rm -f seaweedfs-main; docker volume rm posthog_seaweedfs-data
+
 2026-09-15
 hogli deploy:upgrade-objectstorage is gone (MinIO is archived upstream); an old minio objectstorage volume is still on disk, run the script from git history to copy it: git show cbf23e1b406:bin/upgrade-objectstorage > /tmp/salvage && bash /tmp/salvage
 

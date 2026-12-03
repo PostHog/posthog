@@ -121,8 +121,8 @@ pub struct Config {
     // string means unset. TEMP_BUCKET_NAME is required in that mode.
     #[envconfig(from = "TEMP_BUCKET_NAME", default = "")]
     pub temp_bucket_name: String,
-    // Custom S3 endpoint for local dev / CI (SeaweedFS: http://localhost:8333 with
-    // bucket `posthog`, any credentials, and TEMP_BUCKET_FORCE_PATH_STYLE=true).
+    // Custom S3 endpoint for local dev / CI (SeaweedFS: http://localhost:19000 with
+    // bucket `posthog`, the dev object storage keys, and TEMP_BUCKET_FORCE_PATH_STYLE=true).
     #[envconfig(from = "TEMP_BUCKET_ENDPOINT", default = "")]
     pub temp_bucket_endpoint: String,
     #[envconfig(from = "TEMP_BUCKET_REGION", default = "")]
@@ -499,9 +499,9 @@ mod tests {
         assert_eq!(config.temp_bucket_endpoint(), None);
         assert_eq!(config.temp_bucket_region(), None);
 
-        config.temp_bucket_endpoint = "http://localhost:8333".to_string();
+        config.temp_bucket_endpoint = "http://localhost:19000".to_string();
         config.temp_bucket_region = "us-east-1".to_string();
-        assert_eq!(config.temp_bucket_endpoint(), Some("http://localhost:8333"));
+        assert_eq!(config.temp_bucket_endpoint(), Some("http://localhost:19000"));
         assert_eq!(config.temp_bucket_region(), Some("us-east-1"));
     }
 

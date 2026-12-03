@@ -1069,19 +1069,6 @@ services:
             # live server, where sharing the port fails `hogli evals` on Linux with the stack up.
             - '127.0.0.1:18010:8000'
 
-    seaweedfs:
-        extends:
-            file: docker-compose.base.yml
-            service: seaweedfs
-        container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
-        command: server -s3 -s3.port=8333 -filer -dir=/data
-        ports:
-            - '127.0.0.1:8333:8333' # S3 API
-            - '127.0.0.1:9333:9333' # Master server
-            - '127.0.0.1:8888:8888' # SeaweedFS Filer UI
-        volumes:
-            - 'seaweedfs-data:/data'
-
     duckgres:
         extends:
             file: docker-compose.base.yml
@@ -1137,7 +1124,6 @@ volumes:
     postgres-15-data:
     redis-cluster-data:
     redpanda-data:
-    seaweedfs-data:
     duckgres-data:
     objectstorage-data:
     clickhouse-data:

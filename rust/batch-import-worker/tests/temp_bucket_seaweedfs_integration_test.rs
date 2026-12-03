@@ -2,7 +2,7 @@
 //! part through the real decompress pipeline into a live S3-compatible store, then read it
 //! back by byte range and clean it up.
 //!
-//! Requires SeaweedFS running at localhost:8333 with a `posthog` bucket (docker-compose.dev.yml).
+//! Requires the dev `objectstorage` SeaweedFS at localhost:19000 with a `posthog` bucket (docker-compose.dev.yml).
 //! Skips if unreachable. No MinIO dependency.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use object_store::{ObjectStore, ObjectStoreExt};
 use std::io::Write;
 use uuid::Uuid;
 
-const SEAWEEDFS_ENDPOINT: &str = "http://localhost:8333";
+const SEAWEEDFS_ENDPOINT: &str = "http://localhost:19000";
 const TEST_BUCKET: &str = "posthog";
 
 fn seaweedfs_store() -> Arc<dyn ObjectStore> {
@@ -31,9 +31,8 @@ fn seaweedfs_store() -> Arc<dyn ObjectStore> {
         .with_region("us-east-1")
         .with_allow_http(true)
         .with_virtual_hosted_style_request(false)
-        // SeaweedFS dev runs in open-access mode; any credentials are accepted.
-        .with_access_key_id("any")
-        .with_secret_access_key("any")
+        .with_access_key_id("object_storage_root_user")
+        .with_secret_access_key("object_storage_root_password")
         .build()
         .expect("failed to build SeaweedFS object_store");
     Arc::new(store)

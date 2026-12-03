@@ -52,7 +52,7 @@ capabilities:
     replay_storage:
         description: 'Session replay blob storage and capture'
         requires: [event_ingestion]
-        docker_profiles: [replay]
+        docker_profiles: []
 
     browser_rendering:
         description: 'Browserless container for heatmap screenshots and image exports'
@@ -162,7 +162,7 @@ capabilities:
     nodejs_session_replay:
         description: 'Node.js Session Replay - recording ingestion'
         requires: [event_ingestion]
-        docker_profiles: [replay, dynamodb]
+        docker_profiles: [dynamodb]
 
     nodejs_logs:
         description: 'Node.js Logs - log ingestion'

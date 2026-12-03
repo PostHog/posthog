@@ -46,10 +46,6 @@ services:
     webhook-tester:
         profiles: [dev_tools, webhook_tester]
 
-    # Session-recording storage (replay).
-    seaweedfs:
-        profiles: [replay]
-
     # Cloud provider emulators
     objectstorage-azure:
         profiles: [azure]

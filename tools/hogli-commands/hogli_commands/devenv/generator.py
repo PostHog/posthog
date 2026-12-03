@@ -102,9 +102,9 @@ def _build_docker_compose_shell(profiles: list[str]) -> str:
 # bin/mprocs.yaml has no intent resolution: every proc in it autostarts, so it
 # needs every profile those procs depend on (temporal-worker and
 # recording-rasterizer wait on `temporal`; personhog-etcd-init docker-execs
-# into `etcd`; session replay needs `replay`) — this reproduces master's
-# unprofiled `docker-compose.dev.yml` service set exactly.
-_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "etcd", "observability", "replay", "temporal"]
+# into `etcd`) — this reproduces master's unprofiled `docker-compose.dev.yml`
+# service set exactly.
+_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "etcd", "observability", "temporal"]
 
 
 def build_static_docker_compose_shell() -> str:
