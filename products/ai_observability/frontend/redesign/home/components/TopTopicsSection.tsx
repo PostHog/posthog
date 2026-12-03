@@ -28,11 +28,11 @@ export interface TopTopicsSectionProps {
 const SKELETON_ROWS = 4
 
 const EXAMPLE_TOPICS = [
-    { id: 1, title: 'Refund requests', share: 0.31 },
-    { id: 2, title: 'Account login help', share: 0.22 },
-    { id: 3, title: 'Order tracking', share: 0.14 },
-    { id: 4, title: 'Product comparisons', share: 0.09 },
-    { id: 5, title: 'Shipping costs', share: 0.06 },
+    { id: 1, title: 'Backing up photos before hibernation', share: 0.31 },
+    { id: 2, title: 'Sharing foraging maps with family', share: 0.22 },
+    { id: 3, title: 'Restoring a deleted burrow plan', share: 0.14 },
+    { id: 4, title: 'Upgrading to a bigger plan', share: 0.09 },
+    { id: 5, title: 'Storage for night-time videos', share: 0.06 },
 ]
 
 function runLabel(run: ClusterRunSummaryApi): string {
@@ -133,7 +133,7 @@ function Body({
         return (
             <SetupState
                 title="See what people ask your AI about"
-                description="Clusters group your traces by topic once a day, so you can see the most common requests."
+                description="Clusters group your traces by topic once a day. Set them up and your top topics show here."
                 primaryAction={{
                     label: 'Set up clusters',
                     to: setupHref,
@@ -154,7 +154,7 @@ function Body({
         return (
             <SetupState
                 title="No topics yet"
-                description="Clusters run once a day and need enough recent traces to find topics."
+                description="Clusters run once a day and need enough recent traces to find topics. Your topics show here once a run finds them."
                 secondaryAction={{ label: 'Go to clusters', to: setupHref, 'data-attr': 'home-topics-go-to-clusters' }}
                 example={<ExampleTopics />}
             />
