@@ -1052,10 +1052,8 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
                 actions.loadDataModelingJobs()
                 // The SQL editor sidebar reads suspension from the view list, not from this view's record.
                 actions.loadDataWarehouseSavedQueries()
-            } catch {
-                lemonToast.error(
-                    "Couldn't resume materialization. Try again, and contact support if it keeps happening."
-                )
+            } catch (e) {
+                lemonToast.error(`Couldn't resume materialization. ${apiErrorDetail(e)}`)
             } finally {
                 actions.setResumingMaterialization(false)
             }
