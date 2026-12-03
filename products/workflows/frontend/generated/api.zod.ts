@@ -1786,6 +1786,10 @@ export const HogFlowsPartialUpdateBody = /* @__PURE__ */ zod
     })
     .describe('Mixin for serializers to add user access control fields')
 
+export const hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathItemMin = 0
+
+export const hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathMax = 32
+
 export const hogFlowsActionsEmailPartialUpdateBodyDropOwnSenderSettingsDefault = false
 
 export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -1809,12 +1813,17 @@ export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object(
                         'move_content',
                         'add_row',
                         'remove_row',
+                        'replace_node',
+                        'insert_node',
+                        'remove_node',
+                        'update_node_attrs',
+                        'update_page',
                     ])
                     .describe(
-                        '\* `update_content` - update_content\n\* `update_column` - update_column\n\* `update_row` - update_row\n\* `update_body` - update_body\n\* `add_content` - add_content\n\* `remove_content` - remove_content\n\* `move_content` - move_content\n\* `add_row` - add_row\n\* `remove_row` - remove_row'
+                        '\* `update_content` - update_content\n\* `update_column` - update_column\n\* `update_row` - update_row\n\* `update_body` - update_body\n\* `add_content` - add_content\n\* `remove_content` - remove_content\n\* `move_content` - move_content\n\* `add_row` - add_row\n\* `remove_row` - remove_row\n\* `replace_node` - replace_node\n\* `insert_node` - insert_node\n\* `remove_node` - remove_node\n\* `update_node_attrs` - update_node_attrs\n\* `update_page` - update_page'
                     )
                     .describe(
-                        "Design edit. update_content {id, patch}: deep-merge patch into the content block's fields (a null leaf deletes that key) — the surgical path, e.g. change just values.text. update_row \/ update_column {id, patch} and update_body {patch}: same deep-merge for row\/column\/body-level settings. add_content {column_id, content, index?}: insert a content block into a column (id and Unlayer numbering are filled in for you). remove_content {id} \/ move_content {id, column_id, index?}: delete or relocate a block. add_row {row, index?} \/ remove_row {id}: add or delete a row.\n\n\* `update_content` - update_content\n\* `update_column` - update_column\n\* `update_row` - update_row\n\* `update_body` - update_body\n\* `add_content` - add_content\n\* `remove_content` - remove_content\n\* `move_content` - move_content\n\* `add_row` - add_row\n\* `remove_row` - remove_row"
+                        "Design edit. For an email whose design has an emailDocument (the email editor's document), use the document operations, which address a node by path, its child indexes from the document root, so [0] is the first block and [1, 0] the first child of the second block: replace_node {path, node}, insert_node {path, node} (inserts before that index; one past the last child appends), remove_node {path}, update_node_attrs {path, patch} (deep-merges into the node's attrs, a null leaf deletes the key) and update_page {patch} (deep-merges into the page style in doc.attrs.page). The rest edit an older Unlayer design by block id. update_content {id, patch}: deep-merge patch into the content block's fields (a null leaf deletes that key) — the surgical path, e.g. change just values.text. update_row \/ update_column {id, patch} and update_body {patch}: same deep-merge for row\/column\/body-level settings. add_content {column_id, content, index?}: insert a content block into a column (id and Unlayer numbering are filled in for you). remove_content {id} \/ move_content {id, column_id, index?}: delete or relocate a block. add_row {row, index?} \/ remove_row {id}: add or delete a row.\n\n\* `update_content` - update_content\n\* `update_column` - update_column\n\* `update_row` - update_row\n\* `update_body` - update_body\n\* `add_content` - add_content\n\* `remove_content` - remove_content\n\* `move_content` - move_content\n\* `add_row` - add_row\n\* `remove_row` - remove_row\n\* `replace_node` - replace_node\n\* `insert_node` - insert_node\n\* `remove_node` - remove_node\n\* `update_node_attrs` - update_node_attrs\n\* `update_page` - update_page"
                     ),
                 id: zod
                     .string()
@@ -1830,7 +1839,7 @@ export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object(
                     .unknown()
                     .optional()
                     .describe(
-                        "update_\* only. Partial fields deep-merged into the existing node; a null leaf deletes that key. e.g. {values: {text: '<p>Hi<\/p>'}} changes only the block's text."
+                        "update_\* only. For update_node_attrs, the node attrs to change, and for update_page, the page style to change, e.g. {bodyBackgroundColor: '#f5f5f5'}. Otherwise partial fields deep-merged into the existing node; a null leaf deletes that key. e.g. {values: {text: '<p>Hi<\/p>'}} changes only the block's text."
                     ),
                 content: zod
                     .unknown()
@@ -1843,6 +1852,19 @@ export const HogFlowsActionsEmailPartialUpdateBody = /* @__PURE__ */ zod.object(
                     .optional()
                     .describe(
                         'add_row only. A full row {cells, columns: [{contents: [...], values}], values}; ids and Unlayer numbering are assigned server-side for the row and everything nested in it.'
+                    ),
+                path: zod
+                    .array(zod.number().min(hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathItemMin))
+                    .max(hogFlowsActionsEmailPartialUpdateBodyOperationsItemPathMax)
+                    .optional()
+                    .describe(
+                        'Document operations only. Child indexes from the document root to the node, e.g. [2] or [1, 0].'
+                    ),
+                node: zod
+                    .unknown()
+                    .optional()
+                    .describe(
+                        "replace_node and insert_node only. A document node, e.g. {type: 'paragraph', content: [...]}."
                     ),
                 index: zod
                     .number()

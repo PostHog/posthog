@@ -70,7 +70,9 @@ from products.messaging.backend.facade.api import (
     UnlayerNotConfiguredError,
     UnlayerRenderError,
     apply_design_operations,
+    edit_document_email,
     render_design_html,
+    render_document_email,
     validate_design,
 )
 from products.messaging.backend.facade.templates import (
@@ -520,10 +522,15 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        rendered_from_document = False
         if email and email.get("design"):
             stored_email = (getattr(self.instance, "content", None) or {}).get("email")
             previous_email = stored_email if isinstance(stored_email, dict) else None
-            drop_stale_email_document(email, previous_email)
+            # A document without html comes from an agent writing in the email editor's format, and is rendered
+            # here the way the editor would save it.
+            rendered_from_document = render_document_email(email, previous_email, error_key="content")
+            if not rendered_from_document:
+                drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -531,7 +538,8 @@ class MessageTemplateSerializer(serializers.Serializer):
             email["design"] = build_html_wrap_design(email["html"])
         # Design-only saves get their html rendered server-side (the send path uses html
         # verbatim). A submitted html is trusted as-is — that's the visual editor's own export.
-        if email and email.get("design") and not email.get("html"):
+        # An email kept or rendered from its document is already complete, including a plain-text one with no html.
+        if email and email.get("design") and not email.get("html") and not rendered_from_document:
             try:
                 email["html"] = render_design_html(email["design"])
             except UnlayerNotConfiguredError:
@@ -1746,13 +1754,18 @@ class MessageTemplatesViewSet(
                     }
                 )
 
-            new_design = apply_design_operations(design, operations)
-            for warning in validate_design(new_design):
-                logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
+            # The rendered html matches the document, so the serializer keeps both as they are.
+            edited = edit_document_email(email, operations)
+            if edited is not None:
+                email.update(html=edited.html, text=edited.text, design=edited.design)
+            else:
+                new_design = apply_design_operations(design, operations)
+                for warning in validate_design(new_design):
+                    logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 
-            email["design"] = new_design
-            # Drop html so the serializer re-renders it from the patched design (its design->html path).
-            email.pop("html", None)
+                email["design"] = new_design
+                # Drop html so the serializer re-renders it from the patched design (its design->html path).
+                email.pop("html", None)
             content["email"] = email
 
             serializer = self.get_serializer(

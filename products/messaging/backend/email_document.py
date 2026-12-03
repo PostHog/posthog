@@ -1,0 +1,55 @@
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from django.conf import settings
+
+from products.messaging.backend.facade.contracts import (
+    EmailDocumentRenderError,
+    InvalidEmailDocument,
+    RenderedEmailDocument,
+)
+from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY
+
+# The email editor's own renderer, bundled by `pnpm --filter=@posthog/email-document build`. Running the same code the
+# editor runs keeps a server-rendered email identical to what the editor shows and saves.
+RENDERER_PATH = Path(settings.BASE_DIR) / "products/workflows/packages/email-document/dist/render-email-document.js"
+RENDERER_COMMAND = ["node", str(RENDERER_PATH)]
+RENDER_TIMEOUT_SECONDS = 15
+
+
+def document_of(design: Any) -> dict[str, Any] | None:
+    """The editor document inside a design, if it has one. The marker that keeps a person's own plain text across an
+    old-editor edit holds only attrs, and is not a document."""
+    document = design.get(EMAIL_DOCUMENT_DESIGN_KEY) if isinstance(design, dict) else None
+    doc = document.get("doc") if isinstance(document, dict) else None
+    return doc if isinstance(doc, dict) and ("type" in doc or "content" in doc) else None
+
+
+def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
+    """Raises InvalidEmailDocument when the editor couldn't open the document, or EmailDocumentRenderError when the
+    renderer itself failed, which is a fault of the deployment rather than of the document."""
+    try:
+        result = subprocess.run(
+            RENDERER_COMMAND,
+            input=json.dumps({"doc": doc}).encode(),
+            capture_output=True,
+            timeout=RENDER_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise EmailDocumentRenderError(f"The email renderer didn't run: {e}") from e
+    if result.returncode != 0:
+        raise EmailDocumentRenderError(result.stderr.decode(errors="replace").strip()[:500] or "unknown error")
+    try:
+        output = json.loads(result.stdout)
+    except ValueError as e:
+        raise EmailDocumentRenderError(f"The email renderer printed something other than JSON: {e}") from e
+    if not isinstance(output, dict):
+        raise EmailDocumentRenderError("The email renderer printed something other than an object.")
+    if output.get("problems"):
+        raise InvalidEmailDocument([str(problem) for problem in output["problems"]])
+    if not output.get("design") or not output.get("html"):
+        raise InvalidEmailDocument(["The document has no content to send."])
+    return RenderedEmailDocument(html=output["html"], text=output.get("text") or "", design=output["design"])
