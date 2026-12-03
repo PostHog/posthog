@@ -58,6 +58,7 @@ function makeDetail(message: string, occurrences: number): ErrorGroupDetailApi {
     return {
         item: makeErrorListItem({ key: MESSAGE_KEY, message, occurrences }),
         bucketStarts: ['2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z'],
+        lastBucketPartial: false,
         previousSeries: [3, 4],
     }
 }

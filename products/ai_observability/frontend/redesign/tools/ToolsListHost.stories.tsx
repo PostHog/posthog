@@ -76,6 +76,12 @@ type Story = StoryObj<typeof ToolsListHost>
 
 export const NarrowContainer: Story = {}
 
+export const PartialLastDay: Story = {
+    parameters: {
+        msw: { mocks: { get: { [TOOLS_URL]: { ...PAGE, lastBucketPartial: true } } } },
+    },
+}
+
 export const TraceSharesFailed: Story = {
     parameters: {
         msw: { mocks: { post: { [TOOL_TRACE_SHARES_URL]: () => [422, { detail: 'Trace shares read failed' }] } } },

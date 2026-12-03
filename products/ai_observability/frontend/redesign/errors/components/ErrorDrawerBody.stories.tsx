@@ -39,7 +39,12 @@ const meta: Meta<typeof ErrorDrawerBody> = {
         message: ITEM.message,
         item: ITEM,
         isNew: true,
-        detail: ready({ item: ITEM, bucketStarts: DAYS, previousSeries: [0, 0, 0, 0, 0, 0, 0] }),
+        detail: ready({
+            item: ITEM,
+            bucketStarts: DAYS,
+            lastBucketPartial: false,
+            previousSeries: [0, 0, 0, 0, 0, 0, 0],
+        }),
         recentTraces: ready(TRACES),
         previews: PREVIEWS,
         timezone: 'UTC',

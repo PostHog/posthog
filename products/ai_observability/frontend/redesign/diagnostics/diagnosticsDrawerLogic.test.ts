@@ -41,6 +41,7 @@ const KINDS: Record<'error' | 'tool', KindCase> = {
         detail: (occurrences) => ({
             item: makeErrorListItem({ key: KEY, occurrences }),
             bucketStarts: ['2026-09-01T00:00:00Z'],
+            lastBucketPartial: false,
             previousSeries: [3],
         }),
     },
