@@ -5,7 +5,7 @@ import { defaultConfig } from '~/common/config/config'
 import { createIngestionRedisConnectionConfig, createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { createPersonHogClient } from '~/common/personhog'
+import { createConsistentPersonReader, createPersonHogClient } from '~/common/personhog'
 import { PersonHogGroupReadRepository } from '~/common/personhog/personhog-group-read-repository'
 import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-person-read-repository'
 import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -641,13 +641,6 @@ export class PluginServer implements NodeServer {
 
         const personRepository = new PersonHogPersonReadRepository(personhogClient, clientLabel)
         const groupRepository = new PersonHogGroupReadRepository(personhogClient, clientLabel)
-        // Its own client name keeps the connection metrics of the two routers apart.
-        const leaderLabel = `${clientLabel}-leader`
-        const personhogLeaderClient = createPersonHogClient(this.config, {
-            addr: this.config.PERSONHOG_LEADER_ADDR,
-            clientName: leaderLabel,
-        })
-
         const encryptedFields = new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         const integrationManager = new IntegrationManagerService(
             this.pubsub!,
@@ -658,9 +651,12 @@ export class PluginServer implements NodeServer {
         return {
             geoipService,
             personRepository,
-            consistentPersonReader: personhogLeaderClient
-                ? new PersonHogPersonReadRepository(personhogLeaderClient, leaderLabel)
-                : undefined,
+            consistentPersonReader: createConsistentPersonReader(
+                this.config,
+                personhogClient,
+                clientLabel,
+                this.config.CDP_PERSON_FRESH_READS
+            ),
             groupRepository,
             encryptedFields,
             integrationManager,
