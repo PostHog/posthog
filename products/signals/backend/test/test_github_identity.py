@@ -54,12 +54,14 @@ from products.signals.backend.facade.github_identity import (
     list_github_member_mappings,
     review_member_mapping,
 )
-from products.signals.backend.github_identity.contracts import GitHubMemberMappingRecord
-from products.signals.backend.github_identity.oauth_sync import seed_verified_oauth_member_mappings
-from products.signals.backend.github_identity.sandbox_matcher import (
+from products.signals.backend.github_identity.contracts import (
     AgentMemberDecision,
     AgentTeamDecision,
     GitHubIdentityAgentOutput,
+    GitHubMemberMappingRecord,
+)
+from products.signals.backend.github_identity.oauth_sync import seed_verified_oauth_member_mappings
+from products.signals.backend.github_identity.sandbox_matcher import (
     GitHubTeamSnapshot,
     PostHogRoleContext,
     build_organization_member_contexts,
@@ -390,6 +392,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert access_control.valid_role_member_user_ids(role_id=role_id) == [self.oauth_user.id]
 
     def test_sandbox_sync_seeds_oauth_proposes_matches_and_preserves_existing_roles(self) -> None:
+        namesake = User.objects.create_and_join(
+            self.organization, "namesake@example.com", None, first_name="JANE", last_name="Cymbal"
+        )
+        namesake_membership = OrganizationMembership.objects.get(organization=self.organization, user=namesake)
         existing_role_id = create_role(name="Error Tracking", organization_id=self.organization.id)
         stale_role_id = create_role(name="Old Squad", organization_id=self.organization.id)
         stale_ref = create_external_role_reference(
@@ -496,10 +502,11 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                     status_code=200,
                     json=lambda: [
                         {
-                            "sha": "b" * 40,
+                            "sha": sha,
                             "author": {"login": "jcymbal", "type": "User"},
                             "commit": {"author": {"name": "Jane", "email": self.unlinked_user.email.upper()}},
                         }
+                        for sha in ["b" * 40, "c" * 40, "b" * 40]
                     ],
                 ),
             ),
@@ -515,6 +522,13 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 organization_id=self.organization.id, github_org_login="acme-org", force=True
             )
 
+        evidence = run_agent.call_args.kwargs["evidence"]
+        assert evidence.commit_logins == {
+            ("acme-org/monorepo", "b" * 40): "jcymbal",
+            ("acme-org/monorepo", "c" * 40): "jcymbal",
+        }
+        assert evidence.shared_name_members == {str(self.unlinked_membership.id), str(namesake_membership.id)}
+        assert evidence.exact_email_members == {"jcymbal": str(self.unlinked_membership.id)}
         model_input = run_agent.call_args.kwargs["matching_inputs"]
         assert self.unlinked_user.email not in model_input
         payload = json.loads(model_input)
@@ -523,10 +537,11 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             {
                 "repository": "acme-org/monorepo",
                 "login": "jcymbal",
-                "sha": "b" * 40,
+                "sha": sha,
                 "name": "Jane",
                 "email_matches": [str(self.unlinked_membership.id)],
             }
+            for sha in ["b" * 40, "c" * 40]
         ]
         ownership = payload["resolved_ownership"]
         assert [(entry["path"], entry["owners"]) for entry in ownership] == [

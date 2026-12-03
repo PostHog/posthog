@@ -73,7 +73,7 @@ class _OfflineRepositoryHistory:
         self.repositories = tuple(directories)
         self._query_budget = Semaphore(32)
 
-    def _query(self, repository: str, args: list[str], timeout_seconds: int) -> str:
+    def _query(self, repository: str, args: list[str], timeout_seconds: int, *, exclude_shallow: bool = False) -> str:
         if timeout_seconds < 1:
             raise RepositoryCommitActivityError("The history query deadline was reached.")
         if repository not in self.repositories or self._sandbox is None:
@@ -99,6 +99,10 @@ class _OfflineRepositoryHistory:
                 *args,
             ]
         )
+        if exclude_shallow:
+            # Git treats shallow boundaries as root commits and credits them with every path in their tree.
+            shallow = shlex.quote(f"{directory}/.git/shallow")
+            git = f"{{ if test -f {shallow}; then sed 's/^/^/' {shallow}; fi; }} | {git}"
         # Drain the remaining output so pipefail preserves genuine Git failures when a response is truncated.
         text = _run(
             self._sandbox,
@@ -114,14 +118,27 @@ class _OfflineRepositoryHistory:
     def shortlog(self, repository: str, *, timeout_seconds: int = 20) -> str:
         return self._query(repository, ["shortlog", "-sne", f"--since={_DAYS} days ago", "HEAD"], timeout_seconds)
 
+    def _changed_paths(self, repository: str, args: list[str], timeout_seconds: int) -> str:
+        return self._query(
+            repository,
+            ["log", "--stdin", "--no-ext-diff", "--no-renames", "--diff-merges=first-parent", "--name-only", *args],
+            timeout_seconds,
+            exclude_shallow=True,
+        )
+
+    def show_commit(self, repository: str, sha: str, *, timeout_seconds: int = 20) -> str:
+        if not _SHA.fullmatch(sha):
+            raise ValueError("Provide the full lowercase Git commit SHA.")
+        return self._changed_paths(
+            repository,
+            ["--no-walk", "--max-count=1", "--ignore-missing", "--format=", f"{sha}^{{commit}}", "--"],
+            timeout_seconds,
+        ).strip("\n")
+
     def log(
         self, repository: str, path: str | None = None, *, author: str | None = None, timeout_seconds: int = 20
     ) -> str:
         args = [
-            "log",
-            "--no-ext-diff",
-            "--no-renames",
-            "--name-only",
             "--max-count=100",
             f"--since={_DAYS} days ago",
             "--format=%H%x09%cI%x09%an%x09%ae%x09%s",
@@ -141,7 +158,7 @@ class _OfflineRepositoryHistory:
             ):
                 raise ValueError("The history path must be a repository-relative file or directory.")
             args.append(path)
-        return self._query(repository, args, timeout_seconds)
+        return self._changed_paths(repository, args, timeout_seconds)
 
 
 @frozen

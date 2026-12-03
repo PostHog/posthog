@@ -86,14 +86,14 @@ def local_git(tmp_path: Path):
         yield github, repos, sandboxes
 
 
-def _git(repo: Path, *args: str, old: bool = False) -> str:
+def _git(repo: Path, *args: str, old: bool = False, author_email: str = "ada+docs@example.com") -> str:
     env = {
         "PATH": os.environ["PATH"],
         "HOME": str(repo),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_AUTHOR_NAME": "Ada Example",
-        "GIT_AUTHOR_EMAIL": "ada+docs@example.com",
+        "GIT_AUTHOR_EMAIL": author_email,
         "GIT_COMMITTER_NAME": "Ada Example",
         "GIT_COMMITTER_EMAIL": "ada+docs@example.com",
     }
@@ -111,6 +111,9 @@ def _repo(repos: Path, name: str, *, recent: bool) -> Path:
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "Old release", old=True)
     if recent:
+        (repo / "version.txt").write_text("1")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-qm", "Start the release")
         (repo / "docs").mkdir()
         (repo / "docs" / "notes.md").write_text("text deliberately outside the exported history")
         _git(repo, "add", ".")
@@ -151,6 +154,46 @@ def test_offline_history_has_real_authors_paths_and_trees_without_blobs_or_crede
     github.mint_scoped_installation_credential.assert_called_with(
         {"contents": "read", "metadata": "read"}, repositories=["project"]
     )
+
+
+def test_changed_paths_belong_to_the_exact_commit_even_when_authors_share_a_name(local_git) -> None:
+    _github, repos, _sandboxes = local_git
+    repo = _repo(repos, "project", recent=True)
+    boundary = _git(repo, "rev-parse", "HEAD^").strip()
+    docs = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / "build.sh").write_text("true")
+    _git(repo, "add", "build.sh")
+    _git(repo, "commit", "-qm", "Build the release", author_email="ada+build@example.com")
+    build = _git(repo, "rev-parse", "HEAD").strip()
+    _git(repo, "commit", "--allow-empty", "-qm", "Record approval")
+    empty = _git(repo, "rev-parse", "HEAD").strip()
+    tree = _git(repo, "rev-parse", "HEAD^{tree}").strip()
+
+    with open_repository_history(team_id=11, integration_id=42, repositories=["example/project"]) as workspace:
+        assert workspace.show_commit("example/project", docs) == "docs/notes.md"
+        assert workspace.show_commit("example/project", build) == "build.sh"
+        for unavailable in (boundary, empty, tree, "01" * 20):
+            assert workspace.show_commit("example/project", unavailable) == ""
+        assert workspace.log("example/project", path="old.txt") == ""
+        assert "old.txt" not in workspace.log("example/project")
+        for invalid in ("HEAD", docs[:8], docs + "^", docs + "\n", "z" * 40):
+            with pytest.raises(ValueError):
+                workspace.show_commit("example/project", invalid)
+
+
+def test_initial_commit_of_complete_history_keeps_its_added_paths(local_git) -> None:
+    _github, repos, _sandboxes = local_git
+    repo = repos / "new.git"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "uploadpack.allowFilter", "true")
+    (repo / "README.md").write_text("New project")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "Start project")
+    root = _git(repo, "rev-parse", "HEAD").strip()
+    with open_repository_history(team_id=11, integration_id=42, repositories=["example/new"]) as workspace:
+        assert workspace.show_commit("example/new", root) == "README.md"
+        assert "README.md" in workspace.log("example/new", path="README.md")
 
 
 def test_old_history_is_available_but_unreadable_sources_fail_and_cleanup(local_git) -> None:

@@ -1,4 +1,5 @@
 import json
+from uuid import UUID
 
 import pytest
 from unittest.mock import Mock, patch
@@ -6,14 +7,9 @@ from unittest.mock import Mock, patch
 from django.test import override_settings
 
 import httpx
-from pydantic import BaseModel
 
 from products.signals.backend.agent_runtime import AgentRuntime
 from products.signals.backend.github_identity import history_agent
-
-
-class Verdict(BaseModel):
-    author: str
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +51,8 @@ def _reply(name: str, arguments: dict, call_id: str = "call_1") -> httpx.Respons
 
 def test_agent_investigates_using_observed_results_and_searches_a_large_directory() -> None:
     rows = [{"id": f"member-{number}", "name": "Unrelated"} for number in range(4000)]
-    rows.append({"id": "member-z", "name": "River Example"})
+    member_id = UUID(int=175)
+    rows.append({"id": str(member_id), "name": "River Example"})
     matching_inputs = json.dumps({"github_organization": "example", "unlinked_posthog_members": rows})
     history = Mock(repositories=("example/widgets",))
     history.shortlog.return_value = "River Example"
@@ -79,7 +76,7 @@ def test_agent_investigates_using_observed_results_and_searches_a_large_director
         messages = payload["messages"]
         evidence = messages[-1]["content"]
         if len(messages) == 2:
-            assert "member-z" not in evidence
+            assert str(member_id) not in evidence
             assert json.loads(evidence)["input_sections"]["unlinked_posthog_members"]["count"] == len(rows)
             return _reply("query_history", {"kind": "authors", "repository": "example/widgets"})
         if evidence == "River Example":
@@ -89,7 +86,10 @@ def test_agent_investigates_using_observed_results_and_searches_a_large_director
                 "read_matching_inputs",
                 {"section": "unlinked_posthog_members", "search": evidence.removeprefix("widgets/ changed by ")},
             )
-        return _reply("submit_matches", {"author": json.loads(evidence)["id"]})
+        return _reply(
+            "submit_matches",
+            {"matches": [{"github_login": "river", "organization_member_id": json.loads(evidence)["id"]}]},
+        )
 
     with patch.object(
         httpx.AsyncHTTPTransport, "handle_async_request", side_effect=httpx.MockTransport(respond).handle_async_request
@@ -99,10 +99,9 @@ def test_agent_investigates_using_observed_results_and_searches_a_large_director
             instructions="Match authors.",
             matching_inputs=matching_inputs,
             history=history,
-            output_model=Verdict,
         )
 
-    assert answer.author == "member-z"
+    assert [match.organization_member_id for match in answer.matches] == [member_id]
 
 
 @pytest.mark.parametrize(
@@ -130,9 +129,14 @@ def test_invalid_or_over_budget_investigations_return_no_result(monkeypatch, fai
         if failure == "deadline":
             monkeypatch.setattr(history_agent, "monotonic", lambda: float("inf"))
         if len(body["messages"]) > 2 and failure == "malformed_final":
-            return _reply("submit_matches", {"author": ["ambiguous"]})
+            return _reply(
+                "submit_matches", {"matches": [{"github_login": "river", "organization_member_id": ["ambiguous"]}]}
+            )
         if len(body["messages"]) > 2 and failure == "oversized_final":
-            return _reply("submit_matches", {"author": "a" * history_agent.MAX_ANSWER_BYTES})
+            return _reply(
+                "submit_matches",
+                {"matches": [{"github_login": "river", "reason": "a" * history_agent.MAX_ANSWER_BYTES}]},
+            )
         return _reply("query_history", {"kind": "authors", "repository": "example/widgets"})
 
     with (
@@ -144,7 +148,7 @@ def test_invalid_or_over_budget_investigations_return_no_result(monkeypatch, fai
         pytest.raises((ValueError, TimeoutError)),
     ):
         history_agent.run_history_agent(
-            team_id=123, instructions="Match authors.", matching_inputs="{}", history=history, output_model=Verdict
+            team_id=123, instructions="Match authors.", matching_inputs="{}", history=history
         )
 
 
@@ -155,5 +159,136 @@ def test_refuses_a_gateway_credential_that_cannot_redact_generation_content() ->
             instructions="Match authors.",
             matching_inputs="{}",
             history=Mock(repositories=()),
-            output_model=Verdict,
         )
+
+
+@pytest.mark.parametrize(
+    "check,keep_proposed",
+    [
+        ("attributed", True),
+        ("other_account", False),
+        ("wrong_sha", False),
+        ("no_changed_paths", False),
+        ("skip", False),
+    ],
+)
+def test_shared_name_members_need_history_from_their_own_github_account(check: str, keep_proposed: bool) -> None:
+    repository, sha, other_sha = "example/widgets", "a" * 40, "b" * 40
+    proposed_member, exact_member, role = UUID(int=1), UUID(int=2), UUID(int=3)
+    evidence = history_agent.MatchEvidence(
+        commit_logins={(repository, sha): "river", (repository, other_sha): "another"},
+        shared_name_members=frozenset({str(proposed_member), str(exact_member)}),
+        exact_email_members={"confirmed": str(exact_member), "river": str(exact_member)},
+    )
+    proposed = {
+        "matches": [
+            {"github_login": "@RIVER", "organization_member_id": str(proposed_member)},
+            {"github_login": "confirmed", "organization_member_id": str(exact_member)},
+        ],
+        "teams": [{"provider_organization_id": "example", "slug": "web", "matched_role_id": str(role)}],
+    }
+    history = Mock(repositories=(repository,))
+    history.log.return_value = "Different aliases share the same author name"
+
+    def show_commit(repo: str, commit_sha: str, *, timeout_seconds: int) -> str:
+        assert repo == repository and 0 < timeout_seconds <= history_agent.RUN_SECONDS
+        assert check in {"attributed", "other_account", "no_changed_paths"}
+        assert commit_sha == (other_sha if check == "other_account" else sha)
+        return "" if check == "no_changed_paths" else "products/widgets/models.py"
+
+    history.show_commit = show_commit
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        if len(messages) == 2:
+            return _reply("query_history", {"repository": repository, "kind": "commits"})
+        if len(messages) == 6:
+            assert messages[-1]["role"] == "tool"
+            assert "river" in messages[-1]["content"] and "kind=contributor" in messages[-1]["content"]
+            if check != "skip":
+                return _reply(
+                    "query_history",
+                    {
+                        "repository": repository,
+                        "kind": "contributor",
+                        "github_login": "another" if check == "other_account" else "river",
+                        "sha": other_sha if check in {"wrong_sha", "other_account"} else sha,
+                    },
+                )
+        assert len(messages) <= 8
+        return _reply("submit_matches", proposed)
+
+    with patch.object(
+        httpx.AsyncHTTPTransport, "handle_async_request", side_effect=httpx.MockTransport(respond).handle_async_request
+    ):
+        answer = history_agent.run_history_agent(
+            team_id=123,
+            instructions="Match people and teams.",
+            matching_inputs="{}",
+            history=history,
+            evidence=evidence,
+        )
+
+    assert [m.organization_member_id for m in answer.matches] == (
+        [proposed_member, exact_member] if keep_proposed else [exact_member]
+    )
+    assert [t.matched_role_id for t in answer.teams] == [role]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"kind": "contributor", "github_login": "unsupported"},
+        {"kind": "contributor", "github_login": "unsupported", "sha": "not-a-sha"},
+        {"kind": "commits", "sha": "a" * 40},
+    ],
+)
+def test_invalid_followup_preserves_verified_matches_without_crediting_another_account(invalid: dict) -> None:
+    repository, sha = "example/widgets", "a" * 40
+    valid, other = UUID(int=1), UUID(int=2)
+    history = Mock(repositories=(repository,))
+    reads = []
+
+    def show_commit(repo: str, commit_sha: str, *, timeout_seconds: int) -> str:
+        reads.append((repo, commit_sha))
+        return "widgets/views.py"
+
+    history.show_commit = show_commit
+    history.log.side_effect = AssertionError("Invalid selector reached Git")
+    evidence = history_agent.MatchEvidence(
+        commit_logins={(repository, sha): "river"},
+        shared_name_members=frozenset({str(valid), str(other)}),
+        exact_email_members={},
+    )
+    proposed = {
+        "matches": [
+            {"github_login": "river", "organization_member_id": str(valid)},
+            {"github_login": "unsupported", "organization_member_id": str(other)},
+        ]
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        if len(messages) == 2:
+            return _reply(
+                "query_history", {"kind": "contributor", "repository": repository, "github_login": "river", "sha": sha}
+            )
+        if len(messages) == 4:
+            assert messages[-1]["content"] == "widgets/views.py"
+            return _reply("query_history", {"repository": repository, **invalid})
+        if len(messages) == 6:
+            assert "abstain" in messages[-1]["content"]
+        else:
+            assert len(messages) == 8
+            assert "unsupported" in messages[-1]["content"] and "river" not in messages[-1]["content"]
+        return _reply("submit_matches", proposed)
+
+    with patch.object(
+        httpx.AsyncHTTPTransport, "handle_async_request", side_effect=httpx.MockTransport(respond).handle_async_request
+    ):
+        answer = history_agent.run_history_agent(
+            team_id=123, instructions="Match people.", matching_inputs="{}", history=history, evidence=evidence
+        )
+
+    assert reads == [(repository, sha)]
+    assert [(m.github_login, m.organization_member_id) for m in answer.matches] == [("river", valid)]

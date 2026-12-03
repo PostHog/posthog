@@ -25,6 +25,8 @@ class RepositoryHistoryWorkspace(Protocol):
         self, repository: str, path: str | None = None, *, author: str | None = None, timeout_seconds: int = 20
     ) -> str: ...
 
+    def show_commit(self, repository: str, sha: str, *, timeout_seconds: int = 20) -> str: ...
+
 
 def open_repository_history(
     *, team_id: int, integration_id: int, repositories: Sequence[str]
