@@ -2,12 +2,17 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import F, Q, QuerySet
 
 from posthog.helpers.full_text_search import build_rank
 from posthog.ingress.contracts import WebhookDelivery
+from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.workflows.backend.facade.contracts import (
     CohortDependentWorkflow,
     EmailDomainCheck,
@@ -43,6 +48,7 @@ from products.workflows.backend.services import email_utm_defaults
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
+    pick_default_email_sender,
     set_default_email_sender_if_unset,
 )
 from products.workflows.backend.services.email_sending_controls import (
@@ -52,6 +58,7 @@ from products.workflows.backend.services.email_sending_controls import (
 )
 from products.workflows.backend.services.existing_email_tools import (
     lookup_existing_email_tools as _lookup_existing_email_tools,
+    lookup_existing_email_tools_when_answered as _lookup_existing_email_tools_when_answered,
 )
 from products.workflows.backend.services.integration_usage import get_active_hog_flows_using_integration
 from products.workflows.backend.services.owned_workflow_health import list_owned_workflow_health
@@ -62,7 +69,9 @@ from products.workflows.backend.services.template_input_usage import (
 from products.workflows.backend.utils.email_sending_tiers import (
     MIN_EMAIL_SENDING_TIER,
     get_email_sending_tier_limits,
+    is_tier_enforced,
     max_email_sending_tier,
+    resolve_team_email_sending_tier,
 )
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences, validate_rrule
 
@@ -78,12 +87,14 @@ __all__ = [
     "filter_hog_flow_references_by_access_level",
     "get_email_sending_state",
     "get_email_sending_tier_limits",
+    "get_enforced_email_sending_daily_cap",
     "get_viewable_workflow_ids",
     "get_workflow_access_levels",
     "get_workflow_view_access",
     "get_hog_flows_referencing_template_input_keys",
     "list_owned_workflow_health",
     "max_email_sending_tier",
+    "pick_default_email_sender",
     "set_default_email_sender_if_unset",
     "set_email_sending_tier",
     "suspend_email_sending",
@@ -177,6 +188,38 @@ def get_workflow_opt_out_category_ids(*, team_id: int, workflow_id: UUID) -> set
     return opt_out_category_ids(actions)
 
 
+def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
+    """Whether the user is active, still in the team's organization, and may edit its workflows."""
+    return _can_edit(team_id, user_id, ResourceType.HOG_FLOW)
+
+
+def can_edit_media(*, team_id: int, user_id: int | None) -> bool:
+    """Whether the user is active, still in the team's organization, and may add to its media library."""
+    return _can_edit(team_id, user_id, ResourceType.UPLOADED_MEDIA)
+
+
+def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) -> bool:
+    user = User.objects.filter(id=user_id, is_active=True).first() if user_id else None
+    team = Team.objects.get(id=team_id)
+    # Access rules alone don't say whether the person is still in the organization.
+    if (
+        user is None
+        or not OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).exists()
+    ):
+        return False
+    subject = Subject(user_id=user.pk)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team.pk), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=resource_type, project_id=team.pk), action=Action.EDIT, subject=subject
+                ),
+            ]
+        )
+    )
+
+
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:
     return HogFlow.objects.filter(team_id=team_id, id=workflow_id).exists()
 
@@ -207,6 +250,18 @@ def get_workflow_vision_scan_daily_limits(*, team_id: int) -> WorkflowVisionScan
         per_workflow=config.replay_vision_scan_rate_limit_per_day,
         per_team=config.replay_vision_scan_team_rate_limit_per_day,
     )
+
+
+def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
+    # `Team.workflows_config` creates the settings row when it is missing, so a read-only caller uses this instead.
+    enabled = (
+        TeamWorkflowsConfig.objects.filter(team_id=team_id)
+        .values_list("email_workflow_run_link_tag_enabled", flat=True)
+        .first()
+    )
+    if enabled is None:
+        return TeamWorkflowsConfig._meta.get_field("email_workflow_run_link_tag_enabled").default
+    return enabled
 
 
 def accept_github_event(delivery: WebhookDelivery) -> None:
@@ -292,6 +347,24 @@ def get_workflow_summaries(*, team_id: int, workflow_ids: Iterable[str]) -> list
         WorkflowSummary(id=str(row["id"]), name=row["name"] or "", status=row["status"])
         for row in _team_workflows(team_id, workflow_ids).values("id", "name", "status")
     ]
+
+
+def get_workflow_batch_job_ids(*, team_id: int, workflow_id: str) -> list[str]:
+    """The ids, as strings, of every batch job (broadcast send) of one workflow."""
+    return [
+        str(pk)
+        for pk in HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=workflow_id).values_list("id", flat=True)
+    ]
+
+
+def get_batch_job_workflow_ids(*, team_id: int, batch_job_ids: Iterable[str]) -> dict[str, str]:
+    """The workflow id of each of the team's batch jobs, both as strings. Unknown ids are left out."""
+    return {
+        str(pk): str(hog_flow_id)
+        for pk, hog_flow_id in HogFlowBatchJob.objects.filter(team_id=team_id, id__in=list(batch_job_ids)).values_list(
+            "id", "hog_flow_id"
+        )
+    }
 
 
 def get_recent_batch_jobs(
@@ -407,6 +480,14 @@ def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
     return team_has_active_hog_flows_mentioning_cohorts(team_id)
 
 
+def get_enforced_email_sending_daily_cap(team_id: int) -> int | None:
+    """The team's daily email cap from its trust tier, 0 while tiers are not enforced, or None when the lookup failed."""
+    if not is_tier_enforced():
+        return 0
+    resolved = resolve_team_email_sending_tier(team_id)
+    return resolved.limits.per_day if resolved.enforced else None
+
+
 def recompute_email_sending_tier(
     team_id: int, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> TierDecision | None:
@@ -454,6 +535,7 @@ def create_ses_email_domain(
     keep_existing_mail_from: bool = False,
 ) -> None:
     from products.workflows.backend import providers  # noqa: PLC0415
+    from products.workflows.backend.tasks.ses_tenant_state import sync_ses_tenant_state_task  # noqa: PLC0415
 
     providers.SESProvider().create_email_domain(
         domain,
@@ -463,6 +545,8 @@ def create_ses_email_domain(
         unverified_claimant_team_ids=unverified_claimant_team_ids,
         keep_existing_mail_from=keep_existing_mail_from,
     )
+    # AWS sends no event for a new tenant, and a trusted account's floor waits on the first sync.
+    transaction.on_commit(lambda: sync_ses_tenant_state_task.delay(team_id), robust=True)
 
 
 def get_ses_mail_from_subdomain(domain: str) -> str | None:
@@ -533,6 +617,10 @@ def get_maildev_email_domain_status(domain: str, *, mail_from_subdomain: str) ->
 
 def lookup_existing_email_tools(root_domain: str) -> list[str]:
     return _lookup_existing_email_tools(root_domain)
+
+
+def lookup_existing_email_tools_when_answered(root_domain: str) -> list[str] | None:
+    return _lookup_existing_email_tools_when_answered(root_domain)
 
 
 def delete_ses_identity(identity: str) -> None:

@@ -4,7 +4,16 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/error_tracking/api'
 import { withUiApp } from '@/resources/ui-apps'
-import { withPostHogUrl, pickResponseFields, withTextProjection, type WithPostHogUrl } from '@/tools/tool-utils'
+import hooks_queryErrorTrackingIssue from '@/tools/signals/errorTrackingIssueReportsHooks'
+import hooks_queryErrorTrackingIssueEvents from '@/tools/signals/errorTrackingIssueReportsHooks'
+import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
+import {
+    withPostHogUrl,
+    omitResponseFields,
+    pickResponseFields,
+    withTextProjection,
+    type WithPostHogUrl,
+} from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
 const ErrorTrackingAssignmentRulesCreateSchema = () => {
@@ -173,6 +182,42 @@ const errorTrackingExternalReferencesCreate = (): ToolBase<
         const result = await context.api.request<Schemas.ErrorTrackingExternalReferenceResult>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/external_references/`,
+            body,
+        })
+        return result
+    },
+})
+
+const ErrorTrackingExternalReferencesLinkSchema = () => {
+    const ErrorTrackingExternalReferencesLinkIssueCreateBody =
+        orvalSchemas.ErrorTrackingExternalReferencesLinkIssueCreateBody()
+    return ErrorTrackingExternalReferencesLinkIssueCreateBody
+}
+
+const errorTrackingExternalReferencesLink = (): ToolBase<
+    ReturnType<typeof ErrorTrackingExternalReferencesLinkSchema>,
+    Schemas.ErrorTrackingExternalReferenceResult
+> => ({
+    name: 'error-tracking-external-references-link',
+    schema: ErrorTrackingExternalReferencesLinkSchema(),
+    handler: async (
+        context: Context,
+        params: z.infer<ReturnType<typeof ErrorTrackingExternalReferencesLinkSchema>>
+    ) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.integration_id !== undefined) {
+            body['integration_id'] = params.integration_id
+        }
+        if (params.issue !== undefined) {
+            body['issue'] = params.issue
+        }
+        if (params.external_context !== undefined) {
+            body['external_context'] = params.external_context
+        }
+        const result = await context.api.request<Schemas.ErrorTrackingExternalReferenceResult>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/external_references/link_issue/`,
             body,
         })
         return result
@@ -352,6 +397,9 @@ const errorTrackingIssuesPartialUpdate = (): ToolBase<
             if (params.description !== undefined) {
                 body['description'] = params.description
             }
+            if (params.resolved_until !== undefined) {
+                body['resolved_until'] = params.resolved_until
+            }
             const result = await context.api.request<Schemas.ErrorTrackingIssueRead>({
                 method: 'PATCH',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/issues/${encodeURIComponent(String(params.id))}/`,
@@ -475,6 +523,61 @@ const errorTrackingRecommendationsList = (): ToolBase<
     },
 })
 
+const ErrorTrackingReleasesListSchema = () => {
+    const ErrorTrackingReleasesListQueryParams = orvalSchemas.ErrorTrackingReleasesListQueryParams()
+    return ErrorTrackingReleasesListQueryParams
+}
+
+const errorTrackingReleasesList = (): ToolBase<
+    ReturnType<typeof ErrorTrackingReleasesListSchema>,
+    WithPostHogUrl<Schemas.PaginatedErrorTrackingReleaseList>
+> => ({
+    name: 'error-tracking-releases-list',
+    schema: ErrorTrackingReleasesListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedErrorTrackingReleaseList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+                project: params.project,
+                version: params.version,
+            },
+        })
+        const filtered = {
+            ...result,
+            results: (result.results ?? []).map((item: any) =>
+                omitResponseFields(item, ['team_id', 'metadata.git.remote_url'])
+            ),
+        } as typeof result
+        return await withPostHogUrl(context, filtered, '/error-tracking')
+    },
+})
+
+const ErrorTrackingReleasesRetrieveSchema = () => {
+    const ErrorTrackingReleasesRetrieveParams = orvalSchemas.ErrorTrackingReleasesRetrieveParams()
+    return ErrorTrackingReleasesRetrieveParams.omit({ project_id: true })
+}
+
+const errorTrackingReleasesRetrieve = (): ToolBase<
+    ReturnType<typeof ErrorTrackingReleasesRetrieveSchema>,
+    Schemas.ErrorTrackingRelease
+> => ({
+    name: 'error-tracking-releases-retrieve',
+    schema: ErrorTrackingReleasesRetrieveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesRetrieveSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ErrorTrackingRelease>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/${encodeURIComponent(String(params.id))}/`,
+        })
+        const filtered = omitResponseFields(result, ['team_id', 'metadata.git.remote_url']) as typeof result
+        return filtered
+    },
+})
+
 const ErrorTrackingSettingsGetSchema = () => z.object({})
 
 const errorTrackingSettingsGet = (): ToolBase<
@@ -525,6 +628,9 @@ const errorTrackingSettingsUpdate = (): ToolBase<
         }
         if (params.ingestion_enabled !== undefined) {
             body['ingestion_enabled'] = params.ingestion_enabled
+        }
+        if (params.ai_issue_summaries_enabled !== undefined) {
+            body['ai_issue_summaries_enabled'] = params.ai_issue_summaries_enabled
         }
         const result = await context.api.request<Schemas.ErrorTrackingSettings>({
             method: 'PATCH',
@@ -768,7 +874,7 @@ const errorTrackingSymbolSetsList = (): ToolBase<
                     'last_used',
                     'failure_reason',
                     'has_uploaded_file',
-                    'release',
+                    'release.id',
                 ])
             ),
         } as typeof result
@@ -800,9 +906,118 @@ const errorTrackingSymbolSetsRetrieve = (): ToolBase<
             'last_used',
             'failure_reason',
             'has_uploaded_file',
-            'release',
+            'release.id',
         ]) as typeof result
         return filtered
+    },
+})
+
+const ErrorTrackingTagRulesCreateSchema = () => {
+    const ErrorTrackingTagRulesCreateBody = orvalSchemas.ErrorTrackingTagRulesCreateBody()
+    return ErrorTrackingTagRulesCreateBody
+}
+
+const errorTrackingTagRulesCreate = (): ToolBase<
+    ReturnType<typeof ErrorTrackingTagRulesCreateSchema>,
+    Schemas.ErrorTrackingIssueTagRule
+> => ({
+    name: 'error-tracking-tag-rules-create',
+    schema: ErrorTrackingTagRulesCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingTagRulesCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.label !== undefined) {
+            body['label'] = params.label
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.color !== undefined) {
+            body['color'] = params.color
+        }
+        if (params.filters !== undefined) {
+            body['filters'] = params.filters
+        }
+        if (params.order_key !== undefined) {
+            body['order_key'] = params.order_key
+        }
+        const result = await context.api.request<Schemas.ErrorTrackingIssueTagRule>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/tag_rules/`,
+            body,
+        })
+        return result
+    },
+})
+
+const ErrorTrackingTagRulesDeleteSchema = () => {
+    const ErrorTrackingTagRulesDestroyParams = orvalSchemas.ErrorTrackingTagRulesDestroyParams()
+    return ErrorTrackingTagRulesDestroyParams.omit({ project_id: true })
+}
+
+const errorTrackingTagRulesDelete = (): ToolBase<ReturnType<typeof ErrorTrackingTagRulesDeleteSchema>, unknown> => ({
+    name: 'error-tracking-tag-rules-delete',
+    schema: ErrorTrackingTagRulesDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingTagRulesDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/tag_rules/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
+const ErrorTrackingTagRulesListSchema = () => z.object({})
+
+const errorTrackingTagRulesList = (): ToolBase<
+    ReturnType<typeof ErrorTrackingTagRulesListSchema>,
+    Schemas.ErrorTrackingIssueTagRuleListResponse
+> => ({
+    name: 'error-tracking-tag-rules-list',
+    schema: ErrorTrackingTagRulesListSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof ErrorTrackingTagRulesListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.ErrorTrackingIssueTagRuleListResponse>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/tag_rules/`,
+        })
+        return result
+    },
+})
+
+const ErrorTrackingTagRulesUpdateSchema = () => {
+    const ErrorTrackingTagRulesPartialUpdateBody = orvalSchemas.ErrorTrackingTagRulesPartialUpdateBody()
+    const ErrorTrackingTagRulesPartialUpdateParams = orvalSchemas.ErrorTrackingTagRulesPartialUpdateParams()
+    return ErrorTrackingTagRulesPartialUpdateParams.omit({ project_id: true }).extend(
+        ErrorTrackingTagRulesPartialUpdateBody.shape
+    )
+}
+
+const errorTrackingTagRulesUpdate = (): ToolBase<ReturnType<typeof ErrorTrackingTagRulesUpdateSchema>, unknown> => ({
+    name: 'error-tracking-tag-rules-update',
+    schema: ErrorTrackingTagRulesUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingTagRulesUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.label !== undefined) {
+            body['label'] = params.label
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.color !== undefined) {
+            body['color'] = params.color
+        }
+        if (params.filters !== undefined) {
+            body['filters'] = params.filters
+        }
+        const result = await context.api.request<unknown>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/tag_rules/${encodeURIComponent(String(params.id))}/`,
+            body,
+        })
+        return result
     },
 })
 
@@ -818,34 +1033,37 @@ const queryErrorTrackingIssue = (): ToolBase<
     withUiApp('error-issue', {
         name: 'query-error-tracking-issue',
         schema: QueryErrorTrackingIssueSchema(),
-        handler: async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.issueId !== undefined) {
-                body['issueId'] = params.issueId
+        handler: withToolHooks(
+            hooks_queryErrorTrackingIssue,
+            async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.issueId !== undefined) {
+                    body['issueId'] = params.issueId
+                }
+                if (params.dateRange !== undefined) {
+                    body['dateRange'] = params.dateRange
+                }
+                if (params.filterTestAccounts !== undefined) {
+                    body['filterTestAccounts'] = params.filterTestAccounts
+                }
+                if (params.volumeResolution !== undefined) {
+                    body['volumeResolution'] = params.volumeResolution
+                }
+                if (params.includeSparkline !== undefined) {
+                    body['includeSparkline'] = params.includeSparkline
+                }
+                if (params.includeBreakdown !== undefined) {
+                    body['includeBreakdown'] = params.includeBreakdown
+                }
+                const result = await context.api.request<Schemas.ErrorTrackingIssueDetail>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue/`,
+                    body: await transformRequestBody(hooks_queryErrorTrackingIssue, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
             }
-            if (params.dateRange !== undefined) {
-                body['dateRange'] = params.dateRange
-            }
-            if (params.filterTestAccounts !== undefined) {
-                body['filterTestAccounts'] = params.filterTestAccounts
-            }
-            if (params.volumeResolution !== undefined) {
-                body['volumeResolution'] = params.volumeResolution
-            }
-            if (params.includeSparkline !== undefined) {
-                body['includeSparkline'] = params.includeSparkline
-            }
-            if (params.includeBreakdown !== undefined) {
-                body['includeBreakdown'] = params.includeBreakdown
-            }
-            const result = await context.api.request<Schemas.ErrorTrackingIssueDetail>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue/`,
-                body,
-            })
-            return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
-        },
+        ),
     })
 
 const QueryErrorTrackingIssueEventsSchema = () => {
@@ -860,46 +1078,49 @@ const queryErrorTrackingIssueEvents = (): ToolBase<
     withUiApp('error-details', {
         name: 'query-error-tracking-issue-events',
         schema: QueryErrorTrackingIssueEventsSchema(),
-        handler: async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueEventsSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.issueId !== undefined) {
-                body['issueId'] = params.issueId
+        handler: withToolHooks(
+            hooks_queryErrorTrackingIssueEvents,
+            async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueEventsSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.issueId !== undefined) {
+                    body['issueId'] = params.issueId
+                }
+                if (params.dateRange !== undefined) {
+                    body['dateRange'] = params.dateRange
+                }
+                if (params.filterTestAccounts !== undefined) {
+                    body['filterTestAccounts'] = params.filterTestAccounts
+                }
+                if (params.filterGroup !== undefined) {
+                    body['filterGroup'] = params.filterGroup
+                }
+                if (params.searchQuery !== undefined) {
+                    body['searchQuery'] = params.searchQuery
+                }
+                if (params.orderDirection !== undefined) {
+                    body['orderDirection'] = params.orderDirection
+                }
+                if (params.limit !== undefined) {
+                    body['limit'] = params.limit
+                }
+                if (params.offset !== undefined) {
+                    body['offset'] = params.offset
+                }
+                if (params.include !== undefined) {
+                    body['include'] = params.include
+                }
+                if (params.onlyAppFrames !== undefined) {
+                    body['onlyAppFrames'] = params.onlyAppFrames
+                }
+                const result = await context.api.request<Schemas.ErrorTrackingIssueEventsResponse>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue_events/`,
+                    body: await transformRequestBody(hooks_queryErrorTrackingIssueEvents, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
             }
-            if (params.dateRange !== undefined) {
-                body['dateRange'] = params.dateRange
-            }
-            if (params.filterTestAccounts !== undefined) {
-                body['filterTestAccounts'] = params.filterTestAccounts
-            }
-            if (params.filterGroup !== undefined) {
-                body['filterGroup'] = params.filterGroup
-            }
-            if (params.searchQuery !== undefined) {
-                body['searchQuery'] = params.searchQuery
-            }
-            if (params.orderDirection !== undefined) {
-                body['orderDirection'] = params.orderDirection
-            }
-            if (params.limit !== undefined) {
-                body['limit'] = params.limit
-            }
-            if (params.offset !== undefined) {
-                body['offset'] = params.offset
-            }
-            if (params.include !== undefined) {
-                body['include'] = params.include
-            }
-            if (params.onlyAppFrames !== undefined) {
-                body['onlyAppFrames'] = params.onlyAppFrames
-            }
-            const result = await context.api.request<Schemas.ErrorTrackingIssueEventsResponse>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue_events/`,
-                body,
-            })
-            return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
-        },
+        ),
     })
 
 const QueryErrorTrackingIssuesListSchema = () => {
@@ -1033,6 +1254,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'error-tracking-bypass-rules-list': errorTrackingBypassRulesList,
     'error-tracking-bypass-rules-update': errorTrackingBypassRulesUpdate,
     'error-tracking-external-references-create': errorTrackingExternalReferencesCreate,
+    'error-tracking-external-references-link': errorTrackingExternalReferencesLink,
     'error-tracking-grouping-rules-create': errorTrackingGroupingRulesCreate,
     'error-tracking-grouping-rules-list': errorTrackingGroupingRulesList,
     'error-tracking-grouping-rules-update': errorTrackingGroupingRulesUpdate,
@@ -1043,6 +1265,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'error-tracking-issues-tag-definitions-retrieve': errorTrackingIssuesTagDefinitionsRetrieve,
     'error-tracking-issues-tag-partial-update': errorTrackingIssuesTagPartialUpdate,
     'error-tracking-recommendations-list': errorTrackingRecommendationsList,
+    'error-tracking-releases-list': errorTrackingReleasesList,
+    'error-tracking-releases-retrieve': errorTrackingReleasesRetrieve,
     'error-tracking-settings-get': errorTrackingSettingsGet,
     'error-tracking-settings-update': errorTrackingSettingsUpdate,
     'error-tracking-severity-rules-create': errorTrackingSeverityRulesCreate,
@@ -1054,6 +1278,10 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'error-tracking-symbol-sets-download-retrieve': errorTrackingSymbolSetsDownloadRetrieve,
     'error-tracking-symbol-sets-list': errorTrackingSymbolSetsList,
     'error-tracking-symbol-sets-retrieve': errorTrackingSymbolSetsRetrieve,
+    'error-tracking-tag-rules-create': errorTrackingTagRulesCreate,
+    'error-tracking-tag-rules-delete': errorTrackingTagRulesDelete,
+    'error-tracking-tag-rules-list': errorTrackingTagRulesList,
+    'error-tracking-tag-rules-update': errorTrackingTagRulesUpdate,
     'query-error-tracking-issue': queryErrorTrackingIssue,
     'query-error-tracking-issue-events': queryErrorTrackingIssueEvents,
     'query-error-tracking-issues-list': queryErrorTrackingIssuesList,

@@ -9,7 +9,7 @@ export type ScopeObjectDoc = {
     actions: ('read' | 'write')[]
     docsUrl?: string
     organizationWide?: true
-    // Only an admin-driven path grants it (PRIVILEGED_SCOPES in posthog/scopes.py).
+    // Only an admin-driven path grants it (PRIVILEGED_SCOPES in posthog/scopes/exposure.py).
     privileged?: true
     // A scope that writing this object also needs, and why.
     writeRequires?: { scope: string; reason: string }
@@ -156,6 +156,22 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Product analytics',
         actions: ['read', 'write'],
     },
+    code_review: {
+        name: 'PostHog Review',
+        plural: 'PostHog Review reviews',
+        description:
+            'PostHog Review code reviews of your pull requests, plus repository settings and per-user review choices.',
+        group: 'AI & context management tools',
+        actions: ['read', 'write'],
+    },
+    code_review_approval: {
+        name: 'Code review auto-approval',
+        plural: 'code review auto-approvals',
+        description:
+            'PostHog Review auto-approval of pull requests, with repository settings, review runs, routing, and digests.',
+        group: 'Developer experience',
+        actions: ['read', 'write'],
+    },
     cohort: {
         name: 'Cohort',
         plural: 'cohorts',
@@ -194,8 +210,7 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
     customer_analytics: {
         name: 'Customer analytics',
         plural: 'customer analytics',
-        description:
-            'Customer analytics feature requests, product areas, account tracking rules, and Slack announcements.',
+        description: 'Customer analytics account tracking rules and Slack announcements.',
         group: 'Customers & support',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
@@ -399,6 +414,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Feature flags, experiments & surveys',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/feature-flags',
+    },
+    feature_request: {
+        name: 'Feature request',
+        plural: 'feature requests',
+        description: 'Customer analytics feature requests, their evidence and linked accounts, and product areas.',
+        group: 'Customers & support',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/customer-analytics/start-here',
     },
     field_note: {
         name: 'Field note',
@@ -709,14 +732,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/replay-vision',
     },
-    review_hog: {
-        name: 'PostHog Review',
-        plural: 'PostHog Review reviews',
-        description:
-            'PostHog Review code reviews of your pull requests, plus repository settings and per-user review choices.',
-        group: 'AI & context management tools',
-        actions: ['read', 'write'],
-    },
     session_recording: {
         name: 'Session recording',
         plural: 'session recordings',
@@ -759,14 +774,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read'],
         docsUrl: 'https://posthog.com/docs/self-driving/pricing',
     },
-    stamphog: {
-        name: 'Stamphog',
-        plural: 'stamphog',
-        description:
-            'Stamphog pull request approvals, including repository settings, review runs, reviewer routing, and digests.',
-        group: 'Developer experience',
-        actions: ['read', 'write'],
-    },
     streamlit_app: {
         name: 'Streamlit app',
         plural: 'Streamlit apps',
@@ -785,9 +792,9 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         docsUrl: 'https://posthog.com/docs/product-analytics/subscriptions',
     },
     support_ticket: {
-        name: 'Support ticket',
-        plural: 'support tickets',
-        description: 'Support tickets fetched through the external ticket API, used only by project secret API keys.',
+        name: 'External ticket API',
+        plural: 'tickets from the external ticket API',
+        description: 'Single tickets fetched through the external ticket API, for project secret API keys only.',
         group: 'Customers & support',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/support',
@@ -804,15 +811,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
             reason: 'Surveys with targeting also manage a feature flag, so this key needs write access to feature flags too.',
         },
     },
-    tagger: {
-        name: 'Tagger',
-        plural: 'taggers',
-        description:
-            'Taggers that automatically label your AI generations, including testing tagger code on sample events.',
-        group: 'LLM & MCP analytics',
-        actions: ['read', 'write'],
-        docsUrl: 'https://posthog.com/docs/ai-evals/taggers',
-    },
     task: {
         name: 'Task',
         plural: 'tasks',
@@ -822,8 +820,8 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         docsUrl: 'https://posthog.com/docs/tasks',
     },
     ticket: {
-        name: 'Ticket',
-        plural: 'tickets',
+        name: 'Support ticket',
+        plural: 'support tickets',
         description: 'Support tickets, including their messages, notes, status, assignment, saved views, and macros.',
         group: 'Customers & support',
         actions: ['read', 'write'],
@@ -930,6 +928,13 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Data warehouse & pipelines',
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/libraries/zapier',
+    },
+    wizard_run: {
+        name: 'Wizard run',
+        plural: 'Wizard runs',
+        description: 'Local and cloud runs of the setup agent in this project.',
+        group: 'Setup & data management',
+        actions: ['read'],
     },
     workload_trust_policy: {
         name: 'Workload trust policy',

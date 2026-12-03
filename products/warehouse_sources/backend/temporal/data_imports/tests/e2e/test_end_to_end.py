@@ -231,7 +231,7 @@ def _create_worker(activity_environment: WorkflowEnvironment, activity_executor:
             DuckLakeRegisterDataImportsWorkflow,
             PostImportWorkflow,
         ],
-        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,  # type: ignore
+        activities=ACTIVITIES + DUCKLAKE_ACTIVITIES,
         workflow_runner=UnsandboxedWorkflowRunner(),
         activity_executor=activity_executor,
         max_concurrent_activities=50,
@@ -3719,10 +3719,15 @@ async def test_stripe_webhook_s3_charges(team, stripe_charge, mock_stripe_client
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 
@@ -3886,10 +3891,15 @@ async def test_stripe_webhook_consumer_e2e(team, stripe_charge, mock_stripe_clie
         enabled=True,
         deleted=False,
         type="warehouse_source_webhook",
-        inputs_schema=[{"key": "schema_mapping", "type": "json"}, {"key": "source_id", "type": "string"}],
+        inputs_schema=[
+            {"key": "schema_mapping", "type": "json"},
+            {"key": "source_id", "type": "string"},
+            {"key": "signing_secret", "type": "string", "secret": True},
+        ],
         inputs={
             "schema_mapping": {"value": {"charge": schema_id_str}},
             "source_id": {"value": str(inputs.external_data_source_id)},
+            "signing_secret": {"value": "whsec_test"},
         },
     )
 

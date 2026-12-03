@@ -20,6 +20,9 @@ from products.dashboards.backend.facade.api import (
     dashboard_insight_tile,
     dashboard_insights,
 )
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.api import short
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit
 from products.product_analytics.backend.facade.api import (
     get_insight_series,
     insight_query_complete,
@@ -36,8 +39,7 @@ from products.product_analytics.backend.facade.contracts import (
 from products.subscriptions.backend.facade.api import insight_short_ids_subscribed_by
 
 from ...facade import contracts
-from ...facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit, PulseSlotStatus
-from ..highlight_rules import short
+from ...facade.enums import PulseSlotStatus
 from ..highlight_series import pretty, usable_series
 from ..highlight_trends import complete, detect
 from ..highlight_types import Context, Found, Source
@@ -111,17 +113,7 @@ def _dashboard_context(candidate: PulseCandidate) -> InsightDashboardContext | N
     )
 
 
-def progressive_metrics(
-    context: Context,
-    excluded: Collection[str],
-    budget: int,
-    items: Sequence[ViewedItem],
-    *,
-    fill_popular: bool = False,
-) -> list[contracts.HighlightMetric]:
-    if budget <= 0:
-        return []
-    deadline = monotonic() + BLOCKING_SECONDS
+def _pulse_candidates(context: Context, items: Sequence[ViewedItem]) -> list[PulseCandidate]:
     candidates: list[PulseCandidate] = []
     for item in items:
         if item.kind == "insight":
@@ -135,17 +127,36 @@ def progressive_metrics(
                     PulseCandidate(viewed=item, short_id=tile.insight_short_id, dashboard=dashboard, tile=tile)
                     for tile in dashboard.tiles
                 )
-    choices, popular_room = _with_popular(
-        context, excluded, _eligible_choices(context, excluded, candidates), fill_popular
-    )
+    return candidates
+
+
+def progressive_metrics(
+    context: Context,
+    excluded: Collection[str],
+    budget: int,
+    items: Sequence[ViewedItem],
+    *,
+    fill_popular: bool = False,
+) -> list[highlight_contracts.HighlightMetric]:
+    if budget <= 0:
+        return []
+    deadline = monotonic() + BLOCKING_SECONDS
+    choices = _eligible_choices(context, excluded, _pulse_candidates(context, items))
+    popular_room = 0
+    popular_tried = not fill_popular
     selected: dict[str, PulseChoice] = {}
     tried: set[str] = set()
     slots: dict[str, contracts.PulseSlot] = {}
     pending: dict[str, PulseCandidate] = {}
 
     def fill() -> None:
+        nonlocal popular_room, popular_tried
         while len(selected) < budget:
             choice = _next_choice(choices, tried, selected.values(), allow_popular=len(selected) < popular_room)
+            if choice is None and not selected and not popular_tried:
+                popular_tried = True
+                popular_room = _popular_fallback(context, excluded, choices)
+                continue
             if choice is None:
                 return
             tried.add(choice.key)
@@ -159,7 +170,7 @@ def progressive_metrics(
         fill()
 
     fill()
-    metrics: dict[str, contracts.HighlightMetric] = {}
+    metrics: dict[str, highlight_contracts.HighlightMetric] = {}
     context.publish_pulse(Found(), list(slots.values()))
     query_ids: dict[str, str] = {}
     while pending and monotonic() < deadline:
@@ -278,15 +289,11 @@ def _is_popular(choice: PulseChoice) -> bool:
     return choice.candidate.viewed.reason == HighlightMetricReason.POPULAR
 
 
-def _with_popular(
-    context: Context, excluded: Collection[str], own: list[PulseChoice], fill_popular: bool
-) -> tuple[list[PulseChoice], int]:
-    if not fill_popular:
-        return own, 0
-    room = ROW_TILES - len(context.pinned) - (0 if own or context.pinned else _key_metric_places(context))
-    if room <= 0:
-        return own, 0
-    return [*own, *_popular_choices(context, excluded, own)], room
+def _popular_fallback(context: Context, excluded: Collection[str], choices: list[PulseChoice]) -> int:
+    if context.pinned or _key_metric_places(context):
+        return 0
+    choices.extend(_popular_choices(context, excluded, choices))
+    return ROW_TILES
 
 
 def _popular_choices(context: Context, excluded: Collection[str], own: Sequence[PulseChoice]) -> list[PulseChoice]:
@@ -442,7 +449,7 @@ def dashboard_tile_metric(
     *,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     dashboard = dashboard_insight_tile(
         team=context.team, user=context.user, dashboard_id=dashboard_id, short_id=short_id
     )
@@ -459,7 +466,7 @@ def _tile_metric(
     viewed: ViewedItem | None = None,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     return insight_metric(
         context,
         tile.insight_short_id,
@@ -488,7 +495,7 @@ def insight_metric(
     blocking: bool = False,
     wait_until: float | None = None,
     raise_on_pending: bool = False,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     insight = get_insight_series(
         team=context.team,
         user=context.user,
@@ -514,7 +521,7 @@ def insight_metric(
     else:
         line = values[-12:]
     value_format = (
-        contracts.HighlightValueFormat(
+        highlight_contracts.HighlightValueFormat(
             format=insight.value_format,
             prefix=insight.value_prefix,
             postfix=insight.value_postfix,
@@ -526,13 +533,9 @@ def insight_metric(
         or insight.decimal_places is not None
         else None
     )
-    title = short(insight.name or pretty(name), 40)
-    if len(series) > 1 and insight.name:
-        measured = short(pretty(name), 18)
-        title = f"{short(insight.name, 37 - len(measured))} ({measured})"
-    return contracts.HighlightMetric(
+    return highlight_contracts.HighlightMetric(
         key=f"insight:{short_id}",
-        name=title,
+        name=insight.name or "Untitled insight",
         value=values[-1],
         unit=HighlightUnit.NUMBER,
         change_pct=round((values[-1] - values[-2]) / abs(values[-2]) * 100, 1) if values[-2] else None,
@@ -552,16 +555,16 @@ def insight_metric(
 
 def _movers(
     series: dict[str, list[tuple[date, float]]], averaged: Sequence[str], period: str, today: date
-) -> list[contracts.HighlightMover]:
+) -> list[highlight_contracts.HighlightMover]:
     if len(series) < 2:
         return []
-    moves: list[tuple[float, contracts.HighlightMover]] = []
+    moves: list[tuple[float, highlight_contracts.HighlightMover]] = []
     for name, points in series.items():
         _, values = detect(points, period, today, period == "day" and name in averaged)
         if len(values) < 2:
             continue
         now, before = values[-1], values[-2]
-        mover = contracts.HighlightMover(
+        mover = highlight_contracts.HighlightMover(
             label=short(pretty(name), 32),
             value=now,
             change_pct=round((now - before) / abs(before) * 100, 1) if before else None,

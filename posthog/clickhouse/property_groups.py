@@ -21,6 +21,12 @@ class PropertyGroupDefinition:
     hidden: bool = (
         False  # whether or not this column should be returned when searching for groups containing a property key
     )
+    # Bloom filters on mapKeys and mapValues slow inserts and don't speed up reads of a group with hundreds of keys.
+    has_indexes: bool = True
+    map_type: str = "Map(String, String)"
+    # HogQL reads one key's value from the map's `key_<key>` subcolumn instead of `map[key]`. On a map stored with
+    # `map_serialization_version = 'with_buckets'`, that subcolumn reads only the bucket that holds the key.
+    reads_key_subcolumn: bool = False
 
     def contains(self, property_key: str) -> bool:
         if self.hidden:
@@ -32,7 +38,7 @@ class PropertyGroupDefinition:
         return self.column_name if self.column_name else f"{source_column}_{self.column_type_name}_{group_name}"
 
     def get_column_definition(self, source_column: PropertySourceColumnName, group_name: PropertyGroupName) -> str:
-        column_definition = f"{self.get_column_name(source_column, group_name)} Map(String, String)"
+        column_definition = f"{self.get_column_name(source_column, group_name)} {self.map_type}"
         if not self.is_materialized:
             return column_definition
 
@@ -41,7 +47,7 @@ class PropertyGroupDefinition:
             {column_definition}
             MATERIALIZED mapSort(
                 mapFilter((key, _) -> {self.key_filter_expression},
-                CAST(JSONExtractKeysAndValues({source_column}, 'String'), 'Map(String, String)'))
+                CAST(JSONExtractKeysAndValues({source_column}, 'String'), '{self.map_type}'))
             )
             {codec_clause}
         """
@@ -49,7 +55,7 @@ class PropertyGroupDefinition:
     def get_index_definitions(
         self, source_column: PropertySourceColumnName, group_name: PropertyGroupName
     ) -> Iterable[str]:
-        if not self.is_materialized:
+        if not self.is_materialized or not self.has_indexes:
             return
 
         map_column_name = self.get_column_name(source_column, group_name)
@@ -85,10 +91,17 @@ class PropertyGroupManager:
         column. The iterable may contain zero items if no maps contain the property key, or multiple items if more than
         one map if the keyspaces of the defined groups for that source column are overlapping.
         """
+        for column_name, _ in self.get_property_group_definitions(table, source_column, property_key):
+            yield column_name
+
+    def get_property_group_definitions(
+        self, table: TableName, source_column: PropertySourceColumnName, property_key: str
+    ) -> Iterable[tuple[str, PropertyGroupDefinition]]:
+        """The map columns that `get_property_group_columns` returns, each with its group definition."""
         if (table_groups := self.__groups.get(table)) and (column_groups := table_groups.get(source_column)):
             for group_name, group_definition in column_groups.items():
                 if group_definition.contains(property_key):
-                    yield group_definition.get_column_name(source_column, group_name)
+                    yield group_definition.get_column_name(source_column, group_name), group_definition
 
     def get_create_table_pieces(self, table: TableName) -> Iterable[str]:
         """
@@ -239,12 +252,21 @@ def without_materialization(definitions: PropertyGroupDefinitions) -> PropertyGr
     }
 
 
-# Flag calls carry no $ai_* keys, so the ai groups are left out. The feature_flags group is left out because a
-# $feature/* map would copy a large share of each flag call's JSON. HogQL therefore reads $feature/* keys from the
-# JSON on this table. No column on this table family carries a CODEC.
+# Flag calls carry no $ai_* keys, so the ai groups are left out. No column on this table family carries a CODEC.
+# HogQL reads `$feature/*` keys from the feature_flags map. A part without the map files computes the map from the
+# JSON on every read, and that read is slower than a JSON read. A part attached from a build that skips MATERIALIZED
+# columns has no map files, so run MATERIALIZE COLUMN on it.
 flag_evaluations_property_group_definitions: PropertyGroupDefinitions = {
     "properties": {
         "custom": dataclasses.replace(event_property_group_definitions["properties"]["custom"], codec=None),
+        "feature_flags": dataclasses.replace(
+            event_property_group_definitions["properties"]["feature_flags"],
+            codec=None,
+            has_indexes=False,
+            # A team sends the same flag keys on every call, and almost every value is true, false or a variant key.
+            map_type="Map(LowCardinality(String), LowCardinality(String))",
+            reads_key_subcolumn=True,
+        ),
     },
     "person_properties": {
         "custom": dataclasses.replace(event_property_group_definitions["person_properties"]["custom"], codec=None),

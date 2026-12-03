@@ -22,6 +22,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.oauth import McpScopePreset, grants_scratchpad_write
 from posthog.user_permissions import UserPermissions
 
+from products.signals.backend.agent_instructions import SignalAgentRole, resolve_custom_image_id
 from products.signals.backend.agent_runtime import STEP_IMPLEMENTATION, resolve_agent_runtime
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.artefact_schemas import (
@@ -37,10 +38,12 @@ from products.signals.backend.billing import (
     mark_report_billing_exempt,
     system_billing_exempt_reason,
 )
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.default_owner import resolve_signals_enabler
 from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.free_trial import capture_signal_report_free_trial_paused, self_driving_free_trial_enabled
 from products.signals.backend.github_optional import ResearchAccessPolicy
+from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.implementation_repositories import (
     access_repositories_instruction,
     implementation_access_repositories,
@@ -52,6 +55,7 @@ from products.signals.backend.models import (
     SignalReportArtefact,
     SignalTeamConfig,
     SignalUserAutonomyConfig,
+    effective_autostart_priority,
 )
 from products.signals.backend.pipeline_identity import AI_STAGE_IMPLEMENTATION
 from products.signals.backend.quota import (
@@ -61,6 +65,7 @@ from products.signals.backend.quota import (
 )
 from products.signals.backend.report_assignments import release_claim
 from products.signals.backend.report_claims import get_active_claim
+from products.signals.backend.report_content_gates import team_may_be_in_research_reviewer_selection
 from products.signals.backend.report_generation.research import (
     ActionabilityAssessment,
     ActionabilityChoice,
@@ -75,7 +80,7 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     resolve_org_github_login_to_users,
     resolve_org_users_by_uuid,
 )
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult
+from products.signals.backend.report_generation.select_repo import RepoSelectionResult, saved_repository_connected
 from products.signals.backend.report_monitoring_provenance import monitoring_repository_allowed
 from products.signals.backend.report_steering import NO_STEERING, ReportSteering, load_report_steering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
@@ -221,7 +226,7 @@ def _report_meets_team_autostart_threshold(report_priority: Priority, team_defau
 
     Gates the reviewer-less fallback so a team that set ``default_autostart_priority`` (e.g. P2)
     doesn't get autonomous PRs for lower-priority reports. Lower rank = higher priority; the team
-    default is P4 ("all priorities") when the team has no config row, so the gate is a no-op then.
+    default comes from ``effective_autostart_priority``.
     Per-user autostart priorities are intentionally not consulted — the fallback has no named user.
     """
     return _priority_rank(report_priority) <= _priority_rank(team_default_priority)
@@ -564,6 +569,19 @@ SKIP_AUTOSTART_DISABLED = "autostart_disabled"
 SKIP_NO_RUNNER = "no_runner"
 SKIP_FREE_TRIAL = "free_trial"
 SKIP_REPOSITORY_NOT_NAMED = "repository_not_named"
+SKIP_SOURCE_PRODUCTS_TIMEOUT_SECONDS = 3
+
+
+def _skip_source_products(team: Team, report_id: str) -> list[str]:
+    # A failed lookup sends an empty list, so a ClickHouse failure never drops the skip count.
+    try:
+        meta = fetch_source_products_for_reports(
+            team, [report_id], max_execution_time=SKIP_SOURCE_PRODUCTS_TIMEOUT_SECONDS
+        ).get(report_id)
+    except Exception:
+        logger.exception("Failed to read source products for signals_autostart_skipped", report_id=report_id)
+        return []
+    return meta.source_products if meta else []
 
 
 def _capture_autostart_skipped(
@@ -573,7 +591,8 @@ def _capture_autostart_skipped(
     reports each gate holds back is readable against the share that started.
 
     Keyed on `team.uuid` like the rest of the signal lifecycle events, so it joins the same
-    person-level funnels.
+    person-level funnels. `source_products` lets a breakdown split a skip reason by where the report
+    came from, such as `already_addressed` for reports filed from GitHub issues.
     """
     try:
         team = Team.objects.select_related("organization").filter(pk=team_id).first()
@@ -588,6 +607,7 @@ def _capture_autostart_skipped(
                 "report_id": report_id,
                 "skip_reason": skip_reason,
                 "linked_report_id": linked_report_id,
+                "source_products": _skip_source_products(team, report_id),
             },
             groups=groups(team.organization, team),
         )
@@ -807,6 +827,7 @@ def _create_implementation_task_if_absent(
     """
     # Resolved outside the transaction: the flag read does network I/O and must not hold the row lock.
     agent_runtime = resolve_agent_runtime(team_id, STEP_IMPLEMENTATION)
+    custom_image_id = resolve_custom_image_id(team_id, SignalAgentRole.IMPLEMENTATION)
 
     # Create the task before the provider issue. A failed task creation must not leave an external
     # issue that says Self-driving started work when no run exists.
@@ -965,6 +986,7 @@ def _create_implementation_task_if_absent(
             stack_base_branch=stack_base_branch,
             github_access_repositories=access_repositories,
             service_tier=agent_runtime.service_tier,
+            extra_run_state={"custom_image_id": custom_image_id} if custom_image_id is not None else None,
         )
         if created.latest_run is None:
             raise RuntimeError(f"Task {created.task_id} auto-started without producing a TaskRun")
@@ -1235,6 +1257,7 @@ def _resolve_autostart_assignee(
     team_default_priority: Priority,
     live_owner_identities: ReviewerIdentitySet | None = None,
     confirmed_research_user_uuids: set[str] | None = None,
+    exclude_scout_picks: bool = False,
 ) -> User | None:
     """Return the first suggested reviewer whose effective priority threshold allows auto-start.
 
@@ -1253,9 +1276,17 @@ def _resolve_autostart_assignee(
     identity time) is excluded too — an owner added after the stamp must not slip through as a stale
     ``False``.
 
+    A scout's best-match pick (its ``reason`` starts with `BEST_MATCH_REASON_PREFIX`) is excluded
+    too: it names someone near the affected file or team, not someone tied to the behavior, so it
+    routes the report without becoming the runner.
+
+    With *exclude_scout_picks* (teams that may be in the reviewer-selection trial, which includes a
+    team whose flag read failed), every entry a scout run wrote (``source_skill`` set) is excluded. The trial lets a scout route on weaker evidence, and
+    the label above is scout-written, so a pick that omits it must not select the runner either.
+
     Walks *reviewers_content* in order (most relevant first). A reviewer's effective threshold is
-    their personal autonomy setting when present, otherwise the team default (itself "all
-    priorities"/P4 when the team has no config row). A lower rank means higher priority. Returns
+    their personal autonomy setting when present, otherwise the team default from
+    ``effective_autostart_priority``. A lower rank means higher priority. Returns
     the first matching ``User``, or ``None`` if no reviewer maps to an org member.
     """
     # Owner-stamped entries — by the stored stamp or the live owner set — never select the task
@@ -1268,6 +1299,8 @@ def _resolve_autostart_assignee(
         for r in reviewers_content
         if not r.get("is_skill_owner")
         and not r.get("is_default_owner")
+        and not (r.get("reason") or "").lstrip().lower().startswith(BEST_MATCH_REASON_PREFIX.lower())
+        and not (exclude_scout_picks and r.get("source_skill"))
         and (not r.get("is_research_selected") or r.get("user_uuid") in confirmed_uuids)
         and not owners.covers(user_uuid=r.get("user_uuid"), github_login=r.get("github_login"))
     ]
@@ -1306,8 +1339,7 @@ def _resolve_autostart_assignee(
         return None
 
     # Personal autonomy configs are optional: load any that exist to honor a reviewer's own
-    # threshold. A reviewer with no config falls back to the team default, which is itself
-    # "all priorities" (P4) when the team has no config row (set by the caller).
+    # threshold. A reviewer with no config falls back to the team default that the caller passes.
     configs = {
         c.user_id: c for c in SignalUserAutonomyConfig.objects.filter(user_id__in=[u.id for u in candidate_users])
     }
@@ -1438,6 +1470,13 @@ async def maybe_autostart_implementation_task(
         logger.info("self-driving auto-start skipped", report_id=report_id, team_id=team_id, reason="report gone")
         return AutostartOutcome(status="cancelled", reason="Report no longer exists")
     assignment = await database_sync_to_async(ReviewerRules.read_for_report)(team_id=team_id, report_id=report_id)
+    if assignment.state.reviewers_id is not None:
+        reviewers_content, authorization = await _latest_reviewers_content(
+            report_id, reviewer_id=assignment.state.reviewers_id
+        )
+        if authorization is None:
+            return AutostartOutcome(status="blocked", reason="Implementation requires start authorization")
+        triggering_user_id = authorization.user_id
     if (
         assignment.state.corrections_id is None
         and assignment.corrections.needs_review
@@ -1447,7 +1486,6 @@ async def maybe_autostart_implementation_task(
             status="blocked", reason="Older reviewer edits need recovery before automatic execution"
         )
     if assignment.state.corrections_id is not None:
-        reviewers_content, triggering_user_id = await _latest_reviewers_content(report_id)
         if triggering_user_id is None and (
             assignment.corrections.pinned or assignment.corrections.excluded or assignment.corrections.needs_review
         ):
@@ -1525,10 +1563,16 @@ async def maybe_autostart_implementation_task(
             team_id=team_id, report_id=report_id, skip_reason=SKIP_AUTOSTART_DISABLED
         )
         return AutostartOutcome(status="blocked", reason="Autostart is disabled")
-    team_default_priority = Priority(team_config.default_autostart_priority) if team_config else Priority.P4
-    if await database_sync_to_async(ResearchAccessPolicy.enabled)(team_id) and not await database_sync_to_async(
-        ResearchAccessPolicy.repository_available, thread_sensitive=False
-    )(team_id, repository, priority=EgressPriority.BATCH):
+    team_default_priority = Priority(effective_autostart_priority(team_config))
+    if await database_sync_to_async(ResearchAccessPolicy.enabled)(team_id):
+        repository_reachable = await database_sync_to_async(
+            ResearchAccessPolicy.repository_available, thread_sensitive=False
+        )(team_id, repository, priority=EgressPriority.BATCH)
+    else:
+        repository_reachable = await database_sync_to_async(saved_repository_connected, thread_sensitive=False)(
+            team_id, repository
+        )
+    if not repository_reachable:
         return AutostartOutcome(status="blocked", reason="Connect or repair GitHub access to the selected repository")
 
     if not await database_sync_to_async(monitoring_repository_allowed, thread_sensitive=False)(
@@ -1596,6 +1640,9 @@ async def maybe_autostart_implementation_task(
             if any(entry.get("is_research_selected") for entry in reviewers_content)
             else set()
         )
+        exclude_scout_picks = any(entry.get("source_skill") for entry in reviewers_content) and (
+            await database_sync_to_async(team_may_be_in_research_reviewer_selection, thread_sensitive=False)(team_id)
+        )
         task_user = await database_sync_to_async(_resolve_autostart_assignee, thread_sensitive=False)(
             team_id,
             priority.priority,
@@ -1603,6 +1650,7 @@ async def maybe_autostart_implementation_task(
             team_default_priority,
             live_owner_identities,
             confirmed_uuids,
+            exclude_scout_picks,
         )
         if task_user is None and _report_meets_team_autostart_threshold(priority.priority, team_default_priority):
             # No suggested reviewer resolved to a connected-GitHub member, but the report meets the
@@ -1730,29 +1778,29 @@ async def maybe_autostart_implementation_task(
     return AutostartOutcome(status="started")
 
 
-async def _latest_reviewers_content(report_id: str) -> tuple[list[ReviewerContent], int | None]:
-    """Latest suggested-reviewers list, plus the id of the user who last edited it (if any).
+async def _latest_reviewers_content(
+    report_id: str, *, reviewer_id: UUID | None = None
+) -> tuple[list[ReviewerContent], ImplementationAuthorization | None]:
+    """Reviewer content and its authorization to start implementation.
 
-    The second value is the artefact's user attribution (``created_by_id``): set when a human
-    edited it via the artefact API, ``None`` when the pipeline/system wrote it. A user-edited list
-    must auto-start as that user, never as a named colleague (reviewer impersonation).
+    Execution authorization is server-owned and independent of the artefact's writer attribution.
+    A user-authorized list can run only as that user, including after a deferred retry.
     """
-    artefact = (
-        await SignalReportArtefact.objects.filter(
-            report_id=report_id, type=SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS
-        )
-        .order_by("-created_at", "-id")
-        .afirst()
+    reviewers_query = SignalReportArtefact.objects.filter(
+        report_id=report_id, type=SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS
     )
+    if reviewer_id is not None:
+        reviewers_query = reviewers_query.filter(id=reviewer_id)
+    artefact = await reviewers_query.order_by("-created_at", "-id").afirst()
     if artefact is None:
         return [], None
-    editor_user_id = artefact.created_by_id
+    authorization = ImplementationAuthorization.from_stored(artefact.implementation_authorization)
     try:
         data = json.loads(artefact.content)
     except (json.JSONDecodeError, ValueError):
-        return [], editor_user_id
+        return [], authorization
     if not isinstance(data, list):
-        return [], editor_user_id
+        return [], authorization
     reviewers: list[ReviewerContent] = []
     for entry in data:
         # Either identity is enough to keep the entry. A reviewer with no login still routes the
@@ -1772,7 +1820,7 @@ async def _latest_reviewers_content(report_id: str) -> tuple[list[ReviewerConten
                     source_skill=str(source_skill) if source_skill else None,
                 )
             )
-    return reviewers, editor_user_id
+    return reviewers, authorization
 
 
 async def maybe_autostart_from_report_artefacts(
@@ -1888,12 +1936,6 @@ async def maybe_autostart_from_report_artefacts(
     implementation_decision = await SignalReportArtefact.alatest_content(
         team_id=team_id, report_id=report_id, model=ImplementationDecision, created_after=report.last_run_at
     )
-    # Empty / unresolved reviewers no longer short-circuit here: `maybe_autostart_implementation_task`
-    # falls back to the member who enabled signals for the team (for the system/scout path, gated by
-    # the team autostart priority), while a user-edited list still runs strictly as the editing user
-    # via `triggering_user_id` below.
-    reviewers_content, editor_user_id = await _latest_reviewers_content(report_id)
-
     return await maybe_autostart_implementation_task(
         team_id=team_id,
         report_id=report_id,
@@ -1902,11 +1944,8 @@ async def maybe_autostart_from_report_artefacts(
         title=report.title,
         summary=report.summary,
         actionability=actionability,
-        reviewers_content=reviewers_content,
+        reviewers_content=[],
         priority=priority,
-        # If a user edited the reviewers, run the task as that user — never as a named colleague,
-        # which would let one user act under another's PostHog identity (reviewer impersonation).
-        triggering_user_id=editor_user_id,
         repository_autostart_eligible=repo_selection.autostart_eligible,
         implementation_decision=implementation_decision,
         remaining_retries=remaining_retries,

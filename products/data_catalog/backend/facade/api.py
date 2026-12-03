@@ -10,6 +10,7 @@ from uuid import UUID
 
 from ..logic import metric_reads
 from ..logic.analytics import certification_target_name
+from ..logic.attention import CatalogAttention, catalog_attention
 from ..logic.certifications import (
     certifications_for_team,
     certify,
@@ -26,7 +27,13 @@ from ..logic.metric_reads import (
     metric_names_for_ids,
     metric_reads_for_ids,
 )
-from ..logic.metric_search import SEARCH_DEFAULT_LIMIT, MetricSearchHit, MetricSearchResult, search_catalog
+from ..logic.metric_search import (
+    MAX_SEARCH_PHRASINGS,
+    SEARCH_DEFAULT_LIMIT,
+    MetricSearchHit,
+    MetricSearchResult,
+    search_catalog,
+)
 from ..logic.metrics import (
     BULK_SKIP_NOT_FOUND,
     METRIC_BULK_MAX,
@@ -76,6 +83,8 @@ from .models import Metric, RelationshipProposal, TableCertification
 
 __all__ = [
     "AIConsentMissing",
+    "CatalogAttention",
+    "catalog_attention",
     "BULK_SKIP_NOT_FOUND",
     "DESCRIPTION_TOO_LONG_MESSAGE",
     "MAX_DESCRIPTION_LENGTH",
@@ -84,6 +93,7 @@ __all__ = [
     "METRIC_NAME_MAX_LENGTH",
     "MetricSearchHit",
     "MetricSearchResult",
+    "MAX_SEARCH_PHRASINGS",
     "SEARCH_DEFAULT_LIMIT",
     "search_catalog",
     "HogQLMetricDefinition",

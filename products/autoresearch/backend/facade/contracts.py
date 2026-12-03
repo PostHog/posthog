@@ -65,6 +65,28 @@ class TrainingRunCapReached(Exception):
         super().__init__(message)
 
 
+class TrainingBudgetReached(Exception):
+    """The project has used its monthly training budget.
+
+    The viewset maps it to a 429, so the message is user-facing copy.
+    """
+
+    code = "training_budget_reached"
+
+    def __init__(self, *, spent_usd: float, limit_usd: int, resets_at: datetime) -> None:
+        self.spent_usd = spent_usd
+        self.limit_usd = limit_usd
+        self.resets_at = resets_at
+        if limit_usd == 0:
+            message = "Training runs are turned off for this project. Contact support to turn them on."
+        else:
+            message = (
+                f"This project has used ${spent_usd:,.2f} of its ${limit_usd:,} monthly training budget. "
+                f"Training can start again on {resets_at:%B} {resets_at.day} (UTC)."
+            )
+        super().__init__(message)
+
+
 class LivePipelineCapReached(AutoresearchConflict):
     """The project already has its limit of live pipelines, so another cannot go live.
 
@@ -111,6 +133,14 @@ class ArtifactStorageUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ActionTarget:
+    id: int
+    name: str
+    team_id: int
+    created_by_id: int | None
+
+
+@dataclass(frozen=True)
 class TrainingTrendPoint:
     iteration_number: int
     best_holdout_score: float
@@ -121,6 +151,9 @@ class LiveTrainingRun:
     """Progress of the pipeline's pending or running training run, read from its live iteration rows."""
 
     id: UUID
+    task_id: UUID | None
+    task_run_id: UUID | None
+    task_url: str | None
     iteration_budget: int
     experiment_count: int
     best_holdout_score: float | None
@@ -178,6 +211,7 @@ class Pipeline:
     effective_agent_reasoning_effort: str | None
     training_phase: str
     next_research_at: datetime | None
+    research_backoff_failed_runs: int | None
     not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
@@ -261,12 +295,23 @@ class TrainingRunSummary:
     horizon_days: int
     best_holdout_score: float | None
     champion_promoted: bool
+    champion_refreshed: bool
     champion_model_class: str
     kept_ladder: list[TrainingRunSummaryLadderItem]
     dead_ends: list[TrainingRunSummaryLadderItem]
     recommended_next: str
     distillation: str
     report_notebook_short_id: str
+
+
+@dataclass(frozen=True)
+class ResearchEvidence:
+    """Facts the backend computed about the pipeline's research when the run completed."""
+
+    research_runs_since_gain: int
+    champion_validated_dates: int
+    first_outcome_due: date | None
+    consecutive_failed_runs: int
 
 
 @dataclass(frozen=True)
@@ -291,6 +336,10 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
+    research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -317,6 +366,7 @@ class Iteration:
     headline: str | None
     agent_confidence: float | None
     parent_suggestion: UUID | None
+    baseline_of_model: UUID | None
     created_at: datetime
 
 
@@ -391,10 +441,15 @@ class ProjectLimits:
     max_iterations_per_run: int
     max_live_pipelines: int
     live_pipelines: int
+    max_training_spend_usd_per_month: int
+    # Token plus compute cost of this UTC calendar month's sandbox training runs, in US dollars.
+    training_spend_usd: float
+    training_spend_resets_at: datetime
     # Where each limit came from: project, default or code.
     max_training_runs_per_day_source: str
     max_iterations_per_run_source: str
     max_live_pipelines_source: str
+    max_training_spend_usd_per_month_source: str
 
 
 # ── Write contracts ────────────────────────────────────────────────────────
@@ -498,6 +553,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

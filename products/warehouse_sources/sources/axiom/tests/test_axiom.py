@@ -13,7 +13,13 @@ from products.warehouse_sources.sources.axiom._config import AxiomSourceConfig
 from products.warehouse_sources.sources.axiom.axiom import AxiomResumeConfig, axiom_source
 from products.warehouse_sources.sources.axiom.source import AxiomSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager, SourceInputs
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    route,
+    scripted_network,
+)
 
 
 @pytest.fixture
@@ -48,6 +54,9 @@ def make_inputs(table: str) -> SourceInputs:
         ("annotations", "annotations"),
         ("users", "users"),
         ("groups", "rbac/groups"),
+        ("labels", "labels"),
+        ("roles", "rbac/roles"),
+        ("views", "views"),
     ],
 )
 @pytest.mark.parametrize("rows", [[], [{"id": "record-1"}, {"id": "record-2"}]])
@@ -62,6 +71,7 @@ def test_single_page_full_refresh(table: str, path: str, rows: list[dict[str, st
     assert result.paths == [f"/v2/{path}"]
     request = result.requests[0]
     assert request.headers["authorization"] == "Bearer test-token"
+    assert request.headers["accept"] == "application/json"
     assert request.headers.get("x-axiom-org-id") == org_id
     assert request.query == {}
     assert request.body is None
@@ -138,6 +148,7 @@ def test_credentials_fall_back_to_an_authorized_resource() -> None:
     [
         ("dashboards", "/v2/dashboards", {"limit": ("1",)}),
         ("monitor_history", "/v2/monitors", {}),
+        ("dataset_fields", "/v2/datasets", {}),
     ],
 )
 def test_credentials_use_selected_resource(schema_name: str, path: str, query: dict[str, tuple[str, ...]]) -> None:
@@ -385,3 +396,39 @@ def test_monitor_history_skips_only_deleted_monitors(status: int, raises: bool) 
         assert result.raised is None
         assert result.paths == ["/v2/monitors", "/v2/monitors/monitor-1/history", "/v2/monitors/monitor-2/history"]
         assert result.rows == [{**row, "deliveryIndex": 0}]
+
+
+@pytest.mark.parametrize(
+    "status,raises",
+    [(200, False), (403, False), (404, False), (400, True), (401, True)],
+)
+def test_dataset_fields_read_each_dataset(status: int, raises: bool) -> None:
+    datasets = [
+        {"id": "events", "name": "events", "kind": "axiom:events:v1"},
+        {"id": "host-metrics", "name": "host-metrics", "kind": "otel:metrics:v1"},
+        {"id": "traces", "name": "traces", "kind": "otel:traces:v1"},
+    ]
+    events_fields = [{"name": "status", "type": "integer", "unit": "", "hidden": False}]
+    traces_fields = [{"name": "duration", "type": "timespan", "unit": "ns"}, {"name": "service.name", "type": "string"}]
+    events_answer = ScriptedResponse(json=events_fields) if status == 200 else ScriptedResponse(status=status, json={})
+
+    result = SourceDriver(AxiomSource(), AxiomSourceConfig(api_token="test-token")).run(
+        "dataset_fields",
+        route(
+            {
+                "/v2/datasets": [ScriptedResponse(json=datasets)],
+                "/v2/datasets/events/fields": [events_answer] * 10,
+                "/v2/datasets/traces/fields": [ScriptedResponse(json=traces_fields)],
+            }
+        ),
+    )
+
+    if raises:
+        assert isinstance(result.raised, HTTPError)
+        assert set(result.paths) == {"/v2/datasets", "/v2/datasets/events/fields"}
+        assert result.rows == []
+        return
+    assert result.raised is None
+    assert result.paths == ["/v2/datasets", "/v2/datasets/events/fields", "/v2/datasets/traces/fields"]
+    expected_events = [{**field, "datasetId": "events"} for field in events_fields] if status == 200 else []
+    assert result.rows == expected_events + [{**field, "datasetId": "traces"} for field in traces_fields]

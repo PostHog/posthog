@@ -78,6 +78,11 @@ class WorkflowIdeaSource(LabeledStrEnum):
 
 class WorkflowImportSource(LabeledStrEnum):
     CUSTOMERIO = "customerio", "Customer.io"
+    RESEND = "resend", "Resend"
+
+
+class WorkflowImportRequestSource(LabeledStrEnum):
+    CUSTOMERIO = "customerio", "Customer.io"
 
 
 class WorkflowImportNoteLevel(LabeledStrEnum):
@@ -110,6 +115,10 @@ class HogFlowState(LabeledStrEnum):
     ARCHIVED = "archived"
 
 
+class HogFlowWarningCode(LabeledStrEnum):
+    TEST_SENDER_LIVE = "test_sender_live", "Test sender live"
+
+
 class HogFlowOriginProduct(LabeledStrEnum):
     """The product surface that owns a workflow. Null for workflows built in the workflows UI or the API."""
 
@@ -117,6 +126,22 @@ class HogFlowOriginProduct(LabeledStrEnum):
     BROADCASTS = "broadcasts", "Broadcasts"
     TRANSACTIONAL_EMAILS = "transactional_emails", "Transactional emails"
     TRANSACTIONAL_EMAIL_KEYS = "transactional_email_keys", "Transactional email keys"
+    TRANSACTIONAL_PUSH = "transactional_push", "Transactional push notifications"
+
+
+class MessageChannel(LabeledStrEnum):
+    EMAIL = "email", "Email"
+    SMS = "sms", "SMS"
+    PUSH = "push", "Push"
+
+
+class WorkflowKind(LabeledStrEnum):
+    MESSAGING = "messaging", "Messaging workflow"
+    AUTOMATION = "automation", "Automation"
+    LOOP = "loop", "Loop"
+    BROADCAST = "broadcast", "Broadcast"
+    TRANSACTIONAL_EMAIL = "transactional_email", "Transactional email"
+    TRANSACTIONAL_PUSH = "transactional_push", "Transactional push notification"
 
 
 class HogFlowEmailSendingPausedBy(LabeledStrEnum):
@@ -235,3 +260,8 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
     TOKEN_MISMATCH = "token_mismatch", "The token does not fit this channel"
     NOT_STORED = "not_stored", "The device was not stored"
     PERSON_PROCESSING_DISABLED = "person_processing_disabled", "Person processing is off for this person"
+
+
+class TeamMemberSlackDmOutcome(LabeledStrEnum):
+    SENT = "sent"
+    SKIPPED = "skipped"

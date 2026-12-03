@@ -16,7 +16,7 @@ import functools
 import collections
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import pyarrow as pa
 import pymssql
@@ -115,7 +115,17 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
-_SERVER_UNREACHABLE_ERROR = "Adaptive Server is unavailable or does not exist"
+# DB-Lib errors 20009 and 20002. FreeTDS 1.5 (bundled by pymssql 2.4.x) renamed every DB-Lib
+# message from "Adaptive Server" (its original Sybase-derived branding) to "TDS server"; a worker
+# still on an older pymssql/FreeTDS build can report either wording, so a matcher must list both.
+MSSQL_SERVER_UNREACHABLE_ERRORS = (
+    "Adaptive Server is unavailable or does not exist",
+    "TDS server is unavailable or does not exist",
+)
+MSSQL_SERVER_CONNECTION_FAILED_ERRORS = (
+    "Adaptive Server connection failed",
+    "TDS server connection failed",
+)
 
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
 # catalog views wait behind a schema modification lock, so an open DDL transaction on the server
@@ -193,6 +203,13 @@ def run_metadata_with_deadline(operation: Callable[[], _T], *, action: str, time
 # idle cull, a failover, a brief network blip), leaving pymssql's dbprocess dead so the in-flight
 # fetch raises. A fresh connection recovers, so this is transient rather than a config error.
 _TRANSIENT_CONNECTION_ERROR = "DBPROCESS is dead or not enabled"
+
+# pymssql's own InterfaceError, raised by `assert_connected` in `_mssql.pyx` when a statement
+# (including the implicit transaction `Cursor.execute` starts, or its own `cancel()` clearing
+# pending results) finds the dbprocess already dead. Same DBPROCESS-death class as the 20047 case
+# above — just surfaced through a different internal code path — so a fresh connection recovers
+# here too. Stable prefix, also matched by `MSSQLSource.get_retryable_errors`.
+_DEAD_CONNECTION_ERROR = "Not connected to any MS SQL server"
 _MAX_DISCOVERY_CONNECTION_ATTEMPTS = 5
 
 # SQL Server error 9002 raised while running `sp_spaceused` for table stats. The transaction log
@@ -207,6 +224,20 @@ def _is_tempdb_log_full_error(error: BaseException) -> bool:
     """True for a SQL Server 9002 tempdb-log-full error that clears once the holding transaction ends."""
     message = " ".join(str(arg) for arg in error.args) if error.args else str(error)
     return _TEMPDB_LOG_FULL_ERROR in message
+
+
+# pymssql's own message, raised by `Cursor.fetchone`/`fetchmany` when the last `execute()` left no
+# result-set header to read. `sp_spaceused` hits this for an object type it can't report on (e.g.
+# an external table): SQL Server emits a non-fatal warning and returns without running its SELECT,
+# so `execute()` succeeds but leaves nothing to fetch. Table stats are best-effort, so this is
+# skipped like the other known pymssql quirks above rather than captured as tracked noise.
+_NO_RESULTSET_ERROR = "Statement not executed or executed statement has no resultset"
+
+
+def _is_no_resultset_error(error: BaseException) -> bool:
+    """True for pymssql's `fetchone`/`fetchmany` error when the executed statement had no result set."""
+    message = " ".join(str(arg) for arg in error.args) if error.args else str(error)
+    return _NO_RESULTSET_ERROR in message
 
 
 # SQL Server error 1205 — this session was picked as the deadlock victim and its transaction was
@@ -236,9 +267,9 @@ _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
-    """True for a mid-stream TDS connection death that a fresh connection recovers from."""
+    """True for a dbprocess-death error, mid-stream or at connect, that a fresh connection recovers from."""
     message = " ".join(str(arg) for arg in error.args) if error.args else str(error)
-    return _TRANSIENT_CONNECTION_ERROR in message
+    return _TRANSIENT_CONNECTION_ERROR in message or _DEAD_CONNECTION_ERROR in message
 
 
 def _is_deadlock_victim_error(error: BaseException) -> bool:
@@ -723,7 +754,8 @@ def _connect_first_reachable(servers: list[str], **connect_kwargs: Any) -> pymss
         try:
             return pymssql.connect(server=server, **connect_kwargs)
         except pymssql.OperationalError as e:
-            if _SERVER_UNREACHABLE_ERROR not in " ".join(str(arg) for arg in e.args):
+            message = " ".join(str(arg) for arg in e.args)
+            if not any(wording in message for wording in MSSQL_SERVER_UNREACHABLE_ERRORS):
                 raise
     return pymssql.connect(server=servers[-1], **connect_kwargs)
 
@@ -841,7 +873,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
             for row in cursor:
                 if not row:
                     continue
-                table_schema, table_name, column_name, data_type, is_nullable = row
+                table_schema, table_name, column_name, data_type, is_nullable = cast(
+                    "tuple[str, str, str, str, str]", row
+                )
                 display = f"{table_schema}.{table_name}" if qualify else table_name
                 schema_list[display].append((column_name, data_type, is_nullable == "YES"))
 
@@ -890,19 +924,19 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
             params["names"] = tuple({_unqualified_table(table) for table in tables})
         query = base_query + f" AND {schema_clause} AND t.name IN %(names)s ORDER BY s.name, t.name, ic.key_ordinal"
 
+        pks: dict[str, list[str]] = collections.defaultdict(list)
         try:
             with conn.cursor(as_dict=False) as cursor:
                 cursor.execute(query, params)
-                rows = cursor.fetchall()
+                rows = cast("list[tuple[str, str, str]]", cursor.fetchall() or [])
+            for schema_name, table_name, column_name in rows:
+                display = f"{schema_name}.{table_name}" if selected_schema is None else table_name
+                if display in result:
+                    pks[display].append(column_name)
         except Exception as e:
             structlog.get_logger().warning("Failed to detect primary keys for MSSQL schemas", exc_info=e)
             return result
 
-        pks: dict[str, list[str]] = collections.defaultdict(list)
-        for schema_name, table_name, column_name in rows or []:
-            display = f"{schema_name}.{table_name}" if selected_schema is None else table_name
-            if display in result:
-                pks[display].append(column_name)
         for display, pk_cols in pks.items():
             result[display] = pk_cols
         return result
@@ -998,7 +1032,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
         try:
             with conn.cursor(as_dict=False) as cursor:
                 cursor.execute(query, params)
-                for schema_name, table_name, column_name in cursor.fetchall() or []:
+                rows = cast("list[tuple[str, str, str]]", cursor.fetchall() or [])
+                for schema_name, table_name, column_name in rows:
                     display = f"{schema_name}.{table_name}" if selected_schema is None else table_name
                     if display in result:
                         result[display].add(column_name)
@@ -1033,7 +1068,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
                 "table_name": table_name,
             },
         )
-        rows = cursor.fetchall()
+        rows = cast("list[tuple[str]]", cursor.fetchall())
         if not rows:
             return None
 
@@ -1067,7 +1102,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
             ORDER BY i.index_id, ic.key_ordinal"""
         try:
             cursor.execute(query, {"schema": schema, "table_name": table_name})
-            rows = cursor.fetchall() or []
+            rows = cast("list[tuple[str, int, bool, str, str, bool]]", cursor.fetchall() or [])
         except Exception as e:
             logger.debug(f"Could not read the unique indexes: {e}", exc_info=e)
             return []
@@ -1112,10 +1147,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
         numeric_data_types = {"numeric", "decimal", "money"}
         columns = []
         for row in cursor:
-            if row is None:
-                break
-
-            name, data_type, nullable, numeric_precision_candidate, numeric_scale_candidate = row
+            name, data_type, nullable, numeric_precision_candidate, numeric_scale_candidate = cast(
+                "tuple[str, str, int, int | None, int | None]", row
+            )
             if data_type in numeric_data_types:
                 numeric_precision = numeric_precision_candidate or DEFAULT_NUMERIC_PRECISION
                 numeric_scale = numeric_scale_candidate or DEFAULT_NUMERIC_SCALE
@@ -1127,7 +1161,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
                 MSSQLColumn(
                     name=name,
                     data_type=data_type,
-                    nullable=nullable,
+                    nullable=bool(nullable),
                     numeric_precision=numeric_precision,
                     numeric_scale=numeric_scale,
                 )
@@ -1174,22 +1208,24 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
                 # If @updateusage parameter fails, try the older version
                 cursor.execute("EXEC sp_spaceused %(full_table_name)s", {"full_table_name": full_table_name})
 
-            result = cursor.fetchone()
+            result = cast(
+                "tuple[str, str | None, str | None, str | None, str | None, str | None] | None", cursor.fetchone()
+            )
             if result is None:
                 logger.debug("fetch_table_stats: sp_spaceused returned no results")
                 return None
 
             # sp_spaceused returns: name, rows, reserved, data, index_size, unused
-            _, total_rows, _, data_size, _, _ = result
+            _, row_count_text, _, data_size, _, _ = result
 
             # Views (and other storage-less objects) return NULL for rows/data
             # from sp_spaceused. Treat that as "no stats available" and fall
             # back to safe defaults rather than crashing on int(None).
-            if total_rows is None or data_size is None:
+            if row_count_text is None or data_size is None:
                 logger.debug("fetch_table_stats: sp_spaceused returned NULL row count or data size")
                 return None
 
-            total_rows = int(total_rows)
+            total_rows = int(row_count_text)
 
             # Parse size with unit (e.g. "1024.45 MB" -> 1024.45, "MB")
             size_parts = data_size.strip().split(" ")
@@ -1215,10 +1251,14 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
         except Exception as e:
             # A transient connection death recovers on the next sync attempt with a fresh
             # connection (see `retry_on_transient_connection_error`); a tempdb-log-full error
-            # recovers once the other session's transaction ends; table stats are best-effort, so
-            # both are skipped rather than captured as tracked noise.
-            if isinstance(e, pymssql.Error) and (_is_transient_connection_error(e) or _is_tempdb_log_full_error(e)):
-                logger.debug(f"fetch_table_stats: known self-recovering MSSQL error, returning None: {e}")
+            # recovers once the other session's transaction ends; a no-resultset error means
+            # `sp_spaceused` can't report on this object at all and will say so again next time;
+            # table stats are best-effort, so all three are skipped rather than captured as
+            # tracked noise.
+            if isinstance(e, pymssql.Error) and (
+                _is_transient_connection_error(e) or _is_tempdb_log_full_error(e) or _is_no_resultset_error(e)
+            ):
+                logger.debug(f"fetch_table_stats: known MSSQL/pymssql quirk, returning None: {e}")
                 return None
             logger.debug(f"fetch_table_stats: Error: {e}. Returning None", exc_info=e)
             capture_exception(e)
@@ -1252,7 +1292,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
                 "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = %(schema)s AND TABLE_NAME = %(table)s ORDER BY ORDINAL_POSITION",
                 {"schema": schema, "table": table_name},
             )
-            rows = cursor.fetchall()
+            rows = cast("list[tuple[str]]", cursor.fetchall())
             if not rows:
                 logger.debug("fetch_average_row_size: No columns found.")
                 return None
@@ -1267,7 +1307,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pymssql.Con
             size_query = f"SELECT AVG({datalength_sum}) as avg_row_size FROM ({sample_query}) as t"
 
             cursor.execute(size_query)
-            row = cursor.fetchone()
+            row = cast("tuple[int | None] | None", cursor.fetchone())
 
             if row is None or row[0] is None:
                 logger.debug("fetch_average_row_size: No results returned.")

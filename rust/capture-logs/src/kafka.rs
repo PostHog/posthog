@@ -24,6 +24,7 @@ use tracing::log::{debug, info};
 
 // The logs consumer verifies this signature against the team it resolves from the token.
 pub const INTERNAL_LOGS_KAFKA_HEADER: &str = "posthog-internal";
+pub const FLAGGED_LABELS_KAFKA_HEADER: &str = "flagged_labels";
 
 struct KafkaContext {
     liveness: HealthHandle,
@@ -406,6 +407,7 @@ impl KafkaSink {
         min_timestamp_micros: Option<i64>,
         backfill_days: Option<u32>,
         internal_signature: Option<&str>,
+        flagged_labels: Option<&str>,
     ) -> Result<(), anyhow::Error> {
         let mut writer = Writer::with_codec(
             schema,
@@ -462,6 +464,12 @@ impl KafkaSink {
                     headers = headers.insert(Header {
                         key: INTERNAL_LOGS_KAFKA_HEADER,
                         value: Some(signature),
+                    });
+                }
+                if let Some(flagged) = flagged_labels {
+                    headers = headers.insert(Header {
+                        key: FLAGGED_LABELS_KAFKA_HEADER,
+                        value: Some(flagged),
                     });
                 }
                 headers
@@ -535,6 +543,7 @@ impl KafkaSink {
             min_kafka_log_row_timestamp_micros(&rows),
             backfill_days,
             internal_signature,
+            None,
         )
         .await?;
 
@@ -568,6 +577,7 @@ impl KafkaSink {
             None,
             None,
             None,
+            None,
         )
         .await?;
 
@@ -581,6 +591,7 @@ impl KafkaSink {
         uncompressed_bytes: u64,
         records_uncompressed_bytes: Option<u64>,
         timestamps_overridden: u64,
+        flagged_labels: Option<&str>,
     ) -> Result<(), anyhow::Error> {
         if rows.is_empty() {
             return Ok(());
@@ -611,6 +622,7 @@ impl KafkaSink {
             None,
             None,
             None,
+            flagged_labels,
         )
         .await?;
 

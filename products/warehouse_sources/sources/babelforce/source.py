@@ -7,7 +7,11 @@ from products.warehouse_sources.sources.babelforce.babelforce import (
     is_environment_valid,
     validate_credentials as validate_babelforce_credentials,
 )
-from products.warehouse_sources.sources.babelforce.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.babelforce.settings import (
+    DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -107,7 +111,12 @@ You can create an access ID and access token pair in your babelforce manager app
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            default_incremental_lookback_seconds=DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
+        )
 
     def validate_credentials(
         self,

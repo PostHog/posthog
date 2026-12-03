@@ -109,6 +109,10 @@ Every endpoint follows the same practices.
 - A test is `confirmed_flake` only with proof of recovery on the same commit. A failure without that proof is `suspected_regression`.
 - A read over optional data degrades to a typed empty answer such as `has_membership_data: false`. It never returns a 500.
 - `logic/reverts.py` recognizes a reverting pull request by its title, because GitHub records no link from a revert to the change it undid.
+  - It links a revert to the pull request it undid through the `Reverts #N` line of the revert's description. A revert without that line stays unlinked.
+  - `revert_outcomes` counts reverted pull requests by authorship and by approval. Both cohorts are aggregates over pull requests and never name an author.
+  - `revert_outcomes` counts a revert merged after `date_to`, so a past window's reverted count can still grow. `dora` makes the opposite choice and bounds recovery by `date_to`.
+  - `logic/agent_context.py` defines agent authorship once: a person's pull request whose description fills the `**Agent:**` line of the pull request template.
 - The list reads cache a pull request's lifetime cost for 5 minutes, and CI status stays live.
   - The cache key carries a hash of the cost query, so a change to the query, the prices or the tables starts a new cache.
   - A cached value is served only when the reader's HogQL catalog grants every table that the query reads.
@@ -152,7 +156,7 @@ These rules hold for the per-job views.
 These rules hold for the friction view.
 
 - The view counts friction and does not score it. A read applies curves and weights, so a weight change needs no new materialization.
-- `kickout_count` counts gate attempts where any workflow run failed. The source does not record which checks are required, so the count is an upper bound.
+- `kickout_count` counts gate attempts where a workflow run failed, or where a run that did not succeed has a failed job. The source does not record which checks are required, so the count is an upper bound.
 - The view unions every GitHub source of the team, and each row carries `source_id`. A product read filters on the one source that the caller may use.
 
 These rules hold for the stored CI rows (`logic/views/ci_rows.py`, `logic/views/incremental_floor.py`, `logic/materialized_ci.py`).
@@ -187,7 +191,9 @@ Change a decision only in a separate PR with a written reason.
   - A gate branch has the Trunk shape (`trunk-merge/pr-<n>/<id>`) or the GitHub queue shape, and the queue's bot pushed it.
   - The `pull_requests` builder drops gate pull requests, because they carry no diff and never merge.
   - A failure on a gate branch that never reached the default branch classifies as `blocking_merge_queue`.
-  - Every gate metric reads one per-PR attempt rollup, which folds bisection probes into their parent attempt.
+  - Every gate metric reads one per-PR attempt rollup, with one attempt per gate branch.
+  - A Trunk bisection probe (`trunk-merge/pr-<n>/<id>-bisection`) re-tests part of a failed batch. It is an attempt of its own, because Trunk removes the pull request from the queue when its probe fails, and its branch shares no id with the failed batch.
+  - A failed batch on the pull request's own gate branch and its failed probe count as two kickouts for one removal, so `kickout_count` stays an upper bound.
 - Cost uses a billed clock, because Depot bills from the first step and not from `started_at`.
   - `billed_elapsed` is `duration_seconds` minus `provisioning_seconds`, clamped at zero.
   - `duration_seconds` stays the wall-clock time that GitHub reports. Only the cost columns read the billed clock.
@@ -258,6 +264,8 @@ The Depot source lands `depot_job_attempts`, one row per Depot CI job attempt.
 - Depot CI is its own engine, so its runs never reach the GitHub tables.
 - `logic/views/depot_ci.py` reshapes the attempts into runs and jobs rows and unions them onto the GitHub tables.
 - Each row carries `ci_engine` (`github_actions` or `depot_ci`) and the source's native ids. A join on an integer run id or job id must also match `ci_engine`.
+- Depot reports no branch. A push run takes the branch of its ref, and a pull request run takes its PR's head branch.
+  - A scheduled run takes the default branch that the newest same-repository PR reports. Without such a PR, its branch stays NULL.
 - Depot numbers attempts per job, so the jobs builder flags the re-listed rows as `is_rerun_copy`.
 - A run with no executed job attempt has no row, so the table cannot prove that the run list is complete.
 - Depot's API reports no runner size, so every attempt is costed as the default `depot-ubuntu-24.04` sandbox.

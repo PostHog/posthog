@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.review_hog.backend.facade.enums import (
@@ -25,9 +26,9 @@ from products.review_hog.backend.facade.enums import (
     UrgencyThreshold,
 )
 
-# What the trigger runs. The default 'review' includes the resolution stage when the pull request
-# owner's `resolve_comments` setting is on; the others are the split button's explicit variants.
-# Flash never resolves comments because it must not write code.
+# What the trigger runs. 'review' includes the resolution stage when the pull request owner's
+# `resolve_comments` setting is on, so the API defaults to 'flash': a caller that names no mode must
+# not get a run that writes to the pull request. Flash never resolves comments because it must not write code.
 RUN_MODE_REVIEW = "review"
 RUN_MODE_REVIEW_ONLY = "review_only"
 RUN_MODE_RESOLVE_ONLY = "resolve_only"
@@ -92,6 +93,26 @@ DropDisposition = Literal[
     "dedup_sibling",
     "cap",
     "budget",
+]
+
+FindingOutcome = Literal["addressed", "reacted", "ignored"]
+FindingReactionSentiment = Literal["positive", "negative", "mixed"]
+FindingOutcomeMethod = Literal[
+    "judge_confirmed",
+    "judge_rejected",
+    "comment_reply",
+    # A reply from an agent other than ReviewHog itself. Engagement like `comment_reply`, kept
+    # apart so "a human responded" stays answerable as agents take over more of the replying.
+    "comment_reply_agent",
+    "comment_reaction",
+    "no_signal",
+    # A line-proximity candidate the judge never ruled on: the report exhausted its per-report
+    # judge budget. Counts as `ignored` like `no_signal` (no evidence it was addressed), but is
+    # named apart so consumers can tell "nothing touched it" from "we did not look".
+    "judge_budget_exhausted",
+    # The judge was asked and errored. Also `ignored`, and also named apart: a rate of these is
+    # a health signal about the judge, not about how the PR's authors respond to review.
+    "judge_failed",
 ]
 
 
@@ -243,6 +264,7 @@ class AutomaticReviewDecision:
 class ReviewUserRef:
     """The fields of a user that the core `UserBasicSerializer` reads."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -274,6 +296,8 @@ class ReviewRepositorySettings:
     selected: bool
     flash_for: AutomaticFlashFor | None
     review_drafts: bool
+    review_pushes: bool
+    deep_review_gated_prs: bool
     people: Sequence[ReviewRepositoryPersonEntry]
     created_by: ReviewUserRef | None
     created_at: datetime
@@ -358,6 +382,9 @@ class ReviewRepositoryOverviewEntry:
     repository_id: UUID | None
     exception: ReviewRepositoryException | None
     review_drafts: bool
+    review_pushes: bool
+    deep_review_gated_prs: bool
+    auto_approval: bool
     my_choice: ReviewUserRepositoryChoiceMode | None
     my_choice_id: UUID | None
     my_result: AutomaticReviewDecision
@@ -517,7 +544,19 @@ class ReviewLineRange:
 
 
 @frozen
+class ReviewFindingOutcome:
+    outcome: FindingOutcome
+    method: FindingOutcomeMethod
+    reviewed_head: str
+    final_head: str
+    reaction_sentiment: FindingReactionSentiment | None = None
+    reply_excerpt: str | None = None
+    comment_outdated: bool | None = None
+
+
+@frozen
 class ReviewFinding:
+    issue_key: str
     title: str
     file: str
     lines: Sequence[ReviewLineRange]
@@ -528,6 +567,7 @@ class ReviewFinding:
     source_perspective: str | None
     validator_category: ReviewIssueCategory | None
     validator_note: str
+    outcome: ReviewFindingOutcome | None = None
 
 
 @frozen
@@ -588,3 +628,12 @@ class ReviewPerspectiveStat:
 class ReviewPerspectiveStats:
     report_count: int
     perspectives: Sequence[ReviewPerspectiveStat]
+
+
+@frozen
+class ForkRecreationOutcome:
+    created: bool
+    message: str
+    pull_request_number: int | None = None
+    pull_request_url: str | None = None
+    handed_over: bool = True

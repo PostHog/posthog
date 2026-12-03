@@ -7,6 +7,33 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface PendingReviewCountsApi {
+    /** Proposed metrics you can see that wait for approval. */
+    metrics: number
+    /** Proposed joins that wait to be accepted or rejected. */
+    relationships: number
+    /** Proposed certifications that wait for review. */
+    certifications: number
+}
+
+export interface CatalogAttentionApi {
+    /** Items that wait in each review queue. Every count is 0 without data catalog access. Null when the counts could not be read, so the badge keeps its last counts. */
+    pending_review: PendingReviewCountsApi | null
+    /** Models whose last run failed or whose scheduled runs are suspended. 0 without data warehouse read access. */
+    failing_models: number
+}
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -51,6 +78,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -134,6 +166,11 @@ export interface CertificationCreateApi {
      * * `certified` - certified
      * * `deprecated` - deprecated */
     proposed_status?: ProposedStatusEnumApi
+}
+
+export interface MetricAvailabilityApi {
+    /** Whether the project has any live metric, counted before per-table access checks. */
+    has_metrics: boolean
 }
 
 /**
@@ -765,15 +802,6 @@ export interface DataCatalogMetricBulkDeleteApi {
     skipped: DataCatalogMetricBulkSkipApi[]
 }
 
-export interface PendingReviewCountsApi {
-    /** Proposed metrics you can see that wait for approval. */
-    metrics: number
-    /** Proposed joins that wait to be accepted or rejected. */
-    relationships: number
-    /** Proposed certifications that wait for review. */
-    certifications: number
-}
-
 export interface DataCatalogRelationshipProposalApi {
     readonly id: string
     /**
@@ -803,13 +831,6 @@ export interface DataCatalogRelationshipProposalApi {
     field_name: string
     /** Extra join configuration, e.g. a field mapping. */
     configuration?: unknown
-    /**
-     * Discovery confidence in this join, 0-1.
-     * @minimum 0
-     * @maximum 1
-     * @nullable
-     */
-    confidence?: number | null
     /** Why this join is proposed. */
     reasoning?: string
     /** Sampling evidence: match rates, sample values. */
@@ -907,13 +928,6 @@ export interface TopicClusterApi {
     coverage: TopicCoverageApi
 }
 
-export interface TopicDefinitionApi {
-    /** Short name of the subject. */
-    title: string
-    /** One sentence on what the topic covers. */
-    description: string
-}
-
 export interface TopicSessionCountsApi {
     /** Sampled sessions that calculated or compared data. */
     analysis: number
@@ -992,6 +1006,8 @@ export interface UncoveredGroupApi {
     draft_definition: string | null
     /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
     complexity: number
+    /** Rank score from complexity and the people who built or viewed the measure. A higher score ranks first. 0 on scans before the score existed. */
+    priority: number
 }
 
 export interface ChartSourceApi {
@@ -1056,6 +1072,8 @@ export interface ProposedMetricApi {
     agents: AgentSourceApi | null
     /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
     complexity: number
+    /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. 0 on scans before the score existed. */
+    priority: number
 }
 
 export interface UsageSnapshotPayloadApi {
@@ -1074,11 +1092,6 @@ export interface UsageSnapshotPayloadApi {
      * @nullable
      */
     topics: TopicClusterApi[] | null
-    /**
-     * The whole topic list that the next scan keeps, including topics with no sessions in this scan. Null until grouped.
-     * @nullable
-     */
-    topic_definitions: TopicDefinitionApi[] | null
     /** What the sampled sessions were about, by kind. Null until grouped. */
     topic_sessions: TopicSessionCountsApi | null
     /**
@@ -1126,6 +1139,8 @@ export interface UsageSnapshotApi {
     created_at: string
     /** The scan result, one key per section. */
     payload: UsageSnapshotPayloadApi
+    /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
+    hidden_topics: number
 }
 
 export type DataCatalogCertificationsListParams = {
@@ -1161,7 +1176,7 @@ export type DataCatalogMetricsListParams = {
      */
     offset?: number
     /**
-     * Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely metric name, and the spelled-out form of an acronym, separated by commas, such as 'mrr, monthly recurring revenue'. Results come best match first, 10 by default, and match_reason says why each one matched. Words match by stem in the name, display name, description, and definition. Synonyms do not match unless the metric's text contains them.
+     * Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
      */
     search?: string
     /**

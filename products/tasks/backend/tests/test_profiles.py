@@ -21,6 +21,7 @@ from products.tasks.backend.facade.profiles import (
     public_profile_for_origin,
     register_task_profile,
     resolve_task_origin,
+    task_profiles,
 )
 
 BUSINESS_KNOWLEDGE = get_task_profile("business_knowledge")
@@ -35,6 +36,7 @@ class TestTaskProfileRegistry(SimpleTestCase):
             ("read_without_channel", {"read_without_channel": Read.TEAM}),
             ("idle_minutes", {"idle_minutes": 5}),
             ("too_many_hidden_mcp_tools", {"mcp_exclude_tools": tuple(f"tool-{i}" for i in range(33))}),
+            ("resume_snapshot_ttl_below_one_day", {"resume_snapshot_ttl_days": 0}),
         ]
     )
     def test_rejects_an_invalid_profile(self, _name: str, overrides: dict) -> None:
@@ -101,6 +103,22 @@ class TestTaskProfileRegistry(SimpleTestCase):
 
         with patch.dict("products.tasks.backend.facade.profiles._profiles"), self.assertRaises(TaskProfileError):
             register_task_profile(second)
+
+    def test_only_the_reviewed_profiles_finish_on_turn_close(self) -> None:
+        finishing = {profile.key for profile in task_profiles() if profile.done_on_turn_close}
+
+        self.assertEqual(
+            finishing,
+            {
+                "conversations.support_reply",
+                "review_hog",
+                "signals.first_report_scout",
+                "signals.first_report_scout_full_network",
+                "signals.scout",
+                "signals.scout_full_network",
+                "signals.scout_suggestions",
+            },
+        )
 
     @parameterized.expand(
         [

@@ -225,6 +225,12 @@ export const LogsAlertsCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.'
         ),
+    send_resolved: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value."
+        ),
 })
 
 export const logsAlertsUpdateBodyNameMax = 255
@@ -400,6 +406,12 @@ export const LogsAlertsUpdateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.'
+        ),
+    send_resolved: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value."
         ),
 })
 
@@ -577,6 +589,12 @@ export const LogsAlertsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.'
         ),
+    send_resolved: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value."
+        ),
 })
 
 /**
@@ -618,6 +636,23 @@ export const LogsAlertsDestinationsCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Make a destination's message editable. A destination that sends the standard message from the alerts platform gets HogFunctions with that message, one per event kind, and stops sending from the platform. A destination that already has HogFunctions keeps them. Returns the HogFunction IDs to edit.
+ */
+export const logsAlertsDestinationsCustomizeCreateBodyHogFunctionIdsMax = 100
+
+export const LogsAlertsDestinationsCustomizeCreateBody = /* @__PURE__ */ zod.object({
+    destination_id: zod
+        .uuid()
+        .nullish()
+        .describe("The destination's `destinations[].id`. Use it for a destination with no HogFunctions."),
+    hog_function_ids: zod
+        .array(zod.uuid())
+        .max(logsAlertsDestinationsCustomizeCreateBodyHogFunctionIdsMax)
+        .optional()
+        .describe("The destination's `destinations[].hog_function_ids`, for a destination that has HogFunctions."),
+})
+
+/**
  * Delete a notification destination by deleting its HogFunction group atomically.
  */
 export const logsAlertsDestinationsDeleteCreateBodyDestinationIdsMax = 100
@@ -632,6 +667,19 @@ export const LogsAlertsDestinationsDeleteCreateBody = /* @__PURE__ */ zod.object
         .max(logsAlertsDestinationsDeleteCreateBodyDestinationIdsMax)
         .optional()
         .describe('Destination IDs, from `destinations[].id`, to delete with their HogFunctions.'),
+})
+
+/**
+ * Send a customized destination's standard message again. Its HogFunctions are deleted, with their edits, and the alerts platform sends it from then on. Only an alert the alerts platform checks can be reset.
+ */
+export const logsAlertsDestinationsResetCreateBodyHogFunctionIdsMax = 100
+
+export const LogsAlertsDestinationsResetCreateBody = /* @__PURE__ */ zod.object({
+    hog_function_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(logsAlertsDestinationsResetCreateBodyHogFunctionIdsMax)
+        .describe('Every HogFunction of the customized destination, from `destinations[].hog_function_ids`.'),
 })
 
 /**

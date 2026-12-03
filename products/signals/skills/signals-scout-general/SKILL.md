@@ -1,5 +1,6 @@
 ---
 name: signals-scout-general
+disable-model-invocation: true
 scout-display-name: General
 description: >
   Cross-product Signals scout. Looks for cross-product correlations and explores the surfaces
@@ -15,6 +16,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
 ---
 

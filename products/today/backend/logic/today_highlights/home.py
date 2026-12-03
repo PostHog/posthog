@@ -3,11 +3,11 @@ from functools import partial
 from urllib.parse import quote, urlencode
 
 from products.dashboards.backend.facade.api import home_dashboard_insights
+from products.highlights.backend.facade.api import exact, short
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.product_analytics.backend.facade.api import get_insight_series
 from products.product_analytics.backend.facade.contracts import InsightDashboardContext
 
-from ...facade.enums import HighlightLabel
-from ..highlight_rules import exact, short
 from ..highlight_series import pretty, usable_series
 from ..highlight_trends import BAD_METRIC, MONEY, UNKNOWN_DIRECTION, detect
 from ..highlight_types import Candidate, Context, Found, Source
@@ -92,7 +92,7 @@ def _tile(context: Context, short_id: str, dashboard_id: int, dashboard: Insight
         importance=0.6,
         relevance=1.0,
         title=(HOME_WORSE_SERIES if measured else HOME_WORSE).format(
-            name=short(insight.name or pretty(name), 60),
+            name=insight.name or "Untitled insight",
             series=measured,
             moved="increased" if change > 0 else "decreased",
             pct=f"{abs(change):.0f}",

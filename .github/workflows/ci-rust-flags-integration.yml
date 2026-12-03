@@ -105,7 +105,7 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: '3.14.7'
+                  python-version: '3.14.10'
 
             - name: Install uv
               uses: ./.github/actions/setup-uv
@@ -236,7 +236,8 @@ jobs:
 
             - name: Set up test database schema
               run: |
-                  python manage.py migrate --run-syncdb
+                  # --skip-checks: system checks are not needed to apply migrations (ci-backend runs them).
+                  python manage.py migrate --run-syncdb --skip-checks
               env:
                   DEBUG: '1'
                   DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_posthog'

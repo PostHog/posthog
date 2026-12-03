@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from posthog.schema import DetectorType, TrendsAlertConfig, TrendsQuery
+from posthog.schema import DetectorType, TrendsQuery
 
 from posthog.api.services.query import ExecutionMode
 from posthog.caching.calculate_results import calculate_for_query_based_insight
@@ -49,10 +49,11 @@ from products.alerts.backend.evaluation.delay import (
     apply_evaluation_delay,
     validate_evaluation_delay,
 )
+from products.alerts.backend.evaluation.series_values_shadow import compare_series_values_shadow
 from products.alerts.backend.facade.contracts import MovedAlertCheck
 from products.alerts.backend.forecast import scorer as forecast_scorer
 from products.alerts.backend.forecast.access import FORECAST_DETECTOR_NO_CREATOR_MESSAGE
-from products.alerts.backend.forecast.rules import breach_detail
+from products.alerts.backend.forecast.rules import ForecastComparison, breach_detail
 from products.alerts.backend.judge import (
     EarlierFlag,
     JudgeAttribution,
@@ -68,6 +69,27 @@ from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 
 
+def detector_filters_override(
+    query: TrendsQuery,
+    detector_config: dict[str, Any],
+    *,
+    evaluation_delay_intervals: int,
+    date_from: str | None = None,
+) -> dict | None:
+    if _is_non_time_series_trend(query):
+        return None
+    interval_value = query.interval.value if query.interval else None
+    min_samples = _compute_min_samples_for_detector(detector_config, interval_value) + 1 + evaluation_delay_intervals
+    min_date_from = _date_range_override_for_detector(query, min_samples)
+    if not date_from:
+        return min_date_from
+    # Use whichever goes further back: the caller's range or the detector minimum.
+    utc = ZoneInfo("UTC")
+    user_dt = relative_date_parse(date_from, utc)
+    min_dt = relative_date_parse(min_date_from["date_from"], utc) if min_date_from else None
+    return min_date_from if (min_dt and min_dt < user_dt) else {"date_from": date_from}
+
+
 def extract_detector_series(
     insight: Insight,
     team: Any,
@@ -80,6 +102,7 @@ def extract_detector_series(
     date_from: str | None = None,
     user: Optional[User] = None,
     evaluation_delay_intervals: int = 0,
+    alert: AlertConfiguration | None = None,
 ) -> ExtractionResult:
     """Run a trends insight over the detector's lookback window and normalize it into series.
 
@@ -89,23 +112,12 @@ def extract_detector_series(
     ``empty_query_result=True``; rows that exist but are too short to score are dropped, also leaving
     an empty series list, but with the flag False — the two cases evaluate to 0 and None respectively.
     """
-    interval_value = query.interval.value if query.interval else None
-    min_samples = _compute_min_samples_for_detector(detector_config, interval_value) + 1 + evaluation_delay_intervals
     is_non_time_series = _is_non_time_series_trend(query)
     already_complete = query_excludes_incomplete_periods(query)
     has_breakdown = _has_breakdown(query)
-
-    if is_non_time_series:
-        filters_override = None
-    elif date_from:
-        # Use whichever goes further back: the caller's range or the detector minimum.
-        min_date_from = _date_range_override_for_detector(query, min_samples)
-        utc = ZoneInfo("UTC")
-        user_dt = relative_date_parse(date_from, utc)
-        min_dt = relative_date_parse(min_date_from["date_from"], utc) if min_date_from else None
-        filters_override = min_date_from if (min_dt and min_dt < user_dt) else {"date_from": date_from}
-    else:
-        filters_override = _date_range_override_for_detector(query, min_samples)
+    filters_override = detector_filters_override(
+        query, detector_config, evaluation_delay_intervals=evaluation_delay_intervals, date_from=date_from
+    )
 
     calculation_result = calculate_for_query_based_insight(
         insight,
@@ -115,6 +127,8 @@ def extract_detector_series(
         user=user,
         filters_override=filters_override,
     )
+    if alert is not None:
+        compare_series_values_shadow(alert, query, filters_override, calculation_result, alert_kind="detector")
 
     if calculation_result.result is None:
         raise RuntimeError(f"No results found for insight with id = {insight.id}")
@@ -130,8 +144,7 @@ def extract_detector_series(
     if has_breakdown:
         results = cast(list[TrendResult], calculation_result.result)[:MAX_DETECTOR_BREAKDOWN_VALUES]
     else:
-        config = TrendsAlertConfig(type="TrendsAlertConfig", series_index=series_index)
-        results = [_pick_series_result(config, calculation_result)]
+        results = [_pick_series_result(series_index, calculation_result, query)]
 
     series: list[ComparableSeries] = []
     for result in results:
@@ -277,9 +290,9 @@ def _saved_alert_flags(team: Team, alert_id: Any) -> tuple[EarlierFlag, ...]:
     alert = AlertConfiguration.objects.filter(team_id=team.id, id=alert_id).first()
     if alert is None:
         # Imported here for the same reason as `_platform_fired_checks`'s import.
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
-        view = native_insight_alert_view(team.id, alert_id)
+        view = rowless_insight_alert_view(team.id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=team.id) if view is not None else None
     return _earlier_flags(alert) if alert is not None else ()
 
@@ -571,6 +584,7 @@ class TrendsDetectorExtractor:
             series_index=series_index,
             user=alert.created_by,
             evaluation_delay_intervals=alert.evaluation_delay_intervals,
+            alert=alert,
         )
 
     def simulate(self, insight: Insight, query: object, ctx: SimulationContext) -> tuple[ExtractionResult, str | None]:
@@ -609,7 +623,9 @@ def simulate_detector_on_insight(
     """Run a detector over historical insight data for chart visualization. Read-only (no AlertCheck).
 
     A statistical detector scores every point. The AI detector makes one live check of the
-    latest point, and reads the earlier flags of ``alert_id`` when the alert is saved.
+    latest point, and reads the earlier flags of ``alert_id`` when the alert is saved. The forecast
+    detector scores every point with a rolling one-step forecast, and returns the forecast of each point
+    so the chart can draw the expected range.
 
     ``score=False`` returns the extracted series with no scores: for a caller that only wants
     the points, such as the investigation agent's chart, and must not pay for a model call.
@@ -628,10 +644,6 @@ def simulate_detector_on_insight(
     # Read-only simulation runs outside the alert-check activity, so tag its query directly.
     tag_queries(product=Product.PRODUCT_ANALYTICS, feature=Feature.ALERTING)
     detector_type_str = detector_config.get("type", "zscore")
-    if score and detector_type_str == DetectorType.FORECAST.value:
-        # Before the query, so the preview refuses without running it. A preview of a forecast scores
-        # every point with a rolling forecast, which this function does not do.
-        raise ValueError("A preview is not available for the forecast detector yet.")
 
     # Route through the same kind→extractor registry as the alert path (check_detector_alert), so
     # simulation and evaluation can't drift: a kind added to DETECTOR_EXTRACTORS is automatically
@@ -697,12 +709,28 @@ def simulate_detector_on_insight(
         else (),
     )
 
+    if result.is_breakdown and detector_type_str == DetectorType.LLM.value:
+        # One model call per breakdown value is the cost profile the saved-alert path
+        # refuses; the preview must refuse it before the first call, not after the last.
+        raise ValueError("The AI detector does not support breakdown insights yet.")
+
+    scored_series = result.series if result.is_breakdown else result.series[:1]
+    if score and detector_type_str == DetectorType.FORECAST.value:
+        sims = _forecast_sims(
+            scored_series,
+            detector_config,
+            attribution=_judge_attribution(
+                team=insight.team,
+                user=user,
+                evaluation_id=None,
+                is_agent_billable=is_agent_billable,
+                detector_type=detector_type_str,
+            ),
+        )
+    else:
+        sims = [_sim_from_series(s, detector_config, detector_type_str, sim_context) for s in scored_series]
+
     if result.is_breakdown:
-        if detector_type_str == DetectorType.LLM.value:
-            # One model call per breakdown value is the cost profile the saved-alert path
-            # refuses; the preview must refuse it before the first call, not after the last.
-            raise ValueError("The AI detector does not support breakdown insights yet.")
-        breakdown_sims = [_sim_from_series(s, detector_config, detector_type_str, sim_context) for s in result.series]
         return {
             "data": [],
             "dates": [],
@@ -710,13 +738,13 @@ def simulate_detector_on_insight(
             "triggered_indices": [],
             "triggered_dates": [],
             "interval": interval_value,
-            "total_points": sum(sim["total_points"] for sim in breakdown_sims),
-            "anomaly_count": sum(sim["anomaly_count"] for sim in breakdown_sims),
-            "breakdown_results": breakdown_sims,
+            "total_points": sum(sim["total_points"] for sim in sims),
+            "anomaly_count": sum(sim["anomaly_count"] for sim in sims),
+            "breakdown_results": sims,
             **interval_metadata,
         }
 
-    sim = _sim_from_series(result.series[0], detector_config, detector_type_str, sim_context)
+    sim = sims[0]
     sim.pop("label", None)
     return {**sim, "interval": interval_value, **interval_metadata}
 
@@ -774,8 +802,15 @@ def _sim_from_series(
         persisted_metadata = scored.persisted_metadata
     else:
         detection = None
-    if detection is None:
-        detection = DetectionResult(is_anomaly=False)
+    return _shaped_sim(series, detection or DetectionResult(is_anomaly=False), detector_type_str, persisted_metadata)
+
+
+def _shaped_sim(
+    series: ComparableSeries,
+    detection: DetectionResult,
+    detector_type_str: str,
+    persisted_metadata: dict[str, Any],
+) -> dict[str, Any]:
     triggered = detection.triggered_indices or []
     scores = detection.all_scores if detection.all_scores else [None] * len(series.points)
 
@@ -798,3 +833,42 @@ def _sim_from_series(
         sim["rationale"] = persisted_metadata["rationale"]
         sim["kind"] = persisted_metadata.get("kind")
     return sim
+
+
+def _forecast_sims(
+    series: list[ComparableSeries], detector_config: dict[str, Any], *, attribution: JudgeAttribution
+) -> list[dict[str, Any]]:
+    """Score every point of each series with a rolling forecast, and shape each for the simulation chart.
+
+    All the series share one batched forecast call. Each sim carries the forecast of each point, so the
+    chart can draw the expected value and the range, and mark the side that fired.
+    """
+    rolling = forecast_scorer.score_every_point(
+        [np.array([point.value for point in s.points]) for s in series], detector_config, attribution=attribution
+    )
+    sims: list[dict[str, Any]] = []
+    for s, comparisons in zip(series, rolling.comparisons, strict=True):
+        triggered = [index for index, comparison in enumerate(comparisons) if comparison and comparison.fires]
+        sim = _shaped_sim(
+            s,
+            # A forecast has no score.
+            DetectionResult(is_anomaly=bool(triggered), triggered_indices=triggered),
+            DetectorType.FORECAST.value,
+            {},
+        )
+        sim["forecast"] = {
+            "lower_quantile": rolling.levels.lower,
+            "upper_quantile": rolling.levels.upper,
+            **_forecast_points(comparisons),
+        }
+        sims.append(sim)
+    return sims
+
+
+def _forecast_points(comparisons: tuple[ForecastComparison | None, ...]) -> dict[str, list[Any]]:
+    return {
+        "expected": [comparison.expected if comparison else None for comparison in comparisons],
+        "lower": [comparison.lower if comparison else None for comparison in comparisons],
+        "upper": [comparison.upper if comparison else None for comparison in comparisons],
+        "fired_side": [comparison.side if comparison else None for comparison in comparisons],
+    }

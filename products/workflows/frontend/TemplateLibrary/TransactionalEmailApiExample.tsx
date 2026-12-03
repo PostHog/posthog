@@ -18,8 +18,8 @@ const LANGUAGE_OPTIONS: { value: SnippetLanguage; label: string; 'data-attr': st
 ]
 
 const INSTALL_COMMANDS: Partial<Record<SnippetLanguage, string>> = {
-    node: 'npm install posthog-node@^5.61.2',
-    python: 'pip install "posthog>=7.81.2"',
+    node: 'npm install posthog-node@6',
+    python: 'pip install posthog~=8.0',
 }
 
 export function TransactionalEmailApiExample({
@@ -130,7 +130,7 @@ print(result.id)`,
                     address is used.
                 </li>
                 <li>
-                    The idempotency key makes a retry safe. A send with the same key within 24 hours returns the first
+                    The idempotency key makes a retry safe. A send with the same key within 7 days returns the first
                     send's message ID instead of sending the email again.
                 </li>
             </ul>

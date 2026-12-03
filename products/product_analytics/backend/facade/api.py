@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
+
+from pydantic import JsonValue
 
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
@@ -36,6 +38,7 @@ from products.product_analytics.backend.facade.contracts import (
     SavedInsightDefinition,
     SavedTrendsInsight,
     ViewableInsight,
+    ViewableInsightQuery,
 )
 from products.product_analytics.backend.models.insight import Insight
 from products.product_analytics.backend.models.insight_explanation import InsightExplanation
@@ -83,7 +86,7 @@ def create_insight_variable(
     name: str,
     type: str,
     code_name: str | None = None,
-    default_value: Any = None,
+    default_value: JsonValue = None,
     is_multi: bool = False,
 ) -> InsightVariableDefinition:
     """Add a saved query variable to the team. Runs in the caller's transaction."""
@@ -203,6 +206,20 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     return logic.with_last_viewed_at(insights)
 
 
+def insight_serializer_alerts_prefetch(*, insight_path: str) -> Prefetch:
+    """The alerts prefetch that `InsightSerializer` reads, for a queryset that reaches insights through
+    `insight_path`, such as `insight` for dashboard tiles.
+
+    The serializer reads each insight's alerts from `_prefetched_alerts`. Without this prefetch it
+    serializes `alerts: []`, so a caller that serializes insights it did not load through the insight
+    view needs it.
+    """
+    # The alerts facade imports this module, so a module-level import would be circular.
+    from products.alerts.backend.facade.api import insight_alerts_prefetch  # noqa: PLC0415
+
+    return insight_alerts_prefetch(to_attr="_prefetched_alerts", insight_path=insight_path)
+
+
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
     """The insights this viewer looked at most recently, newest first, deleted ones left out.
 
@@ -226,6 +243,19 @@ def insight_short_ids_built_by(*, team: Team, user_id: int, since: datetime, lim
 
 def insights_including_soft_deleted_for_team(*, team_id: int, insight_ids: Collection[int]) -> list[Insight]:
     return logic.insights_including_soft_deleted_for_team(team_id=team_id, insight_ids=insight_ids)
+
+
+def live_insight_ids_by_team(*, team_ids: Collection[int], insight_ids: Collection[int]) -> dict[int, set[int]]:
+    """Which of the given insights in these teams are not deleted, by team, in one query."""
+    live: dict[int, set[int]] = {}
+    if not team_ids or not insight_ids:
+        return live
+    # Every row stays inside `team_ids`, which the caller resolved; the ids only narrow that set.
+    # nosemgrep: idor-lookup-without-team
+    rows = Insight.objects.filter(team_id__in=list(team_ids), id__in=list(insight_ids))
+    for team_id, insight_id in rows.values_list("team_id", "id"):
+        live.setdefault(team_id, set()).add(insight_id)
+    return live
 
 
 def _visible_insight_rows(
@@ -316,6 +346,19 @@ def insight_ids_modified_since(*, team_ids: Collection[int], since: datetime) ->
     return logic.insight_ids_modified_since(team_ids=team_ids, since=since)
 
 
+def insight_ids_by_short_ids(*, team_id: int, short_ids: Collection[str]) -> set[int]:
+    """Ids of the live insights of this team with these short ids, in one query. Unknown short ids are left out."""
+    return logic.insight_ids_by_short_ids(team_id=team_id, short_ids=short_ids)
+
+
+def insight_ids_named_like(*, team_id: int, search: str) -> set[int]:
+    """Live insights of this team whose name contains ``search``, ignoring case, in one query.
+
+    The generated name counts only for an insight without a saved name, so a match is the name the insight shows.
+    """
+    return logic.insight_ids_named_like(team_id=team_id, search=search)
+
+
 def recent_viewers_by_insight(
     *, team_id: int, insight_ids: Collection[int], since: datetime, max_per_insight: int
 ) -> dict[int, list["User"]]:
@@ -383,6 +426,30 @@ def get_or_create_saved_insight(
     )
 
 
+def create_sample_insight(*, team_id: int, name: str, description: str, query: dict[str, Any]) -> int:
+    """Create an insight that PostHog generates for a dashboard, with no author, and return its id."""
+    return logic.create_sample_insight(team_id=team_id, name=name, description=description, query=query)
+
+
+def create_saved_insight(
+    *, team_id: int, user_id: int, name: str, description: str, query: dict[str, JsonValue]
+) -> int:
+    """Create a saved insight with a new short id, authored by this user, and return its id."""
+    return logic.create_saved_insight(team_id=team_id, user_id=user_id, name=name, description=description, query=query)
+
+
+def update_insight_description_and_query(
+    *, team_id: int, insight_id: int, description: str, query: dict[str, Any]
+) -> None:
+    """Replace the description and query of a live insight as the system, with no access check.
+
+    Does nothing when the team has no live insight with this id.
+    """
+    logic.update_insight_description_and_query(
+        team_id=team_id, insight_id=insight_id, description=description, query=query
+    )
+
+
 def saved_insight_for_update(*, team: Team, user: User, short_id: str) -> SavedInsightDefinition | None:
     access_control = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     if not access_control.check_access_level_for_resource("insight", "editor"):
@@ -406,6 +473,26 @@ def user_can_view_insight(*, team: Team, user: User, insight_id: int) -> bool:
     return access_control.check_access_level_for_object(insight, "viewer")
 
 
+def insight_ids_created_by(*, team_id: int, user_id: int, insight_ids: Collection[int] | None = None) -> set[int]:
+    """The ids of this team's insights the user created, deleted ones included, among ``insight_ids`` when given.
+    Access control exempts a creator from object rules on their own insights."""
+    insights = Insight.objects.filter(team_id=team_id, created_by_id=user_id)
+    if insight_ids is not None:
+        insights = insights.filter(id__in=insight_ids)
+    return set(insights.values_list("id", flat=True))
+
+
+def viewable_insight_ids(*, access_control: UserAccessControl, team_id: int, insight_ids: Collection[int]) -> set[int]:
+    """The ids among ``insight_ids`` of this team's insights the user may view, deleted ones included, as the
+    alert API's read gate narrows them."""
+    if not insight_ids:
+        return set()
+    insights = access_control.filter_queryset_by_access_level(
+        Insight.objects.filter(team_id=team_id, id__in=insight_ids), resource="insight"
+    )
+    return set(insights.values_list("id", flat=True))
+
+
 def viewable_insights(*, team: Team, user: User, insight_ids: Collection[int]) -> list[ViewableInsight]:
     """The live insights of this team among ``insight_ids`` that the user may view, in one query."""
     if not insight_ids:
@@ -420,15 +507,19 @@ def viewable_insights(*, team: Team, user: User, insight_ids: Collection[int]) -
     ]
 
 
-def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> dict[str, dict[str, Any]]:
-    """The stored queries of this team's live insights among ``short_ids`` that the user may view, by short ID."""
+def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> list[ViewableInsightQuery]:
+    """The stored queries of this team's live insights among ``short_ids`` that the user may view."""
     if not short_ids:
-        return {}
+        return []
     access_control = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     insights = access_control.filter_queryset_by_access_level(
         Insight.objects.filter(team_id=team.id, short_id__in=short_ids, deleted=False), resource="insight"
     )
-    return {short_id: query for short_id, query in insights.values_list("short_id", "query") if query}
+    return [
+        ViewableInsightQuery(short_id=short_id, query=query)
+        for short_id, query in insights.values_list("short_id", "query")
+        if isinstance(query, dict) and query
+    ]
 
 
 def save_saved_insight_query(
@@ -524,7 +615,7 @@ def get_insight_series(
         team,
         user,
         short_id=insight.short_id,
-        name=insight.name,
+        name=insight.name or insight.derived_name,
         query=insight.query or {},
         dashboard=dashboard,
         blocking=blocking,

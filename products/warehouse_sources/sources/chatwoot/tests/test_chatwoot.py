@@ -196,6 +196,10 @@ class TestGetRowsPaged:
             ("custom_attribute_definitions", [{"id": 4}], [4]),
             ("labels", {"payload": [{"id": 5}]}, [5]),
             ("inboxes", {"payload": [{"id": 6}]}, [6]),
+            ("campaigns", [{"id": 7, "campaign_type": "ongoing"}], [7]),
+            ("canned_responses", [{"id": 8, "short_code": "hi"}], [8]),
+            ("automation_rules", {"payload": [{"id": 9, "event_name": "message_created"}]}, [9]),
+            ("agent_bots", [{"id": 10, "system_bot": True}], [10]),
         ],
     )
     def test_single_endpoints_yield_once_without_pagination(self, endpoint, payload, expected_ids):
@@ -204,6 +208,19 @@ class TestGetRowsPaged:
         assert [item["id"] for item in result.rows] == expected_ids
         assert len(result.requests) == 1
         assert result.saved_states == []
+
+    @pytest.mark.parametrize(
+        "bot",
+        [
+            {"id": 11, "name": "Triage", "access_token": "fake-bot-token", "secret": "fake-bot-secret"},
+            {"id": 12, "name": "Router", "access_token": "fake-bot-token"},
+            {"id": 13, "name": "System", "system_bot": True},
+        ],
+    )
+    def test_agent_bot_credentials_are_not_stored(self, bot):
+        result = _driver().run("agent_bots", [ScriptedResponse(json=[bot])])
+
+        assert result.rows == [{k: v for k, v in bot.items() if k not in ("access_token", "secret")}]
 
     def test_plain_http_host_raises(self):
         driver = SourceDriver(
@@ -228,6 +245,24 @@ class TestGetRowsPaged:
         assert isinstance(result.raised, Exception)
         assert "not allowed" in str(result.raised)
         assert result.requests == []
+
+
+class TestFetchJsonRetries:
+    @mock.patch("products.warehouse_sources.sources.chatwoot.chatwoot.make_tracked_session")
+    def test_retries_a_connection_reset_mid_body_stream(self, mock_session):
+        # requests surfaces a connection reset while streaming the body (inside _read_capped_body's
+        # iter_content) as ChunkedEncodingError, a sibling of ConnectionError rather than a subclass.
+        broken = mock.MagicMock(status_code=200, ok=True, is_redirect=False, is_permanent_redirect=False)
+        broken.iter_content.side_effect = requests.exceptions.ChunkedEncodingError(
+            "Connection broken: ConnectionResetError(104, 'Connection reset by peer')"
+        )
+        mock_session.return_value.get.side_effect = [broken, _resp([{"id": 3}])]
+        manager = _make_manager()
+
+        batches = list(get_rows(None, "1", "token", "teams", TEAM_ID, mock.MagicMock(), manager))
+
+        assert [item["id"] for batch in batches for item in batch] == [3]
+        assert mock_session.return_value.get.call_count == 2
 
 
 class TestGetRowsMessages:

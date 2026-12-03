@@ -108,10 +108,11 @@ describe('transactionalEmailLogLogic', () => {
         expect(logic.values.emails.map((e) => e.message_id)).toEqual(['msg-0'])
     })
 
-    it('writes every filter but the search to the URL, keeping params it does not own', async () => {
+    it('writes every filter but the search to the URL, keeping params it does not own, and a new status drops the reason', async () => {
         logic.actions.setFilters({
             search: 'ada@example.com',
             status: 'bounced',
+            reason: 'soft',
             workflowId: 'flow-1',
             dateFrom: '-14d',
             dateTo: '2026-03-14',
@@ -120,6 +121,7 @@ describe('transactionalEmailLogLogic', () => {
         expect(router.values.searchParams).toEqual({
             tab: 'sends',
             status: 'bounced',
+            reason: 'soft',
             email: 'flow-1',
             date_from: '-14d',
             date_to: '2026-03-14',
@@ -128,6 +130,33 @@ describe('transactionalEmailLogLogic', () => {
 
         logic.actions.setFilters({ status: null, workflowId: null, dateFrom: '-7d', dateTo: null })
         expect(router.values.searchParams).toEqual({ tab: 'sends' })
+    })
+
+    it("lists only one email's sends on its own page, with the other filters read from and written to that page", async () => {
+        router.actions.push('/transactional/code-emails/code-1', { tab: 'sends', status: 'bounced', date_from: '-3d' })
+        const scoped = transactionalEmailLogLogic({ workflowId: 'flow-1' })
+        scoped.mount()
+        await expectLogic(scoped).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({
+            ...LAST_WEEK,
+            date_from: '2026-03-12T00:00:00.000Z',
+            status: 'bounced',
+            workflow_id: 'flow-1',
+            offset: '0',
+        })
+
+        scoped.actions.setFilters({ workflowId: null, status: null })
+        await expectLogic(scoped).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({
+            ...LAST_WEEK,
+            date_from: '2026-03-12T00:00:00.000Z',
+            workflow_id: 'flow-1',
+            offset: '0',
+        })
+        expect(router.values.searchParams).toEqual({ tab: 'sends', date_from: '-3d' })
+        scoped.unmount()
     })
 
     it.each([
@@ -139,18 +168,37 @@ describe('transactionalEmailLogLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         router.actions.push(
-            `/transactional/log?status=failed&email=flow-2&date_from=-3d&date_to=2026-03-14&${pageParam}`
+            `/transactional/log?status=failed&reason=sending_paused&email=flow-2&date_from=-3d&date_to=2026-03-14&${pageParam}`
         )
         await expectLogic(logic).toFinishAllListeners()
 
         expect(requests.at(-1)).toEqual({
             search: 'ada',
             status: 'failed',
+            reason: 'sending_paused',
             workflow_id: 'flow-2',
             date_from: '2026-03-12T00:00:00.000Z',
             date_to: '2026-03-14T00:00:00.000Z',
             limit: '50',
             offset,
         })
+    })
+
+    it.each([
+        ['without a status', 'reason=soft', {}],
+        ['under a status it does not belong to', 'status=failed&reason=soft', { status: 'failed' }],
+        ['under a status that is not a delivery status', 'status=constructor&reason=soft', { status: 'constructor' }],
+    ])('ignores the reason of a shared link %s, whose page shows no Reason filter', async (_name, query, sent) => {
+        router.actions.push(`/transactional/log?${query}`)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({
+            ...sent,
+            date_from: LAST_WEEK.date_from,
+            date_to: NOW,
+            limit: '50',
+            offset: '0',
+        })
+        expect(logic.values.filters.reason).toBeNull()
     })
 })

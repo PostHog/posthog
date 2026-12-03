@@ -30,6 +30,15 @@ if TYPE_CHECKING:
     from posthog.models.team import Team
 
 
+class SurveyMatchType(models.TextChoices):
+    REGEX = "regex", "regex"
+    NOT_REGEX = "not_regex", "not_regex"
+    EXACT = "exact", "exact"
+    IS_NOT = "is_not", "is_not"
+    ICONTAINS = "icontains", "icontains"
+    NOT_ICONTAINS = "not_icontains", "not_icontains"
+
+
 class Survey(FileSystemSyncMixin, RootTeamMixin, UUIDTModel):
     class SurveyType(models.TextChoices):
         POPOVER = "popover", "popover"
@@ -452,6 +461,11 @@ def ensure_question_ids(instance):
     for question in instance.questions:
         if not question.get("id"):
             question["id"] = str(uuid.uuid4())
+
+
+# The fields update_survey_iterations derives from start_date. A save that names start_date in
+# update_fields must name these too, or the derived schedule never reaches the database.
+ITERATION_SCHEDULE_FIELDS = ["iteration_start_dates", "current_iteration", "current_iteration_start_date"]
 
 
 def update_survey_iterations(sender, instance, *args, **kwargs):

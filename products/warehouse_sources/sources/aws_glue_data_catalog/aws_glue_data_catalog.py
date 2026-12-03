@@ -7,24 +7,39 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import requests
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
 from products.warehouse_sources.sources.aws_glue_data_catalog.settings import (
     BODY_RETRY_CODES,
+    CLASSIFIER_TYPES,
     COLUMN_STATISTICS_BATCH_SIZE,
     CONTENT_TYPE,
     ENDPOINTS,
     ERROR_MESSAGES,
+    NO_CAPTURE_ENDPOINTS,
     PARENT_ENDPOINTS,
     REQUEST_TIMEOUT_SECONDS,
+    SAFE_AUTHENTICATION_FIELDS,
+    SAFE_CONNECTION_PROPERTIES,
+    SAFE_OAUTH2_FIELDS,
     TABLE_OPTIMIZER_TYPES,
     TARGET_PREFIXES,
+    UNSAFE_CONNECTION_FIELDS,
+    URL_CONNECTION_PROPERTIES,
     GlueEndpoint,
 )
-from products.warehouse_sources.sources.sdk import BoundedRetry, SourceResponse, frozen, make_tracked_session
+from products.warehouse_sources.sources.sdk import (
+    BoundedRetry,
+    SourceResponse,
+    aws_redact_values,
+    camel_to_snake,
+    frozen,
+    lift_nested,
+    make_tracked_session,
+    sign_aws_request,
+)
 
 if TYPE_CHECKING:
     from products.warehouse_sources.sources.aws_glue_data_catalog._config import AwsGlueDataCatalogSourceConfig
@@ -38,7 +53,6 @@ TRANSPORT_RETRY = BoundedRetry(
     allowed_methods=frozenset({"POST"}),
     raise_on_status=False,
 )
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _REGION_PATTERN = re.compile(r"(?:us-gov|[a-z]{2})-[a-z]+-\d+")
 
 
@@ -89,9 +103,13 @@ def page_items(endpoint: GlueEndpoint, body: dict[str, Any]) -> list[dict[str, A
 
 
 class AwsGlueClient:
-    def __init__(self, config: AwsGlueDataCatalogSourceConfig, api_version: str) -> None:
-        if not config.aws_access_key_id or not config.aws_secret_access_key:
-            raise ValueError("Enter both an AWS access key ID and a secret access key.")
+    def __init__(
+        self,
+        config: AwsGlueDataCatalogSourceConfig,
+        credentials: Credentials,
+        api_version: str,
+        capture: bool = True,
+    ) -> None:
         if not _REGION_PATTERN.fullmatch(config.aws_region):
             raise ValueError("Enter an AWS region such as us-east-1.")
         if api_version not in TARGET_PREFIXES:
@@ -100,14 +118,11 @@ class AwsGlueClient:
         suffix = "amazonaws.com.cn" if self.region.startswith("cn-") else "amazonaws.com"
         self.url = f"https://glue.{self.region}.{suffix}/"
         self.target_prefix = TARGET_PREFIXES[api_version]
-        self.signer = SigV4Auth(
-            Credentials(config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token or None),
-            "glue",
-            self.region,
-        )
+        self._credentials = credentials
         self.session = make_tracked_session(
             retry=TRANSPORT_RETRY,
-            redact_values=tuple(value for value in (config.aws_secret_access_key, config.aws_session_token) if value),
+            redact_values=aws_redact_values(credentials),
+            capture=capture,
         )
 
     def close(self) -> None:
@@ -127,7 +142,7 @@ class AwsGlueClient:
             data=body,
             headers={"Content-Type": CONTENT_TYPE, "X-Amz-Target": f"{self.target_prefix}.{operation}"},
         )
-        self.signer.add_auth(request)
+        sign_aws_request(request, self._credentials, "glue", self.region)
         response = self.session.post(
             self.url,
             data=body,
@@ -144,7 +159,7 @@ class AwsGlueClient:
 
     def request_endpoint(self, endpoint: GlueEndpoint, params: dict[str, Any]) -> dict[str, Any] | None:
         try:
-            return self.request(endpoint.operation, params)
+            return self.request(endpoint.operation, {**dict(endpoint.request_params), **params})
         except AwsGlueError as error:
             # ListTableOptimizerRuns fails when the table has no optimizer of the requested type.
             if endpoint.missing_is_empty and error.code == "EntityNotFoundException":
@@ -181,8 +196,103 @@ def endpoint_spec(endpoint: str) -> GlueEndpoint:
     return ENDPOINTS[endpoint] if endpoint in ENDPOINTS else PARENT_ENDPOINTS[endpoint]
 
 
+def without_url_credentials(url: str) -> str | None:
+    url = re.split(r"[?;]", url, maxsplit=1)[0]
+    if "@" not in url:
+        return url
+    prefix, separator, rest = url.partition("//")
+    # Only the scheme://user:password@host form can be cleaned safely; other forms are dropped.
+    if not separator or ("@" in prefix and not prefix.endswith(":@")):
+        return None
+    authority, slash, path = rest.partition("/")
+    if "@" in path:
+        return None
+    return f"{prefix}//{authority.rpartition('@')[2]}{slash}{path}"
+
+
+def without_secrets(properties: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for name, value in properties.items():
+        if name not in SAFE_CONNECTION_PROPERTIES:
+            continue
+        if name in URL_CONNECTION_PROPERTIES and isinstance(value, str):
+            value = without_url_credentials(value)
+            if value is None:
+                continue
+        result[name] = value
+    return result
+
+
+def safe_authentication(config: dict[str, Any]) -> dict[str, Any]:
+    result = {key: config[key] for key in SAFE_AUTHENTICATION_FIELDS if key in config}
+    oauth2 = config.get("OAuth2Properties")
+    if isinstance(oauth2, dict):
+        safe_oauth2 = {key: oauth2[key] for key in SAFE_OAUTH2_FIELDS if key in oauth2}
+        token_url = safe_oauth2.get("TokenUrl")
+        if isinstance(token_url, str):
+            cleaned = without_url_credentials(token_url)
+            if cleaned is None:
+                del safe_oauth2["TokenUrl"]
+            else:
+                safe_oauth2["TokenUrl"] = cleaned
+        result["OAuth2Properties"] = safe_oauth2
+    return result
+
+
+def safe_connection(item: dict[str, Any]) -> dict[str, Any]:
+    result = {key: value for key, value in item.items() if key not in UNSAFE_CONNECTION_FIELDS}
+    properties = result.get("ConnectionProperties")
+    if isinstance(properties, dict):
+        result["ConnectionProperties"] = without_secrets(properties)
+    authentication = result.get("AuthenticationConfiguration")
+    if isinstance(authentication, dict):
+        result["AuthenticationConfiguration"] = safe_authentication(authentication)
+    return result
+
+
+def safe_trigger(item: dict[str, Any]) -> dict[str, Any]:
+    # Glue job arguments often carry plaintext secrets.
+    actions = item.get("Actions")
+    if not isinstance(actions, list):
+        return item
+    return {
+        **item,
+        "Actions": [
+            {key: value for key, value in action.items() if key != "Arguments"} if isinstance(action, dict) else action
+            for action in actions
+        ],
+    }
+
+
+WORKFLOW_SECRET_KEYS = frozenset({"Arguments", "DefaultRunProperties", "WorkflowRunProperties"})
+
+
+def without_job_arguments(value: Any) -> Any:
+    # Job arguments and the run properties that jobs read often carry plaintext secrets.
+    if isinstance(value, dict):
+        return {key: without_job_arguments(item) for key, item in value.items() if key not in WORKFLOW_SECRET_KEYS}
+    if isinstance(value, list):
+        return [without_job_arguments(item) for item in value]
+    return value
+
+
+def flatten_classifier(item: dict[str, Any]) -> dict[str, Any]:
+    for key, classifier_type in CLASSIFIER_TYPES.items():
+        if isinstance(item.get(key), dict):
+            return {**lift_nested(item, key), "ClassifierType": classifier_type}
+    return item
+
+
 def normalize_row(endpoint: str, item: dict[str, Any], region: str, parent_payload: dict[str, Any]) -> dict[str, Any]:
-    row = {_CAMEL_BOUNDARY.sub("_", key).lower(): value for key, value in item.items()}
+    if endpoint == "connections":
+        item = safe_connection(item)
+    elif endpoint == "triggers":
+        item = safe_trigger(item)
+    elif endpoint == "workflows":
+        item = without_job_arguments(item)
+    elif endpoint == "classifiers":
+        item = flatten_classifier(item)
+    row = {camel_to_snake(key): value for key, value in item.items()}
     row["region"] = region
     for column in endpoint_spec(endpoint).timestamp_columns:
         value = row.get(column)
@@ -190,7 +300,7 @@ def normalize_row(endpoint: str, item: dict[str, Any], region: str, parent_paylo
             row[column] = datetime.fromtimestamp(value, tz=UTC)
     for key in ("DatabaseName", "TableName", "JobName", "CrawlerName", "CatalogId", "Type"):
         if key in parent_payload:
-            row[_CAMEL_BOUNDARY.sub("_", key).lower()] = parent_payload[key]
+            row[camel_to_snake(key)] = parent_payload[key]
     if endpoint == "partitions":
         # JSON preserves value boundaries, so different partition tuples cannot share a key.
         row["partition_values"] = json.dumps(item["Values"], ensure_ascii=False, separators=(",", ":"))
@@ -204,6 +314,8 @@ def parent_payload(endpoint: str, parent: dict[str, Any]) -> dict[str, Any]:
         return {"CrawlerName": parent["name"]}
     if endpoint == "workflow_runs":
         return {"Name": parent["name"], "IncludeGraph": False}
+    if endpoint == "schema_versions":
+        return {"SchemaId": {"SchemaArn": parent["schema_arn"]}}
     payload = {"DatabaseName": parent["name"] if endpoint == "tables" else parent["database_name"]}
     if parent.get("catalog_id"):
         payload["CatalogId"] = parent["catalog_id"]
@@ -230,6 +342,12 @@ def parent_payloads(endpoint: str, parent: dict[str, Any]) -> list[dict[str, Any
     return [payload]
 
 
+def child_payloads(endpoint: str, parents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if endpoint == "workflows":
+        return [{"Names": [parent["name"] for parent in parents]}] if parents else []
+    return [payload for parent in parents for payload in parent_payloads(endpoint, parent)]
+
+
 def walk_rows(
     client: AwsGlueClient,
     endpoint: str,
@@ -239,12 +357,11 @@ def walk_rows(
     spec = endpoint_spec(endpoint)
     if spec.parent:
         for parents in walk_rows(client, spec.parent, manager):
-            for parent in parents:
-                for payload in parent_payloads(endpoint, parent):
-                    for page in client.pages(spec, payload):
-                        if page.items:
-                            yield [normalize_row(endpoint, item, client.region, payload) for item in page.items]
-                        manager.safe_point()
+            for payload in child_payloads(endpoint, parents):
+                for page in client.pages(spec, payload):
+                    if page.items:
+                        yield [normalize_row(endpoint, item, client.region, payload) for item in page.items]
+                    manager.safe_point()
         return
 
     state = manager.load_state() if checkpoint and manager.can_resume() else None
@@ -263,6 +380,7 @@ def walk_rows(
 
 def aws_glue_data_catalog_source(
     config: AwsGlueDataCatalogSourceConfig,
+    credentials: Credentials,
     endpoint: str,
     api_version: str,
     manager: ResumableSourceManager[AwsGlueDataCatalogResumeConfig],
@@ -274,7 +392,7 @@ def aws_glue_data_catalog_source(
     supports_resume = spec.parent is None
 
     def get_rows() -> Iterator[list[dict[str, Any]]]:
-        client = AwsGlueClient(config, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=endpoint not in NO_CAPTURE_ENDPOINTS)
         try:
             yield from walk_rows(client, endpoint, manager, checkpoint=supports_resume)
         finally:
@@ -297,7 +415,7 @@ def probe_endpoint(client: AwsGlueClient, endpoint: str) -> dict[str, Any] | Non
         parent = probe_endpoint(client, spec.parent)
         if parent is None:
             return None
-        payloads = parent_payloads(endpoint, parent)
+        payloads = child_payloads(endpoint, [parent])
         if not payloads:
             return None
         payload = payloads[0]
@@ -309,12 +427,12 @@ def probe_endpoint(client: AwsGlueClient, endpoint: str) -> dict[str, Any] | Non
 
 
 def validate_credentials(
-    config: AwsGlueDataCatalogSourceConfig, api_version: str, schema_name: str | None = None
+    config: AwsGlueDataCatalogSourceConfig, credentials: Credentials, api_version: str, schema_name: str | None = None
 ) -> tuple[bool, str | None]:
     if schema_name is not None and schema_name not in ENDPOINTS:
         return False, f"Unknown AWS Glue table: {schema_name}"
     try:
-        client = AwsGlueClient(config, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=schema_name not in NO_CAPTURE_ENDPOINTS)
     except ValueError as error:
         return False, str(error)
     try:
@@ -333,10 +451,10 @@ def validate_credentials(
 
 
 def probe_endpoint_permissions(
-    config: AwsGlueDataCatalogSourceConfig, api_version: str, endpoints: list[str]
+    config: AwsGlueDataCatalogSourceConfig, credentials: Credentials, api_version: str, endpoints: list[str]
 ) -> dict[str, str | None]:
     try:
-        client = AwsGlueClient(config, api_version)
+        client = AwsGlueClient(config, credentials, api_version, capture=NO_CAPTURE_ENDPOINTS.isdisjoint(endpoints))
     except ValueError as error:
         return dict.fromkeys(endpoints, str(error))
     permissions: dict[str, str | None] = {}

@@ -12,6 +12,7 @@ import { useLinkedIssuesAvailable } from 'scenes/session-recordings/player/sideb
 import { SessionRecordingSidebarTab } from '~/types'
 
 import { DebugTabBar, debugTabKeys } from './DebugTabBar'
+import { OverviewHint } from './OverviewHint'
 import { RecordingOverviewPanels } from './RecordingOverviewPanels'
 
 const ITEM_CLASS = '[&>h3]:m-0 [&>h3]:font-[inherit]'
@@ -26,13 +27,20 @@ export interface ObservationsSection {
 export function WatchPanelSections({
     observations,
     debug,
+    hintAnchor,
 }: {
     observations?: ObservationsSection
     debug: boolean
+    hintAnchor: HTMLElement | null
 }): JSX.Element {
-    const { watchPanelOpenSections, watchPanelFocusRequest } = useValues(playerSettingsLogic)
-    const { setWatchPanelOpenSections, openWatchPanelSection, setWatchDebugDock, clearWatchPanelFocus } =
-        useActions(playerSettingsLogic)
+    const { watchPanelOpenSections, watchPanelFocusRequest, overviewHintShown } = useValues(playerSettingsLogic)
+    const {
+        setWatchPanelOpenSections,
+        openWatchPanelSection,
+        setWatchDebugDock,
+        clearWatchPanelFocus,
+        dismissOverviewHint,
+    } = useActions(playerSettingsLogic)
     const { activeTab } = useValues(playerSidebarLogic)
     const { setTab } = useActions(playerSidebarLogic)
     const linkedIssuesAvailable = useLinkedIssuesAvailable()
@@ -43,8 +51,7 @@ export function WatchPanelSections({
         ...(debug ? (['debug'] as const) : []),
     ]
     const stored = watchPanelOpenSections[watchPanelOpenSections.length - 1]
-    const fallback: WatchPanelSection = observations ? 'observations' : 'overview'
-    const open: WatchPanelSection[] = stored ? [shown.includes(stored) ? stored : fallback] : []
+    const open: WatchPanelSection[] = stored && shown.includes(stored) ? [stored] : []
     const onOpenChange = (value: unknown[]): void => {
         const [opened] = value as WatchPanelSection[]
         if (opened) {
@@ -58,6 +65,13 @@ export function WatchPanelSections({
     const debugTab = debugTabs.includes(activeTab) ? activeTab : SessionRecordingSidebarTab.INSPECTOR
 
     const itemRefs = useRef<Partial<Record<WatchPanelSection, HTMLDivElement | null>>>({})
+    const overviewOpen = open.includes('overview')
+    useEffect(() => {
+        if (overviewHintShown && overviewOpen) {
+            dismissOverviewHint()
+        }
+    }, [overviewHintShown, overviewOpen, dismissOverviewHint])
+
     useEffect(() => {
         if (!watchPanelFocusRequest) {
             return
@@ -81,6 +95,7 @@ export function WatchPanelSections({
                         Overview
                     </span>
                 </AccordionTrigger>
+                {overviewHintShown && !overviewOpen && <OverviewHint anchor={hintAnchor} />}
                 <AccordionContent className="-mx-2">
                     <RecordingOverviewPanels />
                 </AccordionContent>

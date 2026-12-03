@@ -6,9 +6,8 @@ import { LemonButton } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
-import { NotFound } from 'lib/components/NotFound'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -17,7 +16,11 @@ import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
+import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingTabActions } from '../MessagingTabActions'
+import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
+import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { TransactionalRoute, transactionalRouteFor } from './transactionalRoute'
 import { TransactionalTabs } from './TransactionalTabs'
 import { TransactionalEmailWizard } from './wizard/TransactionalEmailWizard'
@@ -29,17 +32,13 @@ export const scene: SceneExport = {
 
 export function TransactionalScene(): JSX.Element {
     const { location } = useValues(router)
-    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const showWebhooks = useFeatureFlag('WORKFLOWS_EMAIL_DELIVERY_WEBHOOKS')
     // Leaving for another scene changes the URL before that scene has loaded, so this one keeps showing its last view.
     const route = transactionalRouteFor(location.pathname)
     const lastRoute = useRef<TransactionalRoute>(route ?? 'transactional')
     lastRoute.current = route ?? lastRoute.current
     const currentTab = lastRoute.current === 'webhooks' && !showWebhooks ? 'transactional' : lastRoute.current
-
-    if (!showTransactional) {
-        return <NotFound object="page" />
-    }
+    useMessagingSurfaceArrival(Scene.Transactional, currentTab)
 
     if (currentTab === 'new') {
         return <TransactionalEmailWizard />
@@ -54,7 +53,9 @@ export function TransactionalScene(): JSX.Element {
                 actions={<TransactionalSceneActions tab={currentTab} />}
             />
             <EmailSuspensionBanner />
+            <EngagementEventsBanner />
             <TransactionalTabs currentTab={currentTab} showWebhooks={showWebhooks} />
+            <ProviderImportModal />
         </SceneContent>
     )
 }
@@ -68,28 +69,31 @@ function TransactionalSceneActions({ tab }: { tab: Exclude<TransactionalRoute, '
         return <MessagingTabActions tab={tab} channelsUrl={urls.transactional('channels')} />
     }
     return (
-        <AccessControlAction
-            resourceType={AccessControlResourceType.Workflow}
-            minAccessLevel={AccessControlLevel.Editor}
-        >
-            {todayRailNav ? (
-                <Button
-                    data-attr="new-transactional-email"
-                    onClick={() => router.actions.push(urls.transactionalNew())}
-                    variant="primary"
-                >
-                    New transactional email
-                </Button>
-            ) : (
-                <LemonButton
-                    data-attr="new-transactional-email"
-                    to={urls.transactionalNew()}
-                    type="primary"
-                    size="small"
-                >
-                    New transactional email
-                </LemonButton>
-            )}
-        </AccessControlAction>
+        <>
+            <ImportFromAnotherToolButton entryPoint="transactional" dataAttr="transactional-import-from-another-tool" />
+            <AccessControlAction
+                resourceType={AccessControlResourceType.Workflow}
+                minAccessLevel={AccessControlLevel.Editor}
+            >
+                {todayRailNav ? (
+                    <Button
+                        data-attr="new-transactional-email"
+                        onClick={() => router.actions.push(urls.transactionalNew())}
+                        variant="primary"
+                    >
+                        New transactional email
+                    </Button>
+                ) : (
+                    <LemonButton
+                        data-attr="new-transactional-email"
+                        to={urls.transactionalNew()}
+                        type="primary"
+                        size="small"
+                    >
+                        New transactional email
+                    </LemonButton>
+                )}
+            </AccessControlAction>
+        </>
     )
 }

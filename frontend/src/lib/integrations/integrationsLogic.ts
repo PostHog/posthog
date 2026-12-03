@@ -24,6 +24,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { EmailIntegrationDomainGroupedType, IntegrationKind, IntegrationType } from '~/types'
+import type { TeamPublicType } from '~/types'
 
 import {
     integrationsCreate,
@@ -37,7 +38,6 @@ import type {
     GitHubAvailableInstallationApi,
     GitHubAvailableInstallationsResponseApi,
     GitHubRepoApi,
-    InstallationStatusEnumApi,
     IntegrationConfigApi,
     IntegrationKindEnumApi,
 } from 'products/integrations/frontend/generated/api.schemas'
@@ -45,7 +45,7 @@ import { ChannelType } from 'products/workflows/frontend/Channels/MessageChannel
 
 import type { AvailableSetupTaskIdsEnumApi } from '../../generated/core/api.schemas'
 import type { PreflightStatus, UserBasicType } from '../../types'
-import { ICONS, getIntegrationNameFromKind } from './utils'
+import { ICONS, type IntegrationStateMismatchDetails, getIntegrationNameFromKind } from './utils'
 
 const INTEGRATIONS_POLL_INTERVAL_MS = 30_000
 
@@ -81,6 +81,32 @@ function decodeOpaqueOAuthState(state: string | undefined): string | undefined {
         // as an expired state instead of throwing before it can redirect.
         return state
     }
+}
+
+// pinned: cookie name — `authorize` in posthog/api/integration.py sets one cookie per flow under the
+// same name, so parallel connects can't overwrite each other's token.
+const OAUTH_STATE_COOKIE_PREFIX = 'ph_oauth_state_'
+const OAUTH_STATE_COOKIE_KEY_LENGTH = 16
+// Flows started before the per-flow cookie shipped still carry the single shared cookie.
+const LEGACY_OAUTH_STATE_COOKIE = 'ph_oauth_state'
+
+function oauthStateCookieName(token: string): string {
+    return `${OAUTH_STATE_COOKIE_PREFIX}${token.slice(0, OAUTH_STATE_COOKIE_KEY_LENGTH)}`
+}
+
+function oauthStateMatches(token: string | undefined): boolean {
+    if (!token) {
+        return false
+    }
+    return getCookie(oauthStateCookieName(token)) === token || getCookie(LEGACY_OAUTH_STATE_COOKIE) === token
+}
+
+function clearOAuthStateCookie(token: string): void {
+    document.cookie = `${oauthStateCookieName(token)}=; max-age=0; path=/`
+}
+
+function hasOtherOAuthStateCookies(): boolean {
+    return document.cookie.split(';').some((cookie) => cookie.trim().startsWith(OAUTH_STATE_COOKIE_PREFIX))
 }
 
 // Search param the OAuth callback appends with the id of the integration it just created, so the
@@ -133,57 +159,7 @@ export interface integrationsLogicValues {
     getGitHubRepositories: (integrationId: number) => string[]
     getGitHubRepositoriesFull: (integrationId: number) => GitHubRepoApi[]
     getGitHubRepositoriesTotal: (integrationId: number) => number | null
-    getIntegrationsByKind: (
-        kinds: (
-            | 'apns'
-            | 'apple-ads'
-            | 'aws-redshift'
-            | 'aws-s3'
-            | 'azure-blob'
-            | 'bing-ads'
-            | 'clickup'
-            | 'customerio-app'
-            | 'customerio-track'
-            | 'customerio-webhook'
-            | 'databricks'
-            | 'email'
-            | 'email_sandbox'
-            | 'firebase'
-            | 'github'
-            | 'gitlab'
-            | 'google-ads'
-            | 'google-analytics'
-            | 'google-calendar'
-            | 'google-cloud-service-account'
-            | 'google-cloud-storage'
-            | 'google-pubsub'
-            | 'google-search-console'
-            | 'google-sheets'
-            | 'helpscout'
-            | 'hubspot'
-            | 'instagram'
-            | 'intercom'
-            | 'jira'
-            | 'linear'
-            | 'linkedin-ads'
-            | 'meta-ads'
-            | 'pardot'
-            | 'pinterest-ads'
-            | 'postgresql'
-            | 'reddit-ads'
-            | 's3-compatible'
-            | 'salesforce'
-            | 'slack'
-            | 'snapchat'
-            | 'snowflake'
-            | 'stripe'
-            | 'tiktok-ads'
-            | 'twilio'
-            | 'twitter-ads'
-            | 'vercel'
-            | 'youtube-analytics'
-        )[]
-    ) => IntegrationType[]
+    getIntegrationsByKind: (kinds: IntegrationKind[]) => IntegrationType[]
     githubAvailableInstallations: GitHubAvailableInstallationApi[] | null
     githubAvailableInstallationsResponse: GitHubAvailableInstallationsResponseApi | null
     githubAvailableInstallationsResponseLoading: boolean
@@ -230,14 +206,21 @@ export interface integrationsLogicActions {
         kind: string
         missingScopes: string[]
     } // eventUsageLogic
+    reportIntegrationStateMismatch: (
+        kind: string,
+        details: IntegrationStateMismatchDetails
+    ) => {
+        details: IntegrationStateMismatchDetails
+        kind: string
+    } // eventUsageLogic
     markTaskAsCompleted: (taskIdOrIds: AvailableSetupTaskIdsEnumApi | AvailableSetupTaskIdsEnumApi[]) => {
         taskIdOrIds: AvailableSetupTaskIdsEnumApi | AvailableSetupTaskIdsEnumApi[]
     } // globalSetupLogic
     loadCurrentTeamSuccess: (
-        currentTeam: null | import('~/types').TeamPublicType,
+        currentTeam: TeamPublicType | null,
         payload?: any
     ) => {
-        currentTeam: null | import('~/types').TeamPublicType
+        currentTeam: TeamPublicType | null
         payload?: any
     } // teamLogic
     clearIntegrations: () => {
@@ -261,6 +244,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -273,6 +257,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -289,6 +274,8 @@ export interface integrationsLogicActions {
             | 'linear'
             | 'linkedin-ads'
             | 'meta-ads'
+            | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -386,63 +373,16 @@ export interface integrationsLogicActions {
         integrations: {
             config: any
             created_at: string
-            created_by?: UserBasicType | null | undefined
+            created_by?: UserBasicType | null
             display_name: string
-            errors?: string | undefined
-            files_write_requestable?: boolean | undefined
+            errors?: string
+            files_write_requestable?: IntegrationConfigApi['files_write_requestable']
             icon_url: any
             id: number
-            installation_shared?: boolean | null | undefined
-            installation_status?: InstallationStatusEnumApi | null | undefined
-            kind:
-                | 'apns'
-                | 'apple-ads'
-                | 'aws-redshift'
-                | 'aws-s3'
-                | 'azure-blob'
-                | 'bing-ads'
-                | 'clickup'
-                | 'customerio-app'
-                | 'customerio-track'
-                | 'customerio-webhook'
-                | 'databricks'
-                | 'email'
-                | 'email_sandbox'
-                | 'firebase'
-                | 'github'
-                | 'gitlab'
-                | 'google-ads'
-                | 'google-analytics'
-                | 'google-calendar'
-                | 'google-cloud-service-account'
-                | 'google-cloud-storage'
-                | 'google-pubsub'
-                | 'google-search-console'
-                | 'google-sheets'
-                | 'helpscout'
-                | 'hubspot'
-                | 'instagram'
-                | 'intercom'
-                | 'jira'
-                | 'linear'
-                | 'linkedin-ads'
-                | 'meta-ads'
-                | 'pardot'
-                | 'pinterest-ads'
-                | 'postgresql'
-                | 'reddit-ads'
-                | 's3-compatible'
-                | 'salesforce'
-                | 'slack'
-                | 'snapchat'
-                | 'snowflake'
-                | 'stripe'
-                | 'tiktok-ads'
-                | 'twilio'
-                | 'twitter-ads'
-                | 'vercel'
-                | 'youtube-analytics'
-            needs_webhook_reconnect?: boolean | null | undefined
+            installation_shared?: IntegrationConfigApi['installation_shared']
+            installation_status?: IntegrationConfigApi['installation_status']
+            kind: IntegrationKind
+            needs_webhook_reconnect?: IntegrationConfigApi['needs_webhook_reconnect']
         }[],
         payload?: {
             callback: ((integration: IntegrationType) => void) | undefined
@@ -453,63 +393,16 @@ export interface integrationsLogicActions {
         integrations: {
             config: any
             created_at: string
-            created_by?: UserBasicType | null | undefined
+            created_by?: UserBasicType | null
             display_name: string
-            errors?: string | undefined
-            files_write_requestable?: boolean | undefined
+            errors?: string
+            files_write_requestable?: IntegrationConfigApi['files_write_requestable']
             icon_url: any
             id: number
-            installation_shared?: boolean | null | undefined
-            installation_status?: InstallationStatusEnumApi | null | undefined
-            kind:
-                | 'apns'
-                | 'apple-ads'
-                | 'aws-redshift'
-                | 'aws-s3'
-                | 'azure-blob'
-                | 'bing-ads'
-                | 'clickup'
-                | 'customerio-app'
-                | 'customerio-track'
-                | 'customerio-webhook'
-                | 'databricks'
-                | 'email'
-                | 'email_sandbox'
-                | 'firebase'
-                | 'github'
-                | 'gitlab'
-                | 'google-ads'
-                | 'google-analytics'
-                | 'google-calendar'
-                | 'google-cloud-service-account'
-                | 'google-cloud-storage'
-                | 'google-pubsub'
-                | 'google-search-console'
-                | 'google-sheets'
-                | 'helpscout'
-                | 'hubspot'
-                | 'instagram'
-                | 'intercom'
-                | 'jira'
-                | 'linear'
-                | 'linkedin-ads'
-                | 'meta-ads'
-                | 'pardot'
-                | 'pinterest-ads'
-                | 'postgresql'
-                | 'reddit-ads'
-                | 's3-compatible'
-                | 'salesforce'
-                | 'slack'
-                | 'snapchat'
-                | 'snowflake'
-                | 'stripe'
-                | 'tiktok-ads'
-                | 'twilio'
-                | 'twitter-ads'
-                | 'vercel'
-                | 'youtube-analytics'
-            needs_webhook_reconnect?: boolean | null | undefined
+            installation_shared?: IntegrationConfigApi['installation_shared']
+            installation_status?: IntegrationConfigApi['installation_status']
+            kind: IntegrationKind
+            needs_webhook_reconnect?: IntegrationConfigApi['needs_webhook_reconnect']
         }[]
         payload?: {
             callback: ((integration: IntegrationType) => void) | undefined
@@ -527,6 +420,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -539,6 +433,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -555,6 +450,8 @@ export interface integrationsLogicActions {
             | 'linear'
             | 'linkedin-ads'
             | 'meta-ads'
+            | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -594,6 +491,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -606,6 +504,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -622,6 +521,8 @@ export interface integrationsLogicActions {
             | 'linear'
             | 'linkedin-ads'
             | 'meta-ads'
+            | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -646,6 +547,7 @@ export interface integrationsLogicActions {
             | 'apple-ads'
             | 'aws-redshift'
             | 'aws-s3'
+            | 'aws-warehouse-sources'
             | 'azure-blob'
             | 'bing-ads'
             | 'clickup'
@@ -658,6 +560,7 @@ export interface integrationsLogicActions {
             | 'firebase'
             | 'github'
             | 'gitlab'
+            | 'google-admob'
             | 'google-ads'
             | 'google-analytics'
             | 'google-calendar'
@@ -674,6 +577,8 @@ export interface integrationsLogicActions {
             | 'linear'
             | 'linkedin-ads'
             | 'meta-ads'
+            | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'
@@ -739,57 +644,7 @@ export interface integrationsLogicMeta {
         ) => boolean | null
         getIntegrationsByKind: (
             providerIntegrations: IntegrationType[] | null
-        ) => (
-            kinds: (
-                | 'apns'
-                | 'apple-ads'
-                | 'aws-redshift'
-                | 'aws-s3'
-                | 'azure-blob'
-                | 'bing-ads'
-                | 'clickup'
-                | 'customerio-app'
-                | 'customerio-track'
-                | 'customerio-webhook'
-                | 'databricks'
-                | 'email'
-                | 'email_sandbox'
-                | 'firebase'
-                | 'github'
-                | 'gitlab'
-                | 'google-ads'
-                | 'google-analytics'
-                | 'google-calendar'
-                | 'google-cloud-service-account'
-                | 'google-cloud-storage'
-                | 'google-pubsub'
-                | 'google-search-console'
-                | 'google-sheets'
-                | 'helpscout'
-                | 'hubspot'
-                | 'instagram'
-                | 'intercom'
-                | 'jira'
-                | 'linear'
-                | 'linkedin-ads'
-                | 'meta-ads'
-                | 'pardot'
-                | 'pinterest-ads'
-                | 'postgresql'
-                | 'reddit-ads'
-                | 's3-compatible'
-                | 'salesforce'
-                | 'slack'
-                | 'snapchat'
-                | 'snowflake'
-                | 'stripe'
-                | 'tiktok-ads'
-                | 'twilio'
-                | 'twitter-ads'
-                | 'vercel'
-                | 'youtube-analytics'
-            )[]
-        ) => IntegrationType[]
+        ) => (kinds: IntegrationKind[]) => IntegrationType[]
         slackAvailable: (preflight: PreflightStatus | null) => boolean | undefined
         getGitHubRepositories: (
             githubRepositories: Record<number, GitHubRepoApi[]>
@@ -824,7 +679,11 @@ export const integrationsLogic = kea<integrationsLogicType>([
             globalSetupLogic,
             ['markTaskAsCompleted'],
             eventUsageLogic,
-            ['reportIntegrationConnectRejected', 'reportIntegrationScopeShortfallShown'],
+            [
+                'reportIntegrationConnectRejected',
+                'reportIntegrationScopeShortfallShown',
+                'reportIntegrationStateMismatch',
+            ],
             teamLogic,
             ['loadCurrentTeamSuccess'],
         ],
@@ -1034,6 +893,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                                 config: integration.config ?? {},
                                 created_by: integration.created_by
                                     ? {
+                                          type: integration.created_by.type,
                                           id: integration.created_by.id,
                                           uuid: integration.created_by.uuid,
                                           distinct_id: integration.created_by.distinct_id ?? '',
@@ -1353,11 +1213,15 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 return
             }
 
-            // The CSRF state cookie only lives for a few minutes (see ph_oauth_state max_age). If the
+            // The CSRF state cookie only lives for a few minutes (OAUTH_STATE_COOKIE_MAX_AGE in integration.py). If the
             // authorization round-trip outlived it, or the browser dropped the cookie, the token won't
             // match. That's recoverable by simply retrying, so say so instead of surfacing the generic
             // "Something went wrong" that a thrown error would fall back to.
-            if (token !== getCookie('ph_oauth_state')) {
+            if (!oauthStateMatches(token)) {
+                actions.reportIntegrationStateMismatch(resolvedKind, {
+                    hasToken: !!token,
+                    otherFlowCookiePresent: hasOtherOAuthStateCookies(),
+                })
                 const url = new URL(replaceUrl, window.location.origin)
                 if (landsOnErrorAwarePage(url.pathname)) {
                     url.searchParams.set(INTEGRATION_ERROR_PARAM, OAUTH_STATE_EXPIRED)
@@ -1368,6 +1232,8 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 }
                 return
             }
+
+            clearOAuthStateCookie(token)
 
             try {
                 if (source === 'mcp_store') {

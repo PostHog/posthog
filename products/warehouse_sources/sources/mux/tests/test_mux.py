@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Any
 
+import time_machine
 from unittest import mock
 
 import requests
@@ -12,6 +13,7 @@ from products.warehouse_sources.sources.mux.mux import (
     INCREMENTAL_OVERLAP,
     MuxResumeConfig,
     _as_epoch,
+    _day_windows,
     _normalize_row,
     _strip_sensitive_fields,
     get_validation_status,
@@ -77,11 +79,12 @@ class TestGetValidationStatus:
 
 
 class TestOffsetPagination:
-    def test_full_final_page_triggers_one_more_empty_fetch(self) -> None:
+    @parameterized.expand([("live_streams",), ("incidents",)])
+    def test_full_final_page_triggers_one_more_empty_fetch(self, endpoint: str) -> None:
         # An exact-multiple final page can't be distinguished from a full page, so we fetch once more.
         full_page = [{"id": str(i), "created_at": "1609869152"} for i in range(100)]
         result = _driver().run(
-            "live_streams", [ScriptedResponse(json={"data": full_page}), ScriptedResponse(json={"data": []})]
+            endpoint, [ScriptedResponse(json={"data": full_page}), ScriptedResponse(json={"data": []})]
         )
 
         assert result.raised is None
@@ -200,6 +203,101 @@ class TestMuxDataEndpoints:
         assert result.requests[0].param("page") is None
 
 
+def _epoch(value: str) -> int:
+    return int(datetime.fromisoformat(value).timestamp())
+
+
+class TestDeliveryUsage:
+    @parameterized.expand(
+        [
+            # The day that ended less than 12 hours ago is not settled, so it waits for the next sync.
+            (
+                "incremental_starts_one_day_before_watermark",
+                "2024-01-10T13:00:00+00:00",
+                "2024-01-08T00:00:00+00:00",
+                ["2024-01-07", "2024-01-08", "2024-01-09"],
+            ),
+            (
+                "unsettled_previous_day_is_left_out",
+                "2024-01-10T11:00:00+00:00",
+                "2024-01-08T00:00:00+00:00",
+                ["2024-01-07", "2024-01-08"],
+            ),
+            (
+                "watermark_on_latest_settled_day",
+                "2024-01-10T11:00:00+00:00",
+                "2024-01-09T00:00:00+00:00",
+                ["2024-01-08"],
+            ),
+            ("nothing_settled_since_watermark", "2024-01-10T11:00:00+00:00", "2024-01-10T00:00:00+00:00", []),
+        ]
+    )
+    def test_incremental_day_windows(self, _name: str, now: str, watermark: str, expected_days: list[str]) -> None:
+        with time_machine.travel(now, tick=False):
+            windows = _day_windows(MUX_ENDPOINTS["delivery_usage"], True, _epoch(watermark))
+
+        assert windows == [
+            {
+                "timeframe_start": _epoch(f"{day}T00:00:00+00:00"),
+                "timeframe_end": _epoch(f"{day}T00:00:00+00:00") + 86400,
+            }
+            for day in expected_days
+        ]
+
+    @parameterized.expand([("full_refresh", False, None), ("incremental_without_watermark", True, None)])
+    @time_machine.travel("2024-06-15T13:00:00+00:00", tick=False)
+    def test_without_watermark_reads_whole_lookback_in_days(
+        self, _name: str, should_use_incremental_field: bool, watermark: Any
+    ) -> None:
+        windows = _day_windows(MUX_ENDPOINTS["delivery_usage"], should_use_incremental_field, watermark)
+
+        assert len(windows) == AGGREGATE_LOOKBACK.days
+        assert windows[0]["timeframe_start"] == _epoch("2024-06-15T00:00:00+00:00") - AGGREGATE_LOOKBACK.days * 86400
+        assert windows[-1]["timeframe_end"] == _epoch("2024-06-15T00:00:00+00:00")
+        assert all(w["timeframe_end"] - w["timeframe_start"] == 86400 for w in windows)
+
+    @time_machine.travel("2024-01-10T13:00:00+00:00", tick=False)
+    def test_walks_pages_per_day_and_keys_rows_by_day(self) -> None:
+        day_one, day_two = _epoch("2024-01-08T00:00:00+00:00"), _epoch("2024-01-09T00:00:00+00:00")
+        full_page = [{"asset_id": f"a{i}", "delivered_seconds": 1.5} for i in range(100)]
+
+        result = _driver().run(
+            "delivery_usage",
+            [
+                ScriptedResponse(json={"data": full_page}),
+                ScriptedResponse(json={"data": [{"asset_id": "last", "delivered_seconds": 2.0}]}),
+                ScriptedResponse(
+                    json={"data": [{"asset_id": "a0", "delivered_seconds": 3.0, "created_at": "1704067200"}]}
+                ),
+            ],
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=day_two,
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/video/v1/delivery-usage"] * 3
+        assert [list(request.query["timeframe[]"]) for request in result.requests] == [
+            [str(day_one), str(day_two)],
+            [str(day_one), str(day_two)],
+            [str(day_two), str(day_two + 86400)],
+        ]
+        assert result.params("page") == ["1", "2", "1"]
+        assert len(result.rows) == 102
+        assert result.rows[100] == {
+            "asset_id": "last",
+            "delivered_seconds": 2.0,
+            "timeframe_start": day_one,
+            "timeframe_end": day_two,
+        }
+        assert result.rows[101] == {
+            "asset_id": "a0",
+            "delivered_seconds": 3.0,
+            "created_at": "1704067200",
+            "timeframe_start": day_two,
+            "timeframe_end": day_two + 86400,
+        }
+
+
 class TestMuxDataFanOut:
     @mock.patch.object(mux, "DATA_METRICS", ("views", "rebuffer_percentage"))
     def test_metric_timeseries_explodes_points_per_metric(self) -> None:
@@ -274,6 +372,52 @@ class TestMuxDataFanOut:
         assert len(result.rows) == 102
         assert result.rows[100] == {"field": "US", "value": 2, "views": 5, "metric": "views", "dimension": "country"}
         assert result.rows[101] == {"field": "fastly", "value": 3, "views": 7, "metric": "views", "dimension": "cdn"}
+
+    @mock.patch.object(mux, "DATA_METRICS", ("views", "rebuffer_percentage", "upscale_percentage"))
+    def test_metric_overall_one_row_per_metric(self) -> None:
+        result = _driver().run(
+            "metric_overall",
+            [
+                ScriptedResponse(
+                    json={
+                        "data": {"value": 5, "total_views": 5, "total_watch_time": 9000, "total_playing_time": 8000},
+                        "meta": {"aggregation": "view_end"},
+                    }
+                ),
+                ScriptedResponse(
+                    json={
+                        "data": {"value": 0.5, "total_views": 5, "total_watch_time": None, "total_playing_time": None}
+                    }
+                ),
+                ScriptedResponse(json={"data": None}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/data/v1/metrics/views/overall",
+            "/data/v1/metrics/rebuffer_percentage/overall",
+            "/data/v1/metrics/upscale_percentage/overall",
+        ]
+        assert all("timeframe[]" in request.query for request in result.requests)
+        assert result.rows == [
+            {
+                "metric": "views",
+                "value": 5,
+                "total_views": 5,
+                "total_watch_time": 9000,
+                "total_playing_time": 8000,
+                "aggregation": "view_end",
+            },
+            {
+                "metric": "rebuffer_percentage",
+                "value": 0.5,
+                "total_views": 5,
+                "total_watch_time": None,
+                "total_playing_time": None,
+                "aggregation": None,
+            },
+        ]
 
     def test_dimension_values_fan_out_routes_trace_dimensions_to_elements(self) -> None:
         result = _driver().run(

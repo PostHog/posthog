@@ -1,6 +1,8 @@
 import { Client } from 'pg'
+import { Registry, register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
@@ -10,6 +12,7 @@ import { Hub, Team } from '~/types'
 import {
     EmailSuppressionService,
     SuppressionLookupError,
+    SuppressionWriteOptions,
     emailSuppressionConfigFromEnv,
 } from './email-suppression.service'
 import { SES_NOTIFICATIONS_PER_BATCH } from './helpers/ses'
@@ -551,10 +554,13 @@ describe('EmailSuppressionService', () => {
             }
         )
 
+        // A row that only counts soft bounces is not on the team's list, so unlike a removal it must not lift the
+        // global block.
         it.each([
-            ['the team removed the address', 'removed'],
-            ['a later delivery cleared the entry', 'delivered'],
-        ] as const)('does not block when %s', async (_label, step) => {
+            ['the team removed the address', 'removed', false],
+            ['a later delivery cleared the entry', 'delivered', false],
+            ['the team only counts soft bounces from the address', 'counting', true],
+        ] as const)('decides the send by the global list when %s', async (_label, step, blocked) => {
             const email = `back-${step}-${team.id}@example.com`
             const otherTeamId = await bounceForAnotherTeam(email)
 
@@ -568,6 +574,16 @@ describe('EmailSuppressionService', () => {
                     [team.id, email],
                     'test-insert-removed-suppression'
                 )
+            } else if (step === 'counting') {
+                process.env.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD = '3'
+                const svc = newService(true)
+                await svc.recordTransientBounces(team.id, [email], 'temp', undefined, { eventId: 'first' })
+                await svc.recordTransientBounces(team.id, [email], 'temp', undefined, { eventId: 'second' })
+                expect(await readRow(email)).toMatchObject({
+                    suppressed: false,
+                    deleted: false,
+                    transient_bounce_count: 2,
+                })
             } else {
                 // Bounces stamp last_bounced_at with NOW(), so a delivery has to be newer than that.
                 await newService(true).recordDeliveries(
@@ -580,7 +596,8 @@ describe('EmailSuppressionService', () => {
                 )
             }
 
-            expect(await newService(true).isSuppressed(team.id, email)).toBe(false)
+            expect(await newService(false).isSuppressed(team.id, email)).toBe(false)
+            expect(await newService(true).isSuppressed(team.id, email)).toBe(blocked)
         })
 
         it.each([
@@ -946,7 +963,10 @@ describe('EmailSuppressionService', () => {
         ]
 
         it.each(writes)('%s rejects on a failed write only when asked to', async (_name, write) => {
-            const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+            const svc = new EmailSuppressionService(hub.postgres, {
+                ...emailSuppressionConfigFromEnv(),
+                writeRetry: { budgetMs: 0, initialDelayMs: 0 },
+            })
             await hub.postgres.end()
 
             await expect(write(svc)).resolves.toBeUndefined()
@@ -987,5 +1007,348 @@ describe('EmailSuppressionService', () => {
             const enforcing = new EmailSuppressionService(hub.postgres, { ...config, globalHardBounceEnforce: true })
             expect(await enforcing.isSuppressed(team.id, email)).toBe(true)
         })
+    })
+
+    describe('a write the database refuses', () => {
+        const OPERATIONS = [
+            'transient_bounce',
+            'hard_bounce',
+            'global_hard_bounce',
+            'complaint',
+            'delivery_reset',
+            'global_hard_bounce_clear',
+            'global_hard_bounce_copy',
+            'global_hard_bounce_release',
+        ]
+
+        type Write = (
+            svc: EmailSuppressionService,
+            email: string,
+            options?: SuppressionWriteOptions
+        ) => Promise<unknown>
+
+        const droppedWrites = async (registry: Registry = register): Promise<Record<string, number>> => {
+            const metric = await registry.getSingleMetric('cdp_email_suppression_dropped_writes_total')?.get()
+            return Object.fromEntries((metric?.values ?? []).map((v) => [String(v.labels.operation), v.value]))
+        }
+
+        const enforcing = (postgres: Pick<PostgresRouter, 'query'>): EmailSuppressionService =>
+            new EmailSuppressionService(postgres, { ...emailSuppressionConfigFromEnv(), globalHardBounceEnforce: true })
+
+        const bounceForAnotherTeam = async (email: string): Promise<void> => {
+            const otherTeamId = await createTeam(hub.postgres, team.organization_id)
+            await enforcing(hub.postgres).recordHardBounces(otherTeamId, [email], 'smtp; 550 5.1.1 user unknown')
+            await enforcing(hub.postgres).recordGlobalHardBounces([email])
+        }
+
+        const copyThenLapse = async (email: string): Promise<void> => {
+            await bounceForAnotherTeam(email)
+            await enforcing(hub.postgres).isSuppressed(team.id, email)
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_emailhardbounce
+                 SET first_bounced_at = NOW() - INTERVAL '3 days', last_bounced_at = NOW() - INTERVAL '2 days'
+                 WHERE email = $1`,
+                [email],
+                'test-lapse-global-hard-bounce'
+            )
+        }
+
+        const countedWhileLocked = async (
+            table: string,
+            write: (svc: EmailSuppressionService) => Promise<unknown>
+        ): Promise<Record<string, number>> => {
+            const impatientUrl = new URL(hub.DATABASE_URL)
+            impatientUrl.searchParams.set('options', '-c lock_timeout=100')
+            const impatient = new PostgresRouter({
+                DATABASE_URL: impatientUrl.toString(),
+                POSTGRES_CONNECTION_POOL_SIZE: 1,
+            })
+            const holder = new Client({ connectionString: hub.DATABASE_URL })
+            await holder.connect()
+            const before = await droppedWrites()
+            try {
+                await holder.query('BEGIN')
+                await holder.query(`LOCK TABLE ${table} IN EXCLUSIVE MODE`)
+
+                await write(enforcing(impatient))
+            } finally {
+                await holder.end()
+                await impatient.end()
+            }
+            const after = await droppedWrites()
+            return Object.fromEntries(
+                Object.entries(after)
+                    .map(([label, value]) => [label, value - (before[label] ?? 0)])
+                    .filter(([, delta]) => delta !== 0)
+            )
+        }
+
+        const TEAM_LIST = 'posthog_messagesuppression'
+        const GLOBAL_LIST = 'posthog_emailhardbounce'
+
+        const REFUSED_WRITES: [string, string, ((email: string) => Promise<void>) | null, Write][] = [
+            [
+                'transient_bounce',
+                TEAM_LIST,
+                null,
+                (svc, email, options) => svc.recordTransientBounces(team.id, [email], undefined, undefined, options),
+            ],
+            [
+                'hard_bounce',
+                TEAM_LIST,
+                null,
+                (svc, email, options) => svc.recordHardBounces(team.id, [email], undefined, options),
+            ],
+            [
+                'global_hard_bounce',
+                GLOBAL_LIST,
+                null,
+                (svc, email, options) => svc.recordGlobalHardBounces([email], undefined, options),
+            ],
+            [
+                'complaint',
+                TEAM_LIST,
+                null,
+                (svc, email, options) => svc.recordComplaints(team.id, [email], undefined, options),
+            ],
+            [
+                'delivery_reset',
+                TEAM_LIST,
+                null,
+                (svc, email, options) => svc.recordDeliveries(team.id, [email], new Date().toISOString(), options),
+            ],
+            [
+                'global_hard_bounce_clear',
+                GLOBAL_LIST,
+                bounceForAnotherTeam,
+                (svc, email, options) =>
+                    svc.recordDeliveries(team.id, [email], new Date().toISOString(), { clearGlobal: true, ...options }),
+            ],
+            [
+                'global_hard_bounce_copy',
+                TEAM_LIST,
+                bounceForAnotherTeam,
+                (svc, email) => svc.isSuppressed(team.id, email),
+            ],
+            ['global_hard_bounce_release', TEAM_LIST, copyThenLapse, (svc, email) => svc.isSuppressed(team.id, email)],
+        ]
+
+        describe('a dropped connection', () => {
+            // Each dropped connection moves the clock one second, so the 15-second budget runs out without real time.
+            let now = 0
+            beforeEach(() => {
+                now = 1_000_000
+                jest.spyOn(performance, 'now').mockImplementation(() => now)
+            })
+            afterEach(() => {
+                jest.restoreAllMocks()
+            })
+
+            const dropped = (): Promise<never> => {
+                now += 1_000
+                return Promise.reject(new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET')))
+            }
+
+            // Fails the next `failures` queries the way PostgresRouter reports a dropped connection.
+            type DroppingPostgres = { postgres: Pick<PostgresRouter, 'query'>; failures: number }
+            const dropping = (): DroppingPostgres => {
+                const fake: DroppingPostgres = {
+                    failures: 0,
+                    postgres: { query: (...args) => (fake.failures-- > 0 ? dropped() : hub.postgres.query(...args)) },
+                }
+                return fake
+            }
+
+            const service = (fake: DroppingPostgres): EmailSuppressionService =>
+                new EmailSuppressionService(fake.postgres, {
+                    ...emailSuppressionConfigFromEnv(),
+                    writeRetry: { budgetMs: 15_000, initialDelayMs: 0 },
+                })
+
+            const stored = async (table: string, email: string): Promise<boolean> => {
+                const column = table === GLOBAL_LIST ? 'email' : 'identifier'
+                const result = await hub.postgres.query(
+                    PostgresUse.COMMON_READ,
+                    `SELECT 1 FROM ${table} WHERE ${column} = $1`,
+                    [email],
+                    'test-read-stored-write'
+                )
+                return result.rows.length > 0
+            }
+
+            const email = (name: string): string => `${name}-${team.id}@example.com`
+
+            it.each(REFUSED_WRITES.slice(0, 4))('retries a %s write', async (operation, table, _setup, write) => {
+                const fake = dropping()
+                fake.failures = 2
+
+                await write(service(fake), email(`retried-${operation}`))
+
+                expect(await stored(table, email(`retried-${operation}`))).toBe(true)
+            })
+
+            it.each(REFUSED_WRITES.slice(0, 4))(
+                'leaves the retry of a %s write to a caller that takes the error',
+                async (operation, table, _setup, write) => {
+                    const fake = dropping()
+                    fake.failures = 1
+
+                    await expect(
+                        write(service(fake), email(`rethrown-${operation}`), { throwOnFailure: true })
+                    ).rejects.toThrow('ECONNRESET')
+
+                    expect(await stored(table, email(`rethrown-${operation}`))).toBe(false)
+                }
+            )
+
+            // Sleeps move the controlled clock too, so a retry's wait counts toward the window.
+            const slowRetries = (query: PostgresRouter['query']): EmailSuppressionService => {
+                jest.spyOn(global, 'setTimeout').mockImplementation(((resolve: () => void, ms: number) => {
+                    now += ms
+                    resolve()
+                }) as unknown as typeof setTimeout)
+                return new EmailSuppressionService(
+                    { query },
+                    { ...emailSuppressionConfigFromEnv(), writeRetry: { budgetMs: 15_000, initialDelayMs: 1_000 } }
+                )
+            }
+            const landed = (): Promise<never> => Promise.resolve({ rows: [], rowCount: 1 }) as Promise<never>
+
+            it('gives up within the budget and one try when each try fails just inside the budget', async () => {
+                const svc = slowRetries(() => {
+                    now += 13_000
+                    return dropped()
+                })
+                const started = now
+
+                await svc.recordHardBounces(team.id, [email('slow-tries')])
+
+                expect(now - started).toBeLessThanOrEqual(15_000 + 14_000)
+            })
+
+            it('keeps a write inside the window of its first failure when a later write opens a new one', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('first-window'))) {
+                        return ++laterTries === 1 ? dropped() : landed()
+                    }
+                    firstTries++
+                    return firstTries === 1 ? dropped() : firstTries === 2 ? firstHeld.then(dropped) : landed()
+                }) as PostgresRouter['query'])
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('first-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 15_000
+                await svc.recordHardBounces(team.id, [email('later-window')])
+                releaseFirst()
+                await firstWrite
+
+                expect(firstTries).toBe(2)
+            })
+
+            it('keeps a slow first try to its own budget when another write opens a window meanwhile', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('slow-first'))) {
+                        return laterTries++ === 0 ? dropped() : new Promise<never>(() => {})
+                    }
+                    return ++firstTries === 1 ? firstHeld.then(dropped) : dropped()
+                }) as PostgresRouter['query'])
+                const started = now
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('slow-first')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 7_000
+                void svc.recordHardBounces(team.id, [email('opens-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 1_000
+                releaseFirst()
+                await firstWrite
+
+                expect(now - started).toBeLessThanOrEqual(15_000 + 1_000)
+            })
+
+            it('opens a fresh window for writes after a slow first try fails past its budget', async () => {
+                let releaseSlow: () => void = () => {}
+                const slowHeld = new Promise<void>((resolve) => (releaseSlow = resolve))
+                let freshTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if ((args[2] as unknown[]).includes(email('slow-past-budget'))) {
+                        return slowHeld.then(dropped)
+                    }
+                    return ++freshTries === 1 ? dropped() : landed()
+                }) as PostgresRouter['query'])
+
+                const slowWrite = svc.recordHardBounces(team.id, [email('slow-past-budget')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 20_000
+                releaseSlow()
+                await slowWrite
+                await svc.recordHardBounces(team.id, [email('fresh')])
+
+                expect(freshTries).toBe(2)
+            })
+
+            it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
+                const fake = dropping()
+                const svc = service(fake)
+
+                fake.failures = Infinity
+                await svc.recordHardBounces(team.id, [email('exhausted')])
+                fake.failures = 0
+                await svc.recordHardBounces(team.id, [email('lands')])
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('one-try')])
+                now += 15_000
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('next-outage')])
+
+                const outcomes = await Promise.all(
+                    ['exhausted', 'lands', 'one-try', 'next-outage'].map((name) => stored(TEAM_LIST, email(name)))
+                )
+                expect(outcomes).toEqual([false, true, false, true])
+            })
+        })
+
+        it('exports every operation at zero when the service loads', async () => {
+            let registry: Registry | undefined
+            jest.isolateModules(() => {
+                registry = require('prom-client').register
+                require('./email-suppression.service')
+            })
+
+            expect(await droppedWrites(registry)).toEqual(Object.fromEntries(OPERATIONS.map((op) => [op, 0])))
+        })
+
+        it.each(REFUSED_WRITES)(
+            'counts a dropped %s write and still returns',
+            async (operation, lockedTable, setup, write) => {
+                const email = `refused-${operation}-${team.id}@example.com`
+                await setup?.(email)
+
+                expect(await countedWhileLocked(lockedTable, (svc) => write(svc, email))).toEqual({ [operation]: 1 })
+            }
+        )
+
+        it.each(REFUSED_WRITES.slice(0, 6))(
+            'leaves a %s write the caller sees fail uncounted',
+            async (operation, lockedTable, setup, write) => {
+                const email = `rethrown-${operation}-${team.id}@example.com`
+                await setup?.(email)
+
+                const moved = await countedWhileLocked(lockedTable, (svc) =>
+                    expect(write(svc, email, { throwOnFailure: true })).rejects.toThrow()
+                )
+
+                expect(moved).toEqual({})
+            }
+        )
     })
 })
