@@ -71,8 +71,8 @@ from posthog.query_scan.findings import FindingCause, build_warning
 from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
 
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, PropertyType
@@ -2303,10 +2303,10 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             team=self.team, name="secret_prop", property_type="String", type=PropertyDefinition.Type.EVENT
         )
         if reader_restricted:
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=secret,
-                organization_member=self.organization_membership,
+            create_property_access_control(
+                team_id=self.team.id,
+                property_definition_id=secret.id,
+                organization_member_id=self.organization_membership.id,
                 access_level="none",
             )
         labels = [
