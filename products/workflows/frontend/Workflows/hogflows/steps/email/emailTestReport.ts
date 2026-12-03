@@ -8,7 +8,7 @@ import { sandboxTestOutcome } from './sandboxTestResult'
 type EmailSenderKind = 'sandbox' | 'own_domain'
 
 export interface EmailTestContext {
-    surface: 'broadcast' | 'transactional_wizard' | 'message_template'
+    surface: 'broadcast'
     source?: string
 }
 
