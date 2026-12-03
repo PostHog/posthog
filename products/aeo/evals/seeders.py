@@ -27,13 +27,7 @@ from posthog.models.scoping import team_scope
 
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.check_brands import BrandMatcher, catalog_identities, identity_key, write_check_brands
-from products.aeo.backend.engines import (
-    CLAUDE_WEB_SEARCH,
-    EXA_ANSWER,
-    OPENAI_WEB_SEARCH,
-    CitationCheck,
-    build_check_fields,
-)
+from products.aeo.backend.engines import CLAUDE_WEB_SEARCH, OPENAI_WEB_SEARCH, CitationCheck, build_check_fields
 from products.aeo.backend.facade.api import get_prompt_set_overview, get_prompt_set_rankings, import_prompts
 from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, PromptImport
 from products.aeo.backend.facts import write_facts
@@ -49,6 +43,8 @@ DAYS = 12
 QUARTERS = 4
 CHECK_HOUR_UTC = 7
 WINDOW = "-30d"
+# No longer runs, but projects keep its past checks, so the seeded history still has them.
+EXA_ANSWER = "exa-answer"
 ENGINES = (CLAUDE_WEB_SEARCH, OPENAI_WEB_SEARCH, EXA_ANSWER)
 ENGINE_MODELS = {CLAUDE_WEB_SEARCH: "claude-sonnet-4-5", OPENAI_WEB_SEARCH: "gpt-5.4-mini", EXA_ANSWER: "exa-answer"}
 FAILED_ERROR = "incomplete_response: max_output_tokens"

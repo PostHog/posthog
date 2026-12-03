@@ -301,6 +301,20 @@ describe('AiIngestionPipeline', () => {
         expect(ingestedUsage[0].usageKey).toBe('ai_events')
     })
 
+    it('emits an otel span with an unmapped request type as $ai_span', async () => {
+        await runPipeline([
+            createMessage('$ai_span', {
+                $ai_ingestion_source: 'otel',
+                $ai_parent_id: 'parent-1',
+                'llm.request.type': 'constructor',
+            }),
+        ])
+
+        expect(producedForTopic(DLQ_TOPIC)).toHaveLength(0)
+        expect(producedForTopic(EVENTS_TOPIC).map((e) => e.event)).toEqual(['$ai_span'])
+        expect(producedForTopic(AI_EVENTS_TOPIC).map((e) => e.event)).toEqual(['$ai_span'])
+    })
+
     it.each(['$pageview', '$autocapture', '$identify', '$exception', 'custom_event', 'ai_generation'])(
         'DLQs non-AI %s events instead of processing them',
         async (eventName) => {

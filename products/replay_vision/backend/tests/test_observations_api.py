@@ -294,27 +294,9 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
             ("unknown_id", None),
             ("another_teams_row", "other_team"),
             ("kept_to_the_chosen_kinds", "copy", "failure,revenue"),
-            ("deprecated_names", "copy", "failure,revenue", "watch"),
-            ("new_names_win_over_deprecated", "copy", "failure,revenue", "highlight", ("watch_category", "struggle")),
-            ("new_group_wins_over_deprecated", "copy", None, "highlight", ("watch_group", "other")),
-            ("invalid_deprecated_group_ignored", "copy", None, "highlight", ("watch_group", "not-a-uuid")),
-            (
-                "invalid_deprecated_category_ignored",
-                "copy",
-                "failure,revenue",
-                "highlight",
-                ("watch_category", "routine"),
-            ),
         ]
     )
-    def test_filter_by_highlight_group(
-        self,
-        _name: str,
-        asked: str | None,
-        categories: str | None = None,
-        prefix: str = "highlight",
-        ignored: tuple[str, str] | None = None,
-    ) -> None:
+    def test_filter_by_highlight_group(self, _name: str, asked: str | None, categories: str | None = None) -> None:
         rows = {
             name: self._create_observation(
                 session_id=name, status=ObservationStatus.SUCCEEDED, completed_at=timezone.now()
@@ -343,10 +325,7 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         )
         set_rank(other_row, group=root_id)
         member = {"other_team": str(other_row.id), None: str(uuid.uuid4())}.get(asked) or str(rows[str(asked)].id)
-        query = f"{prefix}_group={member}" + (f"&{prefix}_category={categories}" if categories else "")
-        if ignored:
-            name, value = ignored
-            query += f"&{name}={rows[value].id if value in rows else value}"
+        query = f"highlight_group={member}" + (f"&highlight_category={categories}" if categories else "")
         resp = self.client.get(f"{self.observations_url(str(self.scanner.id))}?{query}")
 
         self.assertEqual(resp.status_code, 200)
@@ -543,7 +522,6 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
             ("triggered_by=hack", "triggered_by"),
             ("verdict=maybe", "verdict"),
             ("highlight_category=routine", "highlight_category"),
-            ("watch_category=routine", "watch_category"),
             ("min_score=low", "min_score"),
             ("max_score=high", "max_score"),
             ("order_by=garbage", "order_by"),
@@ -554,6 +532,40 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         resp = self.client.get(f"{self.observations_url(str(self.scanner.id))}?{query}")
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json().get("attr"), attr)
+
+    @parameterized.expand(
+        [
+            (endpoint, retired, replacement, with_replacement)
+            for endpoint in ("list", "retrieve", "stats", "session_list")
+            for retired, replacement in (("watch_group", "highlight_group"), ("watch_category", "highlight_category"))
+            for with_replacement in (False, True)
+        ]
+    )
+    def test_retired_filter_names_return_400_unless_replaced(
+        self, endpoint: str, retired: str, replacement: str, with_replacement: bool
+    ) -> None:
+        observation = self._create_observation(session_id="s1")
+        session_url = f"/api/environments/{self.team.id}/vision/observations/"
+        base = {
+            "list": self.observations_url(str(self.scanner.id)),
+            "retrieve": f"{self.observations_url(str(self.scanner.id))}{observation.id}/",
+            "stats": f"{self.observations_url(str(self.scanner.id))}stats/",
+            "session_list": session_url,
+        }[endpoint]
+        params = {retired: str(observation.id), "session_id": "s1"}
+        if with_replacement:
+            params[replacement] = str(uuid.uuid4()) if replacement == "highlight_group" else "failure"
+        resp = self.client.get(base, params)
+
+        if not with_replacement:
+            self.assertEqual(resp.status_code, 400)
+            self.assertEqual(resp.json()["attr"], retired)
+            self.assertIn(replacement, resp.json()["detail"])
+            return
+        self.assertEqual(resp.status_code, 200)
+        if endpoint == "list":
+            # Nothing is ranked, so the new name filters every row out while the old one is ignored.
+            self.assertEqual(resp.json()["results"], [])
 
     def test_order_by_result_score_ignores_non_numeric_payloads(self) -> None:
         scorer = self._create_scanner(
