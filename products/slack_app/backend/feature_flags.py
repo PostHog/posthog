@@ -57,6 +57,7 @@ SLACK_APP_AGENT_DESIGN_FLAG = "slack-app-agent-design"
 SLACK_APP_ONBOARDING_FLAG = "slack-app-onboarding"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
 SLACK_APP_DAILY_FOCUS_POSTHOG_CONTEXT_FLAG = "slack-app-daily-focus-posthog-context"
+SLACK_APP_DAILY_FOCUS_DEBUG_RERUN_FLAG = "slack-app-daily-focus-debug-rerun"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
@@ -248,6 +249,17 @@ def is_slack_app_daily_focus_posthog_context_enabled(integration: IntegrationRec
         SLACK_APP_DAILY_FOCUS_POSTHOG_CONTEXT_FLAG,
         integration,
         failure_log_key="slack_app_daily_focus_posthog_context_feature_flag_check_failed",
+        distinct_id=distinct_id,
+    )
+
+
+def is_slack_app_daily_focus_debug_rerun_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    """The Home tab button that starts the person's daily work focus again now, to debug the agent. Each click
+    starts a sandbox, so the button is for the team, not for customers."""
+    return _workspace_flag_enabled(
+        SLACK_APP_DAILY_FOCUS_DEBUG_RERUN_FLAG,
+        integration,
+        failure_log_key="slack_app_daily_focus_debug_rerun_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

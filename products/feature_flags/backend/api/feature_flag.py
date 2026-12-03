@@ -561,16 +561,16 @@ def _validate_behavioral_cohort_for_feature_flag(
             return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a realtime cohort, so feature flags can't target it. Open the cohort's page to see why it isn't realtime.",
+                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Realtime is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn realtime on, or to see why it can't be turned on.",
+                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
                 code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as realtime.",
+            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
             code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
@@ -3556,7 +3556,7 @@ class EvaluationReasonSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Carries the extra signal when the "
-            "reason code is coarse, for example a non-match decided by a behavioral or realtime cohort "
+            "reason code is coarse, for example a non-match decided by a behavioral or real-time cohort "
             "whose membership is not fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -3757,7 +3757,7 @@ class FeatureFlagTestEvaluationResponseSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Set when the reason code is coarse, "
-            "for example a non-match decided by a behavioral or realtime cohort whose membership is not "
+            "for example a non-match decided by a behavioral or real-time cohort whose membership is not "
             "fully evaluated here, which can disagree with the cohort's member list."
         ),
     )

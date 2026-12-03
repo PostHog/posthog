@@ -1169,8 +1169,8 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert [result["status"] for result in preview["results"]] == ["preview", "preview"]
         assert len(self._imported_cohorts()) == 1
         preview_notes = [note["message"] for result in preview["results"] for note in result["notes"]]
-        assert any("Importing for real creates the realtime cohort" in note for note in preview_notes)
-        assert not any("Create a realtime cohort with these conditions" in note for note in preview_notes)
+        assert any("Importing for real creates the real-time cohort" in note for note in preview_notes)
+        assert not any("Create a real-time cohort with these conditions" in note for note in preview_notes)
 
         first = self._segment_import()
         second = self._segment_import()
@@ -1295,7 +1295,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             ("a rule with no cohort equivalent", {"untranslatable": True}, "plan changed"),
             ("an API key without the cohort scope", {"scopes": ["hog_flow:write"]}, "cohort:write"),
             ("a user without cohort access", {"cohort_access": False}, "edit access to cohorts"),
-            ("a project without realtime cohorts", {"realtime": False}, "Realtime cohorts aren't available"),
+            ("a project without realtime cohorts", {"realtime": False}, "Real-time cohorts aren't available"),
             ("an organization without cohort triggers", {"cohort_triggers": False}, "Cohort triggers aren't available"),
         ]
     )
@@ -1337,6 +1337,9 @@ class TestWorkflowImportAPI(APIBaseTest):
         trigger_result = response["results"][0]
         assert trigger_result["status"] == "created", trigger_result["validation_errors"]
         assert any(reason in note["message"] for note in trigger_result["notes"])
+        assert any(
+            "Create a real-time cohort with these conditions" in note["message"] for note in trigger_result["notes"]
+        )
         assert HogFlow.objects.get(pk=trigger_result["workflow_id"]).trigger["type"] == "event"
 
     def test_reimport_leaves_a_workflow_the_user_cannot_edit(self) -> None:
