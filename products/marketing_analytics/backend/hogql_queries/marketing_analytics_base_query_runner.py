@@ -29,6 +29,7 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.database.schema.channel_type import ChannelTypeExprs, create_channel_type_expr
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 
+from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.hogql_queries.query_runner import AnalyticsQueryResponseProtocol, AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_compare_to_date_range import QueryCompareToDateRange
@@ -139,6 +140,12 @@ COSTS_SYNC_INVALIDATION_MAX_AGE_SECONDS = 3 * 24 * 60 * 60  # 3 days
 # match the warmer, which already chunks a day at a time (MARKETING_PRECOMPUTE_CHUNK_DAYS). The cost
 # is more, narrower inserts on a cold read rather than one wide one.
 COSTS_PRECOMPUTE_MAX_WINDOW_DAYS = 1
+
+
+@frozen
+class _CostDaysSplit:
+    precomputed: QueryDateRange | None
+    live: QueryDateRange | None
 
 
 def costs_precompute_ttl_schedule(source_synced_at: datetime | None) -> TtlSchedule:
@@ -435,11 +442,12 @@ class MarketingAnalyticsBaseQueryRunner(
         if is_forced_refresh_request() and not is_refresher:
             # A user read cannot rebuild the days a sync may still revise, so a forced refresh reads
             # them live and keeps every older day on the precompute.
-            precompute_range, live_range = self._split_off_revisable_cost_days(date_range)
-            if precompute_range is None:
+            split = self._split_off_revisable_cost_days(date_range)
+            if split.precomputed is None:
                 self._costs_precompute_outcome = "fallback_forced_refresh"
                 return None
-            date_range = precompute_range
+            date_range = split.precomputed
+            live_range = split.live
         # Adapters at the materialization grain (not the drill-down level, which may be SOURCE/CHANNEL).
         mat_context = QueryContext(
             date_range=date_range,
@@ -565,18 +573,16 @@ class MarketingAnalyticsBaseQueryRunner(
             return cost_sources[0]
         return ast.SelectSetQuery.create_from_queries(cost_sources, set_operator="UNION ALL")
 
-    def _split_off_revisable_cost_days(
-        self, date_range: QueryDateRange
-    ) -> tuple[QueryDateRange | None, QueryDateRange | None]:
+    def _split_off_revisable_cost_days(self, date_range: QueryDateRange) -> _CostDaysSplit:
         # The boundary is a calendar day, and both the native read and the adapters compare a cost date's
         # midnight against the range bounds in the team's timezone, so the boundary day lands on one side only.
         first_revisable_day = (
             django_timezone.now() - timedelta(seconds=COSTS_SYNC_INVALIDATION_MAX_AGE_SECONDS)
         ).date()
         if date_range.date_to().date() < first_revisable_day:
-            return date_range, None
+            return _CostDaysSplit(precomputed=date_range, live=None)
         if date_range.date_from().date() >= first_revisable_day:
-            return None, date_range
+            return _CostDaysSplit(precomputed=None, live=date_range)
 
         def sub_range(date_from: str, date_to: str) -> QueryDateRange:
             return QueryDateRange(
@@ -586,9 +592,9 @@ class MarketingAnalyticsBaseQueryRunner(
                 now=django_timezone.now(),
             )
 
-        return (
-            sub_range(date_range.date_from_str, (first_revisable_day - timedelta(days=1)).isoformat()),
-            sub_range(first_revisable_day.isoformat(), date_range.date_to_str),
+        return _CostDaysSplit(
+            precomputed=sub_range(date_range.date_from_str, (first_revisable_day - timedelta(days=1)).isoformat()),
+            live=sub_range(first_revisable_day.isoformat(), date_range.date_to_str),
         )
 
     def _costs_native_read_query(
