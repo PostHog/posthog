@@ -28,9 +28,10 @@ _FEATURE_FLAGS_KEY = "$feature_flags"
 # as the start of a query parameter.
 _ENCODED_DOT_SQL = r"'\x252E'"
 
-_MEMBER_EDGE = r'[^%_"\\{}:,\x00-\x1f]'
+_JSON_ESCAPED = r'"\\\x00-\x1f\u2028\u2029'
+_MEMBER_EDGE = rf"[^%_{{}}\[\]:,{_JSON_ESCAPED}]"
 _ONE_MEMBER_PATTERN = re.compile(
-    rf'%(?={_MEMBER_EDGE})(?:[^%_"\\\x00-\x1f]|(?<={_MEMBER_EDGE})_(?={_MEMBER_EDGE}))+(?<={_MEMBER_EDGE})%'
+    rf"%(?={_MEMBER_EDGE})(?:[^%_{_JSON_ESCAPED}]|(?<={_MEMBER_EDGE})_(?={_MEMBER_EDGE}))+(?<={_MEMBER_EDGE})%"
 )
 
 
@@ -39,9 +40,17 @@ def matches_within_one_member(like_pattern: str) -> bool:
 
     A match that spans members needs a quote, or a separator at an edge of the pattern, as in `%:5%` or `%5,%`. A `_`
     can stand for one of those characters, so it needs an ordinary character on each side. The document text also
-    escapes quotes, backslashes and control characters, so a pattern that has one of them needs that text.
+    escapes the characters of `_JSON_ESCAPED`, so a pattern that has one of them needs that text.
     """
     return _ONE_MEMBER_PATTERN.fullmatch(like_pattern) is not None
+
+
+def wildcard_needs_json_text(like_pattern: str) -> bool:
+    """Whether a pattern must be tested against the JSON text of each name and value.
+
+    A `_` stands for one character, and the document text writes each character of `_JSON_ESCAPED` as two or more.
+    """
+    return "_" in like_pattern
 
 
 def declared_string_paths(subcolumns: dict[str, str]) -> tuple[str, ...]:
@@ -109,6 +118,10 @@ def json_member_pairs_sql(
     return f"arrayMap(kv -> concat(toJSONString(kv.1), ':', {value}), {members})"
 
 
+def _is_container_text_sql(text_sql: str) -> str:
+    return f"(startsWith({text_sql}, '[') or startsWith({text_sql}, '{{')) and isValidJSON({text_sql})"
+
+
 def json_value_sql(path_sql: str) -> str:
     """The JSON of the value at an undeclared path of a JSON column, or NULL when the row has no such key.
 
@@ -116,8 +129,7 @@ def json_value_sql(path_sql: str) -> str:
     that object or array, the way `json_member_pairs_sql` puts it into a document.
     """
     text = f"CAST({path_sql}, 'Nullable(String)')"
-    is_container = f"(startsWith({text}, '[') or startsWith({text}, '{{')) and isValidJSON({text})"
-    return f"if(isNull({path_sql}), NULL, if({is_container}, {text}, toJSONString({path_sql})))"
+    return f"if(isNull({path_sql}), NULL, if({_is_container_text_sql(text)}, {text}, toJSONString({path_sql})))"
 
 
 def _feature_flag_variant_sql(value_sql: str) -> str:
@@ -193,15 +205,18 @@ def _json_members_match_sql(
     document_sql: str,
     matches: Callable[[str], str],
     *,
+    in_json_text: bool,
     exclude_key: str | None = None,
     declared_string_paths: Iterable[str] = (),
 ) -> str:
-    decoded_name = f"replaceAll(name, {_ENCODED_DOT_SQL}, '.')"
+    name, value = f"replaceAll(name, {_ENCODED_DOT_SQL}, '.')", "value"
+    if in_json_text:
+        name, value = f"toJSONString({name})", f"if({_is_container_text_sql(value)}, {value}, toJSONString({value}))"
     conditions = [
-        f"({matches('value')} or {matches(decoded_name)})",
         *_present_member_conditions(
             "name", "value = ''", exclude_key=exclude_key, declared_string_paths=declared_string_paths
         ),
+        f"({matches(value)} or {matches(name)})",
     ]
     return (
         f"arrayExists((name, value) -> {' and '.join(conditions)}, "
@@ -209,10 +224,15 @@ def _json_members_match_sql(
     )
 
 
-def person_document_matches_sql(person_properties_sql: str, matches: Callable[[str], str]) -> str:
+def person_document_matches_sql(
+    person_properties_sql: str, matches: Callable[[str], str], *, in_json_text: bool
+) -> str:
     """Whether `matches` holds for a name or a value of `person_document_sql`, without building the document."""
     return _json_members_match_sql(
-        person_properties_sql, matches, declared_string_paths=PERSON_PROPERTIES_DECLARED_STRING_PATHS
+        person_properties_sql,
+        matches,
+        in_json_text=in_json_text,
+        declared_string_paths=PERSON_PROPERTIES_DECLARED_STRING_PATHS,
     )
 
 
@@ -221,23 +241,30 @@ def event_document_matches_sql(
     temporary_properties_sql: str,
     feature_flags_sql: str,
     matches: Callable[[str], str],
+    *,
+    in_json_text: bool,
 ) -> str:
     """Whether `matches` holds for a name or a value of `event_document_sql`, without building the document.
 
-    `matches` prints a substring test of the SQL it gets. The entries of `$active_feature_flags` are flag names, so the
+    `matches` prints a substring test of the SQL it gets. With `in_json_text` it gets each name and value as the
+    document escapes them, see `wildcard_needs_json_text`. The entries of `$active_feature_flags` are flag names, so the
     test of `$feature/<key>` covers them.
     """
     flag_name = f"concat({escape_clickhouse_string(FEATURE_FLAG_PROPERTY_PREFIX)}, key)"
+    flag_value = _feature_flag_variant_sql("value")
+    if in_json_text:
+        flag_name, flag_value = f"toJSONString({flag_name})", f"toJSONString({flag_value})"
     conditions = [
         _json_members_match_sql(
             properties_sql,
             matches,
+            in_json_text=in_json_text,
             exclude_key=_FEATURE_FLAGS_KEY,
             declared_string_paths=EVENTS_PROPERTIES_DECLARED_STRING_PATHS,
         ),
-        f"arrayExists((key, value) -> {matches(flag_name)} or {matches(_feature_flag_variant_sql('value'))}, "
+        f"arrayExists((key, value) -> {matches(flag_name)} or {matches(flag_value)}, "
         f"mapKeys({feature_flags_sql}), mapValues({feature_flags_sql}))",
         f"(notEmpty({feature_flags_sql}) and {matches(escape_clickhouse_string('$active_feature_flags'))})",
-        _json_members_match_sql(temporary_properties_sql, matches),
+        _json_members_match_sql(temporary_properties_sql, matches, in_json_text=in_json_text),
     ]
     return f"or({', '.join(conditions)})"

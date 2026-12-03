@@ -1521,10 +1521,15 @@ class TestPrinter(BaseTest):
             ("flag_sentinel", "%$false%", set(), True),
             ("active_flags_name", "%$active_feature_flags%", {2}, True),
             ("wildcard_inside_name", "%new_checkout%", {2}, True),
+            ("wildcard_not_for_escaped_quote", "%free_trial%", set(), True),
+            ("wildcard_for_escaping_backslash", "%first_nsecond%", {1}, True),
+            ("wildcard_for_quote_inside_array_text", "% _red%", {3}, True),
             ("name_and_value", '%"plan":"free%', {0}, False),
             ("colon_before_number", "%:57%", {0}, False),
             ("brace_after_number", "%57}%", {0}, False),
             ("wildcard_for_quote", "%seats_:57%", {0}, False),
+            ("bracket_of_active_flags", "%[%", {2, 3}, False),
+            ("escaped_line_separator", "%up\u2028down%", set(), False),
             ("two_texts", "%free%seats%", {0}, False),
             ("anchored", "free tier%", set(), False),
         ]
@@ -1534,10 +1539,13 @@ class TestPrinter(BaseTest):
         self, _name: str, pattern: str, expected: set[int], searches_members: bool
     ) -> None:
         documents: list[tuple[dict[str, object], dict[str, object]]] = [
-            ({"plan": "free tier", "seats": 57}, {}),
+            ({"label": 'free"trial', "plan": "free tier", "seats": 57}, {}),
             ({"customer.tier": "pro", "$browser": "Chrome", "note": "first\nsecond"}, {}),
             ({"$feature_flags": {"new-checkout": "$false", "button": "blue"}}, {}),
-            ({"items": [{"sku": "A-17"}]}, {"$exception_list": "stack trace"}),
+            (
+                {"items": [{"sku": "A-17"}], "tags": '["green", "red"]', "memo": "up\u2028down"},
+                {"$exception_list": "stack trace"},
+            ),
         ]
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         search = self._expr(f"toString(properties) ILIKE '{pattern}'", context)

@@ -54,6 +54,7 @@ from posthog.hogql.printer.events_json_document import (
     matches_within_one_member,
     person_document_matches_sql,
     person_document_sql,
+    wildcard_needs_json_text,
 )
 from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
@@ -825,6 +826,7 @@ class ClickHousePrinter(BasePrinter):
             return None
 
         pattern = self.visit(node.right)
+        in_json_text = wildcard_needs_json_text(node.right.value)
 
         def matches(text_sql: str) -> str:
             return f"{function_name}({text_sql}, {pattern})"
@@ -833,10 +835,14 @@ class ClickHousePrinter(BasePrinter):
         if resolved_field.name == "properties":
             feature_flags_sql = self._visible_feature_flags_sql(field_sql, restricted_flags=[])
             search = event_document_matches_sql(
-                field_sql, self._temporary_properties_sql(field_sql), feature_flags_sql, matches
+                field_sql,
+                self._temporary_properties_sql(field_sql),
+                feature_flags_sql,
+                matches,
+                in_json_text=in_json_text,
             )
         elif resolved_field.name == "person_properties":
-            search = person_document_matches_sql(field_sql, matches)
+            search = person_document_matches_sql(field_sql, matches, in_json_text=in_json_text)
         else:
             return None
         is_negated = node.op in (ast.CompareOperationOp.NotLike, ast.CompareOperationOp.NotILike)
