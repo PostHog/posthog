@@ -12,6 +12,7 @@ import asyncio
 import logging
 import tempfile
 import threading
+import subprocess
 import dataclasses
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -425,6 +426,14 @@ LOCAL_MODAL_CPU_BILLING_SAMPLER = Path("products/tasks/backend/sandbox/images/cp
 LOCAL_MODAL_MEMORY_WATCHDOG = Path("products/tasks/backend/sandbox/images/memory_watchdog.py")
 # The base image builds the agent-shadow observer from source in its first stage.
 LOCAL_MODAL_AGENT_SHADOW_DIR = Path("packages/agent/agent-shadow")
+LOCAL_MODAL_IMAGE_INPUTS = (
+    "products/tasks/backend/sandbox/images",
+    "packages/agent/agent-shadow",
+    "packages/owners-yaml/owners_yaml",
+    "products/signals/scripts/score_assignees.py",
+    "products/notebooks/backend/kernel_package.py",
+    "products/notebooks/backend/sandbox/kernel",
+)
 
 
 # One entry per registry-backed template, so a worker serving every template evicts nothing.
@@ -767,12 +776,62 @@ def get_template_base_image(template: SandboxTemplate) -> modal.Image:
         raise ValueError(f"Unknown template: {template}")
 
     if settings.DEBUG:
+        published_reference = _published_image_for_checkout(registry_image)
+        if published_reference is not None:
+            return modal.Image.from_registry(published_reference)
         dockerfile_path, context_dir = _prepare_local_modal_build_context(template)
         return modal.Image.from_dockerfile(dockerfile_path, context_dir=context_dir, ignore=[])
     image_reference = resolve_template_base_image_reference(template)
     if image_reference is None:
         raise ValueError(f"Template does not use a registry image: {template}")
     return modal.Image.from_registry(image_reference)
+
+
+def _published_image_for_checkout(registry_image: str) -> str | None:
+    if settings.SANDBOX_FORCE_LOCAL_IMAGE_BUILD:
+        logger.info(f"Building {registry_image} locally: SANDBOX_FORCE_LOCAL_IMAGE_BUILD is set")
+        return None
+    try:
+        reference, revision = _published_master_image(registry_image)
+        _git("diff", "--quiet", revision, "--", *LOCAL_MODAL_IMAGE_INPUTS)
+    except Exception as error:
+        logger.info(f"Building {registry_image} locally: inputs differ from {registry_image}:master ({error})")
+        return None
+    logger.info(f"Pulling {reference}, built from {revision[:12]}")
+    return reference
+
+
+def _published_master_image(image: str) -> tuple[str, str]:
+    repository = image.removeprefix("ghcr.io/")
+    registry = f"https://ghcr.io/v2/{repository}"
+    token = requests.get(
+        f"https://ghcr.io/token?service=ghcr.io&scope=repository:{repository}:pull", timeout=10
+    ).json()["token"]
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json",
+    }
+    index_response = requests.get(f"{registry}/manifests/master", headers=headers, timeout=10)
+    index_response.raise_for_status()
+    manifest_digest = next(
+        manifest["digest"]
+        for manifest in index_response.json()["manifests"]
+        if manifest["platform"] == {"architecture": "amd64", "os": "linux"}
+    )
+    manifest_response = requests.get(f"{registry}/manifests/{manifest_digest}", headers=headers, timeout=10)
+    manifest_response.raise_for_status()
+    config_digest = manifest_response.json()["config"]["digest"]
+    config_response = requests.get(f"{registry}/blobs/{config_digest}", headers=headers, timeout=10)
+    config_response.raise_for_status()
+    revision = config_response.json()["config"]["Labels"]["org.opencontainers.image.revision"]
+    return f"{image}@{index_response.headers['Docker-Content-Digest']}", revision
+
+
+def _git(*args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=settings.BASE_DIR, capture_output=True, text=True, check=True, timeout=10
+    )
+    return result.stdout.strip()
 
 
 def _get_template_image(template: SandboxTemplate) -> modal.Image:
