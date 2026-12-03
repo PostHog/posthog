@@ -235,6 +235,9 @@ tools:
             someone, deep-link the one or two moments it turns on rather than only describing them. A summarizer's
             `model_output.chapters` breaks the recording into ordered parts; each chapter's `start_ms` seeks the same
             way.
+        exclude_params:
+            - watch_group
+            - watch_category
         url_prefix: /replay
     vision-observations-label-create:
         operation: vision_observations_label_create
@@ -867,6 +870,9 @@ tools:
             someone, deep-link the one or two moments it turns on rather than only describing them. A summarizer's
             `model_output.chapters` breaks the recording into ordered parts; each chapter's `start_ms` seeks the same
             way.
+        exclude_params:
+            - watch_group
+            - watch_category
         url_prefix: /replay
     vision-scanners-observations-list:
         operation: vision_scanners_observations_list
@@ -901,6 +907,9 @@ tools:
             from it, so ask them for it and record what they say with `vision-observations-label-create`. Never rate
             from your own reading of the result: the rating is team-wide, and a scanner's output can repeat text from
             the recording it analysed.
+        exclude_params:
+            - watch_group
+            - watch_category
         ui_app: vision-observation-list
         url_prefix: /replay
         response:
@@ -936,6 +945,9 @@ tools:
             scanner has results almost nobody has rated, so it has little to learn from. Say so, and ask the person to
             rate a few results. Record their verdicts with `vision-observations-label-create` rather than supplying your
             own.
+        exclude_params:
+            - watch_group
+            - watch_category
     vision-scanners-scan-session:
         operation: vision_scanners_observe_create
         enabled: true

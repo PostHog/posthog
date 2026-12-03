@@ -238,6 +238,7 @@ A warehouse source row has `config["warehouse_source_type"]`. Every other access
 `mirror/` copies `posthog_integration` rows to the credentials service (`PUT /v1/integrations/mirror`) while Django stays the source of truth.
 
 - `mirror/snapshot.py` reads the row from the primary database by its id. A row that is gone gives a delete. The delete keeps no tombstone when the team is gone. The snapshot checks the team in the database, because a task argument is not proof. A row is refused when it belongs to another team, or when its id was never given out, because a tombstone for a future id would refuse the real row later. A `sensitive_config` key with ciphertext under it goes to `legacy_unreadable_keys`, not to the service. A `sensitive_config` that is not a JSON object sends `{}` and `["__all__"]`. A row with an integer that a JSON number cannot carry exactly (above 2^53) is refused, because the service would round it.
+  So a kind must store a large external id in `config` or `sensitive_config` as a string, not as a number. An id is an identifier, not a quantity, and every reader that parses JSON numbers as doubles (the service, the frontend) rounds a large one. `tiktok-ads` stores its advertiser ids as strings for this reason (`posthog/models/integration/tiktok_ads.py`).
 - `mirror/client.py` sends rows of one team, at most 100 rows and about 512 KB in one request. A row larger than the 1 MiB service body limit is not sent and gets the outcome `oversized`. The worker deployment signs the token, and the token owner is the team.
 - `mirror/tasks.py` holds `mirror_integration_row` on the `integrations` Celery queue. The broker carries ids only. It retries an unavailable service, a failed primary database connection and a lost race (`conflict` with code `concurrent_write`), up to 8 times. On a key conflict with another mirrored row, it mirrors that row first and then tries once more. A key conflict that is still there retries the task later, because the task of the other row may not have run yet. A refused or oversized row does not retry, because a retry sends the same row. It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
 - `mirror/signal_handlers.py` holds the `post_save` and `post_delete` receivers on `Integration`. They are the one exception to the rule against model signal receivers, because the mirror must see every write, also a team delete and the writers that do not use the SDK. `DjangoBackend.update_by_external_id` writes with a `bulk_update`, which sends no signal, so it schedules each changed row itself.
@@ -280,12 +281,22 @@ Use the backfill for a kind with more missing rows.
 
 A repair enqueues `mirror_integration_row` with origin `repair`.
 A retried repair keeps origin `repair`; only a write becomes `retry`.
-An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that a payload of the rollout flag names, 30 seconds apart.
+An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile of each kind that a payload of the rollout flag names, one kind after the other, in one task.
+A payload with every kind (`*`) adds only the kinds that have Django rows.
 Without loaded flag definitions, it takes the kinds that at least one team with a Django row of that kind dual writes.
-It removes the pushed counts of the kinds it no longer reconciles.
 To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
 The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
-Each run pushes `integrations_mirror_reconcile_rows{kind, category}` to the Pushgateway, and repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
+The hourly run makes one push to the one Pushgateway group `integrations_mirror_reconcile`, with:
+
+- `integrations_mirror_reconcile_category_rows{category}`: the rows of the run by category, summed over its kinds.
+- `integrations_mirror_reconcile_rows{kind, category}`: confirmed mismatches by kind, only the non-zero counts.
+- `integrations_mirror_reconcile_kinds{outcome}`: the kinds that the run `reconciled`, and the kinds that `failed` and so have no counts.
+
+The push replaces the counts of the previous run, so a mismatch that is gone loses its series.
+All kinds of a run share one budget of candidates for the confirm pass.
+The command does not push: its counts are in the `integrations_reconcile_finished` log line.
+Keep the pushed series bounded. Do not push a group or a series per kind: the gateway does work for every series it holds on each push, and too many slowed every client of the gateway.
+Repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
 
 ## Roll out and roll back the mirror
 
