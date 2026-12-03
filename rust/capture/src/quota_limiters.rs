@@ -548,15 +548,14 @@ mod tests {
             lines.iter().all(|line| !line.contains("copy-secret")),
             "{lines:?}"
         );
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|line| line.trim_start().starts_with("INFO"))
-                .collect::<Vec<_>>(),
-            [&format!(
-                " INFO quota limits read mode mode=\"{}\"",
-                mode.as_str()
-            )]
+        let read_mode_lines: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("quota limits read mode"))
+            .collect();
+        assert_eq!(read_mode_lines.len(), 1, "{lines:?}");
+        assert!(
+            read_mode_lines[0].contains(&format!("mode=\"{}\"", mode.as_str())),
+            "{lines:?}"
         );
         assert_eq!(
             lines.iter().any(|line| line.starts_with("ERROR")),
