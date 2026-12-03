@@ -65,8 +65,10 @@ const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
-// A header holds several cookies, so the pairs after the first value go too.
-const COOKIE_PAIR = /;[ \t]*[^\s;=,"'<>\\]+=[^\s&#"'<>\\,;]*/y
+// A header holds several cookies, so the pairs after the first value go too. A cookie value may be quoted.
+const COOKIE_QUOTED_VALUE = /"[^"\s;\\]*"/y
+const COOKIE_PAIRS = /(?:;[ \t]*[^\s;=,"'<>\\]+=(?:"[^"\s;\\]*"|[^\s&#"'<>\\,;]*))*/y
+const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
 const REPLAY_SESSION_ID = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/
 
@@ -151,11 +153,13 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 
 const cookieEnd = (text: string, from: number): number => {
     let end = from
-    COOKIE_PAIR.lastIndex = from
-    while (COOKIE_PAIR.test(text)) {
-        end = COOKIE_PAIR.lastIndex
+    COOKIE_QUOTED_VALUE.lastIndex = end
+    if (text[end - 1] === '=' && COOKIE_QUOTED_VALUE.test(text)) {
+        end = COOKIE_QUOTED_VALUE.lastIndex
     }
-    return end
+    COOKIE_PAIRS.lastIndex = end
+    COOKIE_PAIRS.test(text)
+    return COOKIE_PAIRS.lastIndex
 }
 
 const redactAssignments = (text: string): string => {
@@ -178,7 +182,8 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
-        if (name === 'sessionid' && REPLAY_SESSION_ID.test(text.slice(end, VALUE.lastIndex))) {
+        // A sentence can end right after the id, so trailing punctuation does not count against it.
+        if (name === 'sessionid' && REPLAY_SESSION_ID.test(text.slice(end, VALUE.lastIndex).replace(/[.:)\]]+$/, ''))) {
             continue
         }
         const scheme = separator[1]
@@ -187,7 +192,8 @@ const redactAssignments = (text: string): string => {
         const valueEnd =
             isAuthorization && !scheme
                 ? secondWordEnd(text, end, VALUE.lastIndex)
-                : COOKIE_NAME.test(name)
+                : // In a URL, a `;` after the value starts the next parameter, not another cookie.
+                  COOKIE_NAME.test(name) && !URL_PARAMETER_START.test(text.slice(Math.max(0, start - 3), start))
                   ? cookieEnd(text, VALUE.lastIndex)
                   : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED

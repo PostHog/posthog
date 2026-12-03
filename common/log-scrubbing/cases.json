@@ -299,6 +299,11 @@
             "sent cookie=fake-session-1; ph_admin_verified=fake-verified-1 for sessionId: 0190f00d-0000-7000-8000-000000000001",
             "sent cookie=[REDACTED] for sessionId: 0190f00d-0000-7000-8000-000000000001"
         ],
+        ["Cookie: first=\"fake-quoted-1\"; second=\"fake-quoted-2\"; third=fake-3 sent", "Cookie: [REDACTED] sent"],
+        [
+            "GET https://example.com/?cookie=fake-cookie-1;page=2 for sessionId: 0190f00d-0000-7000-8000-000000000001. Retrying",
+            "GET https://example.com/?cookie=[REDACTED];page=2 for sessionId: 0190f00d-0000-7000-8000-000000000001. Retrying"
+        ],
         ["Set-Cookie: sessionid=fakesessionkey0000000000000001; Path=/; HttpOnly", "Set-Cookie: [REDACTED]; HttpOnly"],
         [
             "login sessionid=fakesessionkey0000000000000001 expired, sessionId=0190F00D-0000-7000-8000-000000000001 kept",
