@@ -85,7 +85,12 @@ class _PublishedABTestConfigSerializer(serializers.Serializer):
     )
 
 
-def _draft_from_experiment(team_id: int | None, experiment_id: int) -> dict[str, Any]:
+def _draft_from_experiment(
+    team_id: int | None,
+    experiment_id: int,
+    tested_arms: list[dict[str, Any]] | None,
+    check_access: Callable[[int, int | None], None],
+) -> dict[str, Any]:
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
 
@@ -96,6 +101,7 @@ def _draft_from_experiment(team_id: int | None, experiment_id: int) -> dict[str,
     )
     if definition is None:
         raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
+    check_access(experiment_id, definition.created_by_id)
     if set(definition.variant_rollouts) != {AB_TEST_CONTROL_KEY, "test"}:
         raise serializers.ValidationError(
             {
@@ -104,7 +110,14 @@ def _draft_from_experiment(team_id: int | None, experiment_id: int) -> dict[str,
                 }
             }
         )
-    arms = [{"key": key, "weight": definition.variant_rollouts[key]} for key in (AB_TEST_CONTROL_KEY, "test")]
+    # A ship moves the flag to 100/0, which no draft takes, so a copy starts from the split as tested.
+    arms = [
+        {
+            "key": key,
+            **(tested_arms[index] if len(tested_arms or []) == 2 else {"weight": definition.variant_rollouts[key]}),
+        }
+        for index, key in enumerate((AB_TEST_CONTROL_KEY, "test"))
+    ]
     metric = definition.primary_metric or {}
     series = (metric.get("series") or [{}])[0]
     if series.get("event") == _CLICK_EVENT:
@@ -136,6 +149,7 @@ def validate_ab_test_step(
     published: bool,
     enabled: Callable[[], bool],
     team_id: int | None = None,
+    check_copy_access: Callable[[int, int | None], None] = lambda _experiment_id, _created_by_id: None,
 ) -> None:
     """Check an ab_test step's config and reduce it to the validated fields, in place.
 
@@ -151,7 +165,12 @@ def validate_ab_test_step(
             data["config"] = dict(published_config.validated_data)
             return
         if not published:
-            data["config"] = _draft_from_experiment(team_id, published_config.validated_data["experiment_id"])
+            data["config"] = _draft_from_experiment(
+                team_id,
+                published_config.validated_data["experiment_id"],
+                published_config.validated_data.get("arms"),
+                check_copy_access,
+            )
     if published:
         raise serializers.ValidationError(
             {"config": "This test is running. Change its split, metric and goal in its experiment."}

@@ -646,15 +646,23 @@ class TestABTestSteps(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("conversion", {"metric": "conversion", "goal": _GOAL}, {"metric": "conversion", "goal": _GOAL}),
-            ("clicks", {}, {"metric": "clicks"}),
+            ("conversion", {"metric": "conversion", "goal": _GOAL}, {"metric": "conversion", "goal": _GOAL}, False),
+            ("clicks", {}, {"metric": "clicks"}, False),
+            ("clicks after a ship", {}, {"metric": "clicks"}, True),
         ]
     )
     def test_a_copied_workflow_gets_the_test_definition_without_the_experiment(
-        self, _name: str, change: dict, expected: dict
+        self, _name: str, change: dict, expected: dict, shipped: bool
     ):
         flow_id, _ = self._publish(_with(lambda g, c: c.update(change)))
         published = HogFlow.objects.get(id=flow_id)
+        if shipped:
+            flag = Experiment.objects.get(id=published.actions[1]["config"]["experiment_id"]).feature_flag
+            flag.filters["multivariate"]["variants"] = [
+                {"key": "control", "rollout_percentage": 0},
+                {"key": "test", "rollout_percentage": 100},
+            ]
+            flag.save()
 
         with _flag(True):
             response = self._create({"actions": published.actions, "edges": published.edges})
@@ -666,6 +674,37 @@ class TestABTestSteps(APIBaseTest):
         if "goal" in expected:
             assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == "signed_up"
             assert config["goal"]["window"] == "3d"
+
+    @parameterized.expand([("a key without experiment:read", "key"), ("no view access to experiments", "access")])
+    def test_copying_refuses_a_caller_who_cannot_see_the_experiment(self, _name: str, missing: str):
+        flow_id, _ = self._publish(_graph())
+        published = HogFlow.objects.get(id=flow_id)
+        headers = {}
+        if missing == "key":
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
+            )
+            headers = {"authorization": f"Bearer {key}"}
+        else:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
+            # A creator always sees their own experiment.
+            Experiment.objects.filter(team=self.team).update(created_by=None)
+
+        with _flag(True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                {"name": "Copy", "status": "draft", "actions": published.actions, "edges": published.edges},
+                format="json",
+                headers=headers,
+            )
+
+        assert response.status_code == 400, response.json()
+        assert ("experiment:read" if missing == "key" else "access to this test's experiment") in str(response.json())
 
     def test_a_running_holdout_refuses_a_send_added_to_its_arm(self):
         flow_id, _ = self._publish(_with(lambda g, c: c["arms"][1].update(holdout=True)))

@@ -2586,6 +2586,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                 published=isinstance(stored_config, dict) and "experiment_id" in stored_config,
                 enabled=_ab_tests_enabled_once,
                 team_id=get_team().id if get_team else None,
+                check_copy_access=lambda experiment_id, created_by_id: _refuse_copy_without_experiment_access(
+                    self.context, get_team(), experiment_id, created_by_id
+                ),
             )
             # Only a conversion test reads a goal, so any other test stores none.
             if data["config"].get("metric") != HogFlowABTestMetric.CONVERSION:
@@ -4236,6 +4239,28 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
     ):
         raise serializers.ValidationError(
             {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
+        )
+
+
+def _refuse_copy_without_experiment_access(
+    context: dict[str, Any], team: Team, experiment_id: int, created_by_id: int | None
+) -> None:
+    # A copy reads the test's metric and filters from its experiment, so the caller needs to see that experiment.
+    request = context.get("request")
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:read"]):
+        raise serializers.ValidationError(
+            {"config": {"experiment_id": "Copying an A/B test needs a key with the experiment:read scope."}}
+        )
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
+        return
+    denied = UserAccessControl(user=user, team=team).denied_object_ids(
+        "experiment", [(str(experiment_id), team.id, created_by_id)], "viewer"
+    )
+    if denied:
+        raise serializers.ValidationError(
+            {"config": {"experiment_id": "You don't have access to this test's experiment. Ask for access to copy it."}}
         )
 
 

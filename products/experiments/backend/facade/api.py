@@ -460,6 +460,7 @@ def get_experiment_definition(*, team_id: int, experiment_id: int) -> Experiment
             variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment_variants(experiment)
         },
         primary_metric=(experiment.metrics or [None])[0],
+        created_by_id=experiment.created_by_id,
     )
 
 
