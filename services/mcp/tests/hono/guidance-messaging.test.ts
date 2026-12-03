@@ -360,7 +360,11 @@ describe('the send-from-code notice after an MCP test send', () => {
             `http://${LONGEST_HOSTNAME}:65535`,
             'phc_'.padEnd(200, 'x'),
             templateSendFromSandbox,
-            ['Use https to keep the key encrypted', 'PostHog project token: shown in the project settings'],
+            [
+                'Use https to keep the key encrypted',
+                'PostHog project token: shown in the project settings',
+                'template_id, hyphenated',
+            ],
         ],
     ])(
         'keeps every step under the guidance text cap on a self-hosted app with %s',

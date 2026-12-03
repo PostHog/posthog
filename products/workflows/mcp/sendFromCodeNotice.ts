@@ -118,7 +118,7 @@ function sendFacts(send: QueuedSend, form: NoticeForm): string[] {
 
 function fieldsLine(send: QueuedSend): string {
     return send.templateId
-        ? '   - from your test: template_id (templateId/TemplateID). Per request: to, distinct_id and message_data (templateData/template_data/TemplateData)'
+        ? '   - from your test: template_id, hyphenated (templateId/TemplateID). Per request: to, distinct_id and message_data (templateData/template_data/TemplateData)'
         : "   - from your test: template_key, from, reply_to, sensitive, and tracking or capture_engagement. Per request: to, distinct_id and that email's subject, html or text"
 }
 
