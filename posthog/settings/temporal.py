@@ -466,6 +466,8 @@ ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE = _set_isolated_temporal_task_qu
 )
 ALERTS_PLATFORM_EVALUATION_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-evaluation-task-queue")
 ALERTS_PLATFORM_DELIVERY_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-delivery-task-queue")
+# The registrar reads source feeds from ClickHouse on a worker of its own, so a slow read never takes an evaluation slot.
+ALERTS_PLATFORM_REGISTRAR_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-registrar-task-queue")
 # The platform's insight queries allowed to run in ClickHouse at once, across every team. A pool of
 # its own, so the parallel run never takes a slot from `ALERTS_MAX_INFLIGHT_EVALUATIONS`.
 ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS: int = get_from_env(
@@ -547,6 +549,13 @@ ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH: int = get_from_env(
 if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
+    )
+# The due metrics checks one batch key aims to hold. A team with more in one minute gets several keys,
+# each with its own start offset and its own query budget.
+ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY: int = get_from_env("ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY", 250, type_cast=int)
+if ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY must be a positive integer, or discovery cannot split a metrics key"
     )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.

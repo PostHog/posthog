@@ -20,12 +20,29 @@ from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.slack_app.backend.services.slack_user_oauth import (
+    INVITE_TOKEN_MAX_AGE_SECONDS,
     CallbackState,
     InviteToken,
     SlackIdentity,
     SlackUserOAuthError,
 )
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ACCESS_TOKEN, SLACK_USER_ID
+from products.slack_app.backend.tests.helpers import encoded_minutes_ago
+
+
+@pytest.fixture
+def captured_link_failures():
+    # A failure that names no workspace goes out through the global client, one that does through the Slack app
+    # capture, so read both clients.
+    with (
+        patch("posthog.event_usage.posthoganalytics.capture") as user_capture,
+        patch("products.slack_app.backend.analytics.ph_background_capture") as slack_capture,
+    ):
+        yield lambda: [
+            call.kwargs
+            for call in [*user_capture.call_args_list, *slack_capture.return_value.call_args_list]
+            if call.kwargs.get("event") == "slack app user link failed"
+        ]
 
 
 class TestAuthorizeView:
@@ -46,15 +63,34 @@ class TestAuthorizeView:
         assert response["Location"].startswith("/settings/user-personal-integrations?")
         assert f"slack_link_error={expected_reason}" in response["Location"]
 
-    def test_missing_state_redirects_with_invalid_state_error(self, logged_in_client):
-        client, _ = logged_in_client
-        response = client.get("/complete/slack-link/start/")
-        self._assert_settings_redirect_error(response, "invalid_state")
+    @pytest.mark.parametrize(
+        "make_state, reason, cause",
+        [
+            pytest.param(lambda _team_id: "", "invalid_invite", "missing", id="missing"),
+            pytest.param(lambda _team_id: "garbage", "invalid_invite", "bad_signature", id="bad_signature"),
+            pytest.param(
+                lambda team_id: encoded_minutes_ago(
+                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=team_id),
+                    INVITE_TOKEN_MAX_AGE_SECONDS // 60 + 1,
+                ),
+                "invite_expired",
+                "expired",
+                id="expired",
+            ),
+        ],
+    )
+    def test_undecodable_invite_redirects_and_reports_why(
+        self, logged_in_client, workspace_integration, captured_link_failures, make_state, reason, cause
+    ):
+        client, user = logged_in_client
+        response = client.get(f"/complete/slack-link/start/?state={make_state(workspace_integration.team_id)}")
 
-    def test_bad_state_redirects_with_invalid_state_error(self, logged_in_client):
-        client, _ = logged_in_client
-        response = client.get("/complete/slack-link/start/?state=garbage")
-        self._assert_settings_redirect_error(response, "invalid_state")
+        self._assert_settings_redirect_error(response, reason)
+        [failure] = captured_link_failures()
+        assert failure["distinct_id"] == user.distinct_id
+        assert failure["properties"]["reason"] == reason
+        assert failure["properties"]["cause"] == cause
+        assert failure["properties"].get("slack_team_id") == (SLACK_TEAM_ID if cause == "expired" else None)
 
     def test_unknown_workspace_redirects_with_workspace_not_found(self, logged_in_client, org_team_user):
         client, _ = logged_in_client
@@ -77,32 +113,8 @@ class TestAuthorizeView:
             response = client.get(f"/complete/slack-link/start/?state={token}")
         self._assert_settings_redirect_error(response, "flag_off")
 
-    def test_flag_on_redirects_to_slack_oidc_authorize(self, logged_in_client, workspace_integration):
-        client, _ = logged_in_client
-        token = InviteToken(
-            slack_user_id=SLACK_USER_ID,
-            slack_team_id=SLACK_TEAM_ID,
-            posthog_team_id=workspace_integration.team_id,
-            channel="C001",
-            thread_ts="1.2",
-        ).encode()
-        with (
-            patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
-            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
-        ):
-            response = client.get(f"/complete/slack-link/start/?state={token}")
-        assert response.status_code == 302
-        location = response["Location"]
-        # The whole point: the OIDC authorize endpoint with the openid scope
-        # set — the legacy `/oauth/v2/authorize` + `user_scope=identity.*`
-        # shape is rejected by Slack Marketplace review.
-        assert location.startswith("https://slack.com/openid/connect/authorize?")
-        assert "scope=openid+email+profile" in location
-        assert "response_type=code" in location
-        assert "user_scope" not in location
-
     @pytest.mark.parametrize("slack_mcp", [True, False])
-    def test_search_scopes_flag_asks_for_user_scopes_on_the_invite_workspace(
+    def test_the_link_asks_for_user_scopes_on_the_invite_workspace(
         self, slack_mcp: bool, logged_in_client, workspace_integration
     ):
         client, _ = logged_in_client
@@ -111,17 +123,10 @@ class TestAuthorizeView:
         ).encode()
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_link_search_scopes_enabled",
-                return_value=True,
-            ),
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_slack_mcp_enabled",
-                return_value=slack_mcp,
-            ),
+            # The team has the Slack MCP available, or not.
             patch(
                 "products.slack_app.backend.views.slack_user_link.slack_mcp_user_scopes",
-                return_value=("channels:history", "search:read.public"),
+                return_value=("channels:history", "search:read.public") if slack_mcp else (),
             ),
             override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
@@ -140,7 +145,7 @@ class TestAuthorizeView:
             assert {"search:read.public", "search:read.im", "users:read.email"} <= set(user_scopes)
         assert len(user_scopes) == len(set(user_scopes))
         state = CallbackState.decode(params["state"][0])
-        assert state is not None and state.search_scopes is True
+        assert isinstance(state, CallbackState) and state.search_scopes is True
 
     def test_unauthenticated_user_is_bounced_through_login(self, db):
         # `db` fixture: PostHog's `login_required` consults `User.objects.exists()`
@@ -199,11 +204,52 @@ class TestCallbackView:
         assert response["Location"].startswith("/settings/user-personal-integrations?")
         assert "slack_link_success=1" in response["Location"]
 
-    def test_missing_code_redirects_with_invalid_state(self, logged_in_client, workspace_integration):
+    @pytest.mark.parametrize(
+        "make_query, reason, cause",
+        [
+            pytest.param(lambda state: f"state={state}", "missing_code", None, id="missing_code"),
+            pytest.param(lambda _state: "code=abc", "invalid_state", "missing", id="missing_state"),
+            pytest.param(lambda _state: "code=abc&state=garbage", "invalid_state", "bad_signature", id="bad_state"),
+        ],
+    )
+    def test_incomplete_callback_redirects_and_reports_why(
+        self, logged_in_client, workspace_integration, captured_link_failures, make_query, reason, cause
+    ):
         client, user = logged_in_client
         state = self._state_for(user, workspace_integration.team_id)
-        response = client.get(f"/complete/slack-link/?state={state}")
-        self._assert_settings_redirect_error(response, "invalid_state")
+
+        with patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True):
+            response = client.get(f"/complete/slack-link/?{make_query(state)}")
+
+        self._assert_settings_redirect_error(response, reason)
+        [failure] = captured_link_failures()
+        assert failure["properties"]["reason"] == reason
+        assert failure["properties"].get("cause") == cause
+        # Nothing proves the requester started this flow, so the failure must not land on their person.
+        assert failure["distinct_id"] != user.distinct_id
+
+    @pytest.mark.parametrize("started_by_requester", [True, False])
+    def test_expired_state_redirects_with_state_expired(
+        self, logged_in_client, workspace_integration, captured_link_failures, started_by_requester
+    ):
+        client, user = logged_in_client
+        initiator = user if started_by_requester else User.objects.create(email="other@example.com", distinct_id="o-1")
+        state = encoded_minutes_ago(
+            CallbackState(
+                slack_team_id=SLACK_TEAM_ID,
+                posthog_team_id=workspace_integration.team_id,
+                posthog_user_id=initiator.id,
+            ),
+            16,
+        )
+
+        response = client.get(f"/complete/slack-link/?code=abc&state={state}")
+
+        self._assert_settings_redirect_error(response, "state_expired")
+        [failure] = captured_link_failures()
+        assert (failure["distinct_id"] == user.distinct_id) is started_by_requester
+        assert failure["properties"]["slack_team_id"] == SLACK_TEAM_ID
+        assert failure["properties"]["cause"] == "expired"
 
     def test_slack_error_param_is_passed_through(self, logged_in_client, workspace_integration):
         client, _ = logged_in_client
@@ -213,17 +259,17 @@ class TestCallbackView:
         self._assert_settings_redirect_error(response, "access_denied")
 
     @pytest.mark.parametrize(
-        "search_scopes, slack_mcp, project_access",
+        "search_scopes, project_access",
         [
-            (False, True, True),
-            (True, True, True),
-            (True, False, True),
+            # A link started before every link asked for the search scopes.
+            (False, True),
+            (True, True),
             # An organization member who cannot reach the invite's project gets the link and no installation in it.
-            (True, True, False),
+            (True, False),
         ],
     )
     def test_happy_path_creates_link_and_redirects_to_settings(
-        self, search_scopes: bool, slack_mcp: bool, project_access: bool, logged_in_client, workspace_integration
+        self, search_scopes: bool, project_access: bool, logged_in_client, workspace_integration
     ):
         client, user = logged_in_client
         state = self._state_for(user, workspace_integration.team_id, search_scopes=search_scopes)
@@ -252,20 +298,19 @@ class TestCallbackView:
                 "products.slack_app.backend.views.slack_user_link.connect_slack_mcp_from_slack_link",
                 return_value=True,
             ) as connect_slack_mcp,
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_slack_mcp_enabled",
-                return_value=slack_mcp,
-            ),
             patch("posthog.models.integration.slack.WebClient"),
             patch("products.slack_app.backend.analytics.ph_background_capture") as mock_ph,
             patch("products.slack_app.backend.views.slack_user_link.request_onboarding") as mock_refresh_card,
         ):
+            calls = MagicMock()
+            calls.attach_mock(connect_slack_mcp, "connect_slack_mcp")
+            calls.attach_mock(work_focus, "start_work_focus")
             response = client.get(f"/complete/slack-link/?code=abc&state={state}")
 
         self._assert_settings_redirect_success(response)
         assert exchange.call_args.kwargs["search_scopes"] is search_scopes
-        assert work_focus.called is search_scopes
-        assert connect_slack_mcp.called is (search_scopes and slack_mcp and project_access)
+        assert [call[0] for call in calls.mock_calls][-1] == "start_work_focus"
+        assert connect_slack_mcp.called is (search_scopes and project_access)
         assert mock_refresh_card.call_args.args[1] == SLACK_USER_ID
         mock_ph.return_value.alias.assert_called_once_with(
             previous_id=user.distinct_id, distinct_id=f"slack:{SLACK_TEAM_ID}:{SLACK_USER_ID}"

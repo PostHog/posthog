@@ -9,7 +9,6 @@ aio-behavior-no-io-calls	products.ai_observability.backend.logic.evaluations.jud
 aio-behavior-no-orm-io	posthog.models.team.team.Team	products.ai_observability.backend.logic.consent	scalar-chain(values_list)	1
 aio-behavior-no-orm-io	posthog.models.team.team.Team	products.ai_observability.backend.logic.traces.summary_generation	instance-single	1
 aio-behavior-no-orm-io	posthog.models.user.User	products.ai_observability.backend.logic.traces.summary_generation	instance-single	1
-aio-behavior-no-orm-io	products.ai_observability.backend.models.clustering_config.ClusteringConfig	products.ai_observability.backend.logic.clustering.eligibility	instance-many(exclude)	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.clustering_job.ClusteringJob	products.ai_observability.backend.logic.clustering.execution	instance-single	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.eval_suggestions.EvalSuggestion	products.ai_observability.backend.logic.eval_suggestions.accept	lock	2
 aio-behavior-no-orm-io	products.ai_observability.backend.models.eval_suggestions.EvalSuggestion	products.ai_observability.backend.logic.eval_suggestions.coverage	scalar-chain(values_list)	3
@@ -55,8 +54,6 @@ aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluat
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.evaluation_types	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.run_session_evaluation	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.run_trace_evaluation	1
-aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.traces.cluster_queries	posthog.temporal.ai_observability.trace_clustering.constants	1
-aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.traces.clusters	posthog.temporal.ai_observability.trace_clustering.constants	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.temporal.trace_summary	posthog.temporal.ai_observability.retries	1
 aio-old-code-through-logic	products.ai_observability.backend.facade.api	posthog.hogql_queries.ai.ai_table_resolver	1
 aio-old-code-through-logic	products.ai_observability.backend.facade.api	products.ai_observability.backend.dashboard_templates	1
@@ -201,7 +198,6 @@ drives	product_analytics:backend/hogql_queries/	posthog.api.test.test_alert_real
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons_revenue_analytics	name(TrendsQueryRunner)	2
-drives	product_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	name(TrendsQueryRunner)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
@@ -250,15 +246,9 @@ drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_tr
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(BOT_IP_DEFINITIONS)	3
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(BOT_USER_AGENTS)	3
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(CATEGORY_TO_TRAFFIC_CATEGORY)	2
-drives	web_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(EVENT_PROPERTY_TO_FIELD)	4
-drives	web_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(SESSION_PROPERTY_TO_FIELD)	4
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	query-kind(TrendsQuery)	4
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(FloatAwareTestCase)	1
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(WebAnalyticsPreAggregatedTestBase)	1
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(WebStatsTableQueryRunner)	2
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_preaggregated_sql	name(WebAnalyticsPreAggregatedTestBase)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
@@ -1238,7 +1228,6 @@ facade-signature	products.cross_project_dashboards.backend.facade.api	validate_c
 facade-signature	products.customer_analytics.backend.facade.api	create_account	param:properties	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account	return	products.customer_analytics.backend.models.account.Account	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account_notebook	param:team	?	1
-facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_definition	param:organization_id	?	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_descriptions	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_property_map	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_customer_journey	param:organization_id	?	1
@@ -2285,7 +2274,6 @@ hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.m
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.notebooks.backend.temporal.frame_materialize	import	1
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.product_analytics.backend.insight_data_checks	import	1
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.tracing.backend.alerts.check_query	import	1
-hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.web_analytics.dags.web_preaggregated_asset_checks	import	1
 hogql-execution-through-client	posthog.hogql.query.hogql_execution_override	products.dashboards.backend.query_sharing_stream	import	1
 infrastructure-direction	clickhouse_client	access_control	1
 level:isolated	account_audits	1

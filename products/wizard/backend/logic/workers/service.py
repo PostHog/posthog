@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.utils import timezone
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 from posthog.models.user import User
@@ -31,6 +33,7 @@ from products.wizard.backend.logic.workers.commands import (
     bound_command_output,
     build_git_diff_command,
     build_local_wizard_preparation_command,
+    build_read_discovery_command,
     build_read_handoff_command,
     build_sanitize_repository_remote_command,
     build_wizard_command,
@@ -46,6 +49,7 @@ from products.wizard.backend.logic.workers.config import (
     SANDBOX_MEMORY_GB,
     SANDBOX_TEMPLATE_BASE,
     SANDBOX_TTL_SECONDS,
+    WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_ERROR_DETAIL_LENGTH,
     WIZARD_TIMEOUT_EXIT_CODE,
 )
@@ -95,6 +99,10 @@ class WizardExecutionRequest:
     program_command: tuple[str, ...]
     use_local_wizard_source: bool = False
     context_mill_version: str | None = None
+    # The app the run works in, as a path from the repository root. None leaves the choice to the wizard.
+    app: str | None = None
+    # An earlier step of the same run already installed the wizard package.
+    reuse_install: bool = False
 
 
 @frozen
@@ -246,6 +254,44 @@ def prepare_local_wizard(sandbox_id: str, source_root: Path) -> None:
         raise WizardWorkerExecutionError("local Wizard preparation", 1, str(error)) from error
 
 
+@wizard_span("wizard.cli.discover")
+def discover_apps(request: WizardExecutionRequest) -> JsonValue:
+    """Runs the wizard's discovery step and returns its result as parsed JSON, which the caller validates."""
+    sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
+
+    wizard_result = sandbox.execute(
+        bound_command_output(
+            build_wizard_command(
+                request.workspace_path,
+                request.team_id,
+                request.wizard_version,
+                request.program_command,
+                use_local_wizard_source=request.use_local_wizard_source,
+                context_mill_version=request.context_mill_version,
+                discovery_only=True,
+            )
+        ),
+        timeout_seconds=WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS + 120,
+    )
+
+    if wizard_result.exit_code == WIZARD_TIMEOUT_EXIT_CODE:
+        raise WizardWorkerTimeoutError
+
+    _raise_for_failure(
+        "app discovery",
+        wizard_result.exit_code,
+        stdout=wizard_result.stdout,
+        stderr=wizard_result.stderr,
+    )
+
+    read_result = sandbox.execute(build_read_discovery_command(), timeout_seconds=10)
+    _raise_for_failure("app discovery result", read_result.exit_code, stderr=read_result.stderr)
+    try:
+        return json.loads(read_result.stdout)
+    except json.JSONDecodeError as error:
+        raise WizardWorkerExecutionError("app discovery result", 1) from error
+
+
 @wizard_span("wizard.cli.execute")
 def execute_wizard(request: WizardExecutionRequest) -> None:
     sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
@@ -259,6 +305,8 @@ def execute_wizard(request: WizardExecutionRequest) -> None:
                 request.program_command,
                 use_local_wizard_source=request.use_local_wizard_source,
                 context_mill_version=request.context_mill_version,
+                app=request.app,
+                reuse_install=request.reuse_install,
             )
         ),
         timeout_seconds=SANDBOX_EXECUTION_TIMEOUT_SECONDS,

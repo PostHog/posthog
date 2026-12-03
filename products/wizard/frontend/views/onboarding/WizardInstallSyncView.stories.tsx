@@ -31,6 +31,7 @@ const run: WizardRunApi = {
     started_at: '2026-09-23T10:00:30Z',
     finished_at: null,
     deadline_at: null,
+    app_selection: null,
 }
 
 const task = (name: string, status: WizardRunTaskApi['status']): WizardRunTaskApi => ({

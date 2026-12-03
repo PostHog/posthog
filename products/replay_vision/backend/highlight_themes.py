@@ -24,6 +24,7 @@ from posthog.dataclasses import frozen
 from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
+from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.gemini_client import AI_PRODUCT, FAST_TEXT_MODEL, replay_gemini_client
 from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES
@@ -263,7 +264,7 @@ async def name_theme(team_id: int, theme_id: uuid.UUID, now: datetime) -> str | 
     if not await sync_to_async(_is_naming_candidate)(team_id, theme_id, now):
         return None
     if not await sync_to_async(_reserve_naming_budget)(team_id, now):
-        logger.info("replay_vision.watch_themes.naming_budget_spent", team_id=team_id)
+        logger.info("replay_vision.highlight_themes.naming_budget_spent", team_id=team_id)
         return None
     # A caller that loses the claim hands its reservation back, so two callers racing for one theme cost one call.
     claimed = await sync_to_async(_claim_naming)(team_id, theme_id)
@@ -274,15 +275,16 @@ async def name_theme(team_id: int, theme_id: uuid.UUID, now: datetime) -> str | 
     if context is None or not context[1]:
         return None
     scanner, samples = context
-    prompt = (scanner.scanner_config or {}).get("prompt") if isinstance(scanner.scanner_config, dict) else None
     try:
+        # Parsed inside the guard, so an unknown scanner type releases the claim like a failed call.
+        prompt = parse_scanner_config(scanner.scanner_type, scanner.scanner_config).prompt
         client = replay_gemini_client(properties={"ai_product": AI_PRODUCT, "feature": "name_search_theme"})
         try:
             response = await client.models.generate_content(
                 model=FAST_TEXT_MODEL,
                 contents=_NAMING_PROMPT.format(
                     scanner_name=neutralize_markup(scanner.name),
-                    scanner_prompt=neutralize_markup((prompt or "")[:600]),
+                    scanner_prompt=neutralize_markup(prompt[:600]),
                     samples=neutralize_markup("\n".join(f"- {sample}" for sample in samples)),
                 ),
                 config=types.GenerateContentConfig(

@@ -30,11 +30,26 @@ Rules:
 
 A breakdown splits a chart into one series per value of a property. It is a filter kind (`filters/breakdown/`), not a chart option:
 
-- A dashboard holds at most one breakdown (`fieldOf` returns a constant), because a query splits by one property.
+- A dashboard holds at most one breakdown (`fieldOf` returns a constant). Its value lists up to three properties in order; a single `{ type, key }` is the older saved shape, which `breakdownPicks` still reads.
+- Trends splits by every picked property (`breakdowns`). Funnels and Retention take only the first.
 - A chart's own breakdown in `filterOverrides` wins over the dashboard's (`chartFilters` in `panels/chart/chartSpec.ts`).
 - A kind of chart that cannot split, such as a metric or gauge, lists `breakdown` in its `VizSpec.ignoredFilterTypes`. A chart can also list it in its own `config.ignoredFilterTypes`.
 - `analyticsBreakdownFilter` turns it into a `breakdownFilter` for Trends, Funnels and Retention queries. Other query kinds ignore it.
-- The `/dashboard-v2` scene offers the breakdown only with sample data, because the query batch request does not carry it yet.
+- The batch runner sends it as the target's `filters.breakdown_filter`, which the endpoint applies as a v1 dashboard filter.
+
+## Variables
+
+A variable is a kind of filter (`filters/variable/`) whose value goes into a query's text, where other filters narrow its rows.
+
+- The document saves its definition in `config`: `name`, `source` (`custom`, `textbox`, `interval` or `query`), and `options`, `query`, `multi` and `includeAll` as the source needs. A viewer picks `{ values, all? }`.
+- Queries refer to it by `name`: `$name` in PromQL, `{variables.name}` in HogQL, which is a SQL variable's `code_name`.
+- `createVariableFilter({ loadOptions })` makes the kind. `loadOptions` runs a `query` variable's options query in the host's language. Left out, the editor doesn't offer `query`.
+- The kind has an `Editor`, so an editor adds a variable from the add menu and changes it from its pill (the `updateFilter` edit). Any kind can offer an `Editor` the same way.
+- `appliedVariables(filters, queryText)` gives a runner the picked variables by name, keeping only the ones the query names so other charts keep their cache key. The shape is `MetricsVariableValue`.
+- The batch endpoint fills `$name` in PromQL, turns `{variables.name}` in a HogQL target into a bound value (a list for several values or All), and sets each SQL variable a query node declares with the same `code_name`.
+- All over a fixed list sends every option, because SQL can't match everything.
+- `config.default` is the value until a viewer picks one, through the spec's `defaultValue`. Any kind can set a default the same way.
+- The Grafana importer turns custom, interval, text box and query variables into variable filters with their saved value as the default, and leaves `$name` in PromQL. LogQL and constants still get the saved value written in.
 
 ## Per-chart overrides
 

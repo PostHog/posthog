@@ -109,6 +109,7 @@ from products.tasks.backend.constants import (
     RESERVED_SANDBOX_ENVIRONMENT_VARIABLE_KEYS,
     SANDBOX_REPOSITORIES_ROOT,
     SERVER_OWNED_RESUME_STATE_KEYS,
+    SNAPSHOT_PENDING_DELETE_STATE_KEY,
     STOPPED_BEFORE_TURN_CLOSED_STATE_KEY,
     SUBSCRIPTION_PLAN_NAMES,
     TASK_ANALYSIS_ACTIVITIES_STATE_KEY,
@@ -174,6 +175,9 @@ from products.tasks.backend.logic.services.image_builder import (
 from products.tasks.backend.logic.services.network_policy import (
     MAX_SANDBOX_ALLOWED_DOMAINS,
     normalize_requested_domains,
+)
+from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
+    delete_stale_resume_snapshots as _delete_stale_resume_snapshots,
 )
 from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class_for_sandbox_id, is_public_sandbox_repo
@@ -425,6 +429,7 @@ __all__ = [
     "delete_organization_task_storage",
     "delete_sandbox_custom_image",
     "delete_sandbox_environment",
+    "delete_stale_resume_snapshots",
     "delete_team_task_session_storage_page",
     "delete_team_task_storage",
     "ensure_personal_channel_id",
@@ -2212,6 +2217,14 @@ def reopen_swept_task_runs(
     return [contracts.ReopenedSweptRunsRow(outcome=outcome.value, count=count) for outcome, count in outcomes.items()]
 
 
+def delete_stale_resume_snapshots(
+    *, older_than_days: int | None = None, team_id: int | None = None, dry_run: bool = True
+) -> contracts.StaleResumeSnapshotCleanup:
+    return _delete_stale_resume_snapshots(
+        now=django_timezone.now(), older_than_days=older_than_days, team_id=team_id, dry_run=dry_run
+    )
+
+
 def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:
     from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
 
@@ -3549,6 +3562,8 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "snapshot_external_id",
         "snapshot_kind",
         "snapshot_mount_path",
+        "snapshot_expires_at",
+        SNAPSHOT_PENDING_DELETE_STATE_KEY,
         *SERVER_OWNED_RESUME_STATE_KEYS,
         "workflow_id",
         "pending_dispatch",
@@ -6006,12 +6021,17 @@ def check_task_run_history_context(
 
 
 def read_task_run_conversation_logs(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, viewer: contracts.TaskRunContextViewer | None = None
+    run_id: str | UUID,
+    task_id: str | UUID,
+    team_id: int,
+    *,
+    viewer: contracts.TaskRunContextViewer | None = None,
+    include_history: bool = True,
 ) -> str | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     _check_chain_context(chain, team_id, viewer)
     return _conversation_log_content(run, chain)
 
@@ -6100,6 +6120,7 @@ def read_task_run_conversation_log_slice(
     before: int | None = None,
     start: int | None = None,
     viewer: contracts.TaskRunContextViewer | None = None,
+    include_history: bool = True,
 ) -> contracts.TaskRunLogSliceDTO | None:
     """Part of the conversation log, read from the run logs that overlap it.
 
@@ -6110,7 +6131,7 @@ def read_task_run_conversation_log_slice(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     _check_chain_context(chain, team_id, viewer)
     if run.task.runtime == Task.Runtime.PI:
         return contracts.TaskRunLogSliceDTO(
@@ -6140,11 +6161,12 @@ def read_task_run_conversation_log_page(
     limit: int | None,
     log_filter: contracts.TaskRunLogFilter,
     viewer: contracts.TaskRunContextViewer | None = None,
+    include_history: bool = True,
 ) -> contracts.TaskRunLogPageDTO | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     _check_chain_context(chain, team_id, viewer)
     origin = str(chain[0].id)
     if run.task.runtime == Task.Runtime.PI:
@@ -11514,27 +11536,25 @@ def _admin_change_url(instance: Model, *, build_url) -> str:
     return build_url(f"/admin/{meta.app_label}/{meta.model_name}/{instance.pk}/change/")
 
 
-def _slack_repo_research_dto(
-    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_task_view_url
-) -> contracts.SlackThreadContextRepoResearchDTO | None:
-    from posthog.storage import object_storage  # noqa: PLC0415
+def _task_run_log_entries_url(run: TaskRun, *, build_url) -> str:
+    return build_url(f"/api/projects/{run.team_id}/tasks/{run.task_id}/runs/{run.id}/log_entries/")
 
+
+def _slack_repo_research_dto(
+    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_url
+) -> contracts.SlackThreadContextRepoResearchDTO | None:
     research_task_id = state.get("repo_research_task_id")
     research_run_id = state.get("repo_research_run_id")
     if not research_task_id or not research_run_id:
         return None
     research_run = repo_research_runs_by_id.get(research_run_id)
     sandbox_url = None
-    log_url = None
+    log_entries_url = None
     run_status = None
     if research_run is not None:
         sandbox_url = (research_run.state if isinstance(research_run.state, dict) else {}).get("sandbox_url")
         run_status = research_run.status
-        try:
-            log_url = object_storage.get_presigned_url(research_run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_research_log_presign_failed", extra={"run_id": research_run_id})
-            log_url = None
+        log_entries_url = _task_run_log_entries_url(research_run, build_url=build_url)
     # Prefer the run's actual id (prefixed dispatches persist it); fall back to derived when the row is gone.
     workflow_id = (
         research_run.workflow_id
@@ -11548,10 +11568,8 @@ def _slack_repo_research_dto(
         task_processing_workflow_id=workflow_id,
         task_processing_workflow_url=_temporal_workflow_url(workflow_id),
         sandbox_url=sandbox_url,
-        task_view_url=build_task_view_url(
-            f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"
-        ),
-        log_url=log_url,
+        task_view_url=build_url(f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"),
+        log_entries_url=log_entries_url,
     )
 
 
@@ -11564,8 +11582,6 @@ def resolve_slack_thread_context(
     (``request.build_absolute_uri``) so the facade stays request-agnostic. The mapping is filtered
     through the backing task's visibility after the caller enforces the internal-debug gate.
     """
-    from posthog.storage import object_storage  # noqa: PLC0415
-
     from products.slack_app.backend.models import (  # noqa: PLC0415 — cross-product import kept off the api import path
         SlackThreadTaskMapping,
     )
@@ -11615,11 +11631,6 @@ def resolve_slack_thread_context(
         output = run.output if isinstance(run.output, dict) else {}
         task_processing_workflow_id = run.workflow_id
         mention_workflow_id = state.get("slack_mention_workflow_id")
-        try:
-            presigned_log_url = object_storage.get_presigned_url(run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_log_presign_failed", extra={"run_id": str(run.id)})
-            presigned_log_url = None
         run_dtos.append(
             contracts.SlackThreadContextRunDTO(
                 id=str(run.id),
@@ -11634,9 +11645,9 @@ def resolve_slack_thread_context(
                 mention_workflow_id=mention_workflow_id,
                 mention_workflow_url=_temporal_workflow_url(mention_workflow_id),
                 task_view_url=build_url(f"/project/{task.team_id}/tasks/{task.id}?runId={run.id}&ph_debug=true"),
-                log_url=presigned_log_url,
+                log_entries_url=_task_run_log_entries_url(run, build_url=build_url),
                 repo_research=_slack_repo_research_dto(
-                    task.team_id, state, repo_research_runs_by_id, build_task_view_url=build_url
+                    task.team_id, state, repo_research_runs_by_id, build_url=build_url
                 ),
                 admin_url=_admin_change_url(run, build_url=build_url),
             )

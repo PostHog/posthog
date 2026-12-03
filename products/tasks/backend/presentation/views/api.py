@@ -50,6 +50,7 @@ from posthog.api.utils import ServerTimingsGathered
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.event_usage import groups
+from posthog.exceptions import InsufficientScope
 from posthog.middleware import is_read_only_impersonation
 from posthog.models import Team, User
 from posthog.models.integration.codex import CodexAuthError, CodexReauthRequired
@@ -58,6 +59,7 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_mcp_built_in_agent_oauth_request,
+    scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import TaskRunChartRenderThrottle
 from posthog.renderers import ServerSentEventRenderer
@@ -219,6 +221,7 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunLogPageResponseSerializer,
     TaskRunLogsOutput,
     TaskRunLogsQuerySerializer,
+    TaskRunLogsScope,
     TaskRunLogsView,
     TaskRunPostHogReferencesRequestSerializer,
     TaskRunPostHogReferencesResponseSerializer,
@@ -411,7 +414,7 @@ TASK_RUN_LOGS_DESCRIPTION = (
     "event_types or exclude_types to read only the matching entries. The type of an entry is the sessionUpdate "
     "of a session/update notification, or else its notification method. Pass output=json to read a page as a "
     "JSON object. Pass view=thread to drop the duplicate tool response copy that a rendered conversation does "
-    "not use."
+    "not use. Pass scope=run to read only this run's own log."
 )
 TASK_RUN_LOGS_RESPONSES: dict[int, ResponseDeclaration] = {
     200: OpenApiResponse(
@@ -1650,7 +1653,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="Resolve a Slack thread to its task, runs, and Temporal workflows",
         description=(
             "PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, "
-            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and presigned log URLs."
+            "the task-processing and mention-dispatch Temporal workflow ids/URLs, and run log API URLs."
         ),
     )
     @action(
@@ -3925,6 +3928,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         log_headers: dict[str, str] = {}
         log_page: tasks_contracts.TaskRunLogPageDTO | None = None
         viewer = self._log_context_viewer()
+        include_history = query["scope"] == TaskRunLogsScope.CHAIN
         with timer("s3_read"), _run_context_denied():
             if "tail_bytes" in query:
                 log_slice = tasks_facade.read_task_run_conversation_log_slice(
@@ -3935,6 +3939,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     before=query.get("before"),
                     start=query.get("start"),
                     viewer=viewer,
+                    include_history=include_history,
                 )
                 log_content = log_slice.content if log_slice else None
                 if log_slice is not None and log_slice.sliced:
@@ -3954,6 +3959,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     limit=query.get("limit"),
                     log_filter=_log_filter(query),
                     viewer=viewer,
+                    include_history=include_history,
                 )
                 log_content = log_page.content if log_page else None
                 if log_page is not None:
@@ -3963,7 +3969,9 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                         "X-Log-Origin": log_page.origin,
                     }
             else:
-                log_content = tasks_facade.read_task_run_conversation_logs(pk, task_id, self.team_id, viewer=viewer)
+                log_content = tasks_facade.read_task_run_conversation_logs(
+                    pk, task_id, self.team_id, viewer=viewer, include_history=include_history
+                )
         if log_content is None:
             raise NotFound()
         if query["view"] == TaskRunLogsView.THREAD:
@@ -4087,7 +4095,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required to message this run's agent",
+                description="PostHog Desktop access is required to message this run's agent, or a "
+                "`permission_response` with `confirmPersistentApproval` came from a token without `project:write`",
             ),
             404: OpenApiResponse(description="Task run not found"),
             409: OpenApiResponse(
@@ -4173,6 +4182,17 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         request_id = request.validated_data.get("id")
         params = request.validated_data.get("params")
+
+        if method == "permission_response" and params.get("confirmPersistentApproval") is True:
+            # The sandbox saves this MCP tool approval with the run's own token, so the caller's
+            # token must be able to change tool approvals itself.
+            held_scopes = get_authenticator_scopes(request.successful_authenticator)
+            if (
+                held_scopes is not None
+                and "*" not in held_scopes
+                and scopes_missing_after_legacy_fallback(request, self, held_scopes, ["project:write"])
+            ):
+                raise InsufficientScope(["project:write"])
 
         if method in _HUMAN_STEERING_COMMAND_METHODS and tasks_facade.task_run_awaits_report_activation(
             pk, task_id, self.team_id

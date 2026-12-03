@@ -3778,6 +3778,11 @@ class TaskRunLogsView(models.TextChoices):
     THREAD = "thread", "thread"
 
 
+class TaskRunLogsScope(models.TextChoices):
+    CHAIN = "chain", "chain"
+    RUN = "run", "run"
+
+
 class TaskRunLogsOutput(models.TextChoices):
     JSONL = "jsonl", "jsonl"
     JSON = "json", "json"
@@ -3803,6 +3808,16 @@ class TaskRunLogFilterQuerySerializer(serializers.Serializer):
 
 class TaskRunLogsQuerySerializer(TaskRunLogFilterQuerySerializer):
     """Query parameters for reading part of a task run log"""
+
+    scope = serializers.ChoiceField(
+        choices=TaskRunLogsScope.choices,
+        default=TaskRunLogsScope.CHAIN,
+        required=False,
+        help_text=(
+            "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its "
+            "own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page."
+        ),
+    )
 
     view = serializers.ChoiceField(
         choices=TaskRunLogsView.choices,
@@ -5420,9 +5435,12 @@ class SlackThreadContextRepoResearchSerializer(serializers.Serializer):
     task_view_url = serializers.CharField(
         help_text="Absolute URL to the research task detail page (carries `?ph_debug=true`).",
     )
-    log_url = serializers.CharField(
+    log_entries_url = serializers.CharField(
         allow_null=True,
-        help_text="Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).",
+        help_text=(
+            "Absolute URL to the run log API for the research run, which returns its JSONL log transcript. "
+            "Null when the research run row is gone."
+        ),
     )
 
 
@@ -5471,9 +5489,11 @@ class SlackThreadContextRunSerializer(serializers.Serializer):
         help_text="Full Temporal Web UI URL for the mention dispatch workflow; null when unavailable.",
     )
     task_view_url = serializers.CharField(help_text="Absolute URL to the task detail page focused on this run.")
-    log_url = serializers.CharField(
-        allow_null=True,
-        help_text="Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).",
+    log_entries_url = serializers.CharField(
+        help_text=(
+            "Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, "
+            "preceded by the logs of any runs it resumed from."
+        ),
     )
     repo_research = SlackThreadContextRepoResearchSerializer(
         allow_null=True,
