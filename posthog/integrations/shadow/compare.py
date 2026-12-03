@@ -61,6 +61,7 @@ class Reason(StrEnum):
     UNREADABLE_IN_DJANGO = "unreadable_in_django"
     UNREADABLE_IN_SERVICE = "unreadable_in_service"
     LOSSY_NUMBER = "lossy_number"
+    LOSSY_NUMBER_IN_SERVICE = "lossy_number_in_service"
     METADATA = "metadata"
     EXTRA_SECRET_KEYS = "extra_secret_keys"
     MISSING_SECRET_KEYS = "missing_secret_keys"
@@ -287,8 +288,10 @@ def _compare_content(expected: Expected, observed: Observed, salt: bytes) -> Com
             return _MATCH
         differing = _differing_parts(salt, expected, exposed, observed)
     except ValueError:
-        # The Django row passed the lossy check, so the service side holds the value JSON cannot carry.
-        return Comparison(outcome=ShadowOutcome.EXCLUDED_LOSSY_NUMBER, reason=Reason.LOSSY_NUMBER)
+        # The Django row passed the lossy check, so only the service side holds the value. The rows differ.
+        return Comparison(
+            outcome=ShadowOutcome.MISMATCH, reason=Reason.LOSSY_NUMBER_IN_SERVICE, fields=_lossy_parts(observed)
+        )
     return Comparison(outcome=ShadowOutcome.MISMATCH, reason=Reason.CONTENT, fields=differing)
 
 
@@ -303,6 +306,18 @@ def _differing_parts(
     differing.extend(f"config.{key}" for key in _differing_keys(salt, expected.config, observed.config))
     differing.extend(f"secrets.{key}" for key in _differing_keys(salt, exposed, observed.secrets))
     return tuple(differing)
+
+
+def _lossy_parts(row: Observed) -> tuple[str, ...]:
+    parts = [("config", key, value) for key, value in row.config.items()]
+    parts.extend(("secrets", key, value) for key, value in row.secrets.items())
+    lossy: list[str] = []
+    for prefix, key, value in parts:
+        try:
+            canonical_json(value)
+        except ValueError:
+            lossy.append(f"{prefix}.{key}")
+    return tuple(sorted(lossy))
 
 
 def _differing_keys(salt: bytes, left: Mapping[str, Any], right: Mapping[str, Any]) -> list[str]:
