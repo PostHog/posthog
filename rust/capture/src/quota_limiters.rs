@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common_redis::{Client, LazyRedisClient};
+use common_redis::{Client, LazyQuotaRedisClient};
 use common_types::HasEventName;
 use limiters::observation::spawn_observation;
 use limiters::redis::{QuotaResource, RedisLimiter, ServiceName, QUOTA_LIMITER_CACHE_KEY};
@@ -345,7 +345,7 @@ fn build_copy_client(config: &Config) -> Option<Arc<dyn Client + Send + Sync>> {
         error!("the quota limiting Redis timeouts must not be 0; reading quota limits from REDIS_URL only");
         return None;
     };
-    match LazyRedisClient::new(url, response_timeout, connection_timeout) {
+    match LazyQuotaRedisClient::new(url, response_timeout, connection_timeout) {
         Ok(client) => Some(Arc::new(client)),
         Err(error) => {
             error!(%error, "invalid QUOTA_LIMITING_REDIS_URL; reading quota limits from REDIS_URL only");

@@ -378,7 +378,7 @@ mod read_write;
 
 // Re-export public APIs
 pub use client::{RedisClient, ScriptRunner};
-pub use lazy::LazyRedisClient;
+pub use lazy::LazyQuotaRedisClient;
 pub use mock::{MockRedisCall, MockRedisClient, MockRedisValue};
 pub use read_write::{ReadWriteClient, ReadWriteClientConfig};
 
