@@ -20,6 +20,7 @@ on:
             - 'packages/agent/agent-shadow/**'
             - 'products/posthog_ai/scripts/**'
             - 'products/signals/scripts/**'
+            - 'products/knowledge_writer/facts_cli/**'
             - 'packages/owners-yaml/owners_yaml/**'
             # The notebook image bakes this package and stamps its content hash.
             - 'products/notebooks/backend/sandbox/kernel/**'
@@ -91,6 +92,7 @@ jobs:
                         - 'products/*/skills/**'
                         - 'products/posthog_ai/scripts/**'
                         - 'products/signals/scripts/**'
+                        - 'products/knowledge_writer/facts_cli/**'
                         - 'packages/owners-yaml/owners_yaml/**'
                         - 'products/notebooks/backend/sandbox/kernel/**'
                         - 'products/notebooks/backend/kernel_package.py'
@@ -143,6 +145,7 @@ jobs:
                     packages/agent/agent-shadow
                     products/posthog_ai/scripts
                     products/signals/scripts
+                    products/knowledge_writer/facts_cli
                     packages/owners-yaml/owners_yaml
                     products/notebooks/backend/sandbox/kernel
                     products/notebooks/backend/kernel_package.py
@@ -581,6 +584,7 @@ jobs:
                       /packages/owners-yaml/owners_yaml/
                       /packages/agent/agent-shadow/
                       /products/signals/scripts/score_assignees.py
+                      /products/knowledge_writer/facts_cli/
                       /products/notebooks/backend/kernel_package.py
                       /products/notebooks/backend/sandbox/kernel/
                   sparse-checkout-cone-mode: false
