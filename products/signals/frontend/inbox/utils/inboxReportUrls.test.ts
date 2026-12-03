@@ -1,6 +1,13 @@
+import { combineUrl } from 'kea-router'
+
 import { urls } from 'scenes/urls'
 
-import { inboxReportBackLabel, inboxReportDetailUrl, inboxTabRedirectPath } from './inboxReportUrls'
+import {
+    inboxRedirectHashParams,
+    inboxReportBackLabel,
+    inboxReportDetailUrl,
+    inboxTabRedirectPath,
+} from './inboxReportUrls'
 
 describe('inbox report urls', () => {
     describe('inboxReportDetailUrl', () => {
@@ -55,6 +62,16 @@ describe('inbox report urls', () => {
 
         it.each(['config', 'settings'])('sends a scout template link on %s to the Scouts tab', (tab) => {
             expect(inboxTabRedirectPath(tab, {}, { createScout: 'payload' })).toBe(urls.inbox('scouts'))
+        })
+
+        it.each(['config', 'settings'])('sends a steering bookmark on %s to the steering setting', (tab) => {
+            const { hashParams } = combineUrl(`/inbox/${tab}#steering`)
+            const redirectPath = inboxTabRedirectPath(tab, {}, hashParams)
+            expect(redirectPath).not.toBeNull()
+
+            const { url } = combineUrl(redirectPath!, {}, inboxRedirectHashParams(redirectPath!, hashParams))
+
+            expect(url).toBe(urls.settings('environment-self-driving', 'self-driving-steering'))
         })
     })
 })

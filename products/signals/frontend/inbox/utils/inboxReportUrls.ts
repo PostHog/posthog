@@ -85,3 +85,18 @@ export function inboxTabRedirectPath(
             return null
     }
 }
+
+/**
+ * The hash to keep on a redirect from `inboxTabRedirectPath`. Bookmarks of the old settings tab
+ * carry `#steering`, and the settings page names that setting `self-driving-steering`.
+ */
+export function inboxRedirectHashParams(
+    redirectPath: string,
+    hashParams: Record<string, unknown> = {}
+): Record<string, unknown> {
+    if (redirectPath !== urls.settings('environment-self-driving') || !('steering' in hashParams)) {
+        return hashParams
+    }
+    const { steering, ...rest } = hashParams
+    return { ...rest, 'self-driving-steering': steering }
+}
