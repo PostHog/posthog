@@ -8,7 +8,6 @@ import posthog from 'posthog-js'
 import { Suspense } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
@@ -48,9 +47,8 @@ function WorkflowsScene(): JSX.Element {
 }
 
 function TransactionalScene(): JSX.Element {
-    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
-    useMessagingSurfaceArrival(Scene.Transactional, showTransactional ? 'transactional' : null)
-    return showTransactional ? <h1>Transactional</h1> : <h1>Not found</h1>
+    useMessagingSurfaceArrival(Scene.Transactional, 'transactional')
+    return <h1>Transactional</h1>
 }
 
 function DashboardsScene(): JSX.Element {
@@ -211,7 +209,6 @@ describe('messagingSurfaceArrivalLogic', () => {
             ['calendar', 'calendar'],
         ],
     ])('%s', async (_, steps, surfaces) => {
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
         for (const step of steps) {
             await navigate(step)
         }
@@ -230,7 +227,6 @@ describe('messagingSurfaceArrivalLogic', () => {
         ['records no arrival for a scene left while its spinner shows', false, urls.dashboards(), ['broadcasts']],
         ['records no arrival when flags change while the spinner shows', true, urls.dashboards(), ['broadcasts']],
     ])('%s', async (_, flagsChangeWithSpinner, urlDuringSpinner, surfaces) => {
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
         await navigate({ push: urls.broadcasts() })
         let finishLoading = (): void => {}
         transactionalLoads = new Promise((resolve) => {
@@ -242,13 +238,9 @@ describe('messagingSurfaceArrivalLogic', () => {
         act(() => {
             jest.advanceTimersByTime(500)
             if (flagsChangeWithSpinner) {
-                featureFlagLogic.actions.setFeatureFlags(
-                    [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
-                    {
-                        [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
-                        [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
-                    }
-                )
+                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
+                    [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
+                })
             }
         })
         expect(screen.getByText('Loading')).toBeInTheDocument()
@@ -310,18 +302,11 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
-    it.each<[string, string[], Record<string, unknown>[]]>([
-        [
-            'reports the home flag',
-            [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
-            [{ surface: 'transactional', via: 'legacy', flag_enabled: true }],
-        ],
-        ['skips transactional when its scene is not found', [], []],
-    ])('%s', async (_, flags, expected) => {
-        setFlags(flags)
+    it('reports the home flag', async () => {
+        setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
         await navigate({ push: urls.transactional() })
 
-        expect(arrivals()).toEqual(expected)
+        expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: true }])
     })
 
     it('records an arrival on persisted flags before fresh flags arrive', async () => {
@@ -360,47 +345,6 @@ describe('messagingSurfaceArrivalLogic', () => {
         }
     )
 
-    it('records transactional once its flag arrives after the scene opened', async () => {
-        setFlags([])
-        await navigate({ push: urls.transactional() })
-
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
-
-        expect(screen.getByText('Transactional')).toBeInTheDocument()
-        expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: false }])
-    })
-
-    it('records no transactional arrival when its flag arrives as the person leaves', async () => {
-        setFlags([])
-        await navigate({ push: urls.transactional() })
-
-        await act(async () => {
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API], {
-                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
-            })
-            router.actions.push(urls.dashboards())
-            await expectLogic(sceneLogic).toFinishAllListeners()
-        })
-
-        expect(screen.getByText('Dashboards')).toBeInTheDocument()
-        expect(arrivals()).toEqual([])
-    })
-
-    it('records a transactional arrival when its flag arrives while leaving and the person comes back', async () => {
-        setFlags([])
-        await navigate({ push: urls.transactional() })
-        insightsLoads = new Promise(() => {})
-        jest.useFakeTimers()
-
-        act(() => router.actions.push(urls.savedInsights()))
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
-        act(() => router.actions.push(urls.transactional()))
-        jest.useRealTimers()
-
-        expect(screen.getByText('Transactional')).toBeInTheDocument()
-        expect(arrivedSurfaces()).toEqual(['transactional'])
-    })
-
     it('records the list when the person comes back to Broadcasts while the next scene loads', async () => {
         setFlags([])
         await navigate({ push: urls.broadcasts('calendar') })
@@ -413,28 +357,6 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         expect(screen.getByText('Broadcasts broadcasts')).toBeInTheDocument()
         expect(arrivedSurfaces()).toEqual(['calendar', 'broadcasts'])
-    })
-
-    it('records no transactional arrival when its flag arrives while the next scene loads', async () => {
-        setFlags([])
-        await navigate({ push: urls.transactional() })
-        let finishLoading = (): void => {}
-        insightsLoads = new Promise((resolve) => {
-            finishLoading = resolve
-        })
-        jest.useFakeTimers()
-
-        act(() => router.actions.push(urls.savedInsights()))
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
-        expect(screen.getByText('Transactional')).toBeInTheDocument()
-        jest.useRealTimers()
-
-        await act(async () => {
-            finishLoading()
-            await expectLogic(sceneLogic).toFinishAllListeners()
-        })
-        expect(screen.getByText('Insights')).toBeInTheDocument()
-        expect(arrivals()).toEqual([])
     })
 
     it('records only the tab that renders when a route change replaces another in one batch', async () => {

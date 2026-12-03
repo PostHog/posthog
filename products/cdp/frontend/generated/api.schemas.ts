@@ -90,6 +90,17 @@ export interface PaginatedHogFunctionTemplateListApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -133,6 +144,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -287,6 +303,7 @@ export const HogFunctionTypeEnumApi = {
  * * `task_model` - task_model
  * * `task_repository` - task_repository
  * * `task_mcp_installations` - task_mcp_installations
+ * * `task_sandbox_environment` - task_sandbox_environment
  * * `signals_scout` - signals_scout
  * * `posthog_survey` - posthog_survey
  * * `task_skills` - task_skills
@@ -315,6 +332,7 @@ export const InputsSchemaItemTypeEnumApi = {
     TaskModel: 'task_model',
     TaskRepository: 'task_repository',
     TaskMcpInstallations: 'task_mcp_installations',
+    TaskSandboxEnvironment: 'task_sandbox_environment',
     SignalsScout: 'signals_scout',
     PosthogSurvey: 'posthog_survey',
     TaskSkills: 'task_skills',

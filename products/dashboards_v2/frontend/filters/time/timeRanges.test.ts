@@ -51,6 +51,13 @@ describe('timeRanges', () => {
             custom: true,
             timezone: 'America/New_York',
         },
+        {
+            name: 'months step back on the calendar in the project timezone, not by a fixed span',
+            time: { from: 'now-1M', to: 'now' },
+            saved: { from: '2025-12-15T12:00:00.000Z', to: '2026-01-15T12:00:00.000Z' },
+            custom: true,
+            timezone: 'America/New_York',
+        },
     ])('$name', ({ time, saved, custom, timezone }) => {
         const value = toPickerValue(time, RANGES, timezone)
 

@@ -37,8 +37,8 @@ import { metricsEmptyState } from 'products/metrics/frontend/emptyState/metricsE
 import { notebooksEmptyState } from 'products/notebooks/frontend/emptyState/notebooksEmptyState'
 import { productAnalyticsEmptyState } from 'products/product_analytics/frontend/emptyState/productAnalyticsEmptyState'
 import { pulseEmptyState } from 'products/pulse/frontend/emptyState/pulseEmptyState'
-import { sessionReplayEmptyState } from 'products/replay/frontend/emptyState/sessionReplayEmptyState'
 import { replayVisionEmptyState } from 'products/replay_vision/frontend/emptyState/replayVisionEmptyState'
+import { sessionReplayEmptyState } from 'products/session_replay/frontend/emptyState/sessionReplayEmptyState'
 import { llmSkillsEmptyState } from 'products/skills/frontend/emptyState/llmSkillsEmptyState'
 import { subscriptionsEmptyState } from 'products/subscriptions/frontend/emptyState/subscriptionsEmptyState'
 import { surveysEmptyState } from 'products/surveys/frontend/emptyState/surveysEmptyState'
@@ -218,12 +218,10 @@ const businessKnowledgeNeedsSetup = productEmptyStateStory(businessKnowledgeEmpt
         },
     },
 })
-// With the flag on, the setup card also shows the step that connects a customer's own agent.
 export const BusinessKnowledgeNeedsSetup: ProductEmptyStateStory = {
     ...businessKnowledgeNeedsSetup,
     parameters: {
         ...businessKnowledgeNeedsSetup.parameters,
-        featureFlags: [FEATURE_FLAGS.BUSINESS_KNOWLEDGE_MCP],
         testOptions: {
             ...businessKnowledgeNeedsSetup.parameters?.testOptions,
             // The suggested address comes from a mocked query after the first render.

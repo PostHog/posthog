@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import { DataTable, type DataTableProps } from '@posthog/quill-components'
 
 import type { DataFrame } from '../../../../query/queryTypes'
-import { categoriesFromFrames } from '../../data/frameShapes'
+import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
 import type { NoOptions } from '../../vizTypes'
 
 type Row = Record<string, unknown>
@@ -33,7 +33,7 @@ function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows
     // Series results are summed per series. A query's own table, even one of only numbers, keeps its columns.
     if (!first || (!hasField('string') && (hasField('time') || frames.length > 1))) {
         // Every category, not only the largest a chart draws, so the shares add up to the whole.
-        const categories = categoriesFromFrames(frames, Infinity).sort((a, b) => b.data[0] - a.data[0])
+        const categories = largestFirst(categoriesFromFrames(frames, Infinity))
         const total = categories.reduce((sum, category) => sum + category.data[0], 0)
         return {
             columns: [

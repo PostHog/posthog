@@ -80,6 +80,7 @@ INBOX = TaskProfile(
     create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=False,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,
@@ -98,6 +99,7 @@ _PIPELINE = replace(
     listed=False,
     inherit_user_defaults=False,
     personal_mcp=False,
+    done_when_pull_requests_close=True,
 )
 
 IMPLEMENTATION = replace(_PIPELINE, key="signals.implementation", mcp_scopes="signals_implementation")
@@ -189,6 +191,7 @@ _SCOUT = replace(
     mcp_scopes=SCOUT_MCP_SCOPES,
     github_resolution=GithubResolution.ALWAYS,
     done_on_turn_close=True,
+    done_when_pull_requests_close=True,
 )
 
 SCOUT = replace(_SCOUT, key="signals.scout")

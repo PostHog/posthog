@@ -102,10 +102,11 @@ rejected (raising `DeltaLiteError`) rather than silently double-inserted.
 | `DeltaLiteTable.is_deltatable(uri, storage_options=None)` | `True` if a Delta table exists at `uri`. |
 | `DeltaLiteTable.table_exists(uri, storage_options=None)` | `True` if the log at `uri` holds a commit or a checkpoint, the same check as `DeltaTable.is_deltatable`. Storage errors raise; they never read as `False`. |
 | `.upsert(data, primary_keys, partition_key=None, **opts)` | Insert-or-replace `data` by key. Returns `UpsertStats`. See knobs below. |
-| `.history_upsert(data, key_columns, order_column, valid_from_column, valid_to_column, partition_column, current_partition, tie_break_column, **opts)` | Apply versions to an SCD2 history table in one data commit. Returns `HistoryUpsertStats`. See "History upsert" below. |
-| `.key_buckets(data, key_columns, n)` | Bucket ids for splitting a `history_upsert` source by key. See "History upsert" below. |
-| `.close_missing_keys(source_keys, key_columns, valid_from_column, valid_to_column, partition_column, current_partition, close_at, **opts)` | Close the open history rows whose keys are not in `source_keys`, in one data commit. Returns `CloseMissingKeysStats`. See "Close missing keys" below. |
+| `.scd2_upsert(data, key_columns, order_column, valid_from_column, valid_to_column, partition_column, current_partition, tie_break_column, **opts)` | Apply versions to an SCD2 table in one data commit. Returns `Scd2UpsertStats`. See "SCD2 upsert" below. |
+| `.key_buckets(data, key_columns, n)` | Bucket ids for splitting an `scd2_upsert` source by key. See "SCD2 upsert" below. |
+| `.scd2_close_missing_keys(source_keys, key_columns, valid_from_column, valid_to_column, partition_column, current_partition, close_at, **opts)` | Close the open SCD2 rows whose keys are not in `source_keys`, in one data commit. Returns `Scd2CloseMissingKeysStats`. See "SCD2 close missing keys" below. |
 | `.compact(**opts)` | Small-file compaction, the replacement for `DeltaTable.optimize.compact`. Returns a stats dict. See "Compaction" below. |
+| `.pk_index_gc(min_age_hours=24.0, dry_run=False)` | Delete the primary-key index segments that no live file names. See "Primary-key index" below. |
 | `.restore(version, *, commit_metadata=None)` | delta-rs's restore to `version`, in one commit, with the GIL released. Returns `numRemovedFile`, `numRestoredFile` and the committed `version`. The handle moves onto the restored table. |
 | `.version()` | Current table version (`int`). |
 | `.reload()` | Bring the table state up to date with the log (incremental; falls back to a full re-open). |
@@ -143,9 +144,20 @@ summed over partitions, part of `rewrite_ms`), `commit_ms`
 non-zero only on checkpoint-boundary commits). `columns_relaxed` counts
 non-nullable columns flipped to nullable before the write.
 
-### History upsert
+Primary-key index counts (all `0` with `pk_index="off"`): `files_index_hit`,
+`files_index_skipped` and `files_index_unknown` (candidate files the index found
+a key in, proved key-free, or could not decide), `pk_index_segments_read`,
+`pk_index_requests`, `pk_index_bytes_read`, `pk_index_read_ms`,
+`pk_index_entries_written`, `pk_index_learned_entries` (entries for older files
+that a probe read in full, or that the upsert copied from a segment whose last
+live file it removed), `pk_index_segment_bytes`, `pk_index_write_ms`,
+`pk_index_write_failed`, `pk_index_shadow_false_negatives` (must stay `0`),
+`pk_index_shadow_false_positives` and `pk_index_fallbacks` (a dict of reasons
+why files had no usable entry).
 
-`history_upsert` writes an SCD2 history table: one row per version of a key.
+### SCD2 upsert
+
+`scd2_upsert` writes an SCD2 table: one row per version of a key.
 Open versions (`valid_to_column` null) live in the `current_partition` value of `partition_column`.
 A closed version lives in the partition named by its `valid_to_column` as `%Y-%m` in UTC, which is what `pyarrow.compute.strftime(valid_to, "%Y-%m")` returns for a UTC timestamp.
 The table must be partitioned by exactly `partition_column`, a string column, or the call raises `DeltaLiteUnsupportedTableError`.
@@ -181,14 +193,15 @@ With either argument, the call also reads, for each key that needs them, the mon
 That holds every closed version a late row or a redelivery can touch, because such a version ends at or after the source row's `valid_from_column`.
 A key whose only rows at or before its open row's `valid_from_column` redeliver the open row reads no month.
 Month files are pruned by the key statistics of only the keys that read them.
-Of those versions the call keeps only the ones that cover a source `valid_from_column` value, plus the first version after each value, so its memory does not grow with the key's history.
+Of those versions the call keeps only the ones that cover a source `valid_from_column` value, plus the first version after each value, so its memory does not grow with the number of versions a key has.
 The versions it keeps count against `max_source_bytes` with the source, and a call over the ceiling raises `DeltaLiteSourceTooLargeError`; split it with `key_buckets`.
 Without either argument the call probes only the current partition and holds one order value per key, as before, and the versions it reads do not count against `max_source_bytes`.
 It requires `valid_from_column` not to decrease as the order value grows, as when the first order column is the change time; a source row whose `valid_from_column` does not sit between its neighbours' in order is dropped and counted in `rows_order_mismatch`, and the rest of the call goes on.
 This happens, for example, when the stored versions were seeded with a `valid_from_column` later than an event's own time.
 A late row or a redelivery rewrites the month files that hold the versions it touches.
 
-A webhook history calls it as `history_upsert(data, ["id"], ["event_time", "event_rank", "arrival"], "event_time", ..., late_rows="insert", dedupe_column="event_id")`, and writes the main table with `upsert(..., order_column=["event_time", "event_rank", "arrival"])` so a late event never replaces a newer row there.
+For an SCD2 table of webhook events, call `scd2_upsert(data, ["id"], ["event_time", "event_rank", "arrival"], "event_time", ..., late_rows="insert", dedupe_column="event_id")`.
+Write the main table with `upsert(..., order_column=["event_time", "event_rank", "arrival"])`, so a late event never replaces a newer row there.
 
 #### Unchanged rows
 
@@ -206,35 +219,35 @@ The knobs are the `upsert` ones that apply: `commit_metadata`, `max_parallel_fil
 `max_parallel_partitions` is accepted and has no effect.
 A commit that finds a newer table version is never rebased onto it, since delta-rs does not check a concurrent commit that only adds files: the call plans again against the new version, up to five times, then raises `DeltaLiteCommitConflictError`.
 
-`HistoryUpsertStats` counts `rows_in`, `rows_deduped`, `rows_reread`, `rows_backwards`, `rows_late` (late rows inserted into the past), `rows_redelivered`, `rows_order_mismatch`, `rows_unchanged`, `versions_opened`, `versions_closed` (open rows closed), `versions_split` (closed versions a late row shortened), `chain_rows_closed` (kept rows newer than the open row written closed), `rows_copied`, `files_added`, `files_removed`, `files_carried_over`, `files_probed`, `bytes_read` (stored size of the rewritten files) and `bytes_written`, with `version`, `committed` and the `upsert` timings.
+`Scd2UpsertStats` counts `rows_in`, `rows_deduped`, `rows_reread`, `rows_backwards`, `rows_late` (late rows inserted into the past), `rows_redelivered`, `rows_order_mismatch`, `rows_unchanged`, `versions_opened`, `versions_closed` (open rows closed), `versions_split` (closed versions a late row shortened), `chain_rows_closed` (kept rows newer than the open row written closed), `rows_copied`, `files_added`, `files_removed`, `files_carried_over`, `files_probed`, `bytes_read` (stored size of the rewritten files) and `bytes_written`, with `version`, `committed` and the `upsert` timings.
 
 `DeltaLiteTable.key_buckets(data, key_columns, n)` returns a `pyarrow.UInt32Array` with a bucket id in `0..n` for every row, for splitting a source that is too large for one call into calls on disjoint keys.
-The key columns are first cast to the table's types, as `history_upsert` casts them before it matches keys, so source values that become one table key always share a bucket.
+The key columns are first cast to the table's types, as `scd2_upsert` casts them before it matches keys, so source values that become one table key always share a bucket.
 Each key is then encoded with arrow-row (null-safe) and hashed with xxHash64 under a fixed seed, then reduced modulo `n`.
 The ids are the same in every process that runs one deltalite build, for keys of the same Arrow types.
 arrow-row may change its encoding between arrow releases, so do not persist the ids.
 
-### Close missing keys
+### SCD2 close missing keys
 
-`close_missing_keys(source_keys, key_columns, valid_from_column, valid_to_column, partition_column, current_partition, close_at, bucket=None, n_buckets=None, **opts)` closes every open row of a history table whose key is not in `source_keys`, a pyarrow table or batch of the key columns.
+`scd2_close_missing_keys(source_keys, key_columns, valid_from_column, valid_to_column, partition_column, current_partition, close_at, bucket=None, n_buckets=None, **opts)` closes every open row of an SCD2 table whose key is not in `source_keys`, a pyarrow table or batch of the key columns.
 Each such row gets `valid_to_column = close_at` and moves to the `%Y-%m` partition of `close_at`, in one data commit.
 `close_at` is one `datetime` (or any value pyarrow turns into a one-element array) and is cast to the `valid_to_column` type.
 
-- Keys match null-safely, as in `history_upsert`, but a null in `source_keys` raises `DeltaLiteError`.
-- With `bucket` and `n_buckets`, only open rows whose key [`key_buckets`](#history-upsert) puts in `bucket` are closed, so `source_keys` needs only that bucket's keys. A key set too large for one call is processed one bucket at a time.
+- Keys match null-safely, as in `scd2_upsert`, but a null in `source_keys` raises `DeltaLiteError`.
+- With `bucket` and `n_buckets`, only open rows whose key [`key_buckets`](#scd2-upsert) puts in `bucket` are closed, so `source_keys` needs only that bucket's keys. A key set too large for one call is processed one bucket at a time.
 - An empty `source_keys` closes every open row, or every open row of the bucket. The caller decides whether an empty source is a real "everything was deleted".
 - A `close_at` before the `valid_from_column` of a row it would close raises `DeltaLiteError` before any write. An equal value makes a zero-length version.
 - When nothing is missing the call makes no commit and returns `committed=False`. A re-run with the same input closes nothing, since the closed rows are no longer open.
-- A key closed this way that later reappears in `history_upsert` opens a new version.
+- A key closed this way that later reappears in `scd2_upsert` opens a new version.
 - The table must be partitioned by exactly `partition_column`, or the call raises `DeltaLiteUnsupportedTableError`. `key_columns` must not include `partition_column`.
 - Use it only on tables written without `late_rows="insert"` and without `dedupe_column`. Those modes read the closed versions of a key with an open row, so they do not see the version this call closes: a redelivered event opens a duplicate version, and a late row can extend across the gap.
 
 The call reads the key and `valid_from_column` of every current-partition file and rewrites only the files that hold a row to close.
 The key set and one position per row to close count against `max_source_bytes`, which raises `DeltaLiteSourceTooLargeError` when exceeded. Split the call by bucket instead.
 The knobs are `commit_metadata`, `max_parallel_files`, `max_buffered_bytes`, `max_fetch_bytes`, `max_source_bytes`, `probe_concurrency`, `read_batch_size`, `target_file_size`, `max_row_group_bytes` and the multipart and ranged-read settings.
-Conflicts are retried as in `history_upsert`.
+Conflicts are retried as in `scd2_upsert`.
 
-`CloseMissingKeysStats` counts `source_keys` (distinct keys), `rows_closed`, `rows_copied`, `files_probed`, `files_added`, `files_removed`, `bytes_read` and `bytes_written`, with `version`, `committed`, `probe_ms`, `rewrite_ms`, `commit_ms` and `maintenance_ms`.
+`Scd2CloseMissingKeysStats` counts `source_keys` (distinct keys), `rows_closed`, `rows_copied`, `files_probed`, `files_added`, `files_removed`, `bytes_read` and `bytes_written`, with `version`, `committed`, `probe_ms`, `rewrite_ms`, `commit_ms` and `maintenance_ms`.
 
 ### Compaction
 
@@ -259,6 +272,8 @@ file where delta-rs writes one.
 | `max_replan_rounds` | 1 | Times the partitions of bins dropped on a conflict are planned and rewritten again. |
 | `commit_max_retries` | 15 | Commit attempts after another writer committed first. |
 | `dry_run` | `False` | Plan only; report what would be rewritten. |
+| `primary_keys` | `None` | The table's primary-key columns. Needed for `pk_index`. |
+| `pk_index` | `"off"` | Any other mode writes a primary-key index segment for each bin's output files. |
 
 Conflicts: when another writer commits first, compaction keeps each bin whose
 input files are all still live and drops the others (deleting their output), so
@@ -267,7 +282,37 @@ protocol change raises `DeltaLiteCommitConflictError`. Tables the upsert refuses
 are refused here too (`DeltaLiteUnsupportedTableError`). The result dict carries
 deltalite's counters plus delta-rs's `numFilesAdded`, `numFilesRemoved`,
 `partitionsOptimized`, `numBatches`, `totalConsideredFiles` and
-`totalFilesSkipped`.
+`totalFilesSkipped`. With the index it also counts `pk_index_segments_written`,
+`pk_index_entries_written` and `pk_index_write_failures` for the bins that
+landed.
+
+### Primary-key index
+
+An upsert reads the key column of every file that could hold a source key. The
+primary-key index stores the key hashes of each data file in segment objects
+under `_deltalite_pk_index/`, so a later upsert can skip a file without reading
+it. Upserts and compactions write the segments. The index never changes which
+rows an upsert writes: a missing or damaged entry only makes the upsert read the
+file.
+
+`pk_index` on `upsert` and `compact` sets the mode:
+
+| Mode | Effect |
+|---|---|
+| `"off"` | No index reads or writes (the default). |
+| `"write"` | Write segments, never read them. |
+| `"shadow"` | Write and read segments, but read every file as before and count where the index disagrees. |
+| `"on"` | Write and read segments, and skip the files the index proves key-free. |
+
+An invalid mode raises `ValueError`. `pk_index_read_concurrency` (default `16`)
+caps the segments an upsert reads at once. A table whose key types have no
+stable hash (for example floats) does not use the index.
+
+`pk_index_gc(min_age_hours=24.0, dry_run=False)` deletes segments that no live
+file names. It keeps segments younger than `min_age_hours`, because a writer
+writes its segment before its commit. It does not delete other objects in the
+directory. It returns a dict with `listed`, `referenced`, `deleted`,
+`kept_young`, `kept_unknown`, `bytes_deleted`, `errors` and `dry_run`.
 
 ### Exceptions
 
@@ -289,7 +334,7 @@ All inherit from `DeltaLiteError`, so you can catch the base or branch on kind:
 
 | Argument | Default | Purpose |
 |---|---|---|
-| `max_parallel_partitions` | `2` | Partitions merged concurrently. |
+| `max_parallel_partitions` | `2` | Partitions merged concurrently. Up to the process-wide ceiling (`DELTALITE_PROCESS_MAX_PARALLEL_PARTITIONS`, 8), a higher value cuts the wall time of a batch that rewrites many small files. The ceiling still bounds the total across concurrent upserts. |
 | `max_parallel_files` | `4` | Files read concurrently within a partition. |
 | `max_buffered_bytes` | `64 MiB` | Decoded rows in flight between the file readers and the writer. |
 | `max_fetch_bytes` | `128 MiB` | Compressed row-group bytes the file readers hold before decoding. A reader reserves its file's largest row group before fetching; a row group larger than the cap still runs, alone. |
@@ -308,6 +353,9 @@ All inherit from `DeltaLiteError`, so you can catch the base or branch on kind:
 | `commit_max_retries` | `15` | Conditional-put commit retry budget. |
 | `commit_metadata` | `None` | Extra key/values recorded in the Delta commit. |
 | `use_probe_cache` | `True` | Use the process-wide probe cache (see below). `False` reads every candidate file from storage. |
+| `pk_index` | `"off"` | Primary-key index mode: `"off"`, `"write"`, `"shadow"` or `"on"`. See "Primary-key index". |
+| `pk_index_read_concurrency` | `16` | Index segments read at once. |
+| `match_across_partitions` | `False` | Match on the primary key alone, in every partition. A batch row replaces the stored row with the same key in any partition and is written to its own partition, so `partitions_matched_only` partitions only lose rows. Duplicate keys anywhere in the batch raise an error. `order_column` is not supported with it. On an unpartitioned table, or when the key holds the partition column, it changes nothing. When another commit lands first, the upsert plans again only if a file it rewrites is gone or a new file holds a key of the batch; otherwise it commits on the new version. |
 | `order_column` | `None` | A column name, or a list of them compared as a tuple. A batch row replaces a matched row only when its order value is greater than or equal to the stored one. An older batch row is not written, the stored row stays, and `rows_older_than_main` counts it. The order columns must not be null in the batch. A stored null order value is older than any batch value. A batch whose every row is older makes no commit. |
 
 **Process-global** — environment variables, enforced *on top of* the per-call
@@ -384,7 +432,10 @@ maintenance wrote is adopted on that refresh.
 **Data-file reads.** Every Parquet data file is opened with a 64 KiB footer size
 hint, so a footer that fits arrives in one GET instead of two, and a file the
 probe found a match in hands its parsed footer to the rewrite, so the file is
-not opened a second time.
+not opened a second time. A rewrite or a compaction reads every column of a
+file, so it fetches a file of up to 8 MiB (and within the fetch cap) in one GET
+instead of a footer read plus the data reads. `DELTALITE_SMALL_FILE_SINGLE_GET=0`
+turns both one-GET reads off.
 
 **Log requests.** Four changes remove LIST requests of `_delta_log/` and repeated
 reads. Each one has a kill switch that restores the earlier requests: set the
@@ -436,8 +487,8 @@ labels only): `deltalite_upserts_total` (`outcome`, `prune_strategy`,
   `deltalite.upsert` and asserts identical logical content — not by version
   equality.
 - **Not supported:** tables with deletion vectors or column mapping (detected
-  and raised as `DeltaLiteUnsupportedTableError`). SCD2 history tables are
-  written with `history_upsert`, not with `upsert`.
+  and raised as `DeltaLiteUnsupportedTableError`). SCD2 tables are
+  written with `scd2_upsert`, not with `upsert`.
 - deltalite rejects duplicate source primary keys that `MERGE` silently
   double-inserts — check pre-existing data if you migrate an existing pipeline.
 

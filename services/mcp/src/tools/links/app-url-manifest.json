@@ -589,6 +589,11 @@
         "params": [],
         "scope": "project"
     },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dataCatalog": {
         "template": "/data-catalog",
         "params": [],
@@ -1634,6 +1639,11 @@
         "params": [],
         "scope": "project"
     },
+    "serviceAccount": {
+        "template": "/settings/organization-service-accounts/{id}",
+        "params": ["id"],
+        "scope": "project"
+    },
     "sessionAttributionExplorer": {
         "template": "/web/session-attribution-explorer",
         "params": [],
@@ -1761,6 +1771,11 @@
     },
     "subscriptions": {
         "template": "/subscriptions",
+        "params": [],
+        "scope": "project"
+    },
+    "supportAiHandoffs": {
+        "template": "/support/handoffs",
         "params": [],
         "scope": "project"
     },

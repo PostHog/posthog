@@ -7,6 +7,7 @@
          count() AS total,
          countIf(has_error) AS errors,
          countIf(has_feedback) AS feedback,
+         countIf(has_issue) AS needs_review,
          argMaxIf(tuple(trace_id, first_timestamp), tuple(negate(toUnixTimestamp64Milli(first_timestamp)), trace_id), 0) AS previous,
          greater(countIf(0), 0) AS has_previous
   FROM
@@ -14,7 +15,8 @@
             min(toTimeZone(events.timestamp, 'UTC')) AS first_timestamp,
             max(toTimeZone(events.timestamp, 'UTC')) AS last_timestamp,
             greater(countIf(ifNull(equals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.properties, '$ai_is_error'), ''), 'null'), '^"|"$', ''), 'true'), 0)), 0) AS has_error,
-            greater(countIf(in(events.event, tuple('$ai_metric', '$ai_feedback'))), 0) AS has_feedback
+            greater(countIf(in(events.event, tuple('$ai_metric', '$ai_feedback'))), 0) AS has_feedback,
+            and(has_error, ifNull(notIn(trace_id, []), 1)) AS has_issue
      FROM events
      WHERE and(equals(events.team_id, 99999), and(in(events.event, tuple('$ai_trace', '$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback')), greaterOrEquals(events.timestamp, toDateTime64('2026-08-26 09:50:00.000000', 6, 'UTC')), lessOrEquals(events.timestamp, toDateTime64('today', 6, 'UTC')), isNotNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.properties, '$ai_trace_id'), ''), 'null'), '^"|"$', '')), ifNull(notEquals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.properties, '$ai_trace_id'), ''), 'null'), '^"|"$', ''), ''), 1)), or(isNull(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.properties, 'ai_support_impersonated'), ''), 'null'), '^"|"$', '')), ifNull(notEquals(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(events.properties, 'ai_support_impersonated'), ''), 'null'), '^"|"$', ''), 'true'), 1)))
      GROUP BY trace_id
