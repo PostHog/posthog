@@ -431,6 +431,7 @@ export class CdpApi {
     private manageTransactionalEmailJwt: ScopedServiceJwt
     private liquidValidateJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
+    private transactionalEmailRefusalLogCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
     private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
@@ -541,6 +542,7 @@ export class CdpApi {
             config.CDP_LIQUID_VALIDATE_JWT_SECRET || ''
         )
         this.transactionalEmailBatchCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
+        this.transactionalEmailRefusalLogCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
         this.attachmentUploads = new AttachmentUploads(services.attachmentStore, deps.emailAttachmentsValkey ?? null, {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
@@ -1956,6 +1958,7 @@ export class CdpApi {
     private transactionalSendsForRequest(): TransactionalSends {
         return new TransactionalSends({
             refusalDeadline: this.refusalDeadline,
+            refusalLogCapacity: this.transactionalEmailRefusalLogCapacity,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
             sealedFingerprintSigner: this.sealedFingerprintSigner,

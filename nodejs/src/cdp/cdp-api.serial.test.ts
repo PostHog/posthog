@@ -5837,13 +5837,19 @@ describe('CDP API', () => {
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
                     const refusedRow = { recipient: refused.to, function_id: hogFlow.id }
-                    expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
-                        loggedReason
-                            ? [
-                                  expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
-                                  expect.objectContaining({ ...refusedRow, status: 'failed', reason: loggedReason }),
-                              ]
-                            : []
+                    await waitForExpect(() =>
+                        expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
+                            loggedReason
+                                ? [
+                                      expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
+                                      expect.objectContaining({
+                                          ...refusedRow,
+                                          status: 'failed',
+                                          reason: loggedReason,
+                                      }),
+                                  ]
+                                : []
+                        )
                     )
                     const refusedKeyedId = runIdOf(refused)
                     expect(emailStatusRows().filter((row) => row.message_id === refusedKeyedId)).toEqual([])
@@ -6149,6 +6155,45 @@ describe('CDP API', () => {
                         200,
                         [{ status: 202, body: queuedAs(runIdOf(ada)) }],
                     ])
+                })
+
+                it('answers a refused batch before its claim lookup, and logs it only while the refusal log pool has room', async () => {
+                    const { app: one } = await servedWith({ CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 1 })
+                    const pod = served[served.length - 1].cdpApi
+                    await hub.postgres.query(
+                        PostgresUse.COMMON_WRITE,
+                        `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
+                        [hogFlow.id],
+                        'disable-workflow'
+                    )
+                    let answerLookup = () => {}
+                    const lookup = jest
+                        .spyOn(pod['hogflowQueue'], 'findIdempotencyKeys')
+                        .mockImplementation(
+                            (ids) => new Promise((resolve) => (answerLookup = () => resolve(ids.map(() => null))))
+                        )
+                    const releaseLogSlot = pod['transactionalEmailRefusalLogCapacity'].admit(team.id)!
+                    const unlogged = recipient(`bo-${new UUIDT().toString()}@example.com`)
+                    const logged = recipient(`ada-${new UUIDT().toString()}@example.com`)
+
+                    const whileThePoolIsFull = await sendBatchTo(one, TEMPLATE, batchOf(unlogged))
+                    releaseLogSlot()
+                    const refused = await sendBatchTo(one, TEMPLATE, batchOf(logged))
+                    answerLookup()
+
+                    expect([whileThePoolIsFull.status, refused.status]).toEqual([400, 400])
+                    expect(lookup).toHaveBeenCalledTimes(1)
+                    await waitForExpect(() =>
+                        expect(
+                            emailStatusRows()
+                                .filter((row) => row.recipient === logged.to)
+                                .map((row) => [row.status, row.reason])
+                        ).toEqual([
+                            ['queued', ''],
+                            ['failed', 'transactional_email_paused'],
+                        ])
+                    )
+                    expect(emailStatusRows().filter((row) => row.recipient === unlogged.to)).toEqual([])
                 })
 
                 it.each([

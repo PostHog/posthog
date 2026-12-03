@@ -49,6 +49,7 @@ import {
     TransactionalSendRefusal,
     transactionalEmailRecipients,
 } from './transactional-email'
+import { BatchCapacity } from './transactional-email-batch'
 
 const ACCEPTED_SEND_FINGERPRINT_MARKER = 'accepted_send'
 const SCHEDULED_AT_FINGERPRINT_MARKER = 'scheduled_at'
@@ -217,6 +218,7 @@ export type TransactionalSendsDeps = {
     refuseSandboxSends: (teamId: number, recipients: string[]) => Promise<(SandboxCodeSendRefusal | null)[]>
     // When the refusal lookups' time runs out. A test settles it itself instead of waiting on the clock.
     refusalDeadline?: () => Promise<void>
+    refusalLogCapacity: BatchCapacity
 }
 
 export type KeyedTransactionalEmailRequest = TransactionalEmailRequest & { idempotency_key: string }
@@ -460,7 +462,7 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
-            await this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
+            this.logRefusedBatch(team.id, hogFlow, requests, checks.refusal)
             return { refused: checks.refusal }
         }
 
@@ -534,6 +536,26 @@ export class TransactionalSends {
                     producedResult(produced[published++], runs[i].invocation.id, null, NO_ATTACHMENTS, senderKind)
             ),
         }
+    }
+
+    private logRefusedBatch(
+        teamId: number,
+        hogFlow: HogFlow,
+        requests: KeyedTransactionalEmailRequest[],
+        refusal: TransactionalSendRefusal
+    ): void {
+        const release = this.deps.refusalLogCapacity.admit(teamId)
+        if (!release) {
+            return
+        }
+        void this.recordRefusedBatch(teamId, hogFlow, requests, refusal)
+            .catch((error) =>
+                logger.warn('⚠️', 'Transactional email batch refusal rows failed', {
+                    error: error instanceof Error ? error.message : String(error),
+                    team_id: teamId,
+                })
+            )
+            .finally(release)
     }
 
     private async recordRefusedBatch(
