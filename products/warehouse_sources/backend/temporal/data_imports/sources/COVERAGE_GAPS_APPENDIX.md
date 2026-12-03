@@ -4100,7 +4100,7 @@ Note: Kit (formerly ConvertKit) publishes a complete llms.txt index of its v4 AP
 
 ## Coolify — gaps
 
-Today (15): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `teams`
+Today (19): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `destinations`, `docker_cleanup_executions`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `tags`, `teams`, `vulnerabilities`
 
 Diffed against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
@@ -4116,10 +4116,10 @@ Note: The official OpenAPI specification was parsed for every GET operation and 
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
-- [ ] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
-- [ ] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
-- [ ] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
-- [ ] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
+- [x] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
+- [x] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
+- [x] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
+- [x] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
 
 Note (2026-11-19): Listed every GET path in the official OpenAPI file and removed everything already built in the existing appendix. Docker cleanup executions need a request per server. Vulnerabilities depends on image scanning being enabled. Excluded env vars, keys, tokens, logs, notification settings and cloud-provider catalogs.
 
