@@ -279,7 +279,7 @@ def console_home(request: HttpRequest) -> HttpResponse:
         teams = _search_teams(query)
     if len(teams) == 1:
         if not query.isdigit():
-            messages.info(request, f'Opened the only team that matches "{query}".')
+            messages.info(request, f'Opened the only project that matches "{query}".')
         return redirect("admin_console_team", pk=teams[0].pk)
     organizations = list({team.organization_id: team.organization for team in teams}.values())
     return render(
@@ -913,6 +913,25 @@ def run_tool_operation(
             messages.error(request, f"{operation.label} failed with status {result.status_code}.")
         return redirect(tool_url)
     return result
+
+
+def teams_moved(request: HttpRequest, rest: str) -> HttpResponse:
+    """Team pages moved to /admin/console/projects/, the name staff see in the app. Staff keep bookmarks to console
+    pages too, so an old link keeps working. The redirect keeps the method and the body, so an open form still posts."""
+    query = request.META.get("QUERY_STRING", "")
+    return redirect(f"/admin/console/projects/{rest}" + (f"?{query}" if query else ""), preserve_request=True)
+
+
+def relation_moved(request: HttpRequest, record: str, pk: object, relation_key: str | None) -> HttpResponse:
+    """A list of related records that a rename moved, such as the teams of an organization, which are its projects.
+    Without a relation key the list is the record itself, such as the project of a team."""
+    query = request.META.get("QUERY_STRING", "")
+    record_type = _record_type(record)
+    if relation_key is None:
+        target = reverse(record_type.url_name, kwargs={"pk": pk})
+    else:
+        target = reverse(record_type.related_url_name, kwargs={"pk": pk, "relation_key": relation_key})
+    return redirect(target + (f"?{query}" if query else ""), preserve_request=True)
 
 
 def append_slash(request: HttpRequest, rest: str) -> HttpResponse:

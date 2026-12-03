@@ -31,6 +31,21 @@ The operation is the storage method's name:
 A unit test in `src/storage/postgres/mod.rs` fails when a `.sqlx` entry lacks the tag.
 See `rust/pgcollector/docs/query-tags.md` for the key vocabulary.
 
+### Follower mode
+
+With `FOLLOWER_ENABLED=true` the replica follows the changelog: it registers for partitions in its own coordination instance (`FOLLOWER_ETCD_PREFIX`), keeps the leader's cache current from the changelog, and answers a read of one person from that cache, so the read shows writes the writer has not applied yet.
+The router sends it `GetPerson`, `GetPersonByUuid` and `GetFlagContext` when the call carries the `x-team-id` and `x-person-id` routing headers; without them the call is answered from Postgres as before.
+A read the follower cannot answer is answered from Postgres too: a person the cache does not hold, a partition it has not confirmed current within `FOLLOWER_STALENESS_THRESHOLD_MS`, or a replica that is not following yet.
+Current means it holds every record Kafka shows as committed, so a write is visible once its transaction's commit marker reaches the partition.
+`personhog_follower_reads_total` counts each routed read by how it was answered.
+The code is in `personhog-leader/src/follow/` and `src/follower_mode.rs`.
+
+### Flag reads
+
+`ResolvePersonIds` returns the person each distinct ID maps to, and `GetFlagContext` everything else flag evaluation reads about that person. `GetFlagContext` says in `person_source` whether the person came from a follower or from Postgres, and in `follower_age_ms` how current the follower was.
+
+`FLAGS_MAX_PG_CONNECTIONS` above zero gives these two calls a read pool of their own, `flags_replica` in the pool metrics, so flag reads and other reads cannot use up each other's connections. The code is in `src/service/flag_context.rs`.
+
 ### Known Implementation Details
 
 ```mermaid

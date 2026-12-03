@@ -14,19 +14,26 @@ import {
 import { loaders } from 'kea-loaders'
 
 import { ApiError } from 'lib/api-error'
+// TODO(2026-11-27): Replace with quill once it can; the app does not mount quill's ToastProvider yet.
+// oxlint-disable-next-line no-restricted-imports
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import type { PanelType } from '../../panels/core/panelDefinition'
-import { sizeOfPanels } from '../../panels/core/panelSpec'
-import { type SizeOf } from '../../panels/core/panelSpec'
+import { type SizeOf, sizeOfPanels } from '../../panels/core/panelSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
 import type { DashboardAction } from '../core/dashboardContext'
 import type { UnavailableReason } from '../core/DashboardUnavailable'
 import type { Dashboard } from '../document/dashboardTypes'
 import { loadDashboard, saveDashboard } from '../document/sharedPanels'
-import { isDashboardDocument } from '../document/validateDashboard'
+import {
+    type LocatedProblem,
+    isDashboardDocument,
+    problemLocation,
+    validateDashboard,
+} from '../document/validateDashboard'
 import { describeChanges } from '../edits/dashboardChanges'
 import { type DashboardEdit, type View, applyEdit, settleDashboard } from '../edits/dashboardEdits'
 import { type DashboardHistory, recordEdit, redoEdit, startHistory, undoEdit } from '../edits/dashboardHistory'
@@ -51,11 +58,22 @@ export type BoardConflict = {
     base: Dashboard
 }
 
+class InvalidBoardError extends Error {
+    constructor(readonly problems: LocatedProblem[]) {
+        super('The board is not a dashboard document')
+    }
+}
+
 // The boards API stores a document as the client sent it, so a board can lack the shape of a dashboard.
-async function getDashboardBoard(uid: string): Promise<Board> {
+async function getDashboardBoard(uid: string, panels: PanelType[]): Promise<Board> {
     const board = await getBoard(uid)
     if (!isDashboardDocument(board.spec)) {
-        throw new Error('The board is not a dashboard document')
+        throw new InvalidBoardError(
+            validateDashboard(board.spec, panels).map((problem) => ({
+                ...problem,
+                location: problemLocation(board.spec, problem.path),
+            }))
+        )
     }
     return board
 }
@@ -68,6 +86,9 @@ function dashboardOf(board: Board, sizeOf: SizeOf): Dashboard {
 }
 
 function unavailableReason(error: unknown): UnavailableReason {
+    if (error instanceof InvalidBoardError) {
+        return 'invalid'
+    }
     const status = error instanceof ApiError ? error.status : undefined
     if (status === 404) {
         return 'notFound'
@@ -89,6 +110,7 @@ export interface savedDashboardLogicValues {
     dashboard: Dashboard | null
     disabledReasonFor: (action: DashboardAction) => string | null
     history: DashboardHistory | null
+    invalidProblems: LocatedProblem[]
     saveState: SaveState | null
     saveStatus: 'failed' | 'idle' | 'saving'
     savedDashboard: Dashboard | null
@@ -138,6 +160,9 @@ export interface savedDashboardLogicActions {
     ) => {
         board: Board | null
         payload?: any
+    }
+    openDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
     }
     rebaseOnBoard: (
         board: Board,
@@ -226,6 +251,8 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
         /** The one entry point for edits to the layout. Drags and menus call it, so the permission check lives here only. */
         applyDashboardEdit: (edit: DashboardEdit, view?: View) => ({ edit, view }),
         commitDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        /** Shows another dashboard in place of this one, such as an imported one. Undo goes back to the last one. */
+        openDashboard: (dashboard: Dashboard) => ({ dashboard }),
         undo: true,
         redo: true,
         stepHistory: (step: 'back' | 'forward') => ({ step }),
@@ -246,7 +273,8 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
         board: [
             null as Board | null,
             {
-                loadBoard: async () => (props.uid ? await getDashboardBoard(props.uid) : null),
+                loadBoard: async () =>
+                    props.uid ? await getDashboardBoard(props.uid, props.panels ?? DEFAULT_PANELS) : null,
             },
         ],
     })),
@@ -282,6 +310,14 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
             {
                 loadBoard: () => null,
                 loadBoardFailure: (_, { errorObject }) => unavailableReason(errorObject),
+            },
+        ],
+        invalidProblems: [
+            [] as LocatedProblem[],
+            {
+                loadBoard: () => [],
+                loadBoardFailure: (_, { errorObject }) =>
+                    errorObject instanceof InvalidBoardError ? errorObject.problems : [],
             },
         ],
         saveStatus: [
@@ -373,13 +409,23 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                 },
         ],
     }),
-    listeners(({ actions, values, props }) => ({
+    listeners(({ actions, values, props, cache }) => ({
         applyDashboardEdit: ({ edit, view }) => {
             const { dashboard, history } = values
             if (!dashboard || !history || values.disabledReasonFor(edit.edit)) {
                 return
             }
             const next = applyEdit(dashboard, edit, values.sizeOf, view)
+            if (recordEdit(history, next) !== history) {
+                actions.commitDashboard(next)
+            }
+        },
+        openDashboard: ({ dashboard }) => {
+            const { history } = values
+            if (!history || values.disabledReasonFor('addTab')) {
+                return
+            }
+            const next = settleDashboard(dashboard, values.sizeOf)
             if (recordEdit(history, next) !== history) {
                 actions.commitDashboard(next)
             }
@@ -411,15 +457,25 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                 return
             }
             actions.saveStarted()
+            const request = updateBoard(props.uid, saveDashboard(dashboard), board.version)
+            cache.inFlightSave = { request, dashboard }
             try {
-                actions.boardSaved(await updateBoard(props.uid, saveDashboard(dashboard), board.version), dashboard)
+                const saved = await request
+                // After the scene closes, `beforeUnmount` sends what is left, and the logic has no values to read.
+                if (cache.left) {
+                    return
+                }
+                actions.boardSaved(saved, dashboard)
             } catch (error) {
+                if (cache.left) {
+                    return
+                }
                 if (!(error instanceof ApiError) || error.status !== 409) {
                     actions.saveFailed()
                     return
                 }
                 try {
-                    const theirs = await getDashboardBoard(props.uid)
+                    const theirs = await getDashboardBoard(props.uid, props.panels ?? DEFAULT_PANELS)
                     actions.boardConflicted({ theirs, base: values.savedDashboard ?? dashboard })
                 } catch {
                     actions.saveFailed()
@@ -446,6 +502,7 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
         },
     })),
     afterMount(({ actions, props, values, cache }) => {
+        cache.left = false
         if (props.uid) {
             actions.loadBoard()
         }
@@ -464,12 +521,27 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
             { pauseOnPageHidden: false }
         )
     }),
-    beforeUnmount(({ props, values }) => {
-        // Leaving the scene cancels the save that waits out `SAVE_DELAY_MS`, so it is sent now. Nothing is left to show
-        // whether it worked.
+    beforeUnmount(({ props, values, cache }) => {
+        cache.left = true
+        const { uid } = props
         const { board, dashboard, saveState } = values
-        if (props.uid && board && dashboard && (saveState === 'unsaved' || saveState === 'failed')) {
-            void updateBoard(props.uid, saveDashboard(dashboard), board.version).catch(() => {})
+        if (!uid || !board || !dashboard) {
+            return
+        }
+        const save = (version: number): Promise<unknown> => updateBoard(uid, saveDashboard(dashboard), version)
+        const warn = (): void => {
+            lemonToast.error(
+                "Couldn't save your last changes to this dashboard. Open it again to check what was saved."
+            )
+        }
+        if (saveState === 'unsaved' || saveState === 'failed') {
+            // Leaving the scene cancels the save that waits out `SAVE_DELAY_MS`, so it is sent now.
+            void save(board.version).catch(warn)
+            return
+        }
+        const inFlight = cache.inFlightSave as { request: Promise<Board>; dashboard: Dashboard } | undefined
+        if (saveState === 'saving' && inFlight && inFlight.dashboard !== dashboard) {
+            void inFlight.request.then((saved) => save(saved.version)).catch(warn)
         }
     }),
 ])

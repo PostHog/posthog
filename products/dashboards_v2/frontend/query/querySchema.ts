@@ -16,12 +16,21 @@ export type PanelQuery =
     | { language: 'logql'; query: string }
 
 // The query batch endpoint's limit. A longer value fails the whole batch, and with it every other tile's query.
-const MAX_QUERY_TEXT = 200_000
+export const MAX_QUERY_TEXT = 200_000
 
 // Only a node's kind is checked here. The node schemas are large, and PostHog checks the rest when it runs the query.
-export const panelQuerySchema = z.union([
+const queryNode = z.custom<QuerySchema>(
+    (value) =>
+        typeof value === 'object' &&
+        value !== null &&
+        'kind' in value &&
+        typeof value.kind === 'string' &&
+        value.kind !== ''
+)
+
+export const panelQuerySchema: z.ZodType<PanelQuery> = z.union([
     z.strictObject({ language: z.literal('hogql'), query: z.string().regex(/\S/).max(MAX_QUERY_TEXT) }),
-    z.strictObject({ language: z.literal('query'), query: z.looseObject({ kind: z.string().min(1) }) }),
+    z.strictObject({ language: z.literal('query'), query: queryNode }),
     z.strictObject({ language: z.literal('promql'), query: z.string().regex(/\S/).max(MAX_QUERY_TEXT) }),
     z.strictObject({ language: z.literal('logql'), query: z.string().regex(/\S/).max(MAX_QUERY_TEXT) }),
-]) as unknown as z.ZodType<PanelQuery>
+])

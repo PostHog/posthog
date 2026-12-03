@@ -36,7 +36,7 @@ Node writes lone surrogates as `\udXXX`, and serde_json rejects them.
 | `pipeline/log-processing-pipeline.ts`                                                         | `content_weights` | Done                                        |
 | `services/logs-rate-limiter.service.ts`, `common/services/keyed-rate-limiter.service.ts`     | `rate_limiter`    | Done (Redis behind `TokenBucketRedis`)      |
 | `pipeline/*.ts`, `logs-ingestion-consumer.ts`, `traces-ingestion-consumer.ts`, `processLogMessageBuffer`, `app-metrics-aggregator.ts` | `pipeline` | Done |
-| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics and `log_entries`), `sanitizeLogMessage` | `transformations` | Done |
+| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `transformations/log-transformation-filter.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics and `log_entries`), `sanitizeLogMessage` | `transformations` | Done |
 | `cdp/.../hog-function-manager.service.ts` (the `transformation_log` reads), `EncryptedFields.decrypt`, `PubSub` (`reload-hog-functions`) | `service::hog_functions` | Done |
 | `servers/ingestion-logs-server.ts`, `servers/ingestion-traces-server.ts`, `logs/config.ts`, `logs/outputs/*`, `common/kafka/consumer/consumer-v2.ts` (batch loop) | `service`, `bin/logs-ingestion.rs` | Done, with shadow mode |
 | `common/utils/team-manager.ts`, `common/utils/lazy-loader.ts`, `quota-limiting.service.ts`, `sampling-rules-cache.ts`, `retention-rules-cache.ts`, `tracing-config-cache.ts`, `metric-rules-cache.ts`, `pattern-message-keys-cache.ts`, `metrics-emitter.ts` (POST), `usage-ingestion/*` | `service` | Done |
@@ -220,7 +220,8 @@ Each rule has evidence in Node, and a test that pins it.
 23. **Rule quirks kept.** An unknown `rule_type` compiles as `path_drop` with no patterns, but its `always_keep` still keeps records. `applyRateLimits` looks a rule up in `new Map(rules.map(r => [r.id, r]))`, so the last rule with an id wins. Comparisons with `<` on strings use UTF-16 order.
 24. **Lost Lua scripts.** ioredis 4 sends `SCRIPT EXISTS` and `SCRIPT LOAD` only for a script it has not seen in the last 60 seconds (`maxScriptsCachingTime`). After a `SCRIPT FLUSH`, each call of a pipeline replies `NOSCRIPT` and counts as a missing reply until that cache clears. The port gives the same missing replies, but it forgets the script on the first `NOSCRIPT` and loads it again in the next pipeline. Test: `rate_limiter::redis::tests`.
 25. **ioredis integer replies.** redis-parser 3 reads an integer reply one decimal digit at a time in floating point, so `-9223372036854775808` (Lua's overflow for `1e21`) reads as `-9223372036854778000`. Port: `rate_limiter::redis::ioredis_integer`. Evidence: `rate-limiter-reference.json`.
-26. **Content weights key on object identity.** A stage that puts a new record object in the batch gets weight 0 for it. Port: `content_weights::StagedRecord::fresh`. Test: `content_weights::tests`.
+26. **Redis restarts.** ioredis reconnects and sends a command again when its connection drops (`autoResendUnfulfilledCommands`), so a short restart fails no rate-limit call. The port sends a request once more on a new connection when the cached one drops. Test: `tests/redis_reconnect.rs`.
+27. **Content weights key on object identity.** A stage that puts a new record object in the batch gets weight 0 for it. Port: `content_weights::StagedRecord::fresh`. Test: `content_weights::tests`.
 
 ### `metric_rules` wiring
 

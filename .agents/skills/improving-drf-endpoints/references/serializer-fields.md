@@ -49,7 +49,7 @@ steps = serializers.ListField(
 Bare `JSONField` produces a generic object schema. The fix is a custom field class
 with `@extend_schema_field` pointing to a Pydantic model or inline schema.
 
-The canonical pattern is in `posthog/api/alert.py`:
+The canonical pattern is in `products/alerts/backend/presentation/views/alert.py`:
 
 ```python
 from drf_spectacular.utils import extend_schema_field

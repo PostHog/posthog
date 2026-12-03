@@ -2,7 +2,7 @@
 # Starts the fake PostHog proxy and writes one Dockerfile per scenario for StuntHog environments.
 #
 #   hog/evals/mock/start.sh            # hog from the latest release
-#   HOG_VERSION=0.2.0 hog/evals/mock/start.sh
+#   HOG_VERSION=1.0.0 hog/evals/mock/start.sh
 #
 # Each scenario listens on its own port, and its Dockerfile points HTTPS_PROXY there.
 set -eu

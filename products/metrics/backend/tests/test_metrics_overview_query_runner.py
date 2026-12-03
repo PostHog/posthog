@@ -5,6 +5,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -180,6 +181,32 @@ class TestMetricsOverviewQueryRunner(ClickhouseTestMixin, APIBaseTest):
             [(name, newest - dt.timedelta(minutes=minutes)) for name, minutes in expected_services],
         )
 
+    def test_freshness_survives_the_newest_sample_row_bound(self):
+        newest = timezone.now().replace(microsecond=0) - dt.timedelta(minutes=5)
+        for service_name, minutes_before_newest, has_labels in [
+            ("api", 30, True),
+            ("api", 10, False),
+            ("worker", 30, True),
+            ("worker", 0, False),
+        ]:
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="http.duration",
+                points=[(newest - dt.timedelta(minutes=minutes_before_newest), 1.0)],
+                service_name=service_name,
+                has_labels=has_labels,
+            )
+
+        with patch.object(metrics_overview_query_runner, "MAX_NEWEST_SAMPLE_SERVICES", 1):
+            overview = MetricsOverviewQueryRunner(team=self.team).run()
+
+        assert overview.last_seen is not None
+        self.assertEqual(dt.datetime.fromisoformat(overview.last_seen), newest)
+        self.assertEqual(
+            sorted((s.service_name, dt.datetime.fromisoformat(s.last_seen)) for s in overview.services),
+            [("api", newest - dt.timedelta(minutes=10)), ("worker", newest)],
+        )
+
     @parameterized.expand(
         [("services", "MetricsOverviewServicesQuery"), ("newest_sample", "MetricsOverviewNewestSampleQuery")]
     )
@@ -269,6 +296,7 @@ class TestMetricsOverviewAPI(ClickhouseTestMixin, APIBaseTest):
     def setUp(self):
         super().setUp()
         truncate_metrics_tables()
+        cache.delete(f"team:{self.team.pk}:metrics_overview:86400")
 
     def test_overview_requires_authentication(self):
         self.client.logout()
@@ -295,3 +323,14 @@ class TestMetricsOverviewAPI(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(len(body["services"]), 1)
         self.assertEqual(body["services"][0]["service_name"], "api")
         self.assertEqual(dt.datetime.fromisoformat(body["services"][0]["last_seen"]), anchor)
+
+    def test_overview_serves_one_read_to_repeat_requests_within_the_cache_ttl(self):
+        anchor = timezone.now().replace(microsecond=0) - dt.timedelta(minutes=5)
+        seed_metric(team_id=self.team.id, metric_name="http.duration", points=[(anchor, 1.0)], service_name="api")
+        first = self.client.get(f"/api/projects/{self.team.id}/metrics/overview").json()
+
+        seed_metric(team_id=self.team.id, metric_name="http.duration", points=[(anchor, 1.0)], service_name="worker")
+        second = self.client.get(f"/api/projects/{self.team.id}/metrics/overview").json()
+
+        self.assertEqual(second, first)
+        self.assertEqual([s["service_name"] for s in second["services"]], ["api"])
