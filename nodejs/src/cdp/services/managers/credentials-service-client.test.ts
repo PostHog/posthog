@@ -267,6 +267,38 @@ describe('CredentialsServiceClient', () => {
             'wrong_team',
         ],
         ['a record of another row', ['8'], { records: { '8': RESOLVED_RECORD }, missing: [], errors: {} }, 'wrong_ref'],
+        [
+            'a reference that disagrees with the ids',
+            ['8'],
+            {
+                records: { '8': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, reference: '8' } } },
+                missing: [],
+                errors: {},
+            },
+            'wrong_ref',
+        ],
+        [
+            'a legacy id that is not a number',
+            ['7'],
+            {
+                records: {
+                    '7': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, legacy_id: { toString: null } } },
+                },
+                missing: [],
+                errors: {},
+            },
+            'wrong_ref',
+        ],
+        [
+            'an id that is not a UUID',
+            ['7'],
+            {
+                records: { '7': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, id: '7' } } },
+                missing: [],
+                errors: {},
+            },
+            'wrong_ref',
+        ],
         ['a body with the wrong shape', ['7'], { records: [] }, 'bad_shape'],
         [
             'a record that has no credentials',
@@ -324,6 +356,7 @@ describe('CredentialsServiceClient', () => {
         ['a gateway timeout', 504, {}, 'unavailable', null],
         ['an unexpected status', 418, {}, 'unexpected_status', null],
         ['a code that is not a label', 403, { error: { code: 'Forbidden <script>' } }, 'forbidden', null],
+        ['a code the service never sends', 403, { error: { code: 'sk_live_fake' } }, 'forbidden', null],
     ])('maps %s to a typed error', async (_name, status, body, kind, code) => {
         mockInternalFetch.mockResolvedValue(jsonResponse(status, body))
 

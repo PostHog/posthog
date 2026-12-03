@@ -22,7 +22,23 @@ export const CREDENTIALS_SERVICE_KEY_RETRY_MS = 60_000
 export const CREDENTIALS_SERVICE_DEFAULT_CALLER = 'cdp'
 
 const RESOLVE_PATH = '/v1/integrations/resolve'
-const SERVICE_ERROR_CODE_PATTERN = /^[a-z_]{1,64}$/
+// The codes of `services/credentials-service/src/integrations/errors.ts` and of its auth layer. A log
+// line carries only a code from this list, so a faulty proxy cannot put free text into a log.
+const SERVICE_ERROR_CODES: ReadonlySet<string> = new Set([
+    'not_found',
+    'conflict',
+    'version_mismatch',
+    'forbidden_op',
+    'forbidden_kind',
+    'forbidden_ref',
+    'unsupported_auth_type',
+    'unreadable_secret',
+    'validation',
+    'kms_unavailable',
+    'unauthorized',
+    'internal',
+])
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type CredentialsServiceClientConfig = Pick<
     CommonConfig,
@@ -112,7 +128,7 @@ function serviceErrorCode(body: unknown): string | null {
         return null
     }
     const code = (error as { code?: unknown }).code
-    return typeof code === 'string' && SERVICE_ERROR_CODE_PATTERN.test(code) ? code : null
+    return typeof code === 'string' && SERVICE_ERROR_CODES.has(code) ? code : null
 }
 
 export function errorKindForStatus(status: number): CredentialsServiceErrorKind {
@@ -150,10 +166,20 @@ function isServiceRef(ref: string): boolean {
 }
 
 function recordMatchesRef(record: Record<string, unknown>, ref: string): boolean {
+    const { id, legacy_id: legacyId, reference } = record
+    if (typeof id !== 'string' || !UUID_PATTERN.test(id)) {
+        return false
+    }
+    if (legacyId !== null && !(Number.isSafeInteger(legacyId) && (legacyId as number) >= 0)) {
+        return false
+    }
+    const legacyRef = legacyId === null ? null : String(legacyId)
+    // The service derives `reference` from the ids, so a record whose ids disagree with it is refused.
+    if (reference !== (legacyRef ?? id)) {
+        return false
+    }
     // A mirrored row has a legacy id and a UUID, and the caller can ask for it by either one.
-    return (
-        ref === record.reference || ref === record.id || (record.legacy_id !== null && ref === String(record.legacy_id))
-    )
+    return ref === id || ref === legacyRef
 }
 
 /**
@@ -192,7 +218,7 @@ function parseResolveBody(
     }
     const errors: Record<IntegrationReference, { code: string }> = {}
     for (const [ref, error] of Object.entries(body.errors)) {
-        const code = isPlainObject(error) && typeof error.code === 'string' ? error.code : 'unknown'
+        const code = isPlainObject(error) && error.code === 'unreadable_secret' ? error.code : 'unknown'
         errors[ref] = { code }
     }
     return {
