@@ -156,6 +156,21 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updatedAt": "When the source group was last updated.",
         },
     },
+    "watchlists": {
+        "description": "Watchlists of people and companies for use with monitors, owned by your organization or publicly visible.",
+        "columns": {
+            "id": "Numeric identifier for the watchlist.",
+            "name": "Unique slug name for the watchlist.",
+            "displayName": "Human-readable display name.",
+            "description": "Description of the watchlist.",
+            "people": "People included in the watchlist.",
+            "companies": "Companies included in the watchlist.",
+            "organizationId": "Owning organization ID when the watchlist is private.",
+            "visible": "Whether the watchlist is publicly visible.",
+            "createdAt": "When the watchlist was created.",
+            "updatedAt": "When the watchlist was last updated.",
+        },
+    },
     "wikipedia": {
         "description": "Wikipedia pages indexed by Perigon, with summaries, sections, Wikidata links, and page views.",
         "columns": {
