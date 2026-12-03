@@ -251,16 +251,22 @@ def _exceptions_containing(team: Team, user: User, raw_ids_per_example: list[lis
         product=Product.ERROR_TRACKING, feature=Feature.QUERY, team_id=team.id, name="source_maps_examples"
     ):
         # Events keep no frame IDs outside `$exception_list`, so the scan reads each exception's properties.
-        # It runs only when someone opens the examples, never in the hourly sweep.
+        # It runs only when someone opens the examples, never in the hourly sweep. The native events table
+        # rejects a search of the whole properties document, so the inner select returns the documents and
+        # the outer select searches them.
         response = execute_hogql_query(
             query="""
                 SELECT
                     example_index,
-                    properties.$exception_fingerprint AS fingerprint,
+                    fingerprint,
                     count() AS occurrences,
                     argMax(uuid, timestamp) AS example_uuid,
                     max(timestamp) AS last_seen
-                FROM events
+                FROM (
+                    SELECT uuid, timestamp, properties.$exception_fingerprint AS fingerprint, properties
+                    FROM events
+                    WHERE event = '$exception' AND timestamp >= {since}
+                )
                 ARRAY JOIN arrayDistinct(
                     arrayFilter(
                         (example, position) -> position > 0,
@@ -268,7 +274,6 @@ def _exceptions_containing(team: Team, user: User, raw_ids_per_example: list[lis
                         multiSearchAllPositions(properties, {needles})
                     )
                 ) AS example_index
-                WHERE event = '$exception' AND timestamp >= {since}
                 GROUP BY example_index, fingerprint
                 ORDER BY occurrences DESC
                 LIMIT {fingerprints_per_example} BY example_index
