@@ -18,7 +18,7 @@ from products.cohorts.backend.models.cohort import Cohort
 from ..facade.api import validate_clustering_filters
 from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
-from ..models.clustering_job import ClusteringAnalysisLevel, ClusteringJob
+from ..models.clustering_job import ClusteringJob
 from .metrics import llma_track_latency
 
 _COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
@@ -109,7 +109,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     scope_object = "ai_observability_clusters"
     permission_classes = [IsAuthenticated, AccessControlPermission]
     serializer_class = ClusteringJobSerializer
-    queryset = ClusteringJob.objects.filter(analysis_level__in=ClusteringAnalysisLevel.values)
+    queryset = ClusteringJob.objects.supported()
 
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")

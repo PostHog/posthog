@@ -125,17 +125,6 @@ export interface TraceSummary {
     evaluationRuntime?: string
 }
 
-// Clustering job configuration
-export interface ClusteringJob {
-    id: number
-    name: string
-    analysis_level: ClusteringTarget
-    event_filters: Record<string, unknown>[]
-    enabled: boolean
-    created_at: string
-    updated_at: string
-}
-
 /**
  * Extract job_id from a clustering run ID.
  * Run ID format: <team_id>_<level>_<YYYYMMDD>_<HHMMSS>[_<job_id>][_<label>]

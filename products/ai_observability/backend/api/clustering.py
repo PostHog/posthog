@@ -32,7 +32,7 @@ from posthog.temporal.ai_observability.trace_clustering.models import AnalysisLe
 from posthog.temporal.common.client import sync_connect
 
 from products.ai_observability.backend.api.metrics import llma_track_latency
-from products.ai_observability.backend.models.clustering_job import ClusteringAnalysisLevel, ClusteringJob
+from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
 logger = structlog.get_logger(__name__)
 
@@ -203,9 +203,7 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
         job_name = ""
         if clustering_job_id:
             try:
-                job = ClusteringJob.objects.get(
-                    id=clustering_job_id, team_id=self.team_id, analysis_level__in=ClusteringAnalysisLevel.values
-                )
+                job = ClusteringJob.objects.supported().get(id=clustering_job_id, team_id=self.team_id)
             except ClusteringJob.DoesNotExist:
                 return Response(
                     {"detail": "Clustering job not found."},

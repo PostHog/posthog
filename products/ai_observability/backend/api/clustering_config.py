@@ -19,7 +19,7 @@ from posthog.permissions import AccessControlPermission
 from ..facade.api import validate_clustering_filters
 from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
 from ..models.clustering_config import ClusteringConfig
-from ..models.clustering_job import DEFAULT_LEVEL_SPECS, ClusteringAnalysisLevel, ClusteringJob
+from ..models.clustering_job import DEFAULT_LEVEL_SPECS, ClusteringJob
 from .metrics import llma_track_latency
 
 
@@ -80,9 +80,9 @@ class ClusteringConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             config.save(update_fields=["enabled", "updated_at"])
             if enabled:
                 existing_levels = list(
-                    ClusteringJob.objects.filter(
-                        team_id=self.team_id, analysis_level__in=ClusteringAnalysisLevel.values
-                    ).values_list("analysis_level", flat=True)
+                    ClusteringJob.objects.supported()
+                    .filter(team_id=self.team_id)
+                    .values_list("analysis_level", flat=True)
                 )
                 ClusteringJob.objects.bulk_create(
                     [

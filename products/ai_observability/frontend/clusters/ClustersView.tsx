@@ -18,14 +18,9 @@ import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { ClusterScatterPlot } from './ClusterScatterPlot'
 import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
+import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { getJobIdFromRunId } from './types'
-
-const CLUSTERED_ITEM_LABELS = {
-    trace: 'traces',
-    generation: 'generations',
-    evaluation: 'evaluations',
-}
 
 export function ClustersView(): JSX.Element {
     const {
@@ -78,7 +73,7 @@ export function ClustersView(): JSX.Element {
                         onChange={(value) => setSelectedRunId(value || null)}
                         options={clusteringRuns.map((run) => {
                             const jobId = run.jobId || getJobIdFromRunId(run.runId)
-                            const job = jobs.find((job) => String(job.id) === jobId)
+                            const job = jobs.find((job) => job.id === jobId)
                             const jobName =
                                 job?.name || run.jobName || (jobId ? `Job ${jobId.slice(0, 8)}` : 'Unassigned run')
                             return { value: run.runId, label: `${jobName} · ${run.label}` }

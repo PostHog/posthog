@@ -54,7 +54,8 @@ class TestClusteringJobViewSet(APIBaseTest):
         names = [j["name"] for j in response.json()["results"]]
         self.assertEqual(names, ["First", "Second"])
 
-    def test_create_job(self):
+    def test_create_reuses_retired_job_name(self) -> None:
+        retired = self._create_job(name="Prod Traffic", analysis_level="evaluation")
         response = self.client.post(
             self._url(),
             {"name": "Prod Traffic", "analysis_level": "trace", "event_filters": [], "enabled": True},
@@ -62,7 +63,8 @@ class TestClusteringJobViewSet(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["name"], "Prod Traffic")
-        self.assertEqual(ClusteringJob.objects.filter(team=self.team).count(), 1)
+        self.assertNotEqual(response.json()["id"], str(retired.id))
+        self.assertTrue(ClusteringJob.objects.filter(pk=retired.id, name="Prod Traffic").exists())
 
     # The default test client uses force_login, which skips the scope check, so these
     # cases use a real Personal API Key — the path MCP and OAuth callers take — to lock
@@ -135,7 +137,7 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertIn("Maximum", response.json()["detail"])
 
     def test_create_enforces_unique_name_per_team(self):
-        self._create_job(name="Duplicate")
+        self._create_job(name="Duplicate", analysis_level="generation")
         response = self.client.post(
             self._url(),
             {"name": "Duplicate", "analysis_level": "trace"},

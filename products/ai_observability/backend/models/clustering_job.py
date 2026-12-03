@@ -8,6 +8,11 @@ class ClusteringAnalysisLevel(models.TextChoices):
     GENERATION = "generation", "generation"
 
 
+class ClusteringJobQuerySet(models.QuerySet):
+    def supported(self) -> "ClusteringJobQuerySet":
+        return self.filter(analysis_level__in=ClusteringAnalysisLevel.values)
+
+
 class ClusteringJob(UUIDModel):
     """A named clustering configuration for a team.
 
@@ -30,12 +35,15 @@ class ClusteringJob(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = ClusteringJobQuerySet.as_manager()
+
     class Meta:
         db_table = "llm_analytics_clusteringjob"
         constraints = [
             models.UniqueConstraint(
                 fields=["team", "name"],
-                name="unique_clustering_job_name_per_team",
+                condition=~models.Q(analysis_level="evaluation"),
+                name="uniq_live_clustering_job_name",
             ),
         ]
 
