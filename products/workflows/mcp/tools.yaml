@@ -314,8 +314,8 @@ tools:
             'schedules' to confirm it will actually fire. On an active workflow or one disabled while active, 'draft'
             holds staged content changes awaiting workflows-publish (null when nothing is staged) — the live config in
             actions/edges is what's running. Step inputs leave out the bytecode PostHog compiles from them. An email
-            step leaves out its editor `design` unless you pass `expand` with its path. Use the design to address blocks
-            by id in workflows-patch-action-email.
+            step leaves out its editor `design` unless you pass `expand` with its path. Use the document in
+            design.emailDocument.doc to address blocks by path in workflows-patch-action-email.
         ui_app: workflow
         hooks: workflows/broadcastLinkHooks
         response:
@@ -556,11 +556,11 @@ tools:
             and to. Switch a step's sender with sender: 'sandbox' (set up for the project on first use; settings the
             PostHog test sender can't keep are refused unless you clear them or confirm with the user and send
             drop_own_sender_settings: true), or sender: 'own' with email_patch.from.integrationId to move a PostHog test
-            sender step to a verified sender. Use operations (the same design ops as workflows-patch-email-template,
-            addressing blocks by id from the step's config.inputs.email.value.design, which workflows-get returns when
-            you pass that path in `expand`) to edit the design, and email_patch to change subject, preheader, text, or
-            recipients. After design ops the HTML is re-rendered server-side, so the sent email always matches the
-            design. Edits apply atomically: an invalid batch changes nothing. On an active workflow or one disabled
+            sender step to a verified sender. Use operations (the same document ops as workflows-patch-email-template,
+            addressing blocks by path in the step's config.inputs.email.value.design.emailDocument.doc, which
+            workflows-get returns when you pass that path in `expand`) to edit the email, and email_patch to change
+            subject, preheader or recipients. After document ops the html and plain text are rendered server-side, so
+            the sent email always matches the design. Edits apply atomically: an invalid batch changes nothing. On an active workflow or one disabled
             while active, edits stage a draft (composing with any staged graph edits) and nothing reaches real people
             until workflows-publish. The updated workflow is returned without step inputs; read one back with
             workflows-get. Prefer this over workflows-patch-graph update_action for email content - it's smaller to send

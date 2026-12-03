@@ -1091,6 +1091,13 @@ export const MessageTemplateContentTemplatingEnumApi = {
     Liquid: 'liquid',
 } as const
 
+export type EmailTemplateApiDesignEmailDocumentDocType =
+    (typeof EmailTemplateApiDesignEmailDocumentDocType)[keyof typeof EmailTemplateApiDesignEmailDocumentDocType]
+
+export const EmailTemplateApiDesignEmailDocumentDocType = {
+    Doc: 'doc',
+} as const
+
 export interface EmailTemplateSenderApi {
     /**
      * Address to send from instead of the sender's own. Must be on the sender's verified domain. Supports Liquid templating. Leave out or empty to use the sender's address.
@@ -1103,56 +1110,59 @@ export interface EmailTemplateSenderApi {
     integrationId: number
 }
 
-/**
- * Highest htmlID suffix per element type, e.g. {"u_row": 1, "u_content_text": 2}.
- */
-export type EmailTemplateApiDesignCounters = { [key: string]: unknown }
+export type EmailTemplateApiDesignEmailDocumentDocAttrs = { [key: string]: unknown }
 
-export type EmailTemplateApiDesignBodyRowsItem = { [key: string]: unknown }
-
-export type EmailTemplateApiDesignBodyHeadersItem = { [key: string]: unknown }
-
-export type EmailTemplateApiDesignBodyFootersItem = { [key: string]: unknown }
+export type EmailTemplateApiDesignEmailDocumentDocContentItem = { [key: string]: unknown }
 
 /**
- * Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor.
+ * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}.
  */
-export type EmailTemplateApiDesignBodyValues = { [key: string]: unknown }
-
-export type EmailTemplateApiDesignBody = {
-    /** Any unique string. */
-    id?: string
-    /** Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}. */
-    rows: EmailTemplateApiDesignBodyRowsItem[]
-    headers?: EmailTemplateApiDesignBodyHeadersItem[]
-    footers?: EmailTemplateApiDesignBodyFootersItem[]
-    /** Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor. */
-    values?: EmailTemplateApiDesignBodyValues
+export type EmailTemplateApiDesignEmailDocumentDoc = {
+    type: EmailTemplateApiDesignEmailDocumentDocType
+    attrs?: EmailTemplateApiDesignEmailDocumentDocAttrs
+    content: EmailTemplateApiDesignEmailDocumentDocContentItem[]
     [key: string]: unknown
 }
 
 /**
- * Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill.
+ * The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design.
+ */
+export type EmailTemplateApiDesignEmailDocument = {
+    /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. */
+    doc: EmailTemplateApiDesignEmailDocumentDoc
+    /** Set by the server. */
+    version?: number
+    /** Set by the server: the html the document rendered. */
+    html?: string
+    [key: string]: unknown
+}
+
+/**
+ * The old editor's design, which the server writes next to the document. Leave it out.
+ */
+export type EmailTemplateApiDesignBody = { [key: string]: unknown }
+
+/**
+ * The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered.
  */
 export type EmailTemplateApiDesign = {
-    /** Highest htmlID suffix per element type, e.g. {"u_row": 1, "u_content_text": 2}. */
-    counters?: EmailTemplateApiDesignCounters
-    /** Design schema version, e.g. 16. */
-    schemaVersion: number
-    body: EmailTemplateApiDesignBody
+    /** The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design. */
+    emailDocument?: EmailTemplateApiDesignEmailDocument
+    /** The old editor's design, which the server writes next to the document. Leave it out. */
+    body?: EmailTemplateApiDesignBody
     [key: string]: unknown
 }
 
 export interface EmailTemplateApi {
     /** Email subject line. Supports Liquid templating. Required in `content` for email-type templates. A `draft_content` may leave it blank until it is published. */
     subject?: string
-    /** Plain-text fallback body for clients that can't render the email. */
+    /** Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true. */
     text?: string
     /** Preview text that most inboxes show after the subject. Supports Liquid templating. */
     preheader?: string
     /** Rendered email body — derived from the design at save time. The visual editor's save path supplies it directly; omit it otherwise. */
     html?: string
-    /** Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill. */
+    /** The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered. */
     design?: EmailTemplateApiDesign
     /** The sender a transactional template sends from. A template made transactional without one gets the sender it was made transactional with. */
     from?: EmailTemplateSenderApi

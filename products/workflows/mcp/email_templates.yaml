@@ -29,11 +29,12 @@ tools:
         enrich_url: '{id}'
         title: Create email template
         description: >
-            Save an email template to the workflows library. Provide name and content.email with subject, a plain-text
-            fallback, and design (design JSON for PostHog's visual email editor — schema in the
-            designing-email-templates skill); the sent email is compiled from the design JSON. Liquid personalization
-            works throughout — Liquid tags, apostrophes, and emoji are ordinary JSON characters, so pass the design
-            inline exactly as authored. Then call workflows-show-email-template and share the _posthogUrl link with the
+            Save an email template to the workflows library. Provide name and content.email with subject and design
+            set to {emailDocument: {doc}}, where doc is the PostHog email editor's document (blocks and styles in the
+            designing-email-templates skill). Leave out html and text: the server renders both from the document, and
+            fills in the rest of design so the template opens in the editor. Liquid personalization works throughout —
+            Liquid tags, apostrophes, and emoji are ordinary JSON characters, so pass the document inline exactly as
+            authored. Then call workflows-show-email-template and share the _posthogUrl link with the
             user.
         exclude_params:
             - content.email.html
@@ -55,9 +56,10 @@ tools:
         enrich_url: '{id}'
         title: Get email template
         description: >
-            Get an email template by ID, including content.email (subject, text, design). Use this to fetch before
-            updating — content is replaced as a whole and humans may have edited the design in the visual editor since
-            you last saw it, so build the content of your update from this response. To display a template to the user,
+            Get an email template by ID, including content.email (subject, text, design). The editor document is in
+            design.emailDocument.doc; a template the old editor saved has none. Use this to fetch before updating —
+            content is replaced as a whole and humans may have edited the email in the editor since you last saw it, so
+            build the content of your update from this response. To display a template to the user,
             use workflows-show-email-template instead.
         response:
             exclude:
@@ -138,15 +140,16 @@ tools:
         enrich_url: '{id}'
         title: Patch email template design
         description: >
-            Surgically edit an email template's design by sending a small, ordered list of operations instead of
-            resending the whole design JSON. Prefer this over workflows-update-email-template for any change to an
-            existing design. Reference blocks by their id (call workflows-get-email-template first to read the current
-            design and its ids). For the common case — tweak one block — use update_content with a deep-merge patch
-            (e.g. {op: update_content, id: '<block-id>', patch: {values: {text: '<p>New copy</p>'}}}); a null leaf
-            deletes that key. Use add_content / remove_content / move_content / add_row / remove_row for structural
-            changes; ids and Unlayer numbering for added blocks are assigned for you. Operations apply atomically — the
-            design is read, the ops applied in order, the result validated and re-rendered to HTML, and saved only if
-            valid, otherwise nothing changes. After patching, call workflows-show-email-template so the user sees the
+            Surgically edit an email template by sending a small, ordered list of operations instead of resending the
+            whole document. Prefer this over workflows-update-email-template for any change to an existing template.
+            Address a block by its path in design.emailDocument.doc, the child indexes from the document root (call
+            workflows-get-email-template first to read the current document). replace_node, insert_node and
+            remove_node change blocks; update_node_attrs deep-merges into one block's attrs (e.g. {op:
+            update_node_attrs, path: [2], patch: {href: 'https://example.com'}}); update_page deep-merges into the page
+            style. A null leaf deletes that key. Operations apply atomically — the document is read, the ops applied
+            in order, the result rendered to html and plain text, and saved only if the editor can open it, otherwise
+            nothing changes. The id-addressed update_content / add_row style operations edit only templates the old
+            editor saved, which have no emailDocument. After patching, call workflows-show-email-template so the user sees the
             result.
         response:
             exclude:
@@ -299,13 +302,14 @@ tools:
         enrich_url: '{id}'
         title: Update email template
         description: >
-            Replace an email template's content as a whole. For small edits to an existing design (change a heading, a
-            button color, one paragraph), prefer workflows-patch-email-template — it sends just the changed fields
-            instead of the entire design JSON. Use this tool to set content from scratch or replace it wholesale: call
-            workflows-get-email-template first (the design may carry fresh human edits from the visual editor) and send
-            back the complete content with your edited design, plus only the other writable fields you change. The tool
+            Replace an email template's content as a whole. For small edits (change a heading, a button color, one
+            paragraph), prefer workflows-patch-email-template — it sends just the changed blocks instead of the entire
+            document. Use this tool to set content from scratch or replace it wholesale: call
+            workflows-get-email-template first (the email may carry fresh human edits from the editor) and send back
+            the complete content with design set to {emailDocument: {doc}} holding your edited document and no html,
+            plus only the other writable fields you change. The tool
             refuses the read-only fields of a fetched template: created_at, updated_at, transactional_hog_flow_id and
-            _posthogUrl. The server re-renders the sent email from the design on save. After updating, call
+            _posthogUrl. The server renders the sent html and plain text from the document on save. After updating, call
             workflows-show-email-template so the user sees the result, and share the returned _posthogUrl edit link.
         exclude_params:
             - content.email.html

@@ -861,7 +861,9 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                         text: zod
                             .string()
                             .optional()
-                            .describe("Plain-text fallback body for clients that can't render the email."),
+                            .describe(
+                                "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                            ),
                         preheader: zod
                             .string()
                             .optional()
@@ -876,33 +878,37 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                             ),
                         design: zod
                             .object({
-                                counters: zod
-                                    .looseObject({})
+                                emailDocument: zod
+                                    .object({
+                                        doc: zod
+                                            .object({
+                                                type: zod.enum(['doc']),
+                                                attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                            })
+                                            .describe(
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                            ),
+                                        version: zod.number().optional().describe('Set by the server.'),
+                                        html: zod
+                                            .string()
+                                            .optional()
+                                            .describe('Set by the server: the html the document rendered.'),
+                                    })
                                     .optional()
                                     .describe(
-                                        'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                        "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                     ),
-                                schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                body: zod.object({
-                                    id: zod.string().optional().describe('Any unique string.'),
-                                    rows: zod
-                                        .array(zod.looseObject({}))
-                                        .describe(
-                                            'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                        ),
-                                    headers: zod.array(zod.looseObject({})).optional(),
-                                    footers: zod.array(zod.looseObject({})).optional(),
-                                    values: zod
-                                        .looseObject({})
-                                        .optional()
-                                        .describe(
-                                            "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                        ),
-                                }),
+                                body: zod
+                                    .record(zod.string(), zod.unknown())
+                                    .optional()
+                                    .describe(
+                                        "The old editor's design, which the server writes next to the document. Leave it out."
+                                    ),
                             })
                             .optional()
                             .describe(
-                                "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                             ),
                         from: zod
                             .object({
@@ -1039,7 +1045,9 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                             text: zod
                                 .string()
                                 .optional()
-                                .describe("Plain-text fallback body for clients that can't render the email."),
+                                .describe(
+                                    "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                                ),
                             preheader: zod
                                 .string()
                                 .optional()
@@ -1054,33 +1062,37 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                                 ),
                             design: zod
                                 .object({
-                                    counters: zod
-                                        .looseObject({})
+                                    emailDocument: zod
+                                        .object({
+                                            doc: zod
+                                                .object({
+                                                    type: zod.enum(['doc']),
+                                                    attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                })
+                                                .describe(
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                ),
+                                            version: zod.number().optional().describe('Set by the server.'),
+                                            html: zod
+                                                .string()
+                                                .optional()
+                                                .describe('Set by the server: the html the document rendered.'),
+                                        })
                                         .optional()
                                         .describe(
-                                            'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                            "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                         ),
-                                    schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                    body: zod.object({
-                                        id: zod.string().optional().describe('Any unique string.'),
-                                        rows: zod
-                                            .array(zod.looseObject({}))
-                                            .describe(
-                                                'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                            ),
-                                        headers: zod.array(zod.looseObject({})).optional(),
-                                        footers: zod.array(zod.looseObject({})).optional(),
-                                        values: zod
-                                            .looseObject({})
-                                            .optional()
-                                            .describe(
-                                                "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                            ),
-                                    }),
+                                    body: zod
+                                        .record(zod.string(), zod.unknown())
+                                        .optional()
+                                        .describe(
+                                            "The old editor's design, which the server writes next to the document. Leave it out."
+                                        ),
                                 })
                                 .optional()
                                 .describe(
-                                    "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                    "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                                 ),
                             from: zod
                                 .object({
@@ -1251,7 +1263,9 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                         text: zod
                             .string()
                             .optional()
-                            .describe("Plain-text fallback body for clients that can't render the email."),
+                            .describe(
+                                "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                            ),
                         preheader: zod
                             .string()
                             .optional()
@@ -1266,33 +1280,37 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                             ),
                         design: zod
                             .object({
-                                counters: zod
-                                    .looseObject({})
+                                emailDocument: zod
+                                    .object({
+                                        doc: zod
+                                            .object({
+                                                type: zod.enum(['doc']),
+                                                attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                            })
+                                            .describe(
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                            ),
+                                        version: zod.number().optional().describe('Set by the server.'),
+                                        html: zod
+                                            .string()
+                                            .optional()
+                                            .describe('Set by the server: the html the document rendered.'),
+                                    })
                                     .optional()
                                     .describe(
-                                        'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                        "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                     ),
-                                schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                body: zod.object({
-                                    id: zod.string().optional().describe('Any unique string.'),
-                                    rows: zod
-                                        .array(zod.looseObject({}))
-                                        .describe(
-                                            'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                        ),
-                                    headers: zod.array(zod.looseObject({})).optional(),
-                                    footers: zod.array(zod.looseObject({})).optional(),
-                                    values: zod
-                                        .looseObject({})
-                                        .optional()
-                                        .describe(
-                                            "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                        ),
-                                }),
+                                body: zod
+                                    .record(zod.string(), zod.unknown())
+                                    .optional()
+                                    .describe(
+                                        "The old editor's design, which the server writes next to the document. Leave it out."
+                                    ),
                             })
                             .optional()
                             .describe(
-                                "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                             ),
                         from: zod
                             .object({
@@ -1429,7 +1447,9 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                             text: zod
                                 .string()
                                 .optional()
-                                .describe("Plain-text fallback body for clients that can't render the email."),
+                                .describe(
+                                    "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                                ),
                             preheader: zod
                                 .string()
                                 .optional()
@@ -1444,33 +1464,37 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                                 ),
                             design: zod
                                 .object({
-                                    counters: zod
-                                        .looseObject({})
+                                    emailDocument: zod
+                                        .object({
+                                            doc: zod
+                                                .object({
+                                                    type: zod.enum(['doc']),
+                                                    attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                })
+                                                .describe(
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                ),
+                                            version: zod.number().optional().describe('Set by the server.'),
+                                            html: zod
+                                                .string()
+                                                .optional()
+                                                .describe('Set by the server: the html the document rendered.'),
+                                        })
                                         .optional()
                                         .describe(
-                                            'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                            "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                         ),
-                                    schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                    body: zod.object({
-                                        id: zod.string().optional().describe('Any unique string.'),
-                                        rows: zod
-                                            .array(zod.looseObject({}))
-                                            .describe(
-                                                'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                            ),
-                                        headers: zod.array(zod.looseObject({})).optional(),
-                                        footers: zod.array(zod.looseObject({})).optional(),
-                                        values: zod
-                                            .looseObject({})
-                                            .optional()
-                                            .describe(
-                                                "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                            ),
-                                    }),
+                                    body: zod
+                                        .record(zod.string(), zod.unknown())
+                                        .optional()
+                                        .describe(
+                                            "The old editor's design, which the server writes next to the document. Leave it out."
+                                        ),
                                 })
                                 .optional()
                                 .describe(
-                                    "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                    "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                                 ),
                             from: zod
                                 .object({
@@ -1642,7 +1666,9 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                         text: zod
                             .string()
                             .optional()
-                            .describe("Plain-text fallback body for clients that can't render the email."),
+                            .describe(
+                                "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                            ),
                         preheader: zod
                             .string()
                             .optional()
@@ -1657,33 +1683,37 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                             ),
                         design: zod
                             .object({
-                                counters: zod
-                                    .looseObject({})
+                                emailDocument: zod
+                                    .object({
+                                        doc: zod
+                                            .object({
+                                                type: zod.enum(['doc']),
+                                                attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                            })
+                                            .describe(
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                            ),
+                                        version: zod.number().optional().describe('Set by the server.'),
+                                        html: zod
+                                            .string()
+                                            .optional()
+                                            .describe('Set by the server: the html the document rendered.'),
+                                    })
                                     .optional()
                                     .describe(
-                                        'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                        "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                     ),
-                                schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                body: zod.object({
-                                    id: zod.string().optional().describe('Any unique string.'),
-                                    rows: zod
-                                        .array(zod.looseObject({}))
-                                        .describe(
-                                            'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                        ),
-                                    headers: zod.array(zod.looseObject({})).optional(),
-                                    footers: zod.array(zod.looseObject({})).optional(),
-                                    values: zod
-                                        .looseObject({})
-                                        .optional()
-                                        .describe(
-                                            "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                        ),
-                                }),
+                                body: zod
+                                    .record(zod.string(), zod.unknown())
+                                    .optional()
+                                    .describe(
+                                        "The old editor's design, which the server writes next to the document. Leave it out."
+                                    ),
                             })
                             .optional()
                             .describe(
-                                "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                             ),
                         from: zod
                             .object({
@@ -1820,7 +1850,9 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                             text: zod
                                 .string()
                                 .optional()
-                                .describe("Plain-text fallback body for clients that can't render the email."),
+                                .describe(
+                                    "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true."
+                                ),
                             preheader: zod
                                 .string()
                                 .optional()
@@ -1835,33 +1867,37 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 ),
                             design: zod
                                 .object({
-                                    counters: zod
-                                        .looseObject({})
+                                    emailDocument: zod
+                                        .object({
+                                            doc: zod
+                                                .object({
+                                                    type: zod.enum(['doc']),
+                                                    attrs: zod.record(zod.string(), zod.unknown()).optional(),
+                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                })
+                                                .describe(
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                ),
+                                            version: zod.number().optional().describe('Set by the server.'),
+                                            html: zod
+                                                .string()
+                                                .optional()
+                                                .describe('Set by the server: the html the document rendered.'),
+                                        })
                                         .optional()
                                         .describe(
-                                            'Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.'
+                                            "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design."
                                         ),
-                                    schemaVersion: zod.number().describe('Design schema version, e.g. 16.'),
-                                    body: zod.object({
-                                        id: zod.string().optional().describe('Any unique string.'),
-                                        rows: zod
-                                            .array(zod.looseObject({}))
-                                            .describe(
-                                                'Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.'
-                                            ),
-                                        headers: zod.array(zod.looseObject({})).optional(),
-                                        footers: zod.array(zod.looseObject({})).optional(),
-                                        values: zod
-                                            .looseObject({})
-                                            .optional()
-                                            .describe(
-                                                "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor."
-                                            ),
-                                    }),
+                                    body: zod
+                                        .record(zod.string(), zod.unknown())
+                                        .optional()
+                                        .describe(
+                                            "The old editor's design, which the server writes next to the document. Leave it out."
+                                        ),
                                 })
                                 .optional()
                                 .describe(
-                                    "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill."
+                                    "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered."
                                 ),
                             from: zod
                                 .object({
