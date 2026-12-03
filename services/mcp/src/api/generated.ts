@@ -8175,6 +8175,15 @@ export namespace Schemas {
       Organization: 'organization',
     } as const;
 
+    export type AnnotationsStyle = typeof AnnotationsStyle[keyof typeof AnnotationsStyle];
+
+
+    export const AnnotationsStyle = {
+      Markers: 'markers',
+      Lines: 'lines',
+      Hover: 'hover',
+    } as const;
+
     export type Curve = typeof Curve[keyof typeof Curve];
 
 
@@ -8382,6 +8391,8 @@ export namespace Schemas {
       aggregationAxisPrefix?: string | null;
       /** Render only annotations with this scope. Unset renders every scope. */
       annotationsScope?: AnnotationScope | null;
+      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+      annotationsStyle?: AnnotationsStyle | null;
       breakdown_histogram_bin_count?: number | null;
       /** Chart rendering style overrides (line shape). */
       chartStyle?: ChartStyle | null;
@@ -8424,8 +8435,6 @@ export namespace Schemas {
       /** Customizations for the appearance of result datasets. */
       resultCustomizations?: TrendsFilterResultCustomizations;
       showAlertThresholdLines?: boolean | null;
-      /** Draw a dashed vertical line through the plot at each annotation. */
-      showAnnotationLines?: boolean | null;
       showAnnotations?: boolean | null;
       showConfidenceIntervals?: boolean | null;
       showLabelsOnSeries?: boolean | null;

@@ -461,16 +461,17 @@ const INSIGHT_BINDINGS: DisplayOptionBindings<InsightDisplayContext> = {
         dataAttr: 'insight-annotations-picker',
         changedCount: (c) => c.showAnnotations === false || !!c.annotationsScope,
     },
-    annotationLines: {
+    annotationsStyle: {
         showCondition: (c) =>
             c.annotationReferenceLines &&
             c.isTrends &&
             !c.hideContinuousChartOptions &&
             !c.isBoxPlot &&
             c.showAnnotations !== false,
-        value: (c) => !!c.trendsFilter?.showAnnotationLines,
-        onChange: (showAnnotationLines, c) => updateTrendsFilter(c, { showAnnotationLines }),
-        changedCount: (c) => c.trendsFilter?.showAnnotationLines,
+        value: (c) => c.trendsFilter?.annotationsStyle ?? 'markers',
+        onChange: (annotationsStyle, c) =>
+            updateTrendsFilter(c, { annotationsStyle: annotationsStyle === 'markers' ? undefined : annotationsStyle }),
+        changedCount: (c) => !!c.trendsFilter?.annotationsStyle && c.trendsFilter.annotationsStyle !== 'markers',
     },
     unit: {
         // Percent stacking swaps the raw values out for percentages, so there is no unit left to pick.

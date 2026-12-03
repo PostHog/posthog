@@ -480,7 +480,7 @@ export function TrendsLineChart({
                 <AnnotationsLayer
                     insightNumericId={insight.id || 'new'}
                     dates={annotationsDates}
-                    showReferenceLines={!!trendsFilter?.showAnnotationLines}
+                    annotationsStyle={trendsFilter?.annotationsStyle}
                 />
             )}
             {context?.chartOverlay}

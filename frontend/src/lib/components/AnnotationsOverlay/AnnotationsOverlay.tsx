@@ -23,6 +23,7 @@ import { insightLogic } from 'scenes/insights/insightLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { annotationsModel } from '~/models/annotationsModel'
+import type { TrendsFilter } from '~/queries/schema/schema-general'
 import { AnnotationType, DatedAnnotationType, IntervalType } from '~/types'
 
 import { annotationModalLogic, annotationScopeToName } from 'products/annotations/frontend/logics/annotationModalLogic'
@@ -86,7 +87,7 @@ export interface AnnotationsOverlayProps {
      *  collide. Used by compare-against-previous bar charts to show one overlay per period. */
     kind?: string
     annotationsScope?: AnnotationsOverlayLogicProps['annotationsScope']
-    showReferenceLines?: boolean
+    annotationsStyle?: TrendsFilter['annotationsStyle']
 }
 
 interface AnnotationsOverlayCSSProperties extends React.CSSProperties {
@@ -96,6 +97,20 @@ interface AnnotationsOverlayCSSProperties extends React.CSSProperties {
     '--annotations-overlay-plot-height': `${string}px`
 }
 
+function getReferenceLineClusters(
+    clusters: AnnotationBadgeCluster[],
+    annotationsStyle: AnnotationsOverlayProps['annotationsStyle'],
+    activeDateKey: string | undefined
+): AnnotationBadgeCluster[] {
+    if (annotationsStyle === 'lines') {
+        return clusters
+    }
+    if (annotationsStyle === 'hover') {
+        return clusters.filter((c) => c.date.toISOString() === activeDateKey)
+    }
+    return []
+}
+
 export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     geometry,
     chartWidth,
@@ -103,7 +118,7 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     insightNumericId,
     kind,
     annotationsScope,
-    showReferenceLines,
+    annotationsStyle,
 }: AnnotationsOverlayProps): JSX.Element {
     const { insightProps } = useValues(insightLogic)
     const referenceLinesEnabled = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
@@ -133,7 +148,8 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
         annotationsScope,
     }
     const logic = annotationsOverlayLogic(annotationsOverlayLogicProps)
-    const { activeDate, tickDates, annotationBadgeDataIndices, groupedAnnotations, readOnly } = useValues(logic)
+    const { activeDate, isPopoverShown, tickDates, annotationBadgeDataIndices, groupedAnnotations, readOnly } =
+        useValues(logic)
     const { closePopover, deactivateDate } = useActions(logic)
     const { closeModal } = useActions(annotationModalLogic)
     const { isModalOpen } = useValues(annotationModalLogic)
@@ -196,6 +212,12 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
         return m
     }, [clusters])
 
+    const referenceLineClusters = getReferenceLineClusters(
+        clusters,
+        annotationsStyle,
+        isPopoverShown ? activeDate?.toISOString() : undefined
+    )
+
     const activeBadgeElement = activeDate ? badgeRefs.current.get(activeDate.toISOString()) : undefined
     const activeCluster = activeDate ? clusterByKey.get(activeDate.toISOString()) : undefined
 
@@ -214,9 +236,8 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
                 }
                 ref={overlayRef}
             >
-                {showReferenceLines &&
-                    referenceLinesEnabled &&
-                    clusters.map((cluster) => (
+                {referenceLinesEnabled &&
+                    referenceLineClusters.map((cluster) => (
                         <div
                             key={`line-${cluster.date.toISOString()}`}
                             className="AnnotationsReferenceLine"

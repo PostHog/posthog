@@ -2301,6 +2301,7 @@ export namespace Schemas {
         | "dashboard"
         | "project"
         | "organization";
+    export type AnnotationsStyle = "markers" | "lines" | "hover";
     export type Curve = "linear" | "smooth";
     export type SeriesColorMode = "palette" | "opacity";
     export type ChartStyle = Partial<{
@@ -2386,6 +2387,7 @@ export namespace Schemas {
         aggregationAxisPostfix: string | null;
         aggregationAxisPrefix: string | null;
         annotationsScope: AnnotationScope | null;
+        annotationsStyle: AnnotationsStyle | null;
         breakdown_histogram_bin_count: number | null;
         chartStyle: ChartStyle | null;
         confidenceLevel: number | null;
@@ -2415,7 +2417,6 @@ export namespace Schemas {
             | Record<string, ResultCustomizationByPosition>
             | null;
         showAlertThresholdLines: boolean | null;
-        showAnnotationLines: boolean | null;
         showAnnotations: boolean | null;
         showConfidenceIntervals: boolean | null;
         showLabelsOnSeries: boolean | null;

@@ -227,7 +227,18 @@ export const DISPLAY_OPTIONS = [
             { value: AnnotationScope.Organization, label: 'Organization' },
         ],
     },
-    { name: 'annotationLines', label: 'Show annotation lines', group: 'display', advanced: true, control: 'checkbox' },
+    {
+        name: 'annotationsStyle',
+        label: 'Annotation style',
+        group: 'display',
+        advanced: true,
+        control: 'select',
+        options: [
+            { value: 'markers', label: 'Markers' },
+            { value: 'lines', label: 'Markers and lines' },
+            { value: 'hover', label: 'Lines on hover' },
+        ],
+    },
     { name: 'unit', label: 'Unit', stacked: true, group: 'display', control: 'custom' },
     {
         name: 'resultCustomizationBy',

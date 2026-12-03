@@ -580,7 +580,7 @@ export function TrendsBarChart({
                     seriesKey={currentSeriesKey}
                     previousDates={annotationsPreviousDates}
                     previousSeriesKey={previousSeriesKey}
-                    showReferenceLines={!!trendsFilter?.showAnnotationLines}
+                    annotationsStyle={trendsFilter?.annotationsStyle}
                 />
             )}
             {context?.chartOverlay}
