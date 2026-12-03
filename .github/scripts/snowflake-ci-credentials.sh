@@ -26,6 +26,8 @@ for name in SNOWFLAKE_ACCOUNT SNOWFLAKE_USERNAME SNOWFLAKE_WAREHOUSE SNOWFLAKE_R
     fi
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-    echo "::error::The batch-exports-snowflake environment does not provide: ${missing[*]}"
+    # The org secrets carry a BATCH_EXPORTS_CI_ prefix, and the key is stored base64-encoded.
+    secrets=$(printf 'BATCH_EXPORTS_CI_%s ' "${missing[@]}" | sed 's/_PRIVATE_KEY /_PRIVATE_KEY_B64 /')
+    echo "::error::These org secrets are not set or not shared with this repository: ${secrets% }"
 fi
-unset missing name line
+unset missing name line secrets

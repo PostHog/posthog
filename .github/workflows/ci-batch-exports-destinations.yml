@@ -1,11 +1,14 @@
 # Runs the batch export destination tests against the real vendor, one matrix row per destination.
 # Today the only row is Snowflake. To add a destination, add a paths filter and a row in the `changes` job,
-# mark its tests `requires_vendor_credentials(vendor="<destination>")`, and create its environment.
+# mark its tests `requires_vendor_credentials(vendor="<destination>")`, and add a test step and a cleanup step
+# for it that map its own secrets by name.
 #
-# Each row reads its secrets only from the GitHub Environment `batch-exports-<destination>`.
-# `batch-exports-snowflake` must hold these secrets (key-pair auth only, no password):
-#   SNOWFLAKE_ACCOUNT, SNOWFLAKE_USERNAME, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_ROLE,
-#   SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key, base64 on one line), SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
+# The Snowflake steps read these org-level Actions secrets, shared with PostHog/posthog only
+# (key-pair auth only, no password):
+#   BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT, BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME, BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE,
+#   BATCH_EXPORTS_CI_SNOWFLAKE_ROLE, BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key,
+#   base64 on one line), BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
+# Every workflow in this repo can read org secrets, so only the two Snowflake steps below name them.
 #
 # This check is intentionally not required: a vendor outage must not block merges.
 # It runs on GitHub-hosted runners, so the secrets never reach a Depot runner and Depot needs no egress rule.
@@ -156,7 +159,6 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJSON(needs.changes.outputs.matrix) }}
-        environment: batch-exports-${{ matrix.destination }}
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
             DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -347,35 +349,34 @@ jobs:
             # Secrets stay in this step's env. GitHub masks secret values in logs, but not lines derived from them,
             # so each line of the decoded key is masked before use. No artifact is uploaded: GitHub does not mask them.
             # The tests also hold the key decrypted in memory, which no mask covers, so never add --showlocals here.
-            - name: Run ${{ matrix.destination }} destination tests
+            # The fixtures read the SNOWFLAKE_* names, so this step maps the prefixed org secrets onto them.
+            - name: Run Snowflake destination tests
+              if: matrix.destination == 'snowflake'
               env:
-                  DESTINATION: ${{ matrix.destination }}
                   POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
                   TEST_PATHS: ${{ matrix.test_paths }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
-                  if [ "$DESTINATION" = "snowflake" ]; then
-                      source .github/scripts/snowflake-ci-credentials.sh
-                  fi
+                  source .github/scripts/snowflake-ci-credentials.sh
                   read -r -a test_targets <<< "$TEST_PATHS"
                   pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5
 
-            - name: Drop this run's ${{ matrix.destination }} test databases
+            - name: Drop this run's Snowflake test databases
               # always() so a cancelled or failed test run still cleans up; it needs the Python install.
               if: always() && matrix.destination == 'snowflake' && steps.install-python.outcome == 'success'
               env:
                   EVENT_NAME: ${{ github.event_name }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
                   source .github/scripts/snowflake-ci-credentials.sh
                   args=(--run-id "$GITHUB_RUN_ID")
