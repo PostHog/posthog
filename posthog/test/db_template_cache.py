@@ -339,6 +339,7 @@ class TemplateCache:
         self.connection_options = dict(connection_options)
         self.report = report
         self.started_at = time.time()
+        self.based_on: str | None = None
         self.admin = self._connect("postgres")
         self.admin.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
 
@@ -437,6 +438,7 @@ class TemplateCache:
                 self._clone(names, locked_label, roles=[DEFAULT_ROLE, PERSONS_ROLE])
             finally:
                 self.admin.execute("SELECT pg_advisory_unlock_shared(%s, %s)", [LOCK_NAMESPACE, key])
+            self.based_on = fingerprint
             self.report(f"test database: migrating forward from template {fingerprint[:NAME_FINGERPRINT_LENGTH]}")
             return
 
@@ -610,9 +612,8 @@ def setup_test_databases(
                     # broken migration fails a full build too, only many minutes later.
                     with suppress(Exception):
                         cache.drop_test_databases()
-                    report(
-                        "test database setup failed, so the test databases were dropped; --create-db builds without a template"
-                    )
+                    hint = "; --create-db builds without a template" if cache.based_on else ""
+                    report(f"test database setup failed, so the test databases were dropped{hint}")
                     raise
                 try:
                     cache.save_template()

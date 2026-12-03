@@ -17,7 +17,6 @@ from posthog.test.base import PostHogTestCase, _selective_flush, run_clickhouse_
 
 import requests
 from _pytest.junitxml import ET, bin_xml_escape, mangle_test_address
-from pytest_django.fixtures import _get_databases_for_setup
 
 if TYPE_CHECKING:
     from _pytest.terminal import TerminalReporter
@@ -517,6 +516,9 @@ def _django_db_setup(django_db_keepdb: bool, django_db_blocker: Any, postgres_re
 _template_cache_outcome: list[bool] = []
 
 if db_template_cache.is_enabled():
+    # Imported only here, so that a change to this private pytest-django helper cannot break the setup
+    # with the cache off.
+    from pytest_django.fixtures import _get_databases_for_setup
 
     @pytest.fixture(scope="session")
     def postgres_ready_from_template_cache(
@@ -580,7 +582,7 @@ if db_template_cache.is_enabled():
 else:
 
     @pytest.fixture(scope="package")
-    def django_db_setup(django_db_setup, django_db_keepdb, django_db_blocker):
+    def django_db_setup(django_db_setup: None, django_db_keepdb: bool, django_db_blocker: Any) -> Generator[None]:
         yield from _django_db_setup(django_db_keepdb, django_db_blocker)
 
 
