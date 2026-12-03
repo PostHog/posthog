@@ -1,5 +1,6 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -284,7 +285,7 @@ class TestMessagingFailureNotices(BaseTest):
             )
         else:
             OrganizationDomain.objects.create(
-                organization=self.organization, domain="example.com", verified_at=timezone.now()
+                organization=self.organization, domain="example.com", verified_at=datetime(2026, 12, 1, tzinfo=UTC)
             )
             self.organization.enforce_verified_domains = True
             self.organization.save()
@@ -304,16 +305,21 @@ class TestMessagingFailureNotices(BaseTest):
             for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
         ]
         self.organization.save()
-        grant = {"team_id": self.team.id, "resource": "project", "resource_id": str(self.team.id)}
+        member_id: UUID | None = None
+        role_id: UUID | None = None
         if rule == "member_rule":
-            membership = OrganizationMembership.objects.get(user=self.bystander)
-            create_access_control(**grant, access_level="admin", organization_member_id=membership.id)
+            member_id = OrganizationMembership.objects.get(user=self.bystander).id
         elif rule == "role_rule":
             role_id = create_role(organization_id=self.organization.id, name="Messaging owners")
             add_role_member(role_id=role_id, user_id=self.bystander.id)
-            create_access_control(**grant, access_level="admin", role_id=role_id)
-        else:
-            create_access_control(**grant, access_level="admin")
+        create_access_control(
+            team_id=self.team.id,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="admin",
+            organization_member_id=member_id,
+            role_id=role_id,
+        )
 
         outcome = send_sender_notice(self.sender_notice())
 

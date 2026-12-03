@@ -48,7 +48,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     static_cohort_ids,
 )
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services import email_utm_defaults, messaging_failure_notices
+from products.workflows.backend.services import email_utm_defaults, messaging_failure_notices, workflow_viewers
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
@@ -222,6 +222,13 @@ def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) ->
             ]
         )
     )
+
+
+def users_who_can_view_workflow(
+    *, team: Team, workflow_id: str, created_by_id: int | None, users: Collection[User]
+) -> list[User]:
+    """The `users` that the workflow detail route lets view this workflow."""
+    return workflow_viewers.users_who_can_view_workflow(team, workflow_id, created_by_id, users)
 
 
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:

@@ -602,8 +602,7 @@ def _send_via_smtp(
         workflows_reply_to = _workflows_reply_to(effective_reply_to)
         if workflows_reply_to:
             workflows_content["reply_to"] = workflows_reply_to
-        if track_clicks:
-            workflows_content["tracking"] = {"opens": True, "clicks": True}
+        workflows_content.update(_workflows_tracking(track_clicks))
 
         for dest in to:
             workflows_unrecorded = False
@@ -989,6 +988,10 @@ def _send_email_now(
 
 
 _send_email = shared_task(**EMAIL_TASK_KWARGS, name="posthog.email._send_email")(_send_email_now)
+
+
+def _workflows_tracking(track_clicks: bool) -> dict[str, dict[str, bool]]:
+    return {"tracking": {"opens": True, "clicks": True}} if track_clicks else {}
 
 
 def _click_tracking_kwargs(track_clicks: bool) -> dict[str, bool]:

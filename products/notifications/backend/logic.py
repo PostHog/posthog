@@ -65,9 +65,10 @@ def _filter_by_user_preferences(
     user_ids: list[int],
     notification_type: NotificationType,
     team_id: int | None,
+    delivery_policy: DeliveryPolicy,
 ) -> list[int]:
     # Per-team preferences only apply to team-level notifications; org-level dispatch has no team key to gate on.
-    if not user_ids or team_id is None:
+    if not user_ids or team_id is None or delivery_policy == DeliveryPolicy.MANDATORY:
         return user_ids
     rows = User.objects.filter(id__in=user_ids).values_list("id", "partial_notification_settings")
     type_key = notification_type.value
@@ -239,12 +240,12 @@ def create_notification(data: NotificationData) -> NotificationEvent | None:
         resolved_user_ids = resolver.filter_by_access_control(resolved_user_ids, str(data.resource_type), team)
 
     # Per-user pref filter must run AFTER AC — prefs cannot override access denials.
-    if data.delivery_policy == DeliveryPolicy.RESPECT_PREFERENCES:
-        resolved_user_ids = _filter_by_user_preferences(
-            resolved_user_ids,
-            notification_type=data.notification_type,
-            team_id=data.team_id,
-        )
+    resolved_user_ids = _filter_by_user_preferences(
+        resolved_user_ids,
+        notification_type=data.notification_type,
+        team_id=data.team_id,
+        delivery_policy=data.delivery_policy,
+    )
 
     if not resolved_user_ids:
         logger.warning(

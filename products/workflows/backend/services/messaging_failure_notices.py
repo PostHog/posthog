@@ -34,6 +34,7 @@ from products.workflows.backend.models.messaging_notices import (
     MessagingNotice,
     MessagingNoticeEpisode,
 )
+from products.workflows.backend.services.workflow_viewers import users_who_can_view_workflow
 
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
 REMINDER_INTERVAL = timedelta(days=7)
@@ -216,39 +217,26 @@ def _audience(team: Team, workflow_id: str | None, creator_id: int | None) -> li
         creator = User.objects.filter(id=creator_id, is_active=True).first() if creator_id else None
         if creator:
             candidates[creator.id] = creator
-        project = Resource.project(team.id)
-        workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
-        workflow = (
-            Resource(type=ResourceType.HOG_FLOW, id=workflow_id, project_id=team.id, created_by_id=creator_id)
-            if workflow_id
-            else None
-        )
+        if workflow_id:
+            return users_who_can_view_workflow(team, workflow_id, creator_id, candidates.values())
         return [
             user
             for user in candidates.values()
             if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
-            and _can_view(Subject(user_id=user.pk), project, workflows, workflow)
+            and _can_view_workflows(Subject(user_id=user.pk), team)
         ]
 
 
-def _can_view(subject: Subject, project: Resource, workflows: Resource, workflow: Resource | None) -> bool:
-    if workflow is None:
-        in_project, on_workflows = authorization.check(
-            [CheckRequest(resource=resource, action=Action.VIEW, subject=subject) for resource in (project, workflows)]
+def _can_view_workflows(subject: Subject, team: Team) -> bool:
+    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
+                for resource in (Resource.project(team.id), workflows)
+            ]
         )
-        return in_project and on_workflows
-    in_project, on_workflows, on_workflow = authorization.check(
-        [
-            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-            for resource in (project, workflows, workflow)
-        ]
     )
-    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
-
-
-def _granted_any(subject: Subject, workflows: Resource) -> bool:
-    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
-    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 def _project_admins(team: Team) -> list[User]:
@@ -273,7 +261,11 @@ def _could_administer(team: Team, users: list[User]) -> list[User]:
     if any(rule.organization_member_id is None and rule.role_id is None for rule in rules):
         return users
     member_ids = {rule.organization_member_id for rule in rules if rule.organization_member_id is not None}
-    named = set(OrganizationMembership.objects.filter(id__in=member_ids).values_list("user_id", flat=True))
+    named = set(
+        OrganizationMembership.objects.filter(organization_id=team.organization_id, id__in=member_ids).values_list(
+            "user_id", flat=True
+        )
+    )
     for rule in rules:
         if rule.role_id is not None:
             named.update(access_control.valid_role_member_user_ids(role_id=rule.role_id))

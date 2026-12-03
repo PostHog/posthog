@@ -65,10 +65,18 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
         )
 
 
-def _validate_team_ids(key: str, incoming: dict) -> None:
+def _validate_team_ids(incoming: dict, merged: dict) -> None:
     for team_id in incoming:
         if not isinstance(team_id, str) or not team_id.isdigit() or str(int(team_id)) != team_id:
-            raise serializers.ValidationError(f"{key} keys must be project ids, got {team_id!r}", code="invalid_input")
+            raise serializers.ValidationError(
+                f"messaging_failures_disabled keys must be project ids, got {team_id!r}", code="invalid_input"
+            )
+
+
+_DICT_KEY_VALIDATORS = {
+    "pipeline_notifications_disabled": _validate_pipeline_notifications,
+    "messaging_failures_disabled": _validate_team_ids,
+}
 
 
 def validate_notification_settings(instance: User, notification_settings: Notifications) -> Notifications:
@@ -107,10 +115,9 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
                         code="invalid_input",
                     )
             merged = {**current_settings.get(key, {}), **value}
-            if key == "pipeline_notifications_disabled":
-                _validate_pipeline_notifications(value, merged)
-            if key == "messaging_failures_disabled":
-                _validate_team_ids(key, value)
+            validate_keys = _DICT_KEY_VALIDATORS.get(key)
+            if validate_keys:
+                validate_keys(value, merged)
             current_settings[key] = merged
         elif key == "realtime_notifications_disabled":
             if not isinstance(value, dict):

@@ -51,7 +51,6 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
-from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -65,15 +64,13 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.conversations.backend.models import Ticket
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
+from products.workflows.backend.facade import api as workflows_api
 
 logger = structlog.get_logger(__name__)
 
@@ -1039,7 +1036,9 @@ def send_workflow_email_sender_unusable(
     creator = User.objects.filter(id=created_by_id, is_active=True).first() if created_by_id else None
     if creator:
         recipients.add(creator)
-    viewers = _users_who_can_view_workflow(team, hog_flow_id, created_by_id, recipients)
+    viewers = workflows_api.users_who_can_view_workflow(
+        team=team, workflow_id=hog_flow_id, created_by_id=created_by_id, users=recipients
+    )
     if not viewers:
         return
     broken = [
@@ -1073,36 +1072,6 @@ def send_workflow_email_sender_unusable(
 def _without_links(value: str) -> str:
     # The template autoescapes markup, but a mail client still links a URL-shaped name.
     return html.unescape(sanitize_email_string(value))
-
-
-def _users_who_can_view_workflow(
-    team: Team, hog_flow_id: str, created_by_id: int | None, users: Collection[User]
-) -> list[User]:
-    """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
-    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
-    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
-    with authorization.authorization_session():
-        return [
-            user
-            for user in users
-            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
-            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
-        ]
-
-
-def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
-    in_project, on_workflows, on_workflow = authorization.check(
-        [
-            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-            for resource in (project, workflows, workflow)
-        ]
-    )
-    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
-
-
-def _granted_any(subject: Subject, workflows: Resource) -> bool:
-    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
-    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
