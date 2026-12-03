@@ -72,11 +72,14 @@ export const linkTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
     color: tabColorSchema,
-    /** A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. */
+    /**
+     * A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. The
+     * browser drops tabs and newlines before it reads a URL, so `/\t/host` would leave the site.
+     */
     href: z
         .string()
         .refine(
-            (href) => /^\/(?![/\\])/.test(href) || /^https?:\/\//i.test(href),
+            (href) => /^(\/(?![/\\])|https?:\/\/)/i.test(href.replace(/[\t\n\r]/g, '')),
             'A link tab goes to a PostHog path or an http(s) URL'
         ),
 })
@@ -94,6 +97,11 @@ export const dashboardFilterSchema = z.object({
     label: z.string().optional(),
     config: z.unknown(),
     locked: z.boolean().optional(),
+    /**
+     * Where the filter's control shows: `bar` gives it its own pill in the row of filters under the title, `menu` folds
+     * it into a dropdown. Left out, variables go on the bar and other filters in the menu.
+     */
+    placement: z.enum(['bar', 'menu']).optional(),
     value: z.unknown().optional(),
 })
 

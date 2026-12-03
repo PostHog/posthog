@@ -40,11 +40,7 @@ JOB_ALERT_RUNBOOK_URLS = {
     "export_query_log_archive_to_s3": "https://wiki.posthog.com/services/clickhouse/runbooks/query-log-archive-export",
 }
 
-CONSECUTIVE_FAILURE_THRESHOLDS = {
-    "web_pre_aggregate_current_day_hourly_job": 3,
-    "web_pre_aggregate_job": 3,
-    "web_pre_aggregate_daily_job": 3,
-}
+CONSECUTIVE_FAILURE_THRESHOLDS: dict[str, int] = {}
 
 # Slack rejects the entire message with `invalid_blocks` if any section's text exceeds 3000 chars,
 # so keep each field comfortably under that limit (leaving headroom for surrounding markdown/fences).
@@ -146,7 +142,7 @@ def get_job_owner_for_alert(failed_run: dagster.DagsterRun, error_message: str) 
 
     # Special handling for manually launched asset jobs
     if job_name == "__ASSET_JOB":
-        # Pattern: "Steps failed: ['web_pre_aggregated_bounces', 'web_pre_aggregated_stats']"
+        # Pattern: "Steps failed: ['first_asset', 'second_asset']"
         step_pattern = r"Steps failed:.*?\[([^\]]+)\]"
         match = re.search(step_pattern, error_message)
 

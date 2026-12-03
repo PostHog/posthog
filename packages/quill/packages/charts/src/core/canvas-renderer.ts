@@ -1,6 +1,6 @@
 import { type ScaleLinear, type ScaleLogarithmic } from 'd3-scale'
 
-import { barColorAt, mixColors } from './color-utils'
+import { barColorAt, dimColor, mixColors } from './color-utils'
 import { yTickCountForHeight } from './scales'
 import type {
     BarFillStyle,
@@ -551,7 +551,10 @@ export function drawArea(
     if (useGradient) {
         gradient = ctx.createLinearGradient(0, dimensions.plotTop, 0, baseline)
         gradient.addColorStop(0, series.color)
-        gradient.addColorStop(1, 'transparent')
+        // Plain `transparent` is transparent black, so the fade would pass through gray. A color d3 cannot parse
+        // comes back unchanged and opaque, so it keeps `transparent` rather than losing the fade.
+        const faded = dimColor(series.color, 0)
+        gradient.addColorStop(1, faded === series.color ? 'transparent' : faded)
     }
 
     for (const { top, bottom } of segments) {
