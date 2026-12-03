@@ -35,6 +35,12 @@ export const CreateBody = () => zod.object({
         .describe(
             'When True, logins, signups, and invites for this organization are restricted to email addresses on its verified domains.'
         ),
+    enforce_exclusive_membership: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When True and the organization has member governance, its members can't belong to any other organization."
+        ),
     members_can_invite: zod.boolean().nullish(),
     members_can_create_projects: zod
         .boolean()
@@ -139,6 +145,12 @@ export const PartialUpdateBody = () => zod.object({
         .nullish()
         .describe(
             'When True, logins, signups, and invites for this organization are restricted to email addresses on its verified domains.'
+        ),
+    enforce_exclusive_membership: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When True and the organization has member governance, its members can't belong to any other organization."
         ),
     members_can_invite: zod.boolean().nullish(),
     members_can_create_projects: zod
