@@ -1,6 +1,5 @@
 import ast
 import importlib
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -12,8 +11,7 @@ import posthog.egress
 from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
 from posthog.egress.limiter.policies import _REGISTRY, Priority, resolve_policy
 from posthog.egress.observability.observability import EgressMetrics
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
-from posthog.egress.workos_radar.transport import WorkosRadarReportClient, workos_radar_report
+from posthog.egress.transport.transport import EgressBudgetExhausted
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
 
@@ -293,42 +291,22 @@ def test_every_registered_policy_name_has_one_owning_domain() -> None:
     assert shared == {}
 
 
-# The helpers that pass their own scope and that no other test proves to reach the gate. Dropping the
-# scope argument from one of them leaves every call ungated, because the base client treats a missing
-# scope as an identity-blind caller.
-@pytest.mark.parametrize(
-    "client_class, call_helper",
-    [
-        pytest.param(
-            GoogleWorkspaceClient,
-            lambda: google_workspace_request(
-                "GET",
-                "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-                access_token="token",
-                account_id="account-1",
-                source="test",
-                endpoint="calendarList",
-            ),
-            id="google_workspace",
-        ),
-        pytest.param(
-            WorkosRadarReportClient,
-            lambda: workos_radar_report(
-                "https://api.workos.com/radar/attempts/1", api_key="key", timeout=1, json={"action": "login"}
-            ),
-            id="workos_radar",
-        ),
-    ],
-)
-def test_gated_helper_sheds_a_call_when_its_budget_is_spent(
-    client_class: type[EgressClient], call_helper: Callable[[], object]
-) -> None:
+# A gated client refuses a call with no scope, so a helper that drops `scope=` fails any test that
+# calls it. Every caller test mocks google_workspace_request away, so this is the one test that does.
+def test_google_workspace_request_sheds_a_call_when_its_budget_is_spent() -> None:
     with (
-        patch.object(client_class, "_consume", return_value=False),
+        patch.object(GoogleWorkspaceClient, "_consume", return_value=False),
         patch("requests.request") as upstream,
         pytest.raises(EgressBudgetExhausted),
     ):
-        call_helper()
+        google_workspace_request(
+            "GET",
+            "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+            access_token="token",
+            account_id="account-1",
+            source="test",
+            endpoint="calendarList",
+        )
 
     upstream.assert_not_called()
 

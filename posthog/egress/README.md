@@ -112,6 +112,7 @@ A policy passes `reserve={}` only when no higher-priority traffic exists to prot
 A denied sheddable call raises the domain's `EgressBudgetExhausted` subclass.
 A denied `CRITICAL` call proceeds, and the API's own 429 is the backstop.
 
+`EgressClient.request` and `AsyncEgressClient.request` take `priority` with no default, so every helper names a lane.
 A `<domain>_request` helper defaults to a sheddable lane, because a caller that passes no lane gets the default and a `CRITICAL` call is never shed.
 A caller that needs `CRITICAL` passes it explicitly. `test/test_domains.py` fails a helper whose `priority` defaults to `CRITICAL`.
 
@@ -154,6 +155,7 @@ The weekly Salesforce sweep allows 24 company lookups in flight; each outbound r
 `transport/transport.py` holds three bases:
 
 - **`EgressClient`**: gate, request, record, for a sync domain with a budget. A subclass sets `observability`, draws from its budget in `_consume`, and names its `EgressBudgetExhausted` subclass.
+  A call with no scope raises `ValueError` before it reaches the limiter or the network. A domain with identity-blind callers sets `unscoped_calls_skip_gate = True` on its client, and those calls are recorded without a gate (see `github/`).
 - **`RecordedEgressClient`**: request and record with no gate, for an API that publishes no request limit a rate budget can model. `slack/` and `openai_auth/` use it.
 - **`AsyncEgressClient`**: the gated algorithm over aiohttp. `harmonic/` uses it.
 
@@ -177,6 +179,7 @@ Per-caller attribution is the `source` label's job, not the identity's.
 
 An identity that must not reach a metric label in plain form, such as a token, is hashed first (see `browserless/`).
 A caller with no identity in scope passes no scope: it records the counter only and skips both the limiter and the gauges.
+A gated client refuses such a call unless it sets `unscoped_calls_skip_gate`, so a single-account domain passes a constant scope such as `"default"`.
 
 ## Shared mechanisms
 
