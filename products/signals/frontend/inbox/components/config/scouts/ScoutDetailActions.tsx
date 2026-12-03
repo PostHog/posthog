@@ -71,6 +71,7 @@ export function ScoutDetailActions({
         canPublish,
         runNoteDisabledReason,
         runNoteOpen,
+        spendLimitRunDisabledReason,
     } = useValues(logic)
     const { setRunNoteOpen, runNow, publish, confirmDelete } = useActions(logic)
     const { stoppingScoutRuns } = useValues(scoutFleetLogic)
@@ -108,14 +109,14 @@ export function ScoutDetailActions({
                 size="small"
                 icon={<IconRefresh />}
                 loading={running}
-                disabledReason={running ? 'Starting a run' : laneBusyReason}
+                disabledReason={running ? 'Starting a run' : (laneBusyReason ?? spendLimitRunDisabledReason)}
                 tooltip={SCOUT_RUN_NOW_TOOLTIP}
                 onClick={runNow}
                 sideAction={{
                     tooltip: 'Run with a note',
                     'aria-label': 'Run with a note',
                     'data-attr': 'scout-run-now-with-note',
-                    disabledReason: laneBusyReason ?? runNoteDisabledReason,
+                    disabledReason: laneBusyReason ?? spendLimitRunDisabledReason ?? runNoteDisabledReason,
                     dropdown: {
                         placement: 'bottom-end',
                         closeOnClickInside: false,

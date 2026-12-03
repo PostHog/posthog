@@ -12621,6 +12621,11 @@
             "fallbacks": [],
             "query": [
                 {
+                    "param": "ai_handoff",
+                    "key": "ai_handoff",
+                    "csv": false
+                },
+                {
                     "param": "ai_triage_result",
                     "key": "ai_triage_result",
                     "csv": false
@@ -19394,6 +19399,10 @@
                 {
                     "param": "ai_issue_summaries_enabled",
                     "key": "ai_issue_summaries_enabled"
+                },
+                {
+                    "param": "auto_resolve_after_days",
+                    "key": "auto_resolve_after_days"
                 }
             ],
             "injectBody": {},
@@ -24354,6 +24363,47 @@
             "validators": []
         }
     },
+    "feature-flag-delete-in-projects": {
+        "name": "feature-flag-delete-in-projects",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/organizations/{organization_id}/feature_flags/delete_in_projects/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "feature_flag_key",
+                    "key": "feature_flag_key"
+                },
+                {
+                    "param": "project_ids",
+                    "key": "project_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "feature-flag-disable": {
         "name": "feature-flag-disable",
         "kind": "http",
@@ -26824,6 +26874,10 @@
                 {
                     "param": "new_path",
                     "key": "new_path"
+                },
+                {
+                    "param": "reject_merge",
+                    "key": "reject_merge"
                 }
             ],
             "injectBody": {},

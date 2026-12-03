@@ -108,6 +108,9 @@ LEDGER_SECTIONS = ("ledger lines added (",)
 # edges, which replace tach's `depends_on` declarations as the visible record of a new coupling,
 # new limit sites, and files that stop being watched.
 REVIEW_SECTIONS = ("new group edges (", "new or changed limit sites", "files that stop being watched (")
+# Growth compare passes only for a person to look at: a new exception allows it, or the change's own
+# policy change takes it out (Hoglint 0.3.3, D153).
+REVIEW_MARKER = "(needs a person's review)"
 
 LEDGER_FILE = "hoglint.ledger"
 # A change to one of these makes Hoglint skip its own ledger growth check.
@@ -635,7 +638,7 @@ class ShadowReport:
     def review_sections(self) -> list[str]:
         out: list[str] = []
         for block in self.view.blocks:
-            if block.title.startswith(REVIEW_SECTIONS) and block.lines:
+            if (block.title.startswith(REVIEW_SECTIONS) or REVIEW_MARKER in block.title) and block.lines:
                 out += [block.title, *first_rows(list(block.lines))]
         return out
 
