@@ -302,7 +302,7 @@ export function TaxonomyPicker({
                             size="sm"
                             variant="outline"
                             aria-label="Kind"
-                            className="TaxonomyPicker__tabs"
+                            className="TaxonomyPicker__tabs w-full"
                             value={[tab]}
                             onValueChange={(next: string[]) => next[0] && setTab(next[0])}
                         >
@@ -318,7 +318,7 @@ export function TaxonomyPicker({
                                     <ToggleGroupItem
                                         key={id}
                                         value={id}
-                                        className="TaxonomyPicker__tab"
+                                        className="TaxonomyPicker__tab min-w-0 flex-1"
                                         data-attr={`dashboard-v2-taxonomy-tab-${id}`}
                                     >
                                         {kind?.shortLabel ?? 'All'}

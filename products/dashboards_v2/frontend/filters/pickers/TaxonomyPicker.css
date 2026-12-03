@@ -47,16 +47,9 @@
     padding-left: 1.75rem;
 }
 
-.TaxonomyPicker .TaxonomyPicker__tabs {
-    display: flex;
-    width: 100%;
-}
-
 .TaxonomyPicker .TaxonomyPicker__tab {
-    flex: 1 1 0;
     gap: 0.375rem;
     justify-content: center;
-    min-width: 0;
 }
 
 .TaxonomyPicker__tabCount {
@@ -192,7 +185,7 @@
 .TaxonomyPicker__coverageBar {
     display: block;
     height: 100%;
-    background: var(--primary);
+    background: var(--primary, var(--color-accent));
     border-radius: 999px;
     opacity: 0.7;
 }
@@ -213,7 +206,7 @@
     padding: 0.25rem 0.5rem;
     font-size: var(--text-xs);
     line-height: var(--text-xs--line-height);
-    color: var(--primary);
+    color: var(--primary, var(--color-accent));
     cursor: pointer;
     background: none;
     border: 0;
