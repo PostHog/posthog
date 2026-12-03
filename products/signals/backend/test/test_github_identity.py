@@ -1,3 +1,4 @@
+import json
 import asyncio
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -28,10 +29,15 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.paging import Page, PageRequest
 from posthog.service_accounts.operations import create_service_account
 
-from products.access_control.backend.facade.contracts import RoleSyncMode
-from products.access_control.backend.facade.testing import create_access_control
-from products.access_control.backend.models.role import Role, RoleMembership
-from products.access_control.backend.models.role_external_reference import RoleExternalReference
+from products.access_control.backend.facade import api as access_control
+from products.access_control.backend.facade.contracts import ExternalRoleReference, RoleSyncMode
+from products.access_control.backend.facade.testing import (
+    add_role_member,
+    create_access_control,
+    create_external_role_reference,
+    create_role,
+    role_membership_id,
+)
 from products.signals.backend.facade.github_identity import (
     IdentityMatchStatus,
     guard_github_role_source_disconnect,
@@ -247,11 +253,11 @@ class TestGitHubIdentityLookupFacade(BaseTest):
         assert set(reverse_strict) == {alice.id, carol.id}
         assert likely_github_login(bob.id, organization_id=self.organization.id, include_proposed=True) is not None
 
-        active_role = Role.objects.create(name="Error Tracking", organization=self.organization)
-        orphaned_role = Role.objects.create(name="Legacy Error Tracking", organization=self.organization)
-        RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=orphaned_role,
+        active_role_id = create_role(name="Error Tracking", organization_id=self.organization.id)
+        orphaned_role_id = create_role(name="Legacy Error Tracking", organization_id=self.organization.id)
+        create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=orphaned_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="100",
@@ -260,9 +266,9 @@ class TestGitHubIdentityLookupFacade(BaseTest):
             sync_mode=RoleSyncMode.AUTO,
             orphaned_at=datetime(2025, 1, 1, tzinfo=UTC),
         )
-        RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=active_role,
+        create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=active_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="200",
@@ -280,12 +286,15 @@ class TestGitHubIdentityLookupFacade(BaseTest):
             "@acme-org/team-cymbal-v2", organization_id=self.organization.id, include_proposed=True
         )
         assert proposed_role is not None
-        assert proposed_role.id == active_role.id
+        assert proposed_role.id == active_role_id
         assert proposed_role.status == IdentityMatchStatus.PROPOSED
         assert proposed_role.match_reason == "Owns products/error_tracking."
 
-        batch_roles = likely_roles(["team-cymbal-v2"], team_id=self.team.id)
-        assert batch_roles["team-cymbal-v2"].id == active_role.id
+        assert (
+            likely_role("@acme-org/team-cymbal", organization_id=self.organization.id, include_proposed=False) is None
+        )
+        batch_roles = likely_roles(["team-cymbal", "@acme-org/100", "100", "team-cymbal-v2"], team_id=self.team.id)
+        assert batch_roles == {"team-cymbal-v2": proposed_role}
 
 
 class TestGitHubIdentitySyncAndAPI(APIBaseTest):
@@ -325,6 +334,11 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
     def _api_url(self, suffix: str = "") -> str:
         return f"/api/projects/{self.team.id}/signals/github_identity/{suffix}"
 
+    def _reload_reference(self, reference: ExternalRoleReference) -> ExternalRoleReference:
+        return access_control.get_external_role_reference(
+            organization_id=self.organization.pk, reference_id=reference.id
+        )
+
     @parameterized.expand(
         [
             ("consent_unset", None, False),
@@ -337,15 +351,15 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
     ) -> None:
         self.organization.is_ai_data_processing_approved = consent
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
-        role = Role.objects.create(name="Core", organization=self.organization)
-        RoleExternalReference.objects.create(
-            organization=self.organization,
+        role_id = create_role(name="Core", organization_id=self.organization.id)
+        create_external_role_reference(
+            organization_id=self.organization.id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="1001",
             provider_role_slug="core",
             provider_role_name="Core",
-            role=role,
+            role_id=role_id,
             sync_mode=RoleSyncMode.AUTO,
         )
         with (
@@ -374,14 +388,14 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert outcome.verified_members == 1
         assert outcome.updated_roles == 1
         assert not outcome.matcher_failed
-        assert set(RoleMembership.objects.filter(role=role).values_list("user_id", flat=True)) == {self.oauth_user.id}
+        assert access_control.valid_role_member_user_ids(role_id=role_id) == [self.oauth_user.id]
 
     def test_sandbox_sync_seeds_oauth_proposes_matches_and_preserves_existing_roles(self) -> None:
-        existing_role = Role.objects.create(name="Error Tracking", organization=self.organization)
-        stale_role = Role.objects.create(name="Old Squad", organization=self.organization)
-        stale_ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=stale_role,
+        existing_role_id = create_role(name="Error Tracking", organization_id=self.organization.id)
+        stale_role_id = create_role(name="Old Squad", organization_id=self.organization.id)
+        stale_ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=stale_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="901",
@@ -403,7 +417,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             sync_organization_github_identity(
                 organization_id=self.organization.id, github_org_login="acme-org", allow_sandbox=False
             )
-        assert RoleExternalReference.objects.filter(id=stale_ref.id, orphaned_at__isnull=True).exists()
+        assert self._reload_reference(stale_ref).orphaned_at is None
 
         agent_output = GitHubIdentityAgentOutput(
             matches=[
@@ -418,7 +432,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 AgentTeamDecision(
                     provider_organization_id="acme-org",
                     slug="team-cymbal",
-                    matched_role_id=existing_role.id,
+                    matched_role_id=existing_role_id,
                     confidence=0.94,
                     reason="Owns products/error_tracking and matches Error Tracking.",
                 ),
@@ -465,6 +479,18 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 ],
             ),
             patch(
+                "products.signals.backend.github_identity.sandbox_matcher.resolve_repository_ownership_evidence",
+                return_value=[
+                    {
+                        "repository": "acme-org/monorepo",
+                        "revision": "a" * 40,
+                        "path": "products/errors/api.py",
+                        "source": "CODEOWNERS",
+                        "owners": ["@acme-org/team-cymbal"],
+                    }
+                ],
+            ),
+            patch(
                 "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
                 new_callable=AsyncMock,
                 return_value=_mock_sandbox_session(agent_output),
@@ -484,6 +510,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert sandbox_request["profile"].mcp_store_servers is False
         assert self.unlinked_user.email not in sandbox_request["prompt"]
         assert self.unlinked_user.email in sandbox_request["files"][0].content
+        ownership = json.loads(sandbox_request["files"][0].content)["resolved_ownership"]
+        assert [(entry["path"], entry["owners"]) for entry in ownership] == [
+            ("products/errors/api.py", ["@acme-org/team-cymbal"])
+        ]
 
         assert outcome.verified_members == 1
         assert likely_member("installation-actor", organization_id=self.organization.id) is None
@@ -491,26 +521,27 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert outcome.proposed_roles == 1
         assert outcome.orphaned_references == 1
 
-        cymbal_ref = RoleExternalReference.objects.get(organization=self.organization, provider_role_id="1001")
-        assert cymbal_ref.role_id == existing_role.id
+        references = {
+            ref.provider_role_id: ref
+            for ref in access_control.list_external_role_references(organization_id=self.organization.id)
+        }
+        assert set(references) == {"901", "1001"}
+        cymbal_ref = references["1001"]
+        assert cymbal_ref.role_id == existing_role_id
         assert cymbal_ref.sync_mode == RoleSyncMode.PROPOSED
         assert cymbal_ref.match_reason == "Owns products/error_tracking and matches Error Tracking."
-        assert RoleMembership.objects.filter(role=existing_role).count() == 0
-
-        assert not RoleExternalReference.objects.filter(
-            organization=self.organization, provider_role_id="1002"
-        ).exists()
-        assert not Role.objects.filter(organization=self.organization, name="Workflows").exists()
-
-        stale_ref.refresh_from_db()
-        assert stale_ref.orphaned_at is not None
-        assert Role.objects.filter(id=stale_role.id).exists()
+        assert access_control.valid_role_member_user_ids(role_id=existing_role_id) == []
+        assert references["901"].orphaned_at is not None
+        assert {role.id for role in access_control.list_organization_roles(organization_id=self.organization.id)} == {
+            existing_role_id,
+            stale_role_id,
+        }
 
     def test_role_sync_requires_current_oauth_account_or_admin_approval(self) -> None:
-        existing_role = Role.objects.create(name="Engineers", organization=self.organization)
-        cymbal_ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=existing_role,
+        existing_role_id = create_role(name="Engineers", organization_id=self.organization.id)
+        cymbal_ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=existing_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="1001",
@@ -519,8 +550,8 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             sync_mode=RoleSyncMode.PROPOSED,
         )
         service_member = create_service_account(self.organization, name="Builds")
-        service_role_membership = RoleMembership.objects.create(
-            role=existing_role, user=service_member.user, organization_member=service_member
+        service_grant_id = add_role_member(
+            role_id=existing_role_id, user_id=service_member.user_id, organization_member_id=service_member.id
         )
         GitHubMemberMapping.objects.create(
             organization=self.organization,
@@ -554,16 +585,12 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         self.client.force_login(self.user)
 
         def synced_members() -> set[int]:
-            cymbal_ref.refresh_from_db()
-            payload["updated_at"] = cymbal_ref.updated_at.isoformat()
+            payload["updated_at"] = self._reload_reference(cymbal_ref).updated_at.isoformat()
             response = self.client.post(self._api_url("apply_role_sync/"), payload)
             assert response.status_code == status.HTTP_204_NO_CONTENT
-            assert RoleMembership.objects.filter(pk=service_role_membership.pk).exists()
-            return set(
-                RoleMembership.objects.filter(role=existing_role)
-                .exclude(pk=service_role_membership.pk)
-                .values_list("user_id", flat=True)
-            )
+            members = set(access_control.valid_role_member_user_ids(role_id=existing_role_id))
+            assert role_membership_id(role_id=existing_role_id, user_id=service_member.user_id) == service_grant_id
+            return members - {service_member.user_id}
 
         roster: dict[str, object] = {
             "success": True,
@@ -579,7 +606,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             assert limited.status_code == expected_status
             if expected_status == status.HTTP_429_TOO_MANY_REQUESTS:
                 assert limited["Retry-After"] == "75"
-        cymbal_ref.refresh_from_db()
+        cymbal_ref = self._reload_reference(cymbal_ref)
         assert cymbal_ref.sync_mode == RoleSyncMode.PROPOSED
         rosters_by_team_id = {1001: roster}
         with patch.object(
@@ -952,9 +979,9 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             assert confirm.status_code == status.HTTP_200_OK
             assert reject.status_code == status.HTTP_200_OK
 
-        reference = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=Role.objects.create(organization=self.organization, name="Support"),
+        reference = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=create_role(organization_id=self.organization.id, name="Support"),
             provider="github",
             provider_organization_id="example",
             provider_role_id="981",
@@ -974,10 +1001,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert self.client.post(self._api_url("sync/")).status_code == status.HTTP_200_OK
 
     def test_slug_reuse_after_team_deletion_does_not_rebind_orphaned_numeric_reference(self) -> None:
-        old_role = Role.objects.create(name="Growth", organization=self.organization)
-        orphaned_ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=old_role,
+        old_role_id = create_role(name="Growth", organization_id=self.organization.id)
+        orphaned_ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=old_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="1002",
@@ -1022,12 +1049,12 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 organization_id=self.organization.id, github_org_login="acme-org", force=True
             )
 
-        orphaned_ref.refresh_from_db()
+        orphaned_ref = self._reload_reference(orphaned_ref)
         assert orphaned_ref.orphaned_at is not None
         assert orphaned_ref.provider_role_id == "1002"
-        assert not RoleExternalReference.objects.filter(
-            organization=self.organization, provider_role_id="3001"
-        ).exists()
+        assert [
+            ref.id for ref in access_control.list_external_role_references(organization_id=self.organization.id)
+        ] == [orphaned_ref.id]
 
     def test_sandbox_timeout_cancels_the_session_and_preserves_existing_roles_and_proposals(self) -> None:
         cancelled = False
@@ -1042,7 +1069,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             finally:
                 cancelled = True
 
-        Role.objects.create(name="Error Tracking", organization=self.organization)
+        create_role(name="Error Tracking", organization_id=self.organization.id)
         with (
             patch.object(
                 GitHubIntegration,
@@ -1076,7 +1103,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert outcome.verified_members == 1
         assert outcome.proposed_members == 0
         assert outcome.proposed_roles == 0
-        assert not RoleExternalReference.objects.filter(organization=self.organization).exists()
+        assert not access_control.list_external_role_references(organization_id=self.organization.id)
         assert not GitHubMemberMapping.objects.filter(organization=self.organization, github_login="jcymbal").exists()
 
     def test_on_demand_sync_bypasses_sandbox_cooldown_and_reports_progress(self) -> None:
@@ -1119,10 +1146,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert 0 < int(throttled["Retry-After"]) <= 60
 
     def test_membership_webhooks_share_one_roster_read_and_queue_unknown_team(self) -> None:
-        auto_role = Role.objects.create(name="Core", organization=self.organization)
-        RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=auto_role,
+        auto_role_id = create_role(name="Core", organization_id=self.organization.id)
+        create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=auto_role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="4444",
@@ -1183,16 +1210,14 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             read_roster.assert_called_once_with(4444)
             _, discovery = jobs
             assert discovery.kwargs["allow_sandbox"] is True
-        assert list(RoleMembership.objects.filter(role=auto_role).values_list("user_id", flat=True)) == [
-            self.oauth_user.id
-        ]
+        assert access_control.valid_role_member_user_ids(role_id=auto_role_id) == [self.oauth_user.id]
 
-    def _auto_linked_team_with_member(self, team_id: int, slug: str) -> RoleExternalReference:
-        role = Role.objects.create(name=slug, organization=self.organization)
-        RoleMembership.objects.create(role=role, user=self.user, organization_member=self.organization_membership)
-        return RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=role,
+    def _auto_linked_team_with_member(self, team_id: int, slug: str) -> ExternalRoleReference:
+        role_id = create_role(name=slug, organization_id=self.organization.id)
+        add_role_member(role_id=role_id, user_id=self.user.pk, organization_member_id=self.organization_membership.pk)
+        return create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id=str(team_id),
@@ -1229,7 +1254,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             )
             for job in jobs:
                 job.apply().get()
-        assert not RoleMembership.objects.filter(role__organization=self.organization, user=self.user).exists()
+        assert not access_control.list_user_role_ids(organization_id=self.organization.id, user_id=self.user.pk)
 
     @parameterized.expand([("rename_chain", "gamma"), ("swap", "alpha")])
     def test_live_team_slug_changes_preserve_stable_role_links(self, _case: str, second_new_slug: str) -> None:
@@ -1252,20 +1277,19 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             sync_organization_github_identity(
                 organization_id=self.organization.id, github_org_login="acme-org", allow_sandbox=False
             )
-        for ref in refs:
-            ref.refresh_from_db()
+        refs = [self._reload_reference(ref) for ref in refs]
         assert [(ref.provider_role_id, ref.provider_role_slug) for ref in refs] == [
             ("11", "beta"),
             ("12", second_new_slug),
         ]
-        assert not refs[0].role.members.exists()
-        assert list(refs[1].role.members.values_list("pk", flat=True)) == [self.oauth_user.pk]
+        assert not access_control.valid_role_member_user_ids(role_id=refs[0].role_id)
+        assert access_control.valid_role_member_user_ids(role_id=refs[1].role_id) == [self.oauth_user.pk]
 
     @parameterized.expand([("legacy", "123"), ("prefixed", "@acme-org/123")])
     def test_numeric_slug_requires_discovery_of_stable_id(self, _case: str, placeholder: str) -> None:
-        ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=Role.objects.create(name="Support", organization=self.organization),
+        ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=create_role(name="Support", organization_id=self.organization.id),
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id=placeholder,
@@ -1275,7 +1299,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         with patch.object(GitHubIntegration, "list_team_members_by_id") as roster:
             response = self.client.post(
                 self._api_url("apply_role_sync/"),
-                {"reference_id": str(ref.pk), "mode": "auto", "updated_at": ref.updated_at.isoformat()},
+                {"reference_id": str(ref.id), "mode": "auto", "updated_at": ref.updated_at.isoformat()},
             )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         roster.assert_not_called()
@@ -1294,7 +1318,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             sync_organization_github_identity(
                 organization_id=self.organization.id, github_org_login="acme-org", allow_sandbox=False
             )
-        ref.refresh_from_db()
+        ref = self._reload_reference(ref)
         assert (ref.provider_role_id, ref.provider_role_slug) == ("456", "123")
 
     def test_daily_fanout_resumes_by_installation_id_and_schedules_each_provider_once(self) -> None:
@@ -1334,23 +1358,23 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 organization_id=self.organization.id, github_org_login="acme-org", allow_sandbox=False
             )
 
-        missing.refresh_from_db()
-        listed.refresh_from_db()
+        missing = self._reload_reference(missing)
+        listed = self._reload_reference(listed)
         assert result.orphaned_references == 0
-        assert missing.orphaned_at is None and missing.role.members.exists()
-        assert listed.orphaned_at is None and not listed.role.members.exists()
+        assert missing.orphaned_at is None and access_control.valid_role_member_user_ids(role_id=missing.role_id)
+        assert listed.orphaned_at is None and not access_control.valid_role_member_user_ids(role_id=listed.role_id)
 
     def test_incomplete_roster_preserves_only_its_team(self) -> None:
-        roles = []
         refs = []
         for team_id in ("11", "12", "13"):
-            role = Role.objects.create(organization=self.organization, name=f"Role {team_id}")
-            RoleMembership.objects.create(role=role, user=self.user, organization_member=self.organization_membership)
-            roles.append(role)
+            role_id = create_role(organization_id=self.organization.id, name=f"Role {team_id}")
+            add_role_member(
+                role_id=role_id, user_id=self.user.pk, organization_member_id=self.organization_membership.pk
+            )
             refs.append(
-                RoleExternalReference.objects.create(
-                    organization=self.organization,
-                    role=role,
+                create_external_role_reference(
+                    organization_id=self.organization.id,
+                    role_id=role_id,
                     provider="github",
                     provider_organization_id="acme-org",
                     provider_role_id=team_id,
@@ -1377,10 +1401,13 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 organization_id=self.organization.id, github_org_login="acme-org", allow_sandbox=False
             )
         assert result.skipped_missing_members_permission
-        for ref in refs:
-            ref.refresh_from_db()
+        refs = [self._reload_reference(ref) for ref in refs]
         assert [ref.orphaned_at is not None for ref in refs] == [False, False, True]
-        assert [role.members.exists() for role in roles] == [True, False, False]
+        assert [bool(access_control.valid_role_member_user_ids(role_id=ref.role_id)) for ref in refs] == [
+            True,
+            False,
+            False,
+        ]
 
     def test_project_admin_can_disconnect_redundant_installation_but_not_the_last_role_source(self) -> None:
         self.organization.available_product_features = [
@@ -1425,26 +1452,26 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             assert redundant.status_code == status.HTTP_204_NO_CONTENT, redundant.content
             denied = self.client.delete(replica_url)
             assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
-            assert ref.role.members.filter(pk=self.user.pk).exists()
+            assert self.user.pk in access_control.valid_role_member_user_ids(role_id=ref.role_id)
             uninstall.assert_not_called()
             self.client.force_login(self.user)
             with self.captureOnCommitCallbacks(execute=True):
                 authorized = self.client.delete(replica_url)
             assert authorized.status_code == status.HTTP_204_NO_CONTENT, authorized.content
-        assert not ref.role.members.exists()
+        assert not access_control.valid_role_member_user_ids(role_id=ref.role_id)
 
     def test_first_auto_approval_rechecks_the_installation_after_fetching_the_roster(self) -> None:
-        role = Role.objects.create(name="Support", organization=self.organization)
-        ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=role,
+        role_id = create_role(name="Support", organization_id=self.organization.id)
+        ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="901",
             provider_role_slug="support",
             provider_role_name="Support",
         )
-        request = {"reference_id": str(ref.pk), "mode": "auto", "updated_at": ref.updated_at.isoformat()}
+        request = {"reference_id": str(ref.id), "mode": "auto", "updated_at": ref.updated_at.isoformat()}
         roster = {"success": True, "logins": ["oauth-eng"], "member_ids_by_login": {"oauth-eng": 5001}}
         with guard_github_role_source_disconnect(self.organization.pk, self.integration) as removes_source:
             assert not removes_source
@@ -1459,15 +1486,15 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         with patch.object(GitHubIntegration, "list_team_members_by_id", side_effect=disconnect_while_reading):
             removed = self.client.post(self._api_url("apply_role_sync/"), request)
         assert removed.status_code == status.HTTP_400_BAD_REQUEST, removed.content
-        ref.refresh_from_db()
-        assert ref.sync_mode == RoleSyncMode.MANUAL and not role.members.exists()
+        ref = self._reload_reference(ref)
+        assert ref.sync_mode == RoleSyncMode.MANUAL and not access_control.valid_role_member_user_ids(role_id=role_id)
 
     def test_last_installation_removal_revokes_auto_grants(self) -> None:
-        role = Role.objects.create(organization=self.organization, name="Support")
-        RoleMembership.objects.create(role=role, user=self.user, organization_member=self.organization_membership)
-        ref = RoleExternalReference.objects.create(
-            organization=self.organization,
-            role=role,
+        role_id = create_role(organization_id=self.organization.id, name="Support")
+        add_role_member(role_id=role_id, user_id=self.user.pk, organization_member_id=self.organization_membership.pk)
+        ref = create_external_role_reference(
+            organization_id=self.organization.id,
+            role_id=role_id,
             provider="github",
             provider_organization_id="acme-org",
             provider_role_id="901",
@@ -1483,12 +1510,12 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         ):
             with self.captureOnCommitCallbacks(execute=True):
                 IntegrationManager.github.oauth.delete(self.team.id, self.integration.id)
-            assert role.members.filter(pk=self.user.pk).exists()
+            assert self.user.pk in access_control.valid_role_member_user_ids(role_id=role_id)
             with self.captureOnCommitCallbacks(execute=True):
                 IntegrationManager.github.oauth.delete_by_external_id("778899")
-        ref.refresh_from_db()
+        ref = self._reload_reference(ref)
         assert ref.orphaned_at is not None
-        assert not role.members.exists()
+        assert not access_control.valid_role_member_user_ids(role_id=role_id)
 
     def test_removal_webhook_applies_newer_roster_after_a_concurrent_reference_refresh(self) -> None:
         reference = self._auto_linked_team_with_member(901, "support")
@@ -1504,10 +1531,17 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         (job,) = jobs
 
         def roster(_team_id: int) -> dict:
-            reference.last_synced_at = reference.updated_at - timedelta(minutes=1)
-            reference.save(update_fields=["updated_at", "last_synced_at"])
+            assert access_control.refresh_external_role_reference(
+                organization_id=self.organization.id,
+                reference=reference,
+                provider_role_id=reference.provider_role_id,
+                provider_role_slug=reference.provider_role_slug,
+                provider_role_name="Refreshed support team",
+                desired_user_ids=[self.user.pk],
+                synced_at=reference.updated_at - timedelta(minutes=1),
+            )
             return {"success": True, "logins": [], "member_ids_by_login": {}}
 
         with patch.object(GitHubIntegration, "list_team_members_by_id", side_effect=roster):
             job.apply().get()
-        assert not reference.role.members.exists()
+        assert not access_control.valid_role_member_user_ids(role_id=reference.role_id)

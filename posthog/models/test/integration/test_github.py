@@ -1602,7 +1602,7 @@ class TestGitHubIntegrationModel(BaseTest):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
         github = GitHubIntegration(integration, source="test", priority=Priority.CRITICAL)
         first = MagicMock(status_code=200)
-        first.json.return_value = [{"login": "alice"}]
+        first.json.return_value = [{"login": "alice"}, {"id": 44}]
         second = MagicMock(status_code=200 if complete else 403, text="Resource not accessible by integration")
         second.json.return_value = [{"login": "bob"}]
         with patch.object(

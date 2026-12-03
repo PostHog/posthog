@@ -10,6 +10,9 @@ from django.db.models import Case, Q, QuerySet, Value, When
 from django.db.models.functions import Concat, Lower
 from django.utils import timezone
 
+from posthog.egress.github.transport import GitHubRateLimitError
+from posthog.egress.limiter.policies import Priority
+from posthog.models.integration import GitHubIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -123,16 +126,14 @@ def likely_roles(
     references = [
         ref
         for ref in list_external_role_references(organization_id=org_id, provider=provider)
-        if include_proposed or ref.sync_mode != RoleSyncMode.PROPOSED
+        if ref.orphaned_at is None and (include_proposed or ref.sync_mode != RoleSyncMode.PROPOSED)
     ]
     if not references:
         return {}
 
     by_org_and_token: dict[tuple[str, str], ExternalRoleReference] = {}
     by_token: dict[str, list[ExternalRoleReference]] = {}
-    for ref in sorted(
-        references, key=lambda ref: (ref.orphaned_at is not None, ref.sync_mode == RoleSyncMode.PROPOSED, ref.id)
-    ):
+    for ref in sorted(references, key=lambda ref: (ref.sync_mode == RoleSyncMode.PROPOSED, ref.id)):
         provider_org = ref.provider_organization_id.strip().lower()
         tokens = [
             token
@@ -157,11 +158,8 @@ def likely_roles(
             matched = by_org_and_token.get((wanted_org, wanted_slug))
         else:
             candidates = by_token.get(wanted_slug, [])
-            active_candidates = [candidate for candidate in candidates if candidate.orphaned_at is None]
-            pool = active_candidates or candidates
-            distinct_roles = {candidate.role_id for candidate in pool}
-            if len(distinct_roles) == 1 and pool:
-                matched = pool[0]
+            if len({candidate.role_id for candidate in candidates}) == 1:
+                matched = candidates[0]
         if matched is not None:
             resolved[raw_name] = _to_likely_role(matched)
     return resolved
@@ -409,10 +407,6 @@ def list_github_member_mappings(
 
 
 def _resolve_role_sync_account_id(organization_id: UUID, login: str) -> int:
-    from posthog.egress.github.transport import GitHubRateLimitError  # noqa: PLC0415
-    from posthog.egress.limiter.policies import Priority  # noqa: PLC0415
-    from posthog.models.integration import GitHubIntegration  # noqa: PLC0415
-
     installs = org_github_integrations(organization_id)
     if not installs:
         raise InvalidGitHubMemberMappingError(

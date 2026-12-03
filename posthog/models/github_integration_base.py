@@ -1970,17 +1970,23 @@ class GitHubIntegrationBase:
                 members = response.json()
             except Exception:
                 return {"success": False, "error": "Failed to parse team members JSON"}
+            if not include_account_ids:
+                if isinstance(members, list):
+                    logins.extend(
+                        row["login"] for row in members if isinstance(row, dict) and isinstance(row.get("login"), str)
+                    )
+                continue
+
             if not isinstance(members, list):
                 return {"success": False, "error": "Team members response is not a list"}
             for entry in members:
                 if not isinstance(entry, dict) or not isinstance(entry.get("login"), str) or not entry["login"]:
                     return {"success": False, "error": "Team member has no GitHub login"}
+                if not isinstance(entry.get("id"), int):
+                    return {"success": False, "error": "Team member has no GitHub account ID"}
                 login = entry["login"]
                 logins.append(login)
-                if include_account_ids:
-                    if not isinstance(entry.get("id"), int):
-                        return {"success": False, "error": "Team member has no GitHub account ID"}
-                    member_ids[login.lower()] = entry["id"]
+                member_ids[login.lower()] = entry["id"]
         if include_account_ids:
             return {"success": True, "logins": logins, "member_ids_by_login": member_ids}
         return {"success": True, "logins": logins}

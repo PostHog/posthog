@@ -6,11 +6,12 @@ from dataclasses import dataclass
 
 from django.db.models.functions import Lower
 
-from owners_yaml.matcher import compile_pattern, normalize_path
+from owners_yaml.matcher import normalize_path
 
 from posthog.egress.limiter.policies import Priority
 from posthog.models.integration import GitHubIntegration
 from posthog.models.team.team import Team
+from posthog.ownership.codeowners import codeowners_for_paths as _codeowners_for_paths
 from posthog.ownership.github_files import AuthenticatedRepoFiles, GitHubFilesFetcher
 from posthog.ownership.paths import UNOWNED_TEAM, resolve_path_owners
 
@@ -21,8 +22,6 @@ from products.signals.backend.report_generation.resolve_reviewers import (
 
 logger = logging.getLogger(__name__)
 
-_CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
-_MAX_CODEOWNERS_BYTES = 3 * 1024 * 1024
 _MAX_PATHS = 12
 _TEAM_SLUG = re.compile(r"[A-Za-z0-9._-]+\Z")
 
@@ -31,35 +30,6 @@ _TEAM_SLUG = re.compile(r"[A-Za-z0-9._-]+\Z")
 class OwnershipReviewer:
     login: str
     reason: str
-
-
-def _codeowners_for_paths(github: GitHubIntegration, repository: str, paths: list[str]) -> dict[str, tuple[str, ...]]:
-    for location in _CODEOWNERS_LOCATIONS:
-        try:
-            file = github.get_file_contents(repository, location)
-        except Exception:
-            logger.exception("Could not read CODEOWNERS from %s", repository)
-            return {}
-        if file is not None:
-            break
-    else:
-        return {}
-
-    content = file["content"]
-    if len(content.encode("utf-8")) >= _MAX_CODEOWNERS_BYTES:
-        return {}
-    rules = []
-    for line in content.splitlines():
-        parts = line.split()
-        if not parts or parts[0].startswith("#") or parts[0].startswith("!") or "[" in parts[0]:
-            continue
-        try:
-            matcher = compile_pattern(parts[0])
-        except ValueError:
-            continue
-        rules.append((matcher, tuple(parts[1:])))
-
-    return {path: next((owners for matcher, owners in reversed(rules) if matcher.test(path)), ()) for path in paths}
 
 
 def suggest_repository_owners(

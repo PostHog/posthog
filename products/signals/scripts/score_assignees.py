@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from owners_yaml import OwnersResolver, compile_pattern
+from owners_yaml.codeowners import CODEOWNERS_LOCATIONS, MAX_CODEOWNERS_BYTES, parse_codeowners_line
 
 HISTORY_DAYS = 180
 ACTIVE_DAYS = 90
@@ -22,9 +23,6 @@ MAX_COMMITS = 5000
 MAX_PARENT_LEVELS = 4
 MAX_ROSTER_AGE = timedelta(days=7)
 MECHANICAL_CHANGE = re.compile(r"^(?:style(?:\([^)]*\))?:|chore(?:\([^)]*\))?:\s*(?:format|lint|sort imports)\b)", re.I)
-CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
-MAX_CODEOWNERS_BYTES = 3 * 1024 * 1024
-CODEOWNER = re.compile(r"(?:@[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?|[^@\s]+@[^@\s]+)")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -36,19 +34,10 @@ class Ownership:
 
 
 def parse_codeowner_rule(line: str, source: str, number: int) -> Ownership | None:
-    if line.lstrip().startswith(("#", "\\#")):
-        return None
-    parts = re.findall(r"(?:\\.|[^\s])+", line.partition("#")[0])
-    if not parts or parts[0].startswith("!") or "[" in parts[0]:
-        return None
-    pattern, *owners = parts
-    if any(CODEOWNER.fullmatch(owner) is None for owner in owners):
-        return None
-    try:
-        compile_pattern(pattern)
-    except ValueError:
-        return None
-    return Ownership(pattern=pattern, owners=tuple(owner.lower() for owner in owners), source=source, line=number)
+    if parsed := parse_codeowners_line(line):
+        matcher, owners = parsed
+        return Ownership(pattern=matcher.pattern, owners=owners, source=source, line=number)
+    return None
 
 
 def load_codeowners(repo: Path) -> tuple[Ownership, ...]:

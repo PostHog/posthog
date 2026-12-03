@@ -11,14 +11,37 @@ stays hand-maintained.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import takewhile
 from posixpath import dirname
 
 from .census import runner_for_path
-from .matcher import compile_pattern
+from .matcher import PatternMatcher, compile_pattern
 from .resolver import OwnersResolver
 from .schema import CodeownersSettings
+
+CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+MAX_CODEOWNERS_BYTES = 3 * 1024 * 1024
+GITHUB_OWNER_HANDLE = re.compile(r"@[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?")
+_EMAIL_OWNER = re.compile(r"[^@\s]+@[^@\s]+")
+
+
+def parse_codeowners_line(line: str) -> tuple[PatternMatcher, tuple[str, ...]] | None:
+    if line.lstrip().startswith(("#", "\\#")):
+        return None
+    tokens = re.findall(r"(?:\\.|[^\s])+", line)
+    parts = list(takewhile(lambda token: not token.startswith("#"), tokens))
+    if not parts or parts[0].startswith("!") or "[" in parts[0]:
+        return None
+    pattern, *owners = parts
+    if any(not (GITHUB_OWNER_HANDLE.fullmatch(owner) or _EMAIL_OWNER.fullmatch(owner)) for owner in owners):
+        return None
+    try:
+        return compile_pattern(pattern), tuple(owner.lower() for owner in owners)
+    except ValueError:
+        return None
 
 
 def owner_handle(owner: str, org: str) -> str:
