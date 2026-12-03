@@ -1064,11 +1064,12 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             raise ValidationError({"snooze_until": "Pick a time in the future, or send null to unsnooze."})
         if snooze_until is not None and snooze_until > now + MAX_ALERT_SNOOZE:
             raise ValidationError({"snooze_until": f"An alert can be snoozed for up to {MAX_ALERT_SNOOZE.days} days."})
-        # Ending a snooze early restarts the checks, like turning the alert on.
-        ends_early = snooze_until is None or (current.snooze_until is not None and snooze_until < current.snooze_until)
 
         def change(stored: PlatformAlertConfigurationEdit) -> PlatformAlertConfigurationEdit:
-            if ends_early:
+            # The row is locked here, so this read sees any snooze another member just set.
+            snoozed_until = self._readable_configuration(team_id, configuration_id).snooze_until
+            # Ending a snooze early restarts the checks, like turning the alert on.
+            if snooze_until is None or (snoozed_until is not None and snooze_until < snoozed_until):
                 self._require_pipeline_log_access(current.source_kind, stored.source_config)
             return stored
 
