@@ -16,7 +16,10 @@ import {
 } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
+import { NotFound } from 'lib/components/NotFound'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { stripMarkdown } from 'lib/utils/markdown'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -180,6 +183,10 @@ function HogsScene({ id }: { id?: string }): JSX.Element {
     const item = params.get('item') ?? undefined
     const { currentTeamId } = useValues(teamLogic)
     const page: HogSection = section && Object.hasOwn(sections, section) ? (section as keyof typeof sections) : 'chat'
+    const { featureFlags } = useValues(featureFlagLogic)
+    if (!featureFlags[FEATURE_FLAGS.HOGS]) {
+        return <NotFound object="page" />
+    }
     return (
         <SceneContent className="HogsScene" data-quill>
             {currentTeamId ? (

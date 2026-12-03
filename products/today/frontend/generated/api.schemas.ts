@@ -570,6 +570,7 @@ export interface ReplacePlacesApi {
 /**
  * * `home` - Home
  * * `chats` - Chats
+ * * `hogs` - Hogs
  * * `analytics` - Analytics
  * * `people` - People
  * * `release` - Release
@@ -614,6 +615,7 @@ export type PlaceIconEnumApi = (typeof PlaceIconEnumApi)[keyof typeof PlaceIconE
 export const PlaceIconEnumApi = {
     Home: 'home',
     Chats: 'chats',
+    Hogs: 'hogs',
     Analytics: 'analytics',
     People: 'people',
     Release: 'release',
@@ -664,6 +666,7 @@ export interface PatchedUpdatePlaceApi {
      *
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release
@@ -728,6 +731,7 @@ export interface SetPlaceIconApi {
      *
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release
@@ -796,6 +800,7 @@ export interface PlaceItemDraftApi {
      *
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release
@@ -858,6 +863,7 @@ export interface PatchedUpdatePlaceItemApi {
      *
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release
@@ -925,6 +931,7 @@ export interface CreatePlaceApi {
      *
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release

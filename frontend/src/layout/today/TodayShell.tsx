@@ -14,7 +14,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 
-import { CHATS_PLACE, TodayPlaceIcon } from './places/todayPlaces'
+import { TodayPlaceIcon, placePane } from './places/todayPlaces'
 import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
@@ -169,9 +169,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         }
     }, [mobileLayout, sidebarVisible])
 
-    const chatsPlace = placeMode && activePlace?.builtin === CHATS_PLACE
-    const paneSidebar = chatsPlace
-        ? PANE_SIDEBARS.spaces
+    const panePlace = placeMode ? placePane(activePlace) : null
+    const paneSidebar = panePlace
+        ? PANE_SIDEBARS[panePlace]
         : placeMode
           ? { Sidebar: TodayPlaceSidebar, previews: true }
           : paneHasSidebar
@@ -194,7 +194,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         placeMode && activePlace
             ? {
                   title: activePlace.name,
-                  action: chatsPlace ? TODAY_PANES.spaces.action : TodayPlaceHeaderActionsSlot,
+                  action: panePlace ? TODAY_PANES[panePlace].action : TodayPlaceHeaderActionsSlot,
               }
             : TODAY_PANES[shownPane]
     const pane = (
@@ -243,7 +243,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                 </Suspense>
             )}
             {/* Mounted here so the sidebar and the spaces page open the same dialog. */}
-            {(activePane === 'spaces' || chatsPlace) && (
+            {(activePane === 'spaces' || panePlace === 'spaces') && (
                 <Suspense fallback={null}>
                     <NewSpaceDialog />
                 </Suspense>

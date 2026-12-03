@@ -12,9 +12,10 @@ import {
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getAppContext } from 'lib/utils/getAppContext'
 
-import { PLACE_SEEDS, TodayPlaceIcon } from './places/todayPlaces'
+import { PLACE_SEEDS, TodayPlaceIcon, builtinPlaceAvailable } from './places/todayPlaces'
 import { todayPlacesLogic } from './places/todayPlacesLogic'
 import { todayDesignChangelogLogic } from './todayDesignChangelogLogic'
 import { TodayMoreMenuRow } from './TodayMoreMenuRow'
@@ -29,6 +30,8 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
     const { setCustomizeOpen, setMoreMenuOpen } = useActions(todayRailLayoutLogic)
     const { showChangelogAgain } = useActions(todayDesignChangelogLogic)
     const { placesEnabled, places } = useValues(todayPlacesLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
+    const railSeeds = PLACE_SEEDS.filter(({ builtin }) => builtinPlaceAvailable(builtin, featureFlags))
     const { createPlace, resetPlaces, toggleBuiltinPlace } = useActions(todayPlacesLogic)
     const panes = placesEnabled ? [] : [...overflowPanes, ...hiddenRailPanes]
 
@@ -63,7 +66,7 @@ export function TodayMoreMenu({ overflowPanes }: { overflowPanes: TodayRailPane[
                     <>
                         <DropdownMenuGroup>
                             <DropdownMenuLabel>On the rail</DropdownMenuLabel>
-                            {PLACE_SEEDS.map(({ builtin, name, icon }) => (
+                            {railSeeds.map(({ builtin, name, icon }) => (
                                 <DropdownMenuCheckboxItem
                                     key={builtin}
                                     checked={places.some((place) => place.builtin === builtin)}

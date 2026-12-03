@@ -53,7 +53,7 @@ interface RailDropSlot {
 }
 
 export function TodayPlaceRail(): JSX.Element {
-    const { places, activePlace, legacyPane, sidebarVisible, removableDrag, linkAvailable } =
+    const { places, availablePlaces, activePlace, legacyPane, sidebarVisible, removableDrag } =
         useValues(todayPlacesLogic)
     const { railDisplay, railIconOnly: iconOnly } = useValues(todayShellLogic)
     const { setRailDisplay } = useActions(todayShellLogic)
@@ -231,66 +231,62 @@ export function TodayPlaceRail(): JSX.Element {
                         />
                     }
                 >
-                    {places
-                        .filter((place) => !place.link || linkAvailable(place.link.href))
-                        .map((place) => {
-                            const shown = place.link
-                                ? placeMatchStrength(place, location.pathname) >= 0
-                                : sidebarVisible
-                            const active = !legacyPane && activePlace?.id === place.id && shown
-                            const dropping = dropTargetPlaceId === place.id
-                            return (
-                                <div
-                                    key={place.id}
-                                    data-place-tile={place.id}
-                                    draggable
-                                    onMouseDownCapture={(event) => {
-                                        if (event.button === 2) {
-                                            event.preventDefault()
+                    {availablePlaces.map((place) => {
+                        const shown = place.link ? placeMatchStrength(place, location.pathname) >= 0 : sidebarVisible
+                        const active = !legacyPane && activePlace?.id === place.id && shown
+                        const dropping = dropTargetPlaceId === place.id
+                        return (
+                            <div
+                                key={place.id}
+                                data-place-tile={place.id}
+                                draggable
+                                onMouseDownCapture={(event) => {
+                                    if (event.button === 2) {
+                                        event.preventDefault()
+                                    }
+                                }}
+                                onDragStart={(event) => {
+                                    event.dataTransfer.effectAllowed = 'move'
+                                    event.dataTransfer.setData(TODAY_PLACE_MIME, place.id)
+                                    hideNativeDragImage(event)
+                                    startRemovableDrag({ placeId: place.id })
+                                }}
+                                onDragEnd={resetDrag}
+                                className={cn(
+                                    'relative flex w-full justify-center transition-opacity duration-150',
+                                    removableDrag?.placeId === place.id && !removableDrag.itemId && 'opacity-30',
+                                    menuOpen &&
+                                        menuPlaceId === place.id &&
+                                        '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-hover)] [&_[data-today-rail-hover]]:text-foreground',
+                                    dropping &&
+                                        '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
+                                )}
+                            >
+                                <Tooltip disabled={!iconOnly}>
+                                    <TooltipTrigger
+                                        delay={150}
+                                        render={
+                                            <TodayRailTile
+                                                label={place.name}
+                                                icon={placeRailIcon(place)}
+                                                active={active}
+                                                to={place.link?.href}
+                                                draggable={false}
+                                                iconOnly={iconOnly}
+                                                onClick={() => {
+                                                    openPlace(place.id)
+                                                    window.setTimeout(releaseTileFocus, 0)
+                                                }}
+                                                dataAttr={`today-rail-place-${place.builtin ?? (place.link ? 'link' : 'custom')}`}
+                                            />
                                         }
-                                    }}
-                                    onDragStart={(event) => {
-                                        event.dataTransfer.effectAllowed = 'move'
-                                        event.dataTransfer.setData(TODAY_PLACE_MIME, place.id)
-                                        hideNativeDragImage(event)
-                                        startRemovableDrag({ placeId: place.id })
-                                    }}
-                                    onDragEnd={resetDrag}
-                                    className={cn(
-                                        'relative flex w-full justify-center transition-opacity duration-150',
-                                        removableDrag?.placeId === place.id && !removableDrag.itemId && 'opacity-30',
-                                        menuOpen &&
-                                            menuPlaceId === place.id &&
-                                            '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-hover)] [&_[data-today-rail-hover]]:text-foreground',
-                                        dropping &&
-                                            '[&_[data-today-rail-hover]>span:first-child]:bg-[var(--fill-selected)] [&_[data-today-rail-hover]>span:first-child]:ring-2 [&_[data-today-rail-hover]>span:first-child]:ring-[var(--primary)]'
-                                    )}
-                                >
-                                    <Tooltip disabled={!iconOnly}>
-                                        <TooltipTrigger
-                                            delay={150}
-                                            render={
-                                                <TodayRailTile
-                                                    label={place.name}
-                                                    icon={placeRailIcon(place)}
-                                                    active={active}
-                                                    to={place.link?.href}
-                                                    draggable={false}
-                                                    iconOnly={iconOnly}
-                                                    onClick={() => {
-                                                        openPlace(place.id)
-                                                        window.setTimeout(releaseTileFocus, 0)
-                                                    }}
-                                                    dataAttr={`today-rail-place-${place.builtin ?? (place.link ? 'link' : 'custom')}`}
-                                                />
-                                            }
-                                        />
-                                        <TooltipContent side="right">{place.name}</TooltipContent>
-                                    </Tooltip>
-                                    <TodayPlaceEditPopover placeId={place.id} />
-                                </div>
-                            )
-                        })}
+                                    />
+                                    <TooltipContent side="right">{place.name}</TooltipContent>
+                                </Tooltip>
+                                <TodayPlaceEditPopover placeId={place.id} />
+                            </div>
+                        )
+                    })}
                     {slot && (
                         <div
                             aria-hidden

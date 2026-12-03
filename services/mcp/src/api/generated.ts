@@ -14617,6 +14617,7 @@ export namespace Schemas {
     /**
      * * `home` - Home
      * * `chats` - Chats
+     * * `hogs` - Hogs
      * * `analytics` - Analytics
      * * `people` - People
      * * `release` - Release
@@ -14662,6 +14663,7 @@ export namespace Schemas {
     export const PlaceIconEnum = {
       Home: 'home',
       Chats: 'chats',
+      Hogs: 'hogs',
       Analytics: 'analytics',
       People: 'people',
       Release: 'release',
@@ -14729,6 +14731,7 @@ export namespace Schemas {
        *
        * * `home` - Home
        * * `chats` - Chats
+       * * `hogs` - Hogs
        * * `analytics` - Analytics
        * * `people` - People
        * * `release` - Release
@@ -35586,6 +35589,7 @@ export namespace Schemas {
        *
        * * `home` - Home
        * * `chats` - Chats
+       * * `hogs` - Hogs
        * * `analytics` - Analytics
        * * `people` - People
        * * `release` - Release
@@ -105849,6 +105853,7 @@ export namespace Schemas {
        *
        * * `home` - Home
        * * `chats` - Chats
+       * * `hogs` - Hogs
        * * `analytics` - Analytics
        * * `people` - People
        * * `release` - Release
@@ -105912,6 +105917,7 @@ export namespace Schemas {
        *
        * * `home` - Home
        * * `chats` - Chats
+       * * `hogs` - Hogs
        * * `analytics` - Analytics
        * * `people` - People
        * * `release` - Release
@@ -126776,6 +126782,7 @@ export namespace Schemas {
        *
        * * `home` - Home
        * * `chats` - Chats
+       * * `hogs` - Hogs
        * * `analytics` - Analytics
        * * `people` - People
        * * `release` - Release
