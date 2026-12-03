@@ -15,6 +15,8 @@ class ReportResearchContext(BaseModel):
 class RepositoryDiscoveryScope(BaseModel):
     source_repositories: list[str]
     require_private_destination: bool
+    provisional_repository: str | None = None
+    target_verified_by_research: bool = False
 
 
 class RepoSelectionResult(BaseModel):

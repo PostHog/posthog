@@ -3112,6 +3112,8 @@ async def test_research_can_correct_only_an_agent_checkout(
     assert research["read_grant"] == (() if pinned else ("example/api", "example/client"))
     if not pinned:
         assert latest.discovery_scope and latest.discovery_scope.require_private_destination
+        assert latest.discovery_scope.provisional_repository == "example/web"
+        assert latest.discovery_scope.target_verified_by_research
     assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
 
     if pin == "before_ready":
@@ -3137,9 +3139,13 @@ async def test_research_can_correct_only_an_agent_checkout(
         if pin
         else {"API": "example/api", "Client": "example/client", "Site": None, "Docs": None}
     )
-    assert all(
-        selection.discovery_scope == (None if pin else latest.discovery_scope) for selection in selections.values()
-    )
+    for selection in selections.values():
+        if pin:
+            assert selection.discovery_scope is None
+        else:
+            assert selection.discovery_scope is not None
+            assert selection.discovery_scope.provisional_repository == "example/web"
+            assert selection.discovery_scope.target_verified_by_research == bool(selection.repository)
 
 
 @pytest.mark.parametrize(
