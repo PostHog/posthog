@@ -398,6 +398,10 @@ class SeriesValuesRewrite:
     built: list[bool] = field(default_factory=list)
     raised: bool = False
 
+    def __post_init__(self) -> None:
+        if self.settled_seconds is not None and self.build_on_miss:
+            raise ValueError("settled_seconds applies only to a rewrite that does not build")
+
     @property
     def reads_stored_values(self) -> bool:
         return bool(self.built)
