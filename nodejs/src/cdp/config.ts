@@ -74,6 +74,7 @@ export type CdpConfig = ClickhouseConfig & {
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
+    CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: boolean
     // How long the matcher holds an event batch to look it up together with the batches after it.
     // 0 looks up every batch alone. It can only merge as many batches as CONSUMER_MAX_BACKGROUND_TASKS.
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: number
@@ -425,6 +426,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: false,
         CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
+        CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: false,

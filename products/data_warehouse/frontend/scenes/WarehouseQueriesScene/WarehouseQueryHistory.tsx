@@ -1,6 +1,9 @@
 import { useActions, useValues } from 'kea'
 
-import { Button, DataTable, type DataTableProps, Skeleton, Text } from '@posthog/quill'
+import { Badge, Button, DataTable, type DataTableProps, Skeleton, Switch, Text } from '@posthog/quill'
+
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { QueryHistoryRowApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
@@ -100,6 +103,11 @@ function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
                 <DetailRow label="Project">
                     {row.team_id == null ? '-' : (teamNames[row.team_id] ?? `Project ${row.team_id}`)}
                 </DetailRow>
+                {row.internal ? (
+                    <DetailRow label="Run by">
+                        PostHog ran this query to list the warehouse's tables. It is not billed.
+                    </DetailRow>
+                ) : null}
                 <DetailRow label="Queued">{formatDuration(row.queued_ms)}</DetailRow>
                 <DetailRow label="Started">{formatAbsoluteTime(row.created_at) || '-'}</DetailRow>
                 <DetailRow label="Finished">{formatAbsoluteTime(row.completed_at) || '-'}</DetailRow>
@@ -159,6 +167,7 @@ const COLUMNS: DataTableProps<QueryHistoryRowApi, unknown>['columns'] = [
             return (
                 <div className="flex items-center gap-2 whitespace-nowrap">
                     <WarehouseStatusBadge status={canceled ? 'canceled' : row.original.state} />
+                    {row.original.internal ? <Badge variant="default">PostHog</Badge> : null}
                     {failed && error ? (
                         <code className="block max-w-20 truncate font-mono text-xs text-muted-foreground" title={error}>
                             {error}
@@ -184,7 +193,7 @@ const COLUMNS: DataTableProps<QueryHistoryRowApi, unknown>['columns'] = [
     },
     {
         id: 'estimated_cost_usd',
-        header: 'Est. cost',
+        header: 'List price',
         enableSorting: false,
         meta: { align: 'right' },
         cell: ({ row }) => numeric(row.original.billable ? formatUsd(row.original.estimated_cost_usd) : 'Not billed'),
@@ -203,6 +212,7 @@ export function WarehouseQueryHistory(): JSX.Element {
         sourceFilter,
         principalFilter,
         rangeFilter,
+        showInternal,
         sourceOptions,
         principalOptions,
     } = useValues(warehouseQueriesLogic)
@@ -211,6 +221,7 @@ export function WarehouseQueryHistory(): JSX.Element {
         setSourceFilter,
         setPrincipalFilter,
         setRangeFilter,
+        setShowInternal,
         toggleHistoryRow,
         loadMoreHistory,
         retryHistory,
@@ -275,6 +286,19 @@ export function WarehouseQueryHistory(): JSX.Element {
     return (
         <WarehouseSection
             title="History"
+            description={
+                <>
+                    List price is what a query costs before the monthly free allowance. The{' '}
+                    <LinkPrimitive
+                        to={urls.warehouseUsage()}
+                        className="underline"
+                        data-attr="warehouse-history-usage-link"
+                    >
+                        Usage page
+                    </LinkPrimitive>{' '}
+                    shows what you pay.
+                </>
+            }
             flush
             data-attr="warehouse-query-history"
             controls={
@@ -307,6 +331,14 @@ export function WarehouseQueryHistory(): JSX.Element {
                         onChange={(value) => setRangeFilter(value as HistoryRangeFilter)}
                         data-attr="warehouse-history-filter-range"
                     />
+                    <Switch
+                        size="sm"
+                        checked={showInternal}
+                        onCheckedChange={(checked) => setShowInternal(checked)}
+                        data-attr="warehouse-history-filter-internal"
+                    >
+                        Show PostHog's own queries
+                    </Switch>
                 </>
             }
         >

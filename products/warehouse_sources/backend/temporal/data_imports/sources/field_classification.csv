@@ -778,7 +778,7 @@ Mailtrap,api_token,,,,,mailtrap
 Mantle,,,,,,mantle
 Manychat,,,,,,manychat
 Marketo,munchkin_id client_id client_secret,,,start_date,,marketo
-Marketstack,access_key,,,symbols cik_codes,,marketstack
+Marketstack,access_key,,,symbols cik_codes commodity_names,,marketstack
 Mastodon,,,,,,mastodon
 Matomo,host site_id api_token,,,,,matomo
 Maxio,subdomain api_key region,,,,,maxio
