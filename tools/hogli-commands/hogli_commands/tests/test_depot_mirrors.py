@@ -15,6 +15,7 @@ TREE = {
     ".github/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - uses: actions/cache/restore@v1\n  - install\n",
     ".depot/actions/pnpm-install/action.yml": (
         "name: pnpm\nsteps:\n  - uses: actions/cache/restore@v1\n  - install\n  - uses: actions/cache/save@v1 # v1.0.0\n"
+        "  - uses: depot/setup-action@v3\n"
     ),
     ".github/actions/semgrep-ci/action.yml": "name: not used by depot\n",
     ".github/actions/twin-steps/action.yml": "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  echo done\n",
@@ -81,6 +82,20 @@ class TestMirrorViolations:
                 lambda root: _replace(root, "save@v1", "save@v2", ".depot/actions/pnpm-install/action.yml"),
                 "actions/cache has more than one pin across .github/actions/pnpm-install/ and .depot/actions/pnpm-install/",
                 id="pin-bumped-in-one-copy",
+            ),
+            pytest.param(
+                lambda root: _replace(
+                    root, "actions/cache/save@v1", "Actions/cache/save@v2", ".depot/actions/pnpm-install/action.yml"
+                ),
+                "actions/cache has more than one pin across",
+                id="pin-bumped-in-one-copy-with-other-case",
+            ),
+            pytest.param(
+                lambda root: _replace(
+                    root, "setup-action@v3", "setup-action@v4", ".depot/actions/pnpm-install/action.yml"
+                ),
+                ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
+                id="pin-only-in-mirror-changes",
             ),
             pytest.param(
                 lambda root: _prepend(root, "# edit\n", ".github/actions/setup-uv/action.yml"),
