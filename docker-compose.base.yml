@@ -315,8 +315,9 @@ services:
         # rejected — everything in this repo uses object_storage_root_user against :19000.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
-        # round-tripping). 4.29 is the newest release that's been out at least two weeks.
-        image: chrislusf/seaweedfs:4.29
+        # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
+        # gRPC port from any client on the network, and 4.49 accepts them only from local ones.
+        image: chrislusf/seaweedfs:4.54
         restart: on-failure
         entrypoint:
             - /bin/sh
@@ -1098,8 +1099,8 @@ services:
 
     seaweedfs:
         # Default open-access mode; see the `objectstorage` service above for rationale
-        # (including the >= 4.05 Content-Encoding pin).
-        image: chrislusf/seaweedfs:4.29
+        # (including the >= 4.05 Content-Encoding and >= 4.49 gRPC pins).
+        image: chrislusf/seaweedfs:4.54
         entrypoint:
             - /bin/sh
             - -c

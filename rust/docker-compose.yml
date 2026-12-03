@@ -53,8 +53,8 @@ services:
         # The bootstrap loop registers the canonical dev credentials plus an anonymous
         # identity — SeaweedFS's POST-policy handler rejects presigned POST uploads when
         # no identities exist. See docker-compose.base.yml `objectstorage` for full
-        # rationale (incl. the >= 4.05 Content-Encoding pin).
-        image: chrislusf/seaweedfs:4.29
+        # rationale (incl. the >= 4.05 Content-Encoding and >= 4.49 gRPC pins).
+        image: chrislusf/seaweedfs:4.54
         restart: on-failure
         ports:
             - '127.0.0.1:19000:19000'
