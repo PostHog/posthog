@@ -8,7 +8,6 @@ from .async_deletion import AsyncDeletion, DeletionType
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
 from .comment import Comment, CommentSlackThread
-from .core_event import CoreEvent
 from .data_deletion_request import DataDeletionRequest
 from .data_color_theme import DataColorTheme
 from .element import Element
@@ -97,7 +96,6 @@ __all__ = [
     "CIMDProvisioningReview",
     "CIMDVerificationToken",
     "ColumnConfiguration",
-    "CoreEvent",
     "DataDeletionRequest",
     "DataColorTheme",
     "DeletionType",

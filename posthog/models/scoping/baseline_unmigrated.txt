@@ -115,7 +115,6 @@ LogsRetentionRule
 LogsView
 MCPAnalyticsSubmission
 MCPServerInstallation
-MarketingAnalyticsGoalMapping
 MessageCategory
 MessageRecipientPreference
 MessageTemplate

@@ -434,11 +434,6 @@
         "params": [],
         "scope": "project"
     },
-    "coreEvents": {
-        "template": "/data-management/core-events",
-        "params": [],
-        "scope": "project"
-    },
     "coupons": {
         "template": "/coupons/{campaign}",
         "params": ["campaign"],

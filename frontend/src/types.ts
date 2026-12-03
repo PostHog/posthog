@@ -56,7 +56,6 @@ import type {
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
     AnalyticsQueryResponseBase,
-    CoreEvent,
     CurrencyCode,
     CustomerAnalyticsConfig,
     DashboardFilter,
@@ -945,7 +944,6 @@ export interface TeamType extends TeamBasicType {
     default_evaluation_contexts_enabled: boolean
     require_evaluation_contexts: boolean
     marketing_analytics_config: MarketingAnalyticsConfig
-    core_events_config: { core_events: CoreEvent[] }
     base_currency: CurrencyCode
     managed_viewsets: Record<DataWarehouseManagedViewsetKind, boolean>
     flag_evaluations_mode: FlagEvaluationsModeEnumApi

@@ -99,7 +99,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # so the script sees it as user_scoped while semgrep has it in org_scoped.
         "IdJagIdentity",
         # --- Ingestion/event tables (not queried by user-supplied ID) ---
-        "CoreEvent",
         "ElementGroup",
         "Event",
         "SessionRecordingEvent",

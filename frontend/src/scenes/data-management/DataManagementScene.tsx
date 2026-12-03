@@ -14,11 +14,9 @@ import { tagManagementAccessLogic } from 'lib/logic/tagManagementAccessLogic'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
-import { CoreEventsSettings } from 'scenes/settings/environment/CoreEventsSettings'
 import { urls } from 'scenes/urls'
 
 import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
-import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { ActivityScope, Breadcrumb } from '~/types'
 
 import { ActionsTable } from 'products/actions/frontend/components/ActionsTable'
@@ -27,7 +25,6 @@ import { RevenueAnalyticsSettings } from 'products/revenue_analytics/frontend/se
 
 import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
 import { DataManagementHistory } from './DataManagementHistory'
-import { DefinitionsSceneTabs } from './DefinitionsSceneTabs'
 import { EventDefinitionsTable } from './events/EventDefinitionsTable'
 import { IngestionWarningsV2View } from './ingestion-warnings-v2/IngestionWarningsV2View'
 import { IngestionWarningsView } from './ingestion-warnings/IngestionWarningsView'
@@ -46,7 +43,6 @@ export enum DataManagementTab {
     IngestionWarnings = 'warnings',
     IngestionWarningsV2 = 'warnings-v2',
     Revenue = 'revenue',
-    CoreEvents = 'core-events',
     DataWarehouseManagedViewsets = 'data-warehouse-managed-viewsets',
     Variables = 'variables',
     Tags = 'tags',
@@ -135,27 +131,6 @@ const tabs: Record<DataManagementTab, TabConfig> = {
             </>
         ),
         content: <RevenueAnalyticsSettings />,
-    },
-    [DataManagementTab.CoreEvents]: {
-        url: urls.coreEvents(),
-        label: (
-            <TitleWithIcon
-                icon={
-                    <Tooltip title="Core events are key business events used across Marketing analytics, Customer analytics, and Revenue analytics.">
-                        <IconInfo />
-                    </Tooltip>
-                }
-            >
-                Core events
-            </TitleWithIcon>
-        ),
-        content: (
-            <SceneContent>
-                <DefinitionsSceneTabs activeKey="core-events" />
-                <CoreEventsSettings />
-            </SceneContent>
-        ),
-        flag: FEATURE_FLAGS.NEW_TEAM_CORE_EVENTS,
     },
     [DataManagementTab.IngestionWarnings]: {
         url: urls.ingestionWarnings(),

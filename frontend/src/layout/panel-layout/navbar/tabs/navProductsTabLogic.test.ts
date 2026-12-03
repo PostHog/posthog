@@ -36,7 +36,6 @@ describe('navProductsTabLogic', () => {
         const flags = Object.fromEntries(registry.flatMap((item) => (item.flag ? [[item.flag, enabled]] : [])))
         const definitionsTabHrefs = new Set([
             urls.tagDefinitions(),
-            urls.coreEvents(),
             urls.propertyDefinitions(),
             urls.schemaManagement(),
             urls.revenueSettings(),

@@ -1719,11 +1719,6 @@
     "firefox": 5.096,
     "webkit": 2.318
   },
-  "frontend/src/scenes/settings/environment/CoreEventsSettings.stories.tsx": {
-    "chromium": 1.759,
-    "firefox": 7.989,
-    "webkit": 1.756
-  },
   "frontend/src/scenes/settings/environment/DataDeletion/DataDeletion.stories.tsx": {
     "chromium": 5.495,
     "firefox": 5.676,
