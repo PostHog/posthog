@@ -33,7 +33,6 @@ from .trace_expression_queries import (
     not_impersonated,
     tool_names,
     trace_errored,
-    trace_slow,
 )
 from .trace_paging import AroundTakes, RowsAfter, RowsAround, RowsBefore
 from .trace_queries import FEEDBACK_EVENT_NAMES
@@ -59,7 +58,6 @@ _SELECTION_QUERY_SECONDS = 30
 _QUICK_FILTER_FACTS: dict[QuickFilter, str] = {
     "errors": "has_error",
     "feedback": "has_feedback",
-    "slow": "has_slow",
     "needs_review": "has_issue",
 }
 _QUERY_SCOPED_FILTER_TYPES = frozenset(cls.model_fields["type"].default for cls in QUERY_SCOPED_FILTERS)
@@ -71,7 +69,6 @@ class SelectionCounts:
     total: int
     errors: int
     feedback: int
-    slow: int
     needs_review: int
 
 
@@ -405,10 +402,9 @@ def _page_source(team: Team, selection: TraceSelection, reviewed_trace_ids: froz
                 "countIf(event IN {feedback_events}) > 0",
                 placeholders={"feedback_events": _events_in(FEEDBACK_EVENT_NAMES)},
             ),
-            "has_slow": trace_slow(EVENTS_COLUMNS, grouped),
             # Not named `needs_review`: the outer query's count alias of that name would shadow this column in ClickHouse.
             "has_issue": parse_expr(
-                "(has_error OR has_slow) AND trace_id NOT IN {reviewed}",
+                "has_error AND trace_id NOT IN {reviewed}",
                 placeholders={"reviewed": ast.Constant(value=sorted(reviewed_trace_ids))},
             ),
         },
@@ -470,7 +466,6 @@ def _rows_after_query(
             {total} AS total,
             {errors} AS errors,
             {feedback} AS feedback,
-            {slow} AS slow,
             {needs_review} AS needs_review,
             argMaxIf(tuple(trace_id, first_timestamp), {key}, {at_or_before_bound}) AS previous,
             countIf({at_or_before_bound}) > 0 AS has_previous
@@ -484,7 +479,6 @@ def _rows_after_query(
             "total": parse_expr("count()") if counted else ast.Constant(value=None),
             "errors": parse_expr("countIf(has_error)") if counted else ast.Constant(value=None),
             "feedback": parse_expr("countIf(has_feedback)") if counted else ast.Constant(value=None),
-            "slow": parse_expr("countIf(has_slow)") if counted else ast.Constant(value=None),
             "needs_review": parse_expr("countIf(has_issue)") if counted else ast.Constant(value=None),
             "at_or_before_bound": at_or_before_bound,
             "traces": _page_source(team, selection, reviewed_trace_ids),
@@ -647,21 +641,19 @@ def load_rows_after(
     """Up to `take` of the selection's rows after `after` in its order, or from its first row, with the nearest row at
     or before `after` and the selection's counts. One session's selection reads no counts. Needs review, as a view and
     as a count, leaves out the traces in `reviewed_trace_ids`."""
-    [[page, total, errors, feedback, slow, needs_review, (previous_id, previous_first), has_previous]] = (
-        execute_selection(
-            team,
-            user,
-            selection,
-            _rows_after_query(team, selection, after, take, reviewed_trace_ids),
-            _query_name(selection),
-        )
+    [[page, total, errors, feedback, needs_review, (previous_id, previous_first), has_previous]] = execute_selection(
+        team,
+        user,
+        selection,
+        _rows_after_query(team, selection, after, take, reviewed_trace_ids),
+        _query_name(selection),
     )
     return SelectionRead(
         rows=RowsAfter(
             positions=tuple(_position(trace_id, first_timestamp) for _, trace_id, first_timestamp in page),
             previous=_position(previous_id, previous_first) if has_previous else None,
         ),
-        counts=SelectionCounts(total=total, errors=errors, feedback=feedback, slow=slow, needs_review=needs_review)
+        counts=SelectionCounts(total=total, errors=errors, feedback=feedback, needs_review=needs_review)
         if _counted(selection)
         else None,
     )

@@ -121,7 +121,8 @@ def build_writer_prompt(
         untrusted_block(f"Source: {request.source_url}\n{request.evidence}"),
         REGISTRY[request.source].evidence_instructions,
         "Change only what the change requires. "
-        "Keep each page's existing structure, headings and wording where they are still true.",
+        "Keep each page's existing structure, headings and wording where they are still true, "
+        "except where the check asks you to reshape a block.",
         "Keep changes inside the docs folder. A change to any other file is published only when that file already "
         "exists and either links many docs pages, such as a nav or redirect file, with each changed block naming a "
         "page this branch adds, removes or renames, or is one of the rules files named below in the repository root "

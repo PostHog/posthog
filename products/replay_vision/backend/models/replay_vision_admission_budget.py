@@ -53,14 +53,14 @@ class ReplayVisionAdmissionBudget(models.Model):
         ]
 
 
-def copy_scanner_admission_budget(scanner_id: UUID) -> None:
-    """Copy every column rather than the increment, so a row left stale by an older release is corrected by the next admission."""
-    scanner = ReplayScanner.all_origins.filter(pk=OuterRef("scanner_id"))
-    ReplayVisionAdmissionBudget.objects.filter(scanner_id=scanner_id).update(
-        period_start=Subquery(scanner.values("admission_budget_period_start")[:1]),
-        credits_used=Subquery(scanner.values("admission_budget_used")[:1]),
-        credits_since_refresh=Subquery(scanner.values("admission_credits_since_refresh")[:1]),
-        refreshed_at=Subquery(scanner.values("admission_budget_refreshed_at")[:1]),
+def copy_admission_budget_to_scanner(scanner_id: UUID) -> None:
+    """Copy the budget row onto the scanner's cache columns, which a pod on the previous release still admits against."""
+    budget = ReplayVisionAdmissionBudget.objects.filter(scanner_id=OuterRef("pk"))
+    ReplayScanner.all_origins.filter(pk=scanner_id).update(
+        admission_budget_period_start=Subquery(budget.values("period_start")[:1]),
+        admission_budget_used=Subquery(budget.values("credits_used")[:1]),
+        admission_credits_since_refresh=Subquery(budget.values("credits_since_refresh")[:1]),
+        admission_budget_refreshed_at=Subquery(budget.values("refreshed_at")[:1]),
     )
 
 

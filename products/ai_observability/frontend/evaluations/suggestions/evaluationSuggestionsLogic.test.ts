@@ -225,6 +225,7 @@ describe('evaluationSuggestionsLogic', () => {
 
     it("opens a card's examples in the trace drawer, each labeled with why it is there", () => {
         router.actions.push(urls.aiObservabilityEvaluations())
+        traceDrawerLogic({ listId: SUGGESTION_EXAMPLES_LIST }).mount()
 
         logic.actions.openExamples(CODE_CHECK)
 

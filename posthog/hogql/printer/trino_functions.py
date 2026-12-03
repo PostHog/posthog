@@ -95,7 +95,6 @@ TRINO_FUNCTION_RENAMES: dict[str, str] = {
     "any": "arbitrary",
     "anyLast": "arbitrary",
     "ifNull": "coalesce",
-    "groupArray": "array_agg",
     "JSONExtractString": "json_extract_scalar",
     "JSONExtractRaw": "json_extract",
     "JSONExtractArrayRaw": "json_extract",
@@ -779,14 +778,19 @@ def _map_apply(args: list[str]) -> str:
     )
 
 
+def trino_group_array(values: str) -> str:
+    value = "__hogql_group_array_value"
+    return f"coalesce(filter({values}, {value} -> {value} IS NOT NULL), ARRAY[])"
+
+
 def _json_agg(args: list[str]) -> str:
     _require_args("json_agg", args, 1)
-    return f"json_format(CAST(array_agg({args[0]}) AS JSON))"
+    return f"json_format(CAST({trino_group_array(f'array_agg({args[0]})')} AS JSON))"
 
 
 def _string_agg(args: list[str]) -> str:
     _require_args("string_agg", args, 2)
-    return f"array_join(array_agg({args[0]}), {args[1]})"
+    return f"array_join({trino_group_array(f'array_agg({args[0]})')}, {args[1]})"
 
 
 def _date_arithmetic(name: str, operator: str) -> Callable[[list[str]], str]:
@@ -1912,6 +1916,7 @@ TRINO_FUNCTION_HANDLERS: dict[str, Callable[[list[str]], str]] = {
     "maxIf": _aggregate_if("max"),
     "avgIf": _aggregate_if("avg"),
     "anyIf": _aggregate_if("arbitrary"),
+    "anyLastIf": _aggregate_if("arbitrary"),
     "uniq": _uniq,
     "uniqExact": _uniq,
     "uniqIf": _uniq_if,
