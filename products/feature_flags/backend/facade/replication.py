@@ -79,10 +79,10 @@ def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) 
     _service.apply_source_save(flag_id, plan, user=user)
 
 
-def check_can_sync(flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
+def check_can_sync(team_id: int, flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
     """Raise PermissionDenied unless ``user`` can write every attached replica of the flag, and the request's
     credential can reach its project when ``reachable_project_ids`` limits it."""
-    _service.check_can_sync(flag_id, user=user, reachable_project_ids=reachable_project_ids)
+    _service.check_can_sync(team_id, flag_id, user=user, reachable_project_ids=reachable_project_ids)
 
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
