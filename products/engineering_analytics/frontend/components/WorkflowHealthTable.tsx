@@ -9,6 +9,7 @@ import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { rowNavigationProps } from '../lib/rowNavigation'
@@ -98,6 +99,7 @@ export function WorkflowHealthTable({
     compact = false,
 }: WorkflowHealthTableProps): JSX.Element {
     const { searchParams } = useValues(router)
+    const { timezone } = useValues(teamLogic)
     const rowUrl = (row: WorkflowHealthRow): string =>
         withScope(
             urls.engineeringAnalyticsWorkflowRuns(row.repoOwner, row.repoName, row.workflowName),
@@ -162,7 +164,7 @@ export function WorkflowHealthTable({
                   {
                       title: 'Cost',
                       tooltip:
-                          "CI minutes spent (each job's time summed, so parallel jobs add up) and the estimated cost at the reference rate. This is compute time, not wall-clock run time. Still-running jobs are excluded, so the figure can rise as they settle.",
+                          "CI minutes spent (each job's time summed, so parallel jobs add up) and the estimated cost at Depot's rates. This is compute time, not wall-clock run time. Still-running jobs are excluded, so the figure can rise as they settle.",
                       key: 'cost',
                       width: 130,
                       align: 'right',
@@ -228,7 +230,7 @@ export function WorkflowHealthTable({
                 if (row.buckets.length === 0) {
                     return <span className="text-xs text-secondary">—</span>
                 }
-                const { completed, failures, labels } = workflowFailureSeries(row.buckets, row.granularity)
+                const { completed, failures, labels } = workflowFailureSeries(row.buckets, row.granularity, timezone)
                 return (
                     <FailureSparkline
                         completed={completed}

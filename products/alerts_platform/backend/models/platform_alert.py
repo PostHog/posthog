@@ -143,6 +143,10 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     # Where a check that reads closed windows starts its next one. Null until its first check, which starts at
     # `created_at`.
     evaluated_until = models.DateTimeField(null=True, blank=True)
+    # Keyed by `ManagedClient`, each value an ISO 8601 UTC time. A declarative client re-reads every
+    # resource it manages on each run, so a recent read means it still manages the alert. Nothing
+    # reports when a client stops, so a reader decides how old a time may be.
+    managed_via = models.JSONField(default=dict, db_default={})
 
     activity_logging_on_delete = True
 

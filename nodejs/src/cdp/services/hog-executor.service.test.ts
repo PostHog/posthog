@@ -3309,7 +3309,7 @@ describe('Hog Executor', () => {
             invocation.state.vmState = { stack: [] } as any
 
             const hogExecModule = require('../utils/hog-exec')
-            jest.spyOn(hogExecModule, 'execHog').mockResolvedValue({
+            jest.spyOn(hogExecModule, 'resumeHog').mockResolvedValue({
                 execResult: {
                     finished: false,
                     asyncFunctionName: 'sendEmail',

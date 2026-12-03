@@ -1,47 +1,132 @@
+import { useRef, useState } from 'react'
+
 import {
     Button,
     DropdownMenu,
+    DropdownMenuCheckboxItem,
     DropdownMenuContent,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
+    Popover,
+    PopoverContent,
 } from '@posthog/quill'
 
+import { FilterActionMenuItems } from '../bar/FilterActionMenuItems'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import type { FilterControlProps } from '../filterDefinition'
-import type { BreakdownFilterConfig, BreakdownFilterValue } from './breakdownFilterSpec'
+import { FieldSearch } from '../pickers/FieldSearch'
+import {
+    type BreakdownFilterConfig,
+    type BreakdownFilterValue,
+    type BreakdownOption,
+    type BreakdownPick,
+    breakdownPicks,
+    MAX_BREAKDOWNS,
+} from './breakdownFilterSpec'
+
+/** Finds any other property to split by, as the property filter's "More properties" does. */
+export type BreakdownSearch = {
+    label: string
+    load: (search: string, signal: AbortSignal) => Promise<BreakdownOption[]>
+    /** Names a picked property the options don't list. Left out, it shows its key. */
+    labelOf?: (pick: BreakdownPick) => string
+}
+
+const samePick = (a: BreakdownPick, b: BreakdownPick): boolean => a.type === b.type && a.key === b.key
 
 export function BreakdownFilter({
     filter,
     value,
     onChange,
     defaultOpen,
-}: FilterControlProps<BreakdownFilterConfig, BreakdownFilterValue>): JSX.Element {
-    const { options } = filter.config
-    const pickedIndex = options.findIndex((option) => option.type === value?.type && option.key === value?.key)
-    const picked = options[pickedIndex]
+    actions,
+    search,
+}: FilterControlProps<BreakdownFilterConfig, BreakdownFilterValue> & { search?: BreakdownSearch }): JSX.Element {
+    const triggerRef = useRef<HTMLButtonElement>(null)
+    const [searching, setSearching] = useState(false)
+    const picks = breakdownPicks(value)
+    // A property picked through search stays listed, so it can be unticked like a featured one.
+    const options: BreakdownPick[] = [
+        ...filter.config.options,
+        ...picks.filter((pick) => !filter.config.options.some((option) => samePick(option, pick))),
+    ]
+    const labelOf = (pick: BreakdownPick): string =>
+        filter.config.options.find((option) => samePick(option, pick))?.label ?? search?.labelOf?.(pick) ?? pick.key
+    const full = picks.length >= MAX_BREAKDOWNS
+    const toggle = (pick: BreakdownPick, checked: boolean): void => {
+        const next = checked ? [...picks, pick] : picks.filter((other) => !samePick(other, pick))
+        onChange(next.length > 0 ? next : undefined)
+    }
     return (
-        <DropdownMenu defaultOpen={defaultOpen}>
-            <DropdownMenuTrigger
-                render={<Button size="sm" variant="outline" data-attr="dashboard-v2-filter-breakdown" />}
-            >
-                <FilterPillContent label={filter.label ?? 'Breakdown'} summary={picked?.label ?? value?.key} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-                <DropdownMenuRadioGroup
-                    value={pickedIndex >= 0 ? String(pickedIndex) : ''}
-                    onValueChange={(index: string) => {
-                        const { type, key } = options[Number(index)]
-                        onChange({ type, key })
-                    }}
+        <>
+            <DropdownMenu defaultOpen={defaultOpen}>
+                <DropdownMenuTrigger
+                    render={
+                        <Button
+                            ref={triggerRef}
+                            size="sm"
+                            variant="outline"
+                            data-attr="dashboard-v2-filter-breakdown"
+                        />
+                    }
                 >
-                    {options.map((option, index) => (
-                        <DropdownMenuRadioItem key={`${option.type}:${option.key}`} value={String(index)}>
-                            {option.label}
-                        </DropdownMenuRadioItem>
-                    ))}
-                </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-        </DropdownMenu>
+                    <FilterPillContent
+                        label={filter.label ?? 'Breakdown'}
+                        summary={picks.length > 0 ? picks.map(labelOf).join(', ') : undefined}
+                    />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                    <DropdownMenuGroup>
+                        <DropdownMenuLabel>Suggested</DropdownMenuLabel>
+                        {options.map((option) => {
+                            const checked = picks.some((pick) => samePick(pick, option))
+                            return (
+                                <DropdownMenuCheckboxItem
+                                    key={`${option.type}:${option.key}`}
+                                    checked={checked}
+                                    disabled={!checked && full}
+                                    closeOnClick={false}
+                                    onCheckedChange={(next) => toggle({ type: option.type, key: option.key }, next)}
+                                >
+                                    {labelOf(option)}
+                                </DropdownMenuCheckboxItem>
+                            )
+                        })}
+                    </DropdownMenuGroup>
+                    {search && (
+                        <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                disabled={full}
+                                data-attr="dashboard-v2-breakdown-search"
+                                onClick={() => setSearching(true)}
+                            >
+                                {search.label}
+                            </DropdownMenuItem>
+                        </>
+                    )}
+                    <FilterActionMenuItems actions={actions} />
+                </DropdownMenuContent>
+            </DropdownMenu>
+            {search && (
+                <Popover open={searching} onOpenChange={setSearching}>
+                    <PopoverContent anchor={triggerRef} align="start" className="AddFilterMenu__popover">
+                        <FieldSearch
+                            load={search.load}
+                            placeholder="Search properties"
+                            onPick={({ type, key }) => {
+                                setSearching(false)
+                                if (!picks.some((pick) => samePick(pick, { type, key })) && !full) {
+                                    onChange([...picks, { type, key }])
+                                }
+                            }}
+                        />
+                    </PopoverContent>
+                </Popover>
+            )}
+        </>
     )
 }

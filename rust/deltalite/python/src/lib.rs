@@ -14,9 +14,9 @@ use arrow_schema::SchemaRef;
 use deltalake::writer::RecordBatchWriter;
 use deltalite_core::errors::Error;
 use deltalite_core::handle::TableHandle;
-use deltalite_core::history::{HistoryUpsertOptions, KeyBucket, LateRows};
 use deltalite_core::limits::{Budget, ProcessLimits};
 use deltalite_core::probecache::ProbeCache;
+use deltalite_core::scd2::{KeyBucket, LateRows, Scd2UpsertOptions};
 use deltalite_core::schema::import_column;
 use deltalite_core::table::{open_table, table_exists, MultipartConfig};
 use deltalite_core::upsert::{PruneStrategy, UpsertOptions};
@@ -254,10 +254,10 @@ impl From<deltalite_core::upsert::UpsertStats> for UpsertStats {
     }
 }
 
-/// Counters describing what one `history_upsert` did.
+/// Counters describing what one `scd2_upsert` did.
 #[pyclass(module = "deltalite", skip_from_py_object)]
 #[derive(Clone, Debug, Default)]
-pub struct HistoryUpsertStats {
+pub struct Scd2UpsertStats {
     #[pyo3(get)]
     pub version: i64,
     #[pyo3(get)]
@@ -323,10 +323,10 @@ pub struct HistoryUpsertStats {
 }
 
 #[pymethods]
-impl HistoryUpsertStats {
+impl Scd2UpsertStats {
     fn __repr__(&self) -> String {
         format!(
-            "HistoryUpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
+            "Scd2UpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
              rows_reread={}, rows_backwards={}, rows_late={}, versions_split={}, \
              rows_redelivered={}, versions_opened={}, versions_closed={}, \
              chain_rows_closed={}, files_added={}, files_removed={})",
@@ -348,8 +348,8 @@ impl HistoryUpsertStats {
     }
 }
 
-impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
-    fn from(s: deltalite_core::history::HistoryUpsertStats) -> Self {
+impl From<deltalite_core::scd2::Scd2UpsertStats> for Scd2UpsertStats {
+    fn from(s: deltalite_core::scd2::Scd2UpsertStats) -> Self {
         Self {
             version: s.version,
             committed: s.committed,
@@ -388,7 +388,7 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
 
 #[pyclass(module = "deltalite", skip_from_py_object)]
 #[derive(Clone, Debug, Default)]
-pub struct CloseMissingKeysStats {
+pub struct Scd2CloseMissingKeysStats {
     #[pyo3(get)]
     pub version: i64,
     #[pyo3(get)]
@@ -420,10 +420,10 @@ pub struct CloseMissingKeysStats {
 }
 
 #[pymethods]
-impl CloseMissingKeysStats {
+impl Scd2CloseMissingKeysStats {
     fn __repr__(&self) -> String {
         format!(
-            "CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
+            "Scd2CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
              files_added={}, files_removed={})",
             self.version,
             self.committed,
@@ -435,8 +435,8 @@ impl CloseMissingKeysStats {
     }
 }
 
-impl From<deltalite_core::history::CloseMissingKeysStats> for CloseMissingKeysStats {
-    fn from(s: deltalite_core::history::CloseMissingKeysStats) -> Self {
+impl From<deltalite_core::scd2::Scd2CloseMissingKeysStats> for Scd2CloseMissingKeysStats {
+    fn from(s: deltalite_core::scd2::Scd2CloseMissingKeysStats) -> Self {
         Self {
             version: s.version,
             committed: s.committed,
@@ -752,8 +752,8 @@ impl DeltaLiteTable {
         Ok(stats)
     }
 
-    /// Apply a batch of versions to an SCD2 history table in one data commit. See the
-    /// README's "History upsert" section for the rules, refusals and knobs.
+    /// Apply a batch of versions to an SCD2 table in one data commit. See the
+    /// README's "SCD2 upsert" section for the rules, refusals and knobs.
     /// `max_parallel_partitions` is accepted and has no effect.
     #[pyo3(signature = (
         data,
@@ -786,7 +786,7 @@ impl DeltaLiteTable {
         skip_unchanged = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn history_upsert(
+    fn scd2_upsert(
         &mut self,
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
@@ -816,7 +816,7 @@ impl DeltaLiteTable {
         late_rows: &str,
         dedupe_column: Option<String>,
         skip_unchanged: Option<Vec<String>>,
-    ) -> PyResult<HistoryUpsertStats> {
+    ) -> PyResult<Scd2UpsertStats> {
         let _ = max_parallel_partitions;
         let order_columns = column_names(order_column, "order_column")?;
         let late_rows = late_rows.parse::<LateRows>().map_err(to_py_err)?;
@@ -824,7 +824,7 @@ impl DeltaLiteTable {
         let (schema, batches) = read_pyarrow(data)?;
         let ingest_ms = ingest_started.elapsed().as_millis() as u64;
 
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns,
             order_columns,
             valid_from_column,
@@ -860,9 +860,9 @@ impl DeltaLiteTable {
         );
         let handle = &mut self.handle;
         let stats = py
-            .detach(|| runtime().block_on(handle.history_upsert(batches, schema, opts, multipart)))
+            .detach(|| runtime().block_on(handle.scd2_upsert(batches, schema, opts, multipart)))
             .map_err(to_py_err)?;
-        let mut stats: HistoryUpsertStats = stats.into();
+        let mut stats: Scd2UpsertStats = stats.into();
         stats.ingest_ms = ingest_ms;
         Ok(stats)
     }
@@ -894,7 +894,7 @@ impl DeltaLiteTable {
         range_get_concurrency = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn close_missing_keys(
+    fn scd2_close_missing_keys(
         &mut self,
         py: Python<'_>,
         source_keys: &Bound<'_, PyAny>,
@@ -920,7 +920,7 @@ impl DeltaLiteTable {
         multipart_concurrency: Option<usize>,
         range_get_part_size: Option<usize>,
         range_get_concurrency: Option<usize>,
-    ) -> PyResult<CloseMissingKeysStats> {
+    ) -> PyResult<Scd2CloseMissingKeysStats> {
         let bucket = match (bucket, n_buckets) {
             (None, None) => None,
             (Some(bucket), Some(n_buckets)) => Some(KeyBucket { bucket, n_buckets }),
@@ -936,7 +936,7 @@ impl DeltaLiteTable {
             .call_method1("array", (vec![close_at.clone()],))?;
         let close_at = arrow_array::make_array(ArrayData::from_pyarrow_bound(&close_at)?);
 
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns,
             valid_from_column,
             valid_to_column,
@@ -968,8 +968,9 @@ impl DeltaLiteTable {
         let handle = &mut self.handle;
         let stats = py
             .detach(|| {
-                runtime()
-                    .block_on(handle.close_missing_keys(batches, close_at, bucket, opts, multipart))
+                runtime().block_on(
+                    handle.scd2_close_missing_keys(batches, close_at, bucket, opts, multipart),
+                )
             })
             .map_err(to_py_err)?;
         Ok(stats.into())
@@ -1237,8 +1238,8 @@ fn deltalite(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_cache_stats, m)?)?;
     m.add_function(wrap_pyfunction!(limits_snapshot, m)?)?;
     m.add_class::<UpsertStats>()?;
-    m.add_class::<HistoryUpsertStats>()?;
-    m.add_class::<CloseMissingKeysStats>()?;
+    m.add_class::<Scd2UpsertStats>()?;
+    m.add_class::<Scd2CloseMissingKeysStats>()?;
     m.add("DeltaLiteError", m.py().get_type::<DeltaLiteError>())?;
     m.add(
         "DeltaLiteCommitConflictError",

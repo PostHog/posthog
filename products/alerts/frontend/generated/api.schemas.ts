@@ -8,6 +8,17 @@
  * OpenAPI spec version: 1.0.0
  */
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -51,6 +62,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -688,6 +704,11 @@ export const SearchMatchTypeEnumApi = {
     Similar: 'similar',
 } as const
 
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+ */
+export type AlertApiManagedVia = { [key: string]: string }
+
 export interface AlertApi {
     readonly id: string
     readonly created_by: UserBasicApi
@@ -786,6 +807,8 @@ export interface AlertApi {
     investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnumApi
     /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
     readonly search_match_type: SearchMatchTypeEnumApi | null
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+    readonly managed_via: AlertApiManagedVia
 }
 
 export interface PaginatedAlertListApi {
@@ -796,6 +819,11 @@ export interface PaginatedAlertListApi {
     previous?: string | null
     results: AlertApi[]
 }
+
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+ */
+export type PatchedAlertApiManagedVia = { [key: string]: string }
 
 export interface PatchedAlertApi {
     readonly id?: string
@@ -895,6 +923,8 @@ export interface PatchedAlertApi {
     investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnumApi
     /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
     readonly search_match_type?: SearchMatchTypeEnumApi | null
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+    readonly managed_via?: PatchedAlertApiManagedVia
 }
 
 /**
