@@ -60,7 +60,7 @@ const MOBILE_MASKING_SWITCHES: { key: MobileMaskingKey; label: string; dataAttr:
 ]
 
 const MOBILE_MASKING_HELP =
-    "The mobile SDKs mask all text and all images by default. A switch that is on forces that masking, even when your app turns it off in code. A switch that is off leaves the decision to your app's code. These switches can add masking, and they never remove it. Requires a recent version of the mobile SDK."
+    "The mobile SDKs mask all text and all images by default. A switch that is on forces that masking, even when your app turns it off in code. A switch that is off leaves the decision to your app's code. These switches can add masking, and they never remove it."
 
 export function Since(props: {
     web?: false | { version?: string }

@@ -10,6 +10,7 @@ export const PLATFORM_LABELS: Record<string, string> = {
     ios: 'iOS',
     reactNative: 'React Native',
     flutter: 'Flutter',
+    kmp: 'KMP',
 }
 
 export function platformSupportDetails(platform: PlatformSupport | undefined): {
