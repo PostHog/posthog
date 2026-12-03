@@ -330,7 +330,7 @@ hogql-parser-parity = [
 ]
 proto-codegen = [
     "grpcio-tools~=1.75.1",
-    "ruff~=0.17.6",
+    "ruff~=0.15.22",
 ]
 
 [tool.uv]
