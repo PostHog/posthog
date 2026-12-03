@@ -17,6 +17,8 @@ from slack_sdk.errors import SlackApiError
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
 from products.conversations.backend.cache import is_nudge_suppressed
 from products.conversations.backend.models import TeamConversationsSlackConfig, Ticket
 from products.conversations.backend.models.constants import Channel, ChannelDetail
@@ -1659,12 +1661,13 @@ class TestTicketLinkUnfurl(BaseTest):
     def test_a_ticket_the_sharer_cannot_read_is_not_unfurled(self):
         # Organization membership is not access to the ticket, and nothing downstream of this
         # card applies that rule, so the lookup has to go through access control.
-        with patch(f"{MODULE}.UserAccessControl") as mock_access:
-            mock_access.return_value.filter_queryset_by_access_level.return_value = Ticket.objects.none()
+        with patch(f"{MODULE}.filter_queryset", return_value=Ticket.objects.none()) as filter_tickets:
             client = self._run(self._event())
 
-        assert mock_access.call_args.args[0].id == self.user.id
-        assert mock_access.return_value.filter_queryset_by_access_level.call_args.kwargs["resource"] == "ticket"
+        assert filter_tickets.call_args.kwargs["subject"] == Subject(user_id=self.user.pk)
+        assert filter_tickets.call_args.kwargs["resource"] == Resource(
+            type=ResourceType.TICKET, project_id=self.team.id
+        )
         client.chat_unfurl.assert_not_called()
 
     def test_unknown_ticket_number_is_not_unfurled(self):

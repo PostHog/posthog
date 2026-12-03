@@ -89,9 +89,10 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
 from products.conversations.backend.ai.handoff import (
     HANDOFF_STATUSES,
@@ -1170,7 +1171,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         context["team"] = self.team
         return context
 
-    def destroy(self, request, *args, **kwargs):
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Soft-delete a ticket. A daily sweeper hard-deletes it after the grace window."""
         ticket = self.get_object()
         access = self.user_access_control
@@ -1179,7 +1180,11 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         # or an organization admin can.
         if access.access_controls_supported:
             is_manager = access.check_access_level_for_object(ticket, required_level="manager")
-            if not is_manager and not access.is_organization_admin:
+            if not is_manager and not authorization.check(
+                resource=Resource.organization(self.team.organization_id),
+                action=Action.EDIT,
+                subject=request_subject(request),
+            ):
                 raise PermissionDenied("You need manager access to delete this ticket.")
 
         with transaction.atomic():
@@ -1195,7 +1200,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             log_activity(
                 organization_id=self.organization.id,
                 team_id=self.team_id,
-                user=request.user,
+                user=cast("User", request.user),
                 was_impersonated=is_impersonated(request),
                 item_id=str(ticket.id),
                 scope="Ticket",
@@ -1543,7 +1548,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         instance = self.get_object()
         # Marking as read is a write to shared team state - gate it by editor access so a
         # viewer can't clear the team's unread indicator just by opening a ticket.
-        can_edit = self.user_access_control.check_access_level_for_object(instance, required_level="editor")
+        can_edit = authorization.check(
+            resource=resource_for_object(instance, team=self.team), action=Action.EDIT, subject=request_subject(request)
+        )
         if can_edit and instance.unread_team_count > 0:
             instance.unread_team_count = 0
             instance.save(update_fields=["unread_team_count"])
@@ -1748,7 +1755,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         responses={200: OpenApiResponse(response=BulkUpdateStatusResponseSerializer)},
     )
     @action(detail=False, methods=["POST"])
-    def bulk_update_status(self, request, *args, **kwargs):
+    def bulk_update_status(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Update the status of multiple tickets in a single request.
 
         Only tickets belonging to the current team are affected; other-team UUIDs
@@ -1765,12 +1772,20 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         changed: list[tuple[Ticket, str]] = []
         with transaction.atomic():
             tickets = list(self.get_queryset().filter(id__in=ticket_ids).select_for_update(of=("self",)))
-            self.user_access_control.preload_object_access_controls(tickets)
-            tickets = [
-                ticket
-                for ticket in tickets
-                if self.user_access_control.check_access_level_for_object(ticket, required_level="editor")
-            ]
+            subject = request_subject(request)
+            access = self.user_access_control
+            access.preload_object_access_controls(tickets)
+            with authorization.authorization_session():
+                authorization.reuse_current_rules(access)
+                can_edit = authorization.check(
+                    [
+                        CheckRequest(
+                            resource=resource_for_object(ticket, team=self.team), action=Action.EDIT, subject=subject
+                        )
+                        for ticket in tickets
+                    ]
+                )
+            tickets = [ticket for ticket, allowed in zip(tickets, can_edit, strict=True) if allowed]
             for ticket in tickets:
                 old_status = ticket.status
                 if old_status == new_status:
@@ -1844,7 +1859,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         responses={200: TicketUnreadCountResponseSerializer},
     )
     @action(detail=False, methods=["get"])
-    def unread_count(self, request, *args, **kwargs):
+    def unread_count(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """
         Get total unread ticket count for the team.
 
@@ -1860,8 +1875,10 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response({"count": 0})
 
-        uac = self.user_access_control
-        is_restricted = bool(uac.blocked_resource_ids_by_scope.get("ticket")) or not uac.has_resource_access("ticket")
+        resource = Resource(type=ResourceType.TICKET, project_id=team_id)
+        subject = request_subject(request)
+        visibility = authorization.list_objects(resource=resource, action=Action.QUERY, subject=subject)
+        is_restricted = visibility.restricts
 
         if not is_restricted:
             cached_count = get_cached_unread_count(team_id)
@@ -1871,7 +1888,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         # Query database - only non-resolved tickets with unread messages
         queryset = Ticket.objects.filter(team_id=team_id).exclude(status="resolved").filter(unread_team_count__gt=0)
         if is_restricted:
-            queryset = uac.filter_queryset_by_access_level(queryset)
+            queryset = filter_queryset(queryset, resource=resource, subject=subject)
 
         count = queryset.aggregate(total=Sum("unread_team_count"))["total"] or 0
 

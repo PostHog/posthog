@@ -14,11 +14,13 @@ from posthog.api.mixins import validated_request
 from posthog.api.pagination import BoundedLimitOffsetPagination, page_link_with_params
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
-from posthog.models import OrganizationMembership
 from posthog.models.user import User
 from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
-from posthog.permissions import APIScopePermission
+from posthog.permissions import APIScopePermission, request_subject
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import compute_quota_limit_response
 from products.tasks.backend.facade.client_provenance import get_task_client_provenance
@@ -305,16 +307,17 @@ class ChannelViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         responses={200: ChannelSerializer},
         summary="Update a channel",
     )
-    def partial_update(self, request, pk=None, **kwargs):
+    def partial_update(self, request: Request, pk: str | UUID | None = None, **kwargs: Any) -> Response:
         serializer = ChannelUpdateSerializer(data=request.data, context={"team_id": self.team_id}, partial=True)
         serializer.is_valid(raise_exception=True)
-        membership_level = self.user_permissions.current_team.effective_membership_level
+        if pk is None:
+            raise NotFound()
         result = tasks_facade.update_channel(
             pk,
             self.team_id,
             self._user_id(),
-            can_manage_shared_auto_archive=(
-                membership_level is not None and membership_level >= OrganizationMembership.Level.ADMIN
+            can_manage_shared_auto_archive=authorization.check(
+                resource=Resource.project(self.team_id), action=Action.EDIT, subject=request_subject(request)
             ),
             **serializer.validated_data,
         )

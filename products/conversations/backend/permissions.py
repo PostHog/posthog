@@ -1,14 +1,18 @@
 from rest_framework.permissions import BasePermission
 from rest_framework.request import Request
+from rest_framework.views import APIView
 
-from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 
 class IsConversationsAdmin(BasePermission):
     message = "Only organization admins can manage conversation channels."
 
-    def has_permission(self, request: Request, view) -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         user = request.user
         if not isinstance(user, User):
             return False
@@ -18,7 +22,7 @@ class IsConversationsAdmin(BasePermission):
         # have no routed team, so fall back to the user's current team.
         organization_id = None
         try:
-            routed_team = view.team
+            routed_team = getattr(view, "team", None)
         except Exception:
             routed_team = None
         if routed_team is not None:
@@ -28,11 +32,6 @@ class IsConversationsAdmin(BasePermission):
 
         if organization_id is None:
             return False
-        try:
-            membership = OrganizationMembership.objects.get(
-                user=user,
-                organization_id=organization_id,
-            )
-        except OrganizationMembership.DoesNotExist:
-            return False
-        return membership.effective_level >= OrganizationMembership.Level.ADMIN
+        return authorization.check(
+            resource=Resource.organization(organization_id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+        )
