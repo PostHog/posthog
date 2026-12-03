@@ -237,11 +237,9 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
     // filter only runs on a saved scanner's page. String() so a numeric key survives the router.
     const variantRaw = searchParams.variant
     const variant = typeof variantRaw === 'string' || typeof variantRaw === 'number' ? String(variantRaw) || null : null
-    // Links shared before the rename carry `watch_group` and `watch_category`, and URL params are frozen.
-    const highlightGroupRaw = searchParams.highlight_group ?? searchParams.watch_group
-    const highlightCategoryRaw = searchParams.highlight_category ?? searchParams.watch_category
-    const highlightGroup = typeof highlightGroupRaw === 'string' ? highlightGroupRaw : null
-    const highlightCategory = highlightGroup && typeof highlightCategoryRaw === 'string' ? highlightCategoryRaw : null
+    const highlightGroup = typeof searchParams.highlight_group === 'string' ? searchParams.highlight_group : null
+    const highlightCategory =
+        highlightGroup && typeof searchParams.highlight_category === 'string' ? searchParams.highlight_category : null
     return {
         page,
         sort,

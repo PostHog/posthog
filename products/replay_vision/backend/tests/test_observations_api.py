@@ -533,6 +533,28 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json().get("attr"), attr)
 
+    @parameterized.expand(
+        [
+            (endpoint, retired, replacement)
+            for endpoint in ("list", "retrieve", "stats", "session_list")
+            for retired, replacement in (("watch_group", "highlight_group"), ("watch_category", "highlight_category"))
+        ]
+    )
+    def test_retired_filter_names_return_400(self, endpoint: str, retired: str, replacement: str) -> None:
+        observation = self._create_observation(session_id="s1")
+        session_url = f"/api/environments/{self.team.id}/vision/observations/"
+        base = {
+            "list": self.observations_url(str(self.scanner.id)),
+            "retrieve": f"{self.observations_url(str(self.scanner.id))}{observation.id}/",
+            "stats": f"{self.observations_url(str(self.scanner.id))}stats/",
+            "session_list": session_url,
+        }[endpoint]
+        resp = self.client.get(base, {retired: str(observation.id), "session_id": "s1"})
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["attr"], retired)
+        self.assertIn(replacement, resp.json()["detail"])
+
     def test_order_by_result_score_ignores_non_numeric_payloads(self) -> None:
         scorer = self._create_scanner(
             name="frustration",

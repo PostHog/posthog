@@ -358,12 +358,6 @@ describe('scannerObservationsLogic', () => {
                 { highlight_group: 'group-1' },
             ],
             [
-                'pre-rename highlight group link',
-                () => router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' }),
-                { watch_group: 'group-1', watch_category: 'bug' },
-                { highlight_group: 'group-1', highlight_category: 'bug' },
-            ],
-            [
                 'highlight category link',
                 () =>
                     router.actions.push(urls.replayVision('sid'), {
