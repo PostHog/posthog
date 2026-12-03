@@ -2,12 +2,14 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { useCallback } from 'react'
 
 import { IconPlayFilled } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { usePublishNotebookComponentRunHandler } from 'lib/components/MarkdownNotebook/componentRunHandlers'
 import type { NotebookComponentToolbarProps } from 'lib/components/MarkdownNotebook/types'
 import { getSerializableProps } from 'lib/components/MarkdownNotebook/utils'
 import { IconCancel } from 'lib/lemon-ui/icons'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 
 import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeCellLogic'
@@ -27,6 +29,7 @@ import { getNotebookSqlEditorTabId } from './NotebookSQLEditor'
  * live either way.
  */
 export function NotebookCodeCellRunButton({ node, updateProps }: NotebookComponentToolbarProps): JSX.Element | null {
+    const quillSurface = useQuillSurface()
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const { isShared, canEditNotebook, shortId } = useValues(mountedNotebookLogic)
     // Cells persist their own id; a parsed markdown block id is a content fingerprint that drifts
@@ -120,24 +123,42 @@ export function NotebookCodeCellRunButton({ node, updateProps }: NotebookCompone
         return null
     }
 
+    const onClick = (): void => {
+        if (!isRunning) {
+            run()
+        } else {
+            interrupt()
+        }
+    }
+    const disabledReason = isJupyterModeActive ? undefined : (operationBlockReason ?? undefined)
+    const tooltip = isQueued ? 'Remove the cell from the queue' : isRunning ? 'Stop the running cell' : 'Run cell (⌘⏎)'
+
+    if (quillSurface) {
+        return (
+            <Button
+                data-attr="notebook-code-cell-run-button"
+                variant="primary"
+                onClick={onClick}
+                loading={isInterrupting}
+                disabledReason={disabledReason}
+                tooltip={tooltip}
+            >
+                {isRunning ? <IconCancel /> : <IconPlayFilled />}
+                {isRunning ? 'Cancel' : 'Run'}
+            </Button>
+        )
+    }
+
     return (
         <LemonButton
             data-attr="notebook-code-cell-run-button"
             size="xsmall"
             type="primary"
             icon={isRunning ? <IconCancel /> : <IconPlayFilled color="var(--success)" />}
-            onClick={() => {
-                if (!isRunning) {
-                    run()
-                } else {
-                    interrupt()
-                }
-            }}
+            onClick={onClick}
             loading={isInterrupting}
-            disabledReason={isJupyterModeActive ? undefined : (operationBlockReason ?? undefined)}
-            tooltip={
-                isQueued ? 'Remove the cell from the queue' : isRunning ? 'Stop the running cell' : 'Run cell (⌘⏎)'
-            }
+            disabledReason={disabledReason}
+            tooltip={tooltip}
         >
             {isRunning ? 'Cancel' : 'Run'}
         </LemonButton>

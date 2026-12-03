@@ -2,6 +2,9 @@ import clsx from 'clsx'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { isInlineInsertMenuRow, isTextBlockNode } from './documentModel'
 import { NotebookBlockNode } from './types'
@@ -23,6 +26,12 @@ export function InsertBoundaryButton({
     openInsertMenuAtBoundary: (boundaryIndex: number) => void
     setActiveBoundaryIndex: (boundaryIndex: number) => void
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
+    const buttonClassName = clsx(
+        'MarkdownNotebook__insert-boundary-button',
+        isVisible && 'MarkdownNotebook__insert-boundary-button--visible'
+    )
+
     return (
         <div
             className={clsx(
@@ -61,19 +70,30 @@ export function InsertBoundaryButton({
                 onMouseMove={() => setActiveBoundaryIndex(boundaryIndex)}
             />
             {isAvailable ? (
-                <LemonButton
-                    size="xsmall"
-                    icon={<IconPlus />}
-                    className={clsx(
-                        'MarkdownNotebook__insert-boundary-button',
-                        isVisible && 'MarkdownNotebook__insert-boundary-button--visible'
-                    )}
-                    tooltip="Add block"
-                    onClick={() => openInsertMenuAtBoundary(boundaryIndex)}
-                    aria-label="Add block"
-                    data-boundary-index={boundaryIndex}
-                    tabIndex={0}
-                />
+                quillSurface ? (
+                    <Button
+                        size="icon"
+                        className={buttonClassName}
+                        tooltip="Add block"
+                        onClick={() => openInsertMenuAtBoundary(boundaryIndex)}
+                        aria-label="Add block"
+                        data-boundary-index={boundaryIndex}
+                        tabIndex={0}
+                    >
+                        <IconPlus />
+                    </Button>
+                ) : (
+                    <LemonButton
+                        size="xsmall"
+                        icon={<IconPlus />}
+                        className={buttonClassName}
+                        tooltip="Add block"
+                        onClick={() => openInsertMenuAtBoundary(boundaryIndex)}
+                        aria-label="Add block"
+                        data-boundary-index={boundaryIndex}
+                        tabIndex={0}
+                    />
+                )
             ) : null}
         </div>
     )

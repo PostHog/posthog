@@ -1,9 +1,13 @@
 import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { captureImageLogic } from 'lib/components/Scenes/InsightOrDashboard/captureImageLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+
+import { QuillNotebookExportCallout } from './QuillNotebookExportCallout'
 
 const EXPORT_CONTROLS = [
     '.Notebook__image-controls',
@@ -46,6 +50,48 @@ export function NotebookImageExportControls({
 }): JSX.Element {
     const { isCapturing } = useValues(captureImageLogic)
     const { downloadImage } = useActions(captureImageLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const download = (): void => {
+        const selector = `.Notebook[data-notebook-short-id="${CSS.escape(shortId)}"]`
+        if (document.querySelector(selector)?.querySelector('iframe')) {
+            lemonToast.error('PNG export cannot include embedded frames. Use Print / save PDF instead.')
+            return
+        }
+        downloadImage({
+            selector,
+            excludeSelector: EXPORT_CONTROLS,
+            screenshotKey: `notebook-${shortId}`,
+            name: title,
+            onSuccess: onCancel,
+        })
+    }
+    if (todayRailNav) {
+        return (
+            <QuillNotebookExportCallout
+                className="Notebook__image-controls"
+                description="Review the notebook's results before exporting. Charts outside the screen are loading too."
+                actions={
+                    <>
+                        <Button
+                            variant="outline"
+                            disabledReason={isCapturing ? 'Creating image' : undefined}
+                            onClick={onCancel}
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="primary"
+                            loading={isCapturing}
+                            onClick={download}
+                            data-attr="notebook-confirm-image"
+                        >
+                            Download PNG
+                        </Button>
+                    </>
+                }
+            />
+        )
+    }
     return (
         <LemonBanner type="info" className="Notebook__image-controls mb-4">
             <p>Review the notebook's results before exporting. Charts outside the screen are loading too.</p>
@@ -53,20 +99,7 @@ export function NotebookImageExportControls({
                 <LemonButton
                     type="primary"
                     disabled={isCapturing}
-                    onClick={() => {
-                        const selector = `.Notebook[data-notebook-short-id="${CSS.escape(shortId)}"]`
-                        if (document.querySelector(selector)?.querySelector('iframe')) {
-                            lemonToast.error('PNG export cannot include embedded frames. Use Print / save PDF instead.')
-                            return
-                        }
-                        downloadImage({
-                            selector,
-                            excludeSelector: EXPORT_CONTROLS,
-                            screenshotKey: `notebook-${shortId}`,
-                            name: title,
-                            onSuccess: onCancel,
-                        })
-                    }}
+                    onClick={download}
                     data-attr="notebook-confirm-image"
                 >
                     {isCapturing ? 'Creating image' : 'Download PNG'}

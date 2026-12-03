@@ -12,7 +12,6 @@ import {
     KeyboardEvent,
     MouseEvent as ReactMouseEvent,
     ReactNode,
-    Suspense,
     useCallback,
     useEffect,
     useId,
@@ -24,13 +23,11 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 
-import { IconCode, IconComment, IconDrag } from '@posthog/icons'
-import { LemonButton, Tooltip } from '@posthog/lemon-ui'
+import { IconComment, IconDrag } from '@posthog/icons'
 
-import { Spinner } from 'lib/lemon-ui/Spinner'
 import { findMountedCodeEditorWithin } from 'lib/monaco/mountedCodeEditors'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
-import { downloadFile, isMac, uuid } from 'lib/utils/dom'
+import { downloadFile, uuid } from 'lib/utils/dom'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 
 // Monaco is heavy, so the markdown source editor only loads when the source drawer opens.
@@ -215,8 +212,12 @@ import {
     sanitizeNotebookLinkHref,
     serializeMarkdownNotebook,
 } from './markdown'
+import { NotebookAddCellRow } from './NotebookAddCellRow'
 import { NOTEBOOK_AI_WRITING_PLACEHOLDER } from './notebookAI'
 import { NotebookColumns } from './NotebookColumns'
+import { NotebookDebugDrawer } from './NotebookDebugDrawer'
+import { NotebookDebugToolbar } from './NotebookDebugToolbar'
+import { NotebookLinkHint } from './NotebookLinkHint'
 import { installNotebookTextSelection } from './notebookTextSelection'
 import {
     NotebookOperation,
@@ -7065,18 +7066,11 @@ function MarkdownNotebookEditor({
         }
 
         return (
-            <div className="MarkdownNotebook__debug-toolbar" contentEditable={false}>
-                <LemonButton
-                    size="small"
-                    icon={<IconCode />}
-                    active={isDebugOpen}
-                    tooltip="Edit markdown source"
-                    aria-label="Edit markdown source"
-                    aria-controls={debugDrawerId}
-                    aria-expanded={isDebugOpen}
-                    onClick={() => setDebugOpen((isOpen) => !isOpen)}
-                />
-            </div>
+            <NotebookDebugToolbar
+                isOpen={isDebugOpen}
+                drawerId={debugDrawerId}
+                onToggle={() => setDebugOpen((isOpen) => !isOpen)}
+            />
         )
     }
 
@@ -7575,55 +7569,20 @@ function MarkdownNotebookEditor({
                             )
                         )}
                         {jupyterCommands && mode === 'edit' ? (
-                            <div
-                                className="MarkdownNotebook__jupyter-add-cell"
-                                contentEditable={false}
-                                data-attr="notebook-jupyter-add-cell"
-                            >
-                                <LemonButton
-                                    size="small"
-                                    type="secondary"
-                                    aria-label="Add a cell"
-                                    tooltip="Add a cell"
-                                    data-attr="notebook-jupyter-add-cell-menu"
-                                    onClick={() => openInsertMenuAtBoundary(getJupyterAppendIndex())}
-                                >
-                                    /
-                                </LemonButton>
-                                <LemonButton
-                                    size="small"
-                                    type="secondary"
-                                    data-attr="notebook-jupyter-add-text"
-                                    onClick={() =>
-                                        insertJupyterNodesAt(
-                                            getJupyterAppendIndex(),
-                                            [makeEmptyParagraph('text')],
-                                            'edit'
-                                        )
+                            <NotebookAddCellRow
+                                registry={mergedRegistry}
+                                cellTagNames={jupyterMode?.cellTagNames ?? []}
+                                onOpenInsertMenu={() => openInsertMenuAtBoundary(getJupyterAppendIndex())}
+                                onAddText={() =>
+                                    insertJupyterNodesAt(getJupyterAppendIndex(), [makeEmptyParagraph('text')], 'edit')
+                                }
+                                onAddCell={(tagName) => {
+                                    const node = createJupyterCellNode(tagName)
+                                    if (node) {
+                                        insertJupyterNodesAt(getJupyterAppendIndex(), [node], 'edit')
                                     }
-                                >
-                                    Add text
-                                </LemonButton>
-                                {jupyterMode?.cellTagNames.map((tagName) => {
-                                    const definition = getMarkdownNotebookComponentDefinition(mergedRegistry, tagName)
-                                    return definition?.insertCommand ? (
-                                        <LemonButton
-                                            key={tagName}
-                                            size="small"
-                                            type="secondary"
-                                            data-attr="notebook-jupyter-add-code"
-                                            onClick={() => {
-                                                const node = createJupyterCellNode(tagName)
-                                                if (node) {
-                                                    insertJupyterNodesAt(getJupyterAppendIndex(), [node], 'edit')
-                                                }
-                                            }}
-                                        >
-                                            {`Add ${definition.label}`}
-                                        </LemonButton>
-                                    ) : null
-                                })}
-                            </div>
+                                }}
+                            />
                         ) : null}
                     </div>
                     {adjustedRemoteCarets?.length ? (
@@ -7636,21 +7595,7 @@ function MarkdownNotebookEditor({
                         />
                     ) : null}
                     {linkHintRect && mode === 'edit' && !floatingToolbar ? (
-                        // A link in the canvas is raw HTML, so no Tooltip can wrap it; this empty
-                        // box sits over the hovered link and anchors the tooltip instead. The
-                        // formatting toolbar has its own open-link button and would sit under it.
-                        <Tooltip visible title={`${isMac() ? '⌘' : 'Ctrl'} + click to open link`}>
-                            <span
-                                aria-hidden
-                                className="MarkdownNotebook__link-hint-anchor"
-                                style={{
-                                    top: linkHintRect.top,
-                                    left: linkHintRect.left,
-                                    width: linkHintRect.width,
-                                    height: linkHintRect.height,
-                                }}
-                            />
-                        </Tooltip>
+                        <NotebookLinkHint rect={linkHintRect} />
                     ) : null}
                     {floatingToolbar && mode === 'edit' ? (
                         <FormattingToolbar
@@ -7689,55 +7634,28 @@ function MarkdownNotebookEditor({
                     ) : null}
                 </div>
                 {showDebug && isDebugOpen ? (
-                    <aside className="MarkdownNotebook__debug-drawer" id={debugDrawerId}>
-                        <div className="MarkdownNotebook__debug-drawer-header">
-                            <span>Markdown</span>
-                            <div className="flex items-center gap-1">
-                                <LemonButton
-                                    size="xsmall"
-                                    type="secondary"
-                                    status={isDebugLogging ? 'danger' : undefined}
-                                    tooltip={
-                                        isDebugLogging
-                                            ? 'Stop recording and download the log'
-                                            : 'Record keystrokes, mouse events, and document changes into a downloadable log'
-                                    }
-                                    onClick={isDebugLogging ? stopDebugLoggingAndDownload : startDebugLogging}
-                                    data-attr="markdown-notebook-debug-log-toggle"
-                                >
-                                    {isDebugLogging ? 'Stop' : 'Log'}
-                                </LemonButton>
-                                <LemonButton size="xsmall" onClick={() => setDebugOpen(false)}>
-                                    Close
-                                </LemonButton>
-                            </div>
-                        </div>
-                        <div className="MarkdownNotebook__debug-markdown" aria-label="Markdown debug output">
-                            <Suspense
-                                fallback={
-                                    <div className="MarkdownNotebook__debug-markdown-loading">
-                                        <Spinner />
-                                    </div>
-                                }
-                            >
-                                <LazyCodeEditor
-                                    language="markdown"
-                                    value={debugMarkdown}
-                                    onChange={(nextMarkdown) => handleDebugMarkdownChange(nextMarkdown ?? '')}
-                                    height="100%"
-                                    options={{
-                                        minimap: { enabled: false },
-                                        wordWrap: 'on',
-                                        lineNumbers: 'on',
-                                        folding: false,
-                                        scrollBeyondLastLine: false,
-                                        automaticLayout: true,
-                                        fontSize: 12,
-                                    }}
-                                />
-                            </Suspense>
-                        </div>
-                    </aside>
+                    <NotebookDebugDrawer
+                        id={debugDrawerId}
+                        isLogging={isDebugLogging}
+                        onToggleLogging={isDebugLogging ? stopDebugLoggingAndDownload : startDebugLogging}
+                        onClose={() => setDebugOpen(false)}
+                    >
+                        <LazyCodeEditor
+                            language="markdown"
+                            value={debugMarkdown}
+                            onChange={(nextMarkdown) => handleDebugMarkdownChange(nextMarkdown ?? '')}
+                            height="100%"
+                            options={{
+                                minimap: { enabled: false },
+                                wordWrap: 'on',
+                                lineNumbers: 'on',
+                                folding: false,
+                                scrollBeyondLastLine: false,
+                                automaticLayout: true,
+                                fontSize: 12,
+                            }}
+                        />
+                    </NotebookDebugDrawer>
                 ) : null}
             </div>
         </div>

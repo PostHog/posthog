@@ -7,7 +7,8 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
 import { NotebookNodeType } from '../../types'
 import { notebookNodeLogic } from '../notebookNodeLogic'
-import { getCellLabel, NotebookNodeTitle } from './NotebookNodeTitle'
+import { NotebookNodeTitle } from './NotebookNodeTitle'
+import { getCellLabel } from './useNotebookNodeTitle'
 
 jest.mock('kea', () => ({
     ...jest.requireActual('kea'),

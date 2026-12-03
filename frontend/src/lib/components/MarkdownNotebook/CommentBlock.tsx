@@ -5,9 +5,11 @@ import { IconComment } from '@posthog/icons'
 import { LemonTextArea } from '@posthog/lemon-ui'
 
 import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { wasNotebookNodeJustInserted } from './freshlyInserted'
+import { QuillCommentBlockEditor } from './QuillCommentBlockEditor'
 import { NotebookBlockNode, NotebookComponentBlockNode, NotebookMode } from './types'
 
 /**
@@ -36,6 +38,7 @@ export function CommentBlock({
     insertParagraphAfterNode: () => void
     moveFocusToAdjacentNode: (nodeId: string, direction: InsertMenuSelectionDirection, offset: number) => boolean
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const text = typeof node.props.text === 'string' ? node.props.text : ''
     // Freshly inserted comments open the editor right away so typing can start immediately —
     // but only when this user just inserted it, never when an empty comment merely mounts
@@ -51,6 +54,8 @@ export function CommentBlock({
                 : currentNode
         )
     }
+
+    const setEditorOpen = (open: boolean): void => setIsEditorOpen(open && mode === 'edit')
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
         if (mode !== 'edit' || event.target !== event.currentTarget) {
@@ -96,29 +101,38 @@ export function CommentBlock({
             onKeyDown={handleKeyDown}
             data-attr="notebook-comment-block"
         >
-            <LemonDropdown
-                visible={isEditorOpen}
-                onVisibilityChange={(visible) => setIsEditorOpen(visible && mode === 'edit')}
-                closeOnClickInside={false}
-                placement="bottom-start"
-                overlay={
-                    <div className="MarkdownNotebook__comment-editor">
-                        <LemonTextArea
-                            value={text}
-                            onChange={setText}
-                            placeholder="Write a comment…"
-                            minRows={2}
-                            autoFocus
-                            data-attr="notebook-comment-editor"
-                        />
-                    </div>
-                }
-            >
-                <button type="button" className="MarkdownNotebook__comment-chip" title={text || 'Comment'}>
-                    <IconComment />
-                    <span className="MarkdownNotebook__comment-chip-text">{text || 'Comment'}</span>
-                </button>
-            </LemonDropdown>
+            {quillSurface ? (
+                <QuillCommentBlockEditor
+                    text={text}
+                    isOpen={isEditorOpen}
+                    onOpenChange={setEditorOpen}
+                    onTextChange={setText}
+                />
+            ) : (
+                <LemonDropdown
+                    visible={isEditorOpen}
+                    onVisibilityChange={setEditorOpen}
+                    closeOnClickInside={false}
+                    placement="bottom-start"
+                    overlay={
+                        <div className="MarkdownNotebook__comment-editor">
+                            <LemonTextArea
+                                value={text}
+                                onChange={setText}
+                                placeholder="Write a comment…"
+                                minRows={2}
+                                autoFocus
+                                data-attr="notebook-comment-editor"
+                            />
+                        </div>
+                    }
+                >
+                    <button type="button" className="MarkdownNotebook__comment-chip" title={text || 'Comment'}>
+                        <IconComment />
+                        <span className="MarkdownNotebook__comment-chip-text">{text || 'Comment'}</span>
+                    </button>
+                </LemonDropdown>
+            )}
         </div>
     )
 }

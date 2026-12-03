@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { ReactNode, type CSSProperties, useEffect, useRef } from 'react'
+import { type MutableRefObject, ReactNode, type CSSProperties, useEffect, useRef } from 'react'
 
 import {
     IconCode,
@@ -18,6 +18,7 @@ import {
     IconUserPaths,
 } from '@posthog/icons'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { Scene } from 'scenes/sceneTypes'
 
 import { ProductKey } from '~/queries/schema/schema-general'
@@ -33,6 +34,7 @@ import {
     InsertMenuSelectionDirection,
 } from './editorTypes'
 import { makeEmptyParagraph } from './markdown'
+import { QuillInsertMenu } from './QuillInsertMenu'
 import { getMarkdownNotebookComponentDefaultProps } from './registry'
 import {
     NotebookBlockNode,
@@ -66,15 +68,7 @@ export function omitInsertCommands(commands: InsertCommand[], hiddenKeys: string
     return commands.filter((command) => !hiddenKeys.includes(command.key))
 }
 
-export function InsertMenu({
-    id,
-    query,
-    commands,
-    targetNodeId,
-    position,
-    selectedIndex,
-    onClose,
-}: {
+type InsertMenuProps = {
     id?: string
     query: string
     commands: InsertCommand[]
@@ -82,77 +76,130 @@ export function InsertMenu({
     position: InsertMenuPosition | null
     selectedIndex: number
     onClose: () => void
-}): JSX.Element {
+}
+
+export type InsertCommandLabelMatch = { before: string; match: string; after: string }
+
+export type InsertMenuOptionView = {
+    command: InsertCommand
+    optionId: string | undefined
+    isSelected: boolean
+    labelMatch: InsertCommandLabelMatch | null
+}
+
+export type InsertMenuView = {
+    className: string
+    style: CSSProperties | undefined
+    groups: { category: string; options: InsertMenuOptionView[] }[]
+    announcement: string
+    selectedItemRef: MutableRefObject<HTMLButtonElement | null>
+    runCommand: (command: InsertCommand) => void
+}
+
+function useInsertMenuView({
+    id,
+    query,
+    commands,
+    targetNodeId,
+    position,
+    selectedIndex,
+    onClose,
+}: InsertMenuProps): InsertMenuView {
     const selectedItemRef = useRef<HTMLButtonElement | null>(null)
     const filteredCommands = getFilteredInsertCommands(commands, query)
     const commandsByCategory = groupInsertCommandsByCategory(filteredCommands)
     const selectedCommandIndex = getClampedInsertMenuSelectedIndex(selectedIndex, filteredCommands.length)
     const selectedCommand = filteredCommands[selectedCommandIndex]
     const selectedCommandKey = selectedCommand?.key
-    const menuStyle = position
-        ? ({
-              '--markdown-notebook-insert-menu-left': `${position.left}px`,
-              '--markdown-notebook-insert-menu-max-height': `${position.maxHeight}px`,
-              '--markdown-notebook-insert-menu-top': `${position.top}px`,
-              '--markdown-notebook-insert-menu-width': `${position.width}px`,
-          } as CSSProperties)
-        : undefined
 
     useEffect(() => {
         selectedItemRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }, [selectedCommandKey])
 
+    return {
+        className: clsx(
+            'MarkdownNotebook__insert-menu',
+            position && 'MarkdownNotebook__insert-menu--positioned',
+            position && `MarkdownNotebook__insert-menu--${position.placement}`
+        ),
+        style: position
+            ? ({
+                  '--markdown-notebook-insert-menu-left': `${position.left}px`,
+                  '--markdown-notebook-insert-menu-max-height': `${position.maxHeight}px`,
+                  '--markdown-notebook-insert-menu-top': `${position.top}px`,
+                  '--markdown-notebook-insert-menu-width': `${position.width}px`,
+              } as CSSProperties)
+            : undefined,
+        groups: Object.entries(commandsByCategory).map(([category, categoryCommands]) => ({
+            category,
+            options: categoryCommands.map((command) => ({
+                command,
+                optionId: id ? getInsertMenuOptionDomId(id, command.key) : undefined,
+                isSelected: command.key === selectedCommandKey,
+                labelMatch: getInsertCommandLabelMatch(command.label, query),
+            })),
+        })),
+        announcement: selectedCommand
+            ? `${selectedCommand.label}, ${selectedCommandIndex + 1} of ${filteredCommands.length}`
+            : 'No components found',
+        selectedItemRef,
+        runCommand: (command) => {
+            if (command.disabled) {
+                return
+            }
+            command.run(targetNodeId)
+            if (command.closeOnRun !== false) {
+                onClose()
+            }
+        },
+    }
+}
+
+export function InsertMenu(props: InsertMenuProps): JSX.Element {
+    const quillSurface = useQuillSurface()
+    const view = useInsertMenuView(props)
+
+    if (quillSurface) {
+        return <QuillInsertMenu id={props.id} view={view} />
+    }
+
     return (
         <div
-            className={clsx(
-                'MarkdownNotebook__insert-menu',
-                position && 'MarkdownNotebook__insert-menu--positioned',
-                position && `MarkdownNotebook__insert-menu--${position.placement}`
-            )}
+            className={clsx(view.className, 'MarkdownNotebook__insert-menu--lemon')}
             contentEditable={false}
-            style={menuStyle}
-            id={id}
+            style={view.style}
+            id={props.id}
             role="listbox"
             aria-label="Insert block"
         >
             {/* Focus stays in the editor while the menu is open, so screen readers may miss the
                 aria-activedescendant change — announce the selection explicitly. */}
             <div className="sr-only" aria-live="polite">
-                {selectedCommand
-                    ? `${selectedCommand.label}, ${selectedCommandIndex + 1} of ${filteredCommands.length}`
-                    : 'No components found'}
+                {view.announcement}
             </div>
-            {Object.entries(commandsByCategory).map(([category, categoryCommands]) => (
+            {view.groups.map(({ category, options }) => (
                 <div className="MarkdownNotebook__insert-category" key={category} role="group" aria-label={category}>
                     <h5 aria-hidden="true">{category}</h5>
                     <div className="MarkdownNotebook__insert-grid">
-                        {categoryCommands.map((command) => (
+                        {options.map(({ command, optionId, isSelected, labelMatch }) => (
                             <button
-                                ref={command.key === selectedCommandKey ? selectedItemRef : null}
+                                ref={isSelected ? view.selectedItemRef : null}
                                 className={clsx(
                                     'MarkdownNotebook__insert-item',
-                                    command.key === selectedCommandKey && 'MarkdownNotebook__insert-item--selected'
+                                    isSelected && 'MarkdownNotebook__insert-item--selected'
                                 )}
                                 key={command.key}
-                                id={id ? getInsertMenuOptionDomId(id, command.key) : undefined}
+                                id={optionId}
                                 role="option"
-                                aria-selected={command.key === selectedCommandKey}
+                                aria-selected={isSelected}
                                 disabled={command.disabled}
                                 type="button"
-                                onClick={() => {
-                                    if (command.disabled) {
-                                        return
-                                    }
-                                    command.run(targetNodeId)
-                                    if (command.closeOnRun !== false) {
-                                        onClose()
-                                    }
-                                }}
+                                onClick={() => view.runCommand(command)}
                             >
                                 {command.icon ? (
                                     <span className="MarkdownNotebook__insert-item-icon">{command.icon}</span>
                                 ) : null}
-                                <span>{renderHighlightedInsertCommandLabel(command.label, query)}</span>
+                                <span>{renderLemonLabelMatch(command.label, labelMatch)}</span>
                                 {command.badge ? (
                                     <span className="MarkdownNotebook__insert-item-badge">{command.badge}</span>
                                 ) : null}
@@ -161,26 +208,42 @@ export function InsertMenu({
                     </div>
                 </div>
             ))}
-            {!filteredCommands.length ? <div className="MarkdownNotebook__empty-menu">No components found</div> : null}
+            {!view.groups.length ? <div className="MarkdownNotebook__empty-menu">No components found</div> : null}
         </div>
     )
 }
 
-export function renderHighlightedInsertCommandLabel(label: string, query: string): ReactNode {
+export function getInsertCommandLabelMatch(label: string, query: string): InsertCommandLabelMatch | null {
     const normalizedQuery = query.trim().toLowerCase()
     const matchIndex = normalizedQuery ? label.toLowerCase().indexOf(normalizedQuery) : -1
     if (matchIndex === -1) {
-        return label
+        return null
     }
 
     const matchEndIndex = matchIndex + normalizedQuery.length
+    return {
+        before: label.slice(0, matchIndex),
+        match: label.slice(matchIndex, matchEndIndex),
+        after: label.slice(matchEndIndex),
+    }
+}
+
+function renderLemonLabelMatch(label: string, labelMatch: InsertCommandLabelMatch | null): ReactNode {
+    if (!labelMatch) {
+        return label
+    }
+
     return (
         <>
-            {label.slice(0, matchIndex)}
-            <mark className="MarkdownNotebook__insert-item-highlight">{label.slice(matchIndex, matchEndIndex)}</mark>
-            {label.slice(matchEndIndex)}
+            {labelMatch.before}
+            <mark className="MarkdownNotebook__insert-item-highlight">{labelMatch.match}</mark>
+            {labelMatch.after}
         </>
     )
+}
+
+export function renderHighlightedInsertCommandLabel(label: string, query: string): ReactNode {
+    return renderLemonLabelMatch(label, getInsertCommandLabelMatch(label, query))
 }
 
 export function getFilteredInsertCommands(commands: InsertCommand[], query: string): InsertCommand[] {

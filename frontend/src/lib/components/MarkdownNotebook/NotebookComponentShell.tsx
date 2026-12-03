@@ -12,26 +12,13 @@ import {
     useState,
 } from 'react'
 
-import {
-    IconCollapse,
-    IconDatabase,
-    IconEllipsis,
-    IconExpand,
-    IconEye,
-    IconPencil,
-    IconGraph,
-    IconHide,
-    IconList,
-    IconPeople,
-    IconPlus,
-    IconTrash,
-} from '@posthog/icons'
-import { LemonButton, LemonMenu, LemonTag } from '@posthog/lemon-ui'
+import { IconDatabase, IconEye, IconGraph, IconHide, IconList, IconPeople } from '@posthog/icons'
+import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 import { PostHogErrorBoundary } from '@posthog/react'
 
-import { IconArrowDown, IconArrowUp } from 'lib/lemon-ui/icons'
-import { Spinner } from 'lib/lemon-ui/Spinner'
 import { findMountedCodeEditorWithin, subscribeToMountedCodeEditors } from 'lib/monaco/mountedCodeEditors'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { ComponentPanelContext, useComponentPanelState } from './componentPanelContext'
 import {
@@ -53,6 +40,13 @@ import { getNotebookObjectProp, getNotebookStringProp, isDiscussionCommentNode }
 import { InsertMenuSelectionDirection } from './editorTypes'
 import { installNotebookJupyterEditorKeys } from './jupyterEditorKeys'
 import { resolveNotebookJupyterKey, useNotebookJupyterCommands, useNotebookJupyterStoreValue } from './jupyterMode'
+import { NotebookComponentActions } from './NotebookComponentActions'
+import { NotebookComponentHeaderTitle } from './NotebookComponentHeaderTitle'
+import { NotebookComponentModeActions } from './NotebookComponentModeActions'
+import { NotebookComponentTitleStatus } from './NotebookComponentTitleStatus'
+import { NotebookComponentTypeLabel } from './NotebookComponentTypeLabel'
+import { NotebookJupyterCellActions } from './NotebookJupyterCellActions'
+import { NotebookJupyterPromptButton } from './NotebookJupyterPromptButton'
 import { getMarkdownNotebookComponentDefinition } from './registry'
 import {
     NotebookBlockNode,
@@ -127,6 +121,7 @@ export function NotebookComponentShell({
     moveFocusToAdjacentNode,
 }: NotebookComponentShellProps): JSX.Element {
     const parentPanelState = useComponentPanelState()
+    const quillSurface = useQuillSurface()
     const definition = getMarkdownNotebookComponentDefinition(registry, node.tagName)
     const runStatus = useNotebookComponentRunStatus(node)
     const errors = [...(node.errors ?? []), ...(definition?.validateProps?.(node.props) ?? [])]
@@ -167,12 +162,6 @@ export function NotebookComponentShell({
     const publishedTitle = toolbarExtras?.title?.trim() || null
     const resolvedTitle = isTitleEditable ? userTitle || toolbarTitle || null : publishedTitle || toolbarTitle || null
     const titleStatus = isTitleEditable ? null : toolbarExtras?.titleStatus
-    const filtersLabel = componentPanels.filters ? 'Hide filters' : 'Show filters'
-    const resultsLabel = componentPanels.results ? 'Hide results' : 'Show results'
-    const titleClassName = clsx(
-        'MarkdownNotebook__component-title',
-        `MarkdownNotebook__component-title--${titleDisplay.tone}`
-    )
     const componentPanelState = useMemo(
         () => ({
             componentPanels,
@@ -215,34 +204,7 @@ export function NotebookComponentShell({
     // state update lands — this ref lets commitTitle see the cancel intent in that same tick
     const cancellingTitleRef = useRef(false)
     const titleInputValue = titleDraft ?? userTitle
-    const titleContent = (
-        <>
-            {titleDisplay.icon ? (
-                <span className="MarkdownNotebook__component-title-icon">{titleDisplay.icon}</span>
-            ) : null}
-            <span>{titleDisplay.label}</span>
-        </>
-    )
-    const titleStatusTag = titleStatus ? (
-        <LemonTag
-            type={titleStatus.type}
-            size="small"
-            className="uppercase shrink-0"
-            icon={titleStatus.loading ? <Spinner textColored /> : undefined}
-            disabledReason={titleStatus.loading ? 'Updating status' : undefined}
-            title={titleStatus.tooltip}
-            onClick={
-                titleStatus.loading || !titleStatus.onClick
-                    ? undefined
-                    : (event) => {
-                          event.stopPropagation()
-                          titleStatus.onClick?.()
-                      }
-            }
-        >
-            {titleStatus.label}
-        </LemonTag>
-    ) : null
+    const titleStatusTag = titleStatus ? <NotebookComponentTitleStatus status={titleStatus} /> : null
     const setComponentPanels = (panels: ComponentPanelVisibility): void => {
         if (!persistComponentPanelVisibility) {
             setLocalComponentPanels(node.id, panels)
@@ -656,14 +618,11 @@ export function NotebookComponentShell({
         const showInput = node.props.hideInput !== true || !showOutput
         const inputLabel = formatJupyterInputPrompt(isRunning, executionCount)
         const inputPrompt = canEditCells ? (
-            <LemonButton
-                size="xxsmall"
-                noPadding
-                className={clsx('MarkdownNotebook__jupyter-prompt-button--input', !showInput && 'line-through')}
-                aria-label={showInput ? 'Hide input' : 'Show input'}
-                aria-expanded={showInput}
-                data-attr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
-                tooltip={showInput ? 'click to hide' : 'click to show'}
+            <NotebookJupyterPromptButton
+                kind="input"
+                label={inputLabel}
+                expanded={showInput}
+                dataAttr={showInput ? 'notebook-jupyter-toggle-input' : 'notebook-jupyter-show-input'}
                 disabledReason={showInput && !showOutput ? 'Show output before hiding input' : undefined}
                 onClick={() => {
                     if (!showInput || showOutput) {
@@ -671,31 +630,24 @@ export function NotebookComponentShell({
                         updateProps({ hideInput: showInput ? true : undefined })
                     }
                 }}
-            >
-                {inputLabel}
-            </LemonButton>
+            />
         ) : (
             <span>{inputLabel}</span>
         )
         const outputPrompt = (isError = runHandler?.hasError ?? false): JSX.Element => {
             const label = `${isError ? 'Err' : 'Out'}[${executionCount ?? ' '}]:`
             return canEditCells ? (
-                <LemonButton
-                    size="xxsmall"
-                    noPadding
-                    className={clsx('MarkdownNotebook__jupyter-prompt-button--output', !showOutput && 'line-through')}
-                    aria-label={showOutput ? 'Hide output' : 'Show output'}
-                    aria-expanded={showOutput}
-                    data-attr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
-                    tooltip={showOutput ? 'click to hide' : 'click to show'}
+                <NotebookJupyterPromptButton
+                    kind="output"
+                    label={label}
+                    expanded={showOutput}
+                    dataAttr={showOutput ? 'notebook-jupyter-hide-output' : 'notebook-jupyter-show-output'}
                     disabledReason={showOutput && !showInput ? 'Show input before hiding output' : undefined}
                     onClick={() => {
                         shellRef.current?.focus({ preventScroll: true })
                         jupyter.executeCommand('toggle-output', node.id)
                     }}
-                >
-                    {label}
-                </LemonButton>
+                />
             ) : (
                 <span>{label}</span>
             )
@@ -715,8 +667,10 @@ export function NotebookComponentShell({
                     isJupyterSelected && 'MarkdownNotebook__jupyter-cell--selected',
                     isRunning && 'MarkdownNotebook__jupyter-cell--running',
                     isSelected && 'MarkdownNotebook__component-shell--selected',
-                    errors.length && 'MarkdownNotebook__component-shell--error'
+                    errors.length && 'MarkdownNotebook__component-shell--error',
+                    quillSurface && 'MarkdownNotebook__component-shell--quill'
                 )}
+                data-quill={quillSurface || undefined}
                 ref={setShellRef}
                 contentEditable={false}
                 tabIndex={canEditCells ? 0 : undefined}
@@ -810,39 +764,12 @@ export function NotebookComponentShell({
                     </ComponentPanelContext.Provider>
                 </NotebookComponentToolbarExtrasContext.Provider>
                 {canEditCells ? (
-                    <div
-                        className="MarkdownNotebook__jupyter-cell-actions"
-                        onMouseDown={(event) => event.preventDefault()}
-                    >
-                        <LemonButton
-                            size="xsmall"
-                            icon={<IconArrowUp />}
-                            tooltip="Move this cell up"
-                            aria-label="Move this cell up"
-                            onClick={() => jupyter.executeCommand('move-up', node.id)}
-                        />
-                        <LemonButton
-                            size="xsmall"
-                            icon={<IconArrowDown />}
-                            tooltip="Move this cell down"
-                            aria-label="Move this cell down"
-                            onClick={() => jupyter.executeCommand('move-down', node.id)}
-                        />
-                        <LemonButton
-                            size="xsmall"
-                            icon={<IconPlus />}
-                            tooltip="Insert a cell below (B)"
-                            aria-label="Insert a cell below"
-                            onClick={() => jupyter.insertCell(node.id, 'below', { edit: true })}
-                        />
-                        <LemonButton
-                            size="xsmall"
-                            icon={<IconTrash />}
-                            tooltip="Delete this cell (D, D)"
-                            aria-label="Delete this cell"
-                            onClick={() => jupyter.executeCommand('delete', node.id)}
-                        />
-                    </div>
+                    <NotebookJupyterCellActions
+                        onMoveUp={() => jupyter.executeCommand('move-up', node.id)}
+                        onMoveDown={() => jupyter.executeCommand('move-down', node.id)}
+                        onInsertBelow={() => jupyter.insertCell(node.id, 'below', { edit: true })}
+                        onDelete={() => jupyter.executeCommand('delete', node.id)}
+                    />
                 ) : null}
             </div>
         )
@@ -856,8 +783,10 @@ export function NotebookComponentShell({
                 isSelected && 'MarkdownNotebook__component-shell--selected',
                 isJupyterActive && 'MarkdownNotebook__component-shell--jupyter-active',
                 isJupyterSelected && 'MarkdownNotebook__component-shell--jupyter-selected',
-                errors.length && 'MarkdownNotebook__component-shell--error'
+                errors.length && 'MarkdownNotebook__component-shell--error',
+                quillSurface && 'MarkdownNotebook__component-shell--quill'
             )}
+            data-quill={quillSurface || undefined}
             ref={setShellRef}
             contentEditable={false}
             tabIndex={mode === 'edit' ? 0 : undefined}
@@ -870,40 +799,18 @@ export function NotebookComponentShell({
                 onMouseDownCapture={handleToolbarMouseDownCapture}
             >
                 <div className="MarkdownNotebook__component-toolbar-left">
-                    {canToggleComponentPanels ? (
-                        <button
-                            type="button"
-                            className={titleClassName}
-                            aria-expanded={hasOpenComponentPanel}
-                            onClick={toggleAllComponentPanels}
-                        >
-                            {titleContent}
-                        </button>
-                    ) : (
-                        <div className={titleClassName}>{titleContent}</div>
-                    )}
+                    <NotebookComponentTypeLabel
+                        display={titleDisplay}
+                        hasOpenComponentPanel={hasOpenComponentPanel}
+                        onToggleAllPanels={canToggleComponentPanels ? toggleAllComponentPanels : undefined}
+                    />
                     {showModeActions || showViewModeFilters ? (
-                        <div className="MarkdownNotebook__component-mode-actions">
-                            <LemonButton
-                                aria-label={filtersLabel}
-                                size="xsmall"
-                                icon={<IconPencil />}
-                                active={componentPanels.filters}
-                                tooltip={filtersLabel}
-                                disabledReason={toolbarExtras?.filtersDisabledReason ?? undefined}
-                                onClick={() => toggleComponentPanel('filters')}
-                            />
-                            {showModeActions ? (
-                                <LemonButton
-                                    aria-label={resultsLabel}
-                                    size="xsmall"
-                                    icon={componentPanels.results ? <IconEye /> : <IconHide />}
-                                    active={componentPanels.results}
-                                    tooltip={resultsLabel}
-                                    onClick={() => toggleComponentPanel('results')}
-                                />
-                            ) : null}
-                        </div>
+                        <NotebookComponentModeActions
+                            componentPanels={componentPanels}
+                            showResultsToggle={showModeActions}
+                            filtersDisabledReason={toolbarExtras?.filtersDisabledReason ?? undefined}
+                            toggleComponentPanel={toggleComponentPanel}
+                        />
                     ) : null}
                     {ToolbarComponent ? (
                         <div className="MarkdownNotebook__component-toolbar-controls">
@@ -925,86 +832,36 @@ export function NotebookComponentShell({
                             titleBadge && 'MarkdownNotebook__component-toolbar-title-group--badged'
                         )}
                     >
-                        {mode === 'edit' ? (
-                            isTitleEditable && isEditingTitle ? (
-                                <input
-                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--input"
-                                    value={titleInputValue}
-                                    placeholder={titlePlaceholder}
-                                    aria-label="Component title"
-                                    spellCheck={false}
-                                    autoFocus
-                                    onChange={(event) => setTitleDraft(event.target.value)}
-                                    onBlur={() => {
-                                        commitTitle()
-                                        setIsEditingTitle(false)
-                                    }}
-                                    onKeyDown={handleTitleKeyDown}
-                                />
-                            ) : isTitleEditable ? (
-                                <button
-                                    type="button"
-                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
-                                    title={resolvedTitle ?? titlePlaceholder}
-                                    onClick={() => setIsEditingTitle(true)}
-                                >
-                                    {resolvedTitle ?? (
-                                        <span className="MarkdownNotebook__component-toolbar-title-placeholder">
-                                            {titlePlaceholder}
-                                        </span>
-                                    )}
-                                </button>
-                            ) : (
-                                <button
-                                    type="button"
-                                    className="MarkdownNotebook__component-toolbar-title MarkdownNotebook__component-toolbar-title--button"
-                                    title={resolvedTitle ?? titlePlaceholder}
-                                    aria-expanded={hasOpenComponentPanel}
-                                    onClick={toggleAllComponentPanels}
-                                >
-                                    {resolvedTitle ?? titlePlaceholder}
-                                </button>
-                            )
-                        ) : resolvedTitle ? (
-                            <div className="MarkdownNotebook__component-toolbar-title" title={resolvedTitle}>
-                                {resolvedTitle}
-                            </div>
-                        ) : null}
+                        <NotebookComponentHeaderTitle
+                            mode={mode}
+                            isTitleEditable={isTitleEditable}
+                            isEditingTitle={isEditingTitle}
+                            titleInputValue={titleInputValue}
+                            titlePlaceholder={titlePlaceholder}
+                            resolvedTitle={resolvedTitle}
+                            hasOpenComponentPanel={hasOpenComponentPanel}
+                            onStartEditing={() => setIsEditingTitle(true)}
+                            onDraftChange={setTitleDraft}
+                            onFinishEditing={() => {
+                                commitTitle()
+                                setIsEditingTitle(false)
+                            }}
+                            onTitleKeyDown={handleTitleKeyDown}
+                            onToggleAllPanels={toggleAllComponentPanels}
+                        />
                         {titleBadge}
                         {titleStatusTag}
                     </div>
                 )}
                 {hasToolbarMenu || mode === 'edit' || showCollapseToggle ? (
                     <div className="MarkdownNotebook__component-actions">
-                        {showCollapseToggle ? (
-                            <LemonButton
-                                aria-label={hasOpenComponentPanel ? 'Collapse' : 'Expand'}
-                                size="xsmall"
-                                icon={hasOpenComponentPanel ? <IconCollapse /> : <IconExpand />}
-                                tooltip={hasOpenComponentPanel ? 'Collapse' : 'Expand'}
-                                onClick={toggleAllComponentPanels}
-                            />
-                        ) : null}
-                        {hasToolbarMenu ? (
-                            <LemonMenu items={toolbarMenuItems} placement="bottom-end">
-                                <LemonButton
-                                    aria-label="More actions"
-                                    size="xsmall"
-                                    icon={<IconEllipsis />}
-                                    tooltip="More actions"
-                                />
-                            </LemonMenu>
-                        ) : null}
-                        {mode === 'edit' ? (
-                            <LemonButton
-                                aria-label="Delete component"
-                                size="xsmall"
-                                icon={<IconTrash />}
-                                tooltip="Delete"
-                                status="danger"
-                                onClick={deleteNode}
-                            />
-                        ) : null}
+                        <NotebookComponentActions
+                            showCollapseToggle={showCollapseToggle}
+                            hasOpenComponentPanel={hasOpenComponentPanel}
+                            onToggleAllPanels={toggleAllComponentPanels}
+                            menuItems={hasToolbarMenu ? toolbarMenuItems : null}
+                            onDelete={mode === 'edit' ? deleteNode : undefined}
+                        />
                     </div>
                 ) : null}
             </div>
@@ -1149,7 +1006,10 @@ export function NotebookComponentRenderError({
 }
 
 export function UnknownComponentView({ node }: { node: NotebookComponentBlockNode }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const [arePropsVisible, setArePropsVisible] = useState(false)
+    const propsToggleLabel = arePropsVisible ? 'Hide props' : 'Show props'
+    const propsToggleIcon = arePropsVisible ? <IconHide /> : <IconEye />
 
     return (
         <div className="MarkdownNotebook__unknown-component">
@@ -1160,13 +1020,20 @@ export function UnknownComponentView({ node }: { node: NotebookComponentBlockNod
                         The <code>{`<${node.tagName} />`}</code> tag is not registered as a markdown notebook component.
                     </span>
                 </div>
-                <LemonButton
-                    size="xsmall"
-                    icon={arePropsVisible ? <IconHide /> : <IconEye />}
-                    onClick={() => setArePropsVisible(!arePropsVisible)}
-                >
-                    {arePropsVisible ? 'Hide props' : 'Show props'}
-                </LemonButton>
+                {quillSurface ? (
+                    <Button variant="outline" onClick={() => setArePropsVisible(!arePropsVisible)}>
+                        {propsToggleIcon}
+                        {propsToggleLabel}
+                    </Button>
+                ) : (
+                    <LemonButton
+                        size="xsmall"
+                        icon={propsToggleIcon}
+                        onClick={() => setArePropsVisible(!arePropsVisible)}
+                    >
+                        {propsToggleLabel}
+                    </LemonButton>
+                )}
             </div>
             {arePropsVisible ? <pre>{JSON.stringify(node.props, null, 2)}</pre> : null}
         </div>

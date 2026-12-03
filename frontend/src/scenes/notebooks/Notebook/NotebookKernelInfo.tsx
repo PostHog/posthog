@@ -1,49 +1,46 @@
-import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconInfo } from '@posthog/icons'
 import { LemonButton, LemonSelect, LemonTag, Popover, Tooltip } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonSlider } from 'lib/lemon-ui/LemonSlider'
 import { LemonTextArea } from 'lib/lemon-ui/LemonTextArea'
 import { LemonWidget } from 'lib/lemon-ui/LemonWidget'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { SandboxHourlyPrice } from 'scenes/notebooks/Notebook/SandboxHourlyPrice'
 
-import { idleTimeoutOptions, notebookKernelInfoLogic } from './notebookKernelInfoLogic'
-import { notebookLogic } from './notebookLogic'
-import { notebookSettingsLogic } from './notebookSettingsLogic'
-
-const formatCores = (value: number): string => {
-    const formatted = value % 1 === 0 ? value.toString() : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-    return `${formatted}x`
-}
-
-const formatMemory = (value: number): string => {
-    if (value < 1) {
-        return `${Math.round(value * 1024)} MB`
-    }
-    return `${value} GB`
-}
-
-const PRICE_TOOLTIP =
-    'Billed for as long as the sandbox runs, whether or not a cell is running. Stop it to stop the charge.'
-const FREE_PRICE_TOOLTIP = 'Your organization is not charged for this sandbox. The usual rate is shown crossed out.'
+import { idleTimeoutOptions } from './notebookKernelInfoLogic'
+import {
+    FREE_PRICE_TOOLTIP,
+    PRICE_TOOLTIP,
+    formatCores,
+    formatMemory,
+    useNotebookKernelInfo,
+} from './notebookKernelInfoState'
+import { QuillNotebookKernelInfo } from './QuillNotebookKernelInfo'
 
 export const NotebookKernelInfo = (): JSX.Element => {
-    const { shortId, isShared } = useValues(notebookLogic)
-    const { setShowKernelInfo } = useActions(notebookSettingsLogic)
-    const logic = notebookKernelInfoLogic({ shortId, isShared })
-    useAttachedLogic(logic, notebookLogic)
+    const {
+        values,
+        actions,
+        closeKernelInfo,
+        refresh,
+        startOrRestartKernel,
+        startActionLabel,
+        startActionInFlight,
+        showLoadingState,
+        isDockerKernel,
+        hasKernelInfoDetails,
+    } = useNotebookKernelInfo()
+    const [isOpen, setIsOpen] = useState(false)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const {
         kernelInfo,
-        kernelInfoLoading,
         executionResult,
         actionInFlight,
         isRunning,
         statusInfo,
-        isStarting,
         hasActionInFlight,
         isModalKernel,
         selectedCpu,
@@ -61,15 +58,10 @@ export const NotebookKernelInfo = (): JSX.Element => {
         isSandboxComputeFree,
         computeBlockedReason,
         computeOptionsFailed,
-    } = useValues(logic)
+    } = values
     const {
         clearExecution,
         executeKernel,
-        loadComputeOptions,
-        loadKernelInfo,
-        restartKernel,
-        saveKernelConfig,
-        startKernel,
         stopKernel,
         setCode,
         setCpuCores,
@@ -77,13 +69,14 @@ export const NotebookKernelInfo = (): JSX.Element => {
         applyComputePreset,
         setIdleTimeoutSeconds,
         resetConfigToKernel,
-    } = useActions(logic)
-    const showLoadingState = kernelInfoLoading && !kernelInfo
+    } = actions
 
-    const isDockerKernel = kernelInfo?.backend === 'docker'
-    const startActionLabel = isRunning ? 'Restart' : 'Start'
+    if (todayRailNav) {
+        return <QuillNotebookKernelInfo />
+    }
+
     const kernelInfoDetails =
-        kernelInfo?.last_used_at || kernelInfo?.kernel_id || kernelInfo?.kernel_pid || kernelInfo?.sandbox_id ? (
+        kernelInfo && hasKernelInfoDetails ? (
             <div className="space-y-1 text-xs p-2">
                 <div className="mb-2">CPU and RAM are reservations. Usage can burst above the configured values.</div>
                 {kernelInfo.kernel_id ? <div>Kernel ID: {kernelInfo.kernel_id}</div> : null}
@@ -92,26 +85,6 @@ export const NotebookKernelInfo = (): JSX.Element => {
                 {kernelInfo.last_used_at ? <div>Last used: {kernelInfo.last_used_at}</div> : null}
             </div>
         ) : null
-    const startOrRestartKernel = (): void => {
-        if (isModalKernel && hasConfigChanges && selectedCpu != null && selectedMemory != null) {
-            saveKernelConfig(
-                {
-                    cpu_cores: selectedCpu,
-                    memory_gb: selectedMemory,
-                    idle_timeout_seconds: idleTimeoutSeconds,
-                },
-                isRunning ? 'restart' : 'start'
-            )
-            return
-        }
-        if (isRunning) {
-            restartKernel()
-            return
-        }
-        startKernel()
-    }
-    const startActionInFlight = actionInFlight.start || actionInFlight.restart || actionInFlight.save || isStarting
-    const [isOpen, setIsOpen] = useState(false)
 
     return (
         <LemonWidget
@@ -134,15 +107,12 @@ export const NotebookKernelInfo = (): JSX.Element => {
                     ) : null}
                 </div>
             }
-            onClose={() => setShowKernelInfo(false)}
+            onClose={closeKernelInfo}
             actions={
                 <LemonButton
                     size="xsmall"
                     type="secondary"
-                    onClick={() => {
-                        loadKernelInfo()
-                        loadComputeOptions()
-                    }}
+                    onClick={refresh}
                     loading={actionInFlight.refresh}
                     disabled={hasActionInFlight && !actionInFlight.refresh}
                 >

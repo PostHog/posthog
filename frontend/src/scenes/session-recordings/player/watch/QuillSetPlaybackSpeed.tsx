@@ -4,12 +4,12 @@ import { IconRabbit, IconTortoise } from '@posthog/icons'
 import { Button, cn, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@posthog/quill'
 
 import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import {
     PLAYBACK_SPEEDS,
     sessionRecordingPlayerLogic,
 } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
-import { QuillMenuItems } from 'scenes/session-recordings/playlist/QuillMenuItems'
 
 export const PLAYER_BAR_ON_CLASS = 'bg-[color-mix(in_oklab,var(--primary)_16%,transparent)]'
 

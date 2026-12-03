@@ -4,10 +4,13 @@ import { createPortal } from 'react-dom'
 import { IconX } from '@posthog/icons'
 import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+
 import { SidePanelRunner } from 'products/posthog_ai/frontend/api/runner'
 
 import { getNotebookBtwContext } from './notebookBtwContext'
 import type { NotebookBtwSession } from './notebookBtwLogic'
+import { QuillNotebookBtwFrame } from './QuillNotebookBtwFrame'
 
 const CONVERSATION_DESCRIPTION =
     'Sent messages are saved in PostHog AI history, separately from this notebook. After a refresh, reopen the conversation from history.'
@@ -30,6 +33,7 @@ export function NotebookBtw({
     onClose: () => void
     presentation: 'sidebar' | 'modal'
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const contextItems = useMemo(() => getNotebookBtwContext(session.context), [session.context])
 
     // Move the portal host so resizing preserves the composer draft and active conversation.
@@ -46,7 +50,14 @@ export function NotebookBtw({
 
     return (
         <>
-            {presentation === 'modal' ? (
+            {quillSurface ? (
+                <QuillNotebookBtwFrame
+                    presentation={presentation}
+                    description={CONVERSATION_DESCRIPTION}
+                    onClose={onClose}
+                    attachChat={attachChat}
+                />
+            ) : presentation === 'modal' ? (
                 <LemonModal isOpen title="BTW" description={CONVERSATION_DESCRIPTION} onClose={onClose} width={640}>
                     <div ref={attachChat} className="h-[65vh] min-h-0 overflow-hidden" />
                 </LemonModal>

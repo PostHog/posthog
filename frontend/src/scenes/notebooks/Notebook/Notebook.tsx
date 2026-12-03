@@ -9,6 +9,7 @@ import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { NotebookLogicProps, notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
@@ -26,7 +27,6 @@ import { NotebookLoadingState } from './NotebookLoadingState'
 import { NotebookMergeConflictDetails } from './NotebookMergeConflictDetails'
 import { NotebookNotices } from './NotebookNotices'
 import { notebookSettingsLogic } from './notebookSettingsLogic'
-import { QuillNotebookLoadingState } from './QuillNotebookLoadingState'
 
 // Counts mounted notebooks so the <body> marker class survives overlapping mounts
 // (e.g. one in the scene and one in the side panel)
@@ -84,7 +84,7 @@ export function Notebook({
         setContainerSize,
     } = useActions(logic)
     const { isMarkdownExpanded } = useValues(notebookSettingsLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const todayRailNav = !!useFeatureFlag('TODAY_RAIL_NAV')
     useAttachedContext(
         notebook && !isShared
             ? [
@@ -148,54 +148,52 @@ export function Notebook({
 
     return (
         <BindLogic logic={notebookLogic} props={logicProps}>
-            {(!notebook && notebookLoading) || !editableApplied ? (
-                todayRailNav ? (
-                    <QuillNotebookLoadingState />
-                ) : (
+            <QuillSurfaceContext.Provider value={todayRailNav}>
+                {(!notebook && notebookLoading) || !editableApplied ? (
                     <NotebookLoadingState />
-                )
-            ) : notebookMissing ? (
-                <NotFound object="notebook" />
-            ) : (
-                <div
-                    className={clsx(
-                        'Notebook',
-                        !isMarkdownExpanded && 'Notebook--compact',
-                        isMarkdownExpanded && 'Notebook--expanded',
-                        mode && `Notebook--${mode}`,
-                        size === 'small' && `Notebook--single-column`,
-                        isEditable && 'Notebook--editable',
-                        'Notebook--markdown-v2',
-                        className
-                    )}
-                    ref={ref}
-                    data-notebook-short-id={shortId}
-                >
-                    <NotebookPrintControls shortId={shortId} />
-                    <NotebookNotices shortId={shortId} />
-                    <NotebookHistoryWarning />
-                    {notebook && !isShared && !isTemplate && !isLocalOnly && mode !== 'canvas' && (
-                        <NotebookChangesNotice
-                            notebookId={shortId}
-                            markdown={getMarkdownNotebookMarkdown(notebook.content)}
-                        />
-                    )}
-                    <NotebookMergeConflictDetails />
-
-                    <div className="Notebook_content">
-                        <NotebookColumnLeft />
-                        <ErrorBoundary>
-                            <MarkdownNotebookV2
-                                collapsedToolbarContainer={collapsedToolbarContainer}
-                                debugOpen={markdownSourceOpen}
-                                onDebugOpenChange={onMarkdownSourceOpenChange}
-                                documentLayout={documentLayout}
+                ) : notebookMissing ? (
+                    <NotFound object="notebook" />
+                ) : (
+                    <div
+                        className={clsx(
+                            'Notebook',
+                            !isMarkdownExpanded && 'Notebook--compact',
+                            isMarkdownExpanded && 'Notebook--expanded',
+                            mode && `Notebook--${mode}`,
+                            size === 'small' && `Notebook--single-column`,
+                            isEditable && 'Notebook--editable',
+                            'Notebook--markdown-v2',
+                            className
+                        )}
+                        ref={ref}
+                        data-notebook-short-id={shortId}
+                    >
+                        <NotebookPrintControls shortId={shortId} />
+                        <NotebookNotices shortId={shortId} />
+                        <NotebookHistoryWarning />
+                        {notebook && !isShared && !isTemplate && !isLocalOnly && mode !== 'canvas' && (
+                            <NotebookChangesNotice
+                                notebookId={shortId}
+                                markdown={getMarkdownNotebookMarkdown(notebook.content)}
                             />
-                        </ErrorBoundary>
-                        <NotebookColumnRight />
+                        )}
+                        <NotebookMergeConflictDetails />
+
+                        <div className="Notebook_content">
+                            <NotebookColumnLeft />
+                            <ErrorBoundary>
+                                <MarkdownNotebookV2
+                                    collapsedToolbarContainer={collapsedToolbarContainer}
+                                    debugOpen={markdownSourceOpen}
+                                    onDebugOpenChange={onMarkdownSourceOpenChange}
+                                    documentLayout={documentLayout}
+                                />
+                            </ErrorBoundary>
+                            <NotebookColumnRight />
+                        </div>
                     </div>
-                </div>
-            )}
+                )}
+            </QuillSurfaceContext.Provider>
         </BindLogic>
     )
 }

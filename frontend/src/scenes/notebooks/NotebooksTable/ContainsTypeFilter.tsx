@@ -47,6 +47,18 @@ export const fromNodeTypeToLabel: Omit<
     [NotebookNodeType.SupportTickets]: 'Support tickets',
 }
 
+export const containsTypeOptions: { value: NotebookNodeType; label: string }[] = Object.entries(fromNodeTypeToLabel)
+    .filter((entry) => entry[1] !== '')
+    .map(([type, label]) => ({ value: type as NotebookNodeType, label }))
+
+export function applyContainsFilter(
+    setFilters: (selection: Partial<NotebooksListFilters>) => void,
+    contains: string[]
+): void {
+    posthog.capture('notebook containing filter applied')
+    setFilters({ contains: contains.map((x) => x as NotebookNodeType) })
+}
+
 export function ContainsTypeFilters({
     filters,
     setFilters,
@@ -60,14 +72,9 @@ export function ContainsTypeFilters({
             <LemonInputSelect
                 mode="multiple"
                 placeholder="Any content"
-                options={Object.entries(fromNodeTypeToLabel)
-                    .filter((entry) => entry[1] !== '')
-                    .map(([type, label]) => ({ key: type, label }))}
+                options={containsTypeOptions.map(({ value, label }) => ({ key: value, label }))}
                 value={filters.contains}
-                onChange={(newValue: string[]) => {
-                    posthog.capture('notebook containing filter applied')
-                    setFilters({ contains: newValue.map((x) => x as NotebookNodeType) })
-                }}
+                onChange={(newValue: string[]) => applyContainsFilter(setFilters, newValue)}
                 data-attr="notebooks-list-contains-filters"
             />
         </div>

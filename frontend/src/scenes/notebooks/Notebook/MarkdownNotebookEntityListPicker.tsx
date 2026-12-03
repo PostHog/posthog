@@ -1,16 +1,14 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonButton, LemonInput, Tooltip } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 
-export type MarkdownNotebookEntityListPickerItem = {
-    id: string | number
-    name: string
-    description?: string | null
-}
+import { MarkdownNotebookEntityListPickerItem, useEntityListPickerItems } from './markdownNotebookEntityListPickerItems'
+import { QuillMarkdownNotebookEntityListPicker } from './QuillMarkdownNotebookEntityListPicker'
 
 export type MarkdownNotebookEntityListPickerProps = {
     isOpen: boolean
@@ -34,43 +32,25 @@ export function MarkdownNotebookEntityListPicker({
     onClose,
     onSelect,
 }: MarkdownNotebookEntityListPickerProps): JSX.Element {
-    const [search, setSearch] = useState('')
-    const [items, setItems] = useState<MarkdownNotebookEntityListPickerItem[]>([])
-    const [isLoading, setIsLoading] = useState(false)
+    const { search, setSearch, filteredItems, isLoading } = useEntityListPickerItems(isOpen, loadItems)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    useEffect(() => {
-        if (!isOpen) {
-            setSearch('')
-            return
-        }
-
-        let cancelled = false
-        setIsLoading(true)
-        loadItems()
-            .then((loadedItems) => {
-                if (!cancelled) {
-                    setItems(loadedItems)
-                }
-            })
-            .catch(() => {
-                if (!cancelled) {
-                    setItems([])
-                }
-            })
-            .finally(() => {
-                if (!cancelled) {
-                    setIsLoading(false)
-                }
-            })
-        return () => {
-            cancelled = true
-        }
-    }, [isOpen, loadItems])
-
-    const normalizedSearch = search.trim().toLowerCase()
-    const filteredItems = normalizedSearch
-        ? items.filter((item) => item.name.toLowerCase().includes(normalizedSearch))
-        : items
+    if (todayRailNav) {
+        return (
+            <QuillMarkdownNotebookEntityListPicker
+                isOpen={isOpen}
+                title={title}
+                searchPlaceholder={searchPlaceholder}
+                entityIcon={entityIcon}
+                search={search}
+                setSearch={setSearch}
+                items={filteredItems}
+                isLoading={isLoading}
+                onClose={onClose}
+                onSelect={onSelect}
+            />
+        )
+    }
 
     const columns: LemonTableColumns<MarkdownNotebookEntityListPickerItem> = [
         ...(entityIcon

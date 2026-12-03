@@ -1,18 +1,16 @@
-import { useActions, useValues } from 'kea'
-import { useMemo, useState } from 'react'
-
 import { IconPin, IconPinFilled } from '@posthog/icons'
 import { LemonButton, LemonCheckbox, LemonInput } from '@posthog/lemon-ui'
 
 import { PropertiesTable } from 'lib/components/PropertiesTable'
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
-import { userPreferencesLogic } from 'lib/logic/userPreferencesLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { PropertyDefinitionType } from '~/types'
 
-import { sortProperties } from '../utils'
+import { QuillProperties } from './QuillProperties'
+import { usePropertiesFilter } from './usePropertiesFilter'
 
-interface PropertiesProps {
+export interface PropertiesProps {
     properties: Record<string, any>
     pinnedProperties: string[]
     onPin: (propertyName: string) => void
@@ -20,46 +18,26 @@ interface PropertiesProps {
     type: PropertyDefinitionType
 }
 
-export function Properties({
-    properties,
-    pinnedProperties,
-    onPin,
-    onUnpin,
-    type,
-}: PropertiesProps): JSX.Element | null {
-    const [searchTerm, setSearchTerm] = useState('')
-    const [showPinnedOnly, setShowPinnedOnly] = useState(true)
-    const { hideNullValues } = useValues(userPreferencesLogic)
-    const { setHideNullValues } = useActions(userPreferencesLogic)
+export function Properties(props: PropertiesProps): JSX.Element | null {
+    const { properties, pinnedProperties, onPin, onUnpin, type } = props
+    const quillSurface = useQuillSurface()
+    const {
+        searchTerm,
+        setSearchTerm,
+        showPinnedOnly,
+        setShowPinnedOnly,
+        hideNullValues,
+        setHideNullValues,
+        filteredProperties,
+        numProperties,
+        totalProperties,
+        emptyMessage,
+        isFiltered,
+    } = usePropertiesFilter(properties, pinnedProperties)
 
-    const filteredProperties = useMemo(() => {
-        let entries = Object.entries(properties)
-
-        if (searchTerm) {
-            const normalizedSearchTerm = searchTerm.toLowerCase()
-            entries = entries.filter(([key, value]) => {
-                return (
-                    key.toLowerCase().includes(normalizedSearchTerm) ||
-                    JSON.stringify(value).toLowerCase().includes(normalizedSearchTerm)
-                )
-            })
-        }
-
-        if (hideNullValues) {
-            entries = entries.filter(([, value]) => value !== null)
-        }
-
-        if (showPinnedOnly) {
-            entries = entries.filter(([key]) => pinnedProperties.includes(key))
-        }
-
-        entries = sortProperties(entries, pinnedProperties)
-
-        return Object.fromEntries(entries)
-    }, [properties, searchTerm, hideNullValues, showPinnedOnly, pinnedProperties])
-
-    const numProperties = Object.keys(filteredProperties).length
-    const totalProperties = Object.keys(properties).length
+    if (quillSurface) {
+        return <QuillProperties {...props} />
+    }
 
     return (
         <div className="py-2 px-4 text-xs">
@@ -82,13 +60,7 @@ export function Properties({
             </div>
 
             {numProperties === 0 ? (
-                <div className="text-muted text-center py-2 text-xs">
-                    {showPinnedOnly && !searchTerm && !hideNullValues
-                        ? `No pinned properties (${totalProperties} total)`
-                        : searchTerm || hideNullValues || showPinnedOnly
-                          ? `No properties match your filters (${totalProperties} total)`
-                          : 'No properties'}
-                </div>
+                <div className="text-muted text-center py-2 text-xs">{emptyMessage}</div>
             ) : (
                 <div>
                     {Object.entries(filteredProperties).map(([key, value], index) => {
@@ -119,7 +91,7 @@ export function Properties({
                 </div>
             )}
 
-            {(searchTerm || hideNullValues || showPinnedOnly) && numProperties > 0 && (
+            {isFiltered && numProperties > 0 && (
                 <div className="text-muted text-xs mt-1">
                     Showing {numProperties} of {totalProperties} properties
                 </div>

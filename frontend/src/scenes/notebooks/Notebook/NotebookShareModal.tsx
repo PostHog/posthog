@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import posthog from 'posthog-js'
 import { useState } from 'react'
 
 import { IconCopy } from '@posthog/icons'
@@ -8,12 +7,13 @@ import { LemonBanner, LemonButton, LemonDivider, LemonModal } from '@posthog/lem
 import { SHARING_MODAL_WIDTH, SharingModalContent } from 'lib/components/Sharing/SharingModal'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
-import { urls } from 'scenes/urls'
 
 import { AccessControlPopoutCTA } from '~/layout/navigation-3000/sidepanel/panels/access_control/AccessControlPopoutCTA'
 import { AccessControlResourceType } from '~/types'
 
 import { notebookLogic } from './notebookLogic'
+import { getNotebookShareUrl, trackNotebookSharingInterest } from './notebookShare'
+import { QuillNotebookShareModal } from './QuillNotebookShareModal'
 
 export type NotebookShareModalProps = {
     shortId: string
@@ -21,9 +21,14 @@ export type NotebookShareModalProps = {
 
 export function NotebookShareModal({ shortId }: NotebookShareModalProps): JSX.Element {
     const { isShareModalOpen } = useValues(notebookLogic({ shortId }))
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (!isShareModalOpen) {
         return <></>
+    }
+
+    if (todayRailNav) {
+        return <QuillNotebookShareModal shortId={shortId} />
     }
 
     return <OpenNotebookShareModal shortId={shortId} />
@@ -35,11 +40,7 @@ function OpenNotebookShareModal({ shortId }: NotebookShareModalProps): JSX.Eleme
     const externalSharingEnabled = useFeatureFlag('NOTEBOOK_SHARING')
     const [interestTracked, setInterestTracked] = useState(false)
 
-    const notebookUrl = urls.absolute(urls.currentProject(urls.notebook(shortId)))
-
-    const trackInterest = (): void => {
-        posthog.capture('pressed interested in notebook sharing', { url: notebookUrl })
-    }
+    const notebookUrl = getNotebookShareUrl(shortId)
 
     return (
         <LemonModal
@@ -102,7 +103,7 @@ function OpenNotebookShareModal({ shortId }: NotebookShareModalProps): JSX.Eleme
                                     children: !interestTracked ? 'I would like this!' : 'Thanks!',
                                     onClick: () => {
                                         if (!interestTracked) {
-                                            trackInterest()
+                                            trackNotebookSharingInterest(notebookUrl)
                                             setInterestTracked(true)
                                         }
                                     },

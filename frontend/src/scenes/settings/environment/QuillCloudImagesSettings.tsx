@@ -20,7 +20,7 @@ import {
 } from '@posthog/quill'
 
 import { LemonMenuItems } from 'lib/lemon-ui/LemonMenu/LemonMenu'
-import { QuillMenuItems } from 'scenes/session-recordings/playlist/QuillMenuItems'
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
 
 import type { SandboxCustomImageDTOApi } from 'products/tasks/frontend/generated/api.schemas'
 

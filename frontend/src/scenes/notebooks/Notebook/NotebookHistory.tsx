@@ -1,6 +1,4 @@
-import { JSONContent } from '@tiptap/core'
-import { useActions, useValues } from 'kea'
-import { useMemo } from 'react'
+import { useActions } from 'kea'
 
 import {
     LemonBanner,
@@ -9,40 +7,49 @@ import {
     LemonWidget,
     PaginationControl,
     ProfilePicture,
-    lemonToast,
     usePagination,
 } from '@posthog/lemon-ui'
 
-import { activityLogLogic } from 'lib/components/ActivityLog/activityLogLogic'
-import {
-    ActivityLogItem,
-    ActivityLogUserName,
-    actorEmailForLogItem,
-    userNameForLogItem,
-} from 'lib/components/ActivityLog/humanizeActivity'
+import { ActivityLogUserName, actorEmailForLogItem } from 'lib/components/ActivityLog/humanizeActivity'
 import { TZLabel } from 'lib/components/TZLabel'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
-import { ActivityScope } from '~/types'
-
+import {
+    NOTEBOOK_HISTORY_TITLE,
+    NotebookHistoryEntry,
+    useNotebookHistoryEntries,
+    useNotebookHistoryWarningActions,
+} from './notebookHistoryEntries'
 import { notebookLogic } from './notebookLogic'
+import { QuillNotebookHistory } from './QuillNotebookHistory'
+import { QuillNotebookHistoryWarning } from './QuillNotebookHistoryWarning'
 
-const getFieldChange = (logItem: ActivityLogItem, field: string): any => {
-    return logItem.detail.changes?.find((x) => x.field === field)?.after
+function NotebookHistoryEntryContent({ entry }: { entry: NotebookHistoryEntry }): JSX.Element {
+    const { logItem } = entry
+    return (
+        <span className="flex flex-1 gap-2 items-center p-2">
+            <ProfilePicture
+                user={{
+                    first_name: entry.name,
+                    email: actorEmailForLogItem(logItem) ?? undefined,
+                }}
+                type={logItem.is_system ? 'system' : 'person'}
+                size="md"
+            />
+            <span className="flex-1">
+                <ActivityLogUserName logItem={logItem} /> {entry.actionLabel}
+            </span>
+            <span className="text-secondary">
+                <TZLabel time={logItem.created_at} />
+            </span>
+            {entry.statusLabel ? <span className="text-secondary">{entry.statusLabel}</span> : null}
+        </span>
+    )
 }
 
-function NotebookHistoryList({ onItemClick }: { onItemClick: (logItem: ActivityLogItem) => void }): JSX.Element {
-    const { shortId, notebook, previewContent } = useValues(notebookLogic)
-    const { clearPreviewContent } = useActions(notebookLogic)
-
-    const logic = activityLogLogic({ scope: ActivityScope.NOTEBOOK, id: shortId })
-    const { activity, pagination, activityLoading } = useValues(logic)
-    const paginationState = usePagination(activity.results || [], pagination)
-
-    const activityWithChangedContent = useMemo(() => {
-        return activity?.results?.filter((logItem) => {
-            return !!getFieldChange(logItem, 'content') || logItem.activity === 'created'
-        })
-    }, [activity])
+function NotebookHistoryList(): JSX.Element {
+    const { entries, activityResults, activityLoading, pagination, selectEntry } = useNotebookHistoryEntries()
+    const paginationState = usePagination(activityResults, pagination)
 
     return (
         <div className="flex flex-col flex-1 overflow-hidden">
@@ -52,69 +59,23 @@ function NotebookHistoryList({ onItemClick }: { onItemClick: (logItem: ActivityL
                         <LemonSkeleton className="w-full h-10" repeat={10} />
                     </div>
                 ) : (
-                    activityWithChangedContent?.map((logItem: ActivityLogItem, idx: number) => {
-                        const name = userNameForLogItem(logItem)
-                        const isRejected = logItem.activity.startsWith('save_rejected_')
-                        const isLastSaved = !isRejected && getFieldChange(logItem, 'version') === notebook?.version
-                        // Top of page 1 = most recent attempt (what the editor is showing)
-                        const isCurrent = idx === 0 && pagination.currentPage === 1
-                        const changedContent = getFieldChange(logItem, 'content')
-                        // Current entry is also clickable
-                        const isButton = !!changedContent
-
-                        let actionLabel: string
-                        if (isRejected) {
-                            actionLabel = 'unsaved changes'
-                        } else if (changedContent) {
-                            actionLabel = 'made changes'
-                        } else {
-                            actionLabel = 'created this'
-                        }
-
-                        const buttonContent = (
-                            <span className="flex flex-1 gap-2 items-center p-2">
-                                <ProfilePicture
-                                    user={{
-                                        first_name: name,
-                                        email: actorEmailForLogItem(logItem) ?? undefined,
-                                    }}
-                                    type={logItem.is_system ? 'system' : 'person'}
-                                    size="md"
-                                />
-                                <span className="flex-1">
-                                    <ActivityLogUserName logItem={logItem} /> {actionLabel}
-                                </span>
-                                <span className="text-secondary">
-                                    <TZLabel time={logItem.created_at} />
-                                </span>
-                                {isCurrent && isLastSaved ? (
-                                    <span className="text-secondary">(Current, saved)</span>
-                                ) : isCurrent ? (
-                                    <span className="text-secondary">(Current)</span>
-                                ) : isLastSaved ? (
-                                    <span className="text-secondary">(Last saved)</span>
-                                ) : null}
-                            </span>
-                        )
-
-                        return (
-                            <li key={logItem.created_at}>
-                                {isButton ? (
-                                    <LemonButton
-                                        fullWidth
-                                        size="small"
-                                        active={isCurrent ? !previewContent : previewContent === changedContent}
-                                        onClick={() => (isCurrent ? clearPreviewContent() : onItemClick(logItem))}
-                                        noPadding
-                                    >
-                                        {buttonContent}
-                                    </LemonButton>
-                                ) : (
-                                    buttonContent
-                                )}
-                            </li>
-                        )
-                    })
+                    entries.map((entry) => (
+                        <li key={entry.logItem.created_at}>
+                            {entry.isButton ? (
+                                <LemonButton
+                                    fullWidth
+                                    size="small"
+                                    active={entry.isActive}
+                                    onClick={() => selectEntry(entry)}
+                                    noPadding
+                                >
+                                    <NotebookHistoryEntryContent entry={entry} />
+                                </LemonButton>
+                            ) : (
+                                <NotebookHistoryEntryContent entry={entry} />
+                            )}
+                        </li>
+                    ))
                 )}
             </ul>
             <div className="p-2">
@@ -125,49 +86,37 @@ function NotebookHistoryList({ onItemClick }: { onItemClick: (logItem: ActivityL
 }
 
 export function NotebookHistory(): JSX.Element {
-    const { setShowHistory, setPreviewContent } = useActions(notebookLogic)
+    const { setShowHistory } = useActions(notebookLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const onRevert = (logItem: ActivityLogItem): void => {
-        const content = logItem.detail.changes?.find((x) => x.field === 'content')?.after
-
-        if (!content) {
-            lemonToast.error('Could not revert to this version')
-            return
-        }
-        setPreviewContent(content as JSONContent)
+    if (todayRailNav) {
+        return <QuillNotebookHistory />
     }
 
     return (
-        <LemonWidget title="Notebook History" onClose={() => setShowHistory(false)}>
+        <LemonWidget title={NOTEBOOK_HISTORY_TITLE} onClose={() => setShowHistory(false)}>
             <div className="NotebookHistory">
                 <p className="m-3">
                     Below is the history of all persisted changes. You can select any version to view how it was at that
                     point in time and then choose to <b>revert to that version</b>, or <b>create a copy</b> of it.
                 </p>
 
-                <NotebookHistoryList onItemClick={onRevert} />
+                <NotebookHistoryList />
             </div>
         </LemonWidget>
     )
 }
 
 export function NotebookHistoryWarning(): JSX.Element | null {
-    const { previewContent, content } = useValues(notebookLogic)
-    const { setLocalContent, clearPreviewContent, duplicateNotebook, setShowHistory } = useActions(notebookLogic)
+    const { previewContent, cancel, revert, copy } = useNotebookHistoryWarningActions()
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (!previewContent) {
         return null
     }
 
-    const onCopy = (): void => {
-        duplicateNotebook()
-    }
-    const onRevert = (): void => {
-        // The historical doc becomes the local content and is saved through the normal
-        // markdown flow, same as any other edit.
-        clearPreviewContent()
-        setLocalContent(content)
-        setShowHistory(false)
+    if (todayRailNav) {
+        return <QuillNotebookHistoryWarning />
     }
 
     return (
@@ -180,14 +129,14 @@ export function NotebookHistoryWarning(): JSX.Element | null {
                 </span>
 
                 <span className="flex items-center gap-2">
-                    <LemonButton type="secondary" onClick={() => clearPreviewContent()}>
+                    <LemonButton type="secondary" onClick={cancel}>
                         Cancel
                     </LemonButton>
 
-                    <LemonButton type="primary" onClick={onRevert}>
+                    <LemonButton type="primary" onClick={revert}>
                         Revert to this version
                     </LemonButton>
-                    <LemonButton type="primary" onClick={onCopy}>
+                    <LemonButton type="primary" onClick={copy}>
                         Create a copy
                     </LemonButton>
                 </span>

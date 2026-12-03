@@ -7,7 +7,7 @@ import { Button, ButtonGroup, DropdownMenu, DropdownMenuContent, DropdownMenuTri
 
 import { LemonMenuItems } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { QuillMenuItems } from 'scenes/session-recordings/playlist/QuillMenuItems'
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'

@@ -1,7 +1,10 @@
 import clsx from 'clsx'
 import { ReactNode } from 'react'
 
+import { Input } from '@posthog/quill'
+
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import type { NotebookNodeSQLV2Result } from '../NotebookNodeSQLV2'
 import { NotebookDataframeResult } from '../pythonExecution'
@@ -48,12 +51,27 @@ function OutputFooter({
     NotebookJupyterCellOutputProps,
     'dataframeResult' | 'isEditable' | 'returnVariable' | 'onReturnVariableChange' | 'footerExtra'
 >): JSX.Element | null {
+    const quillSurface = useQuillSurface()
     if (!isEditable || (!dataframeResult && !footerExtra)) {
         return null
     }
     return (
         <OutputRow className="MarkdownNotebook__jupyter-output-area--muted flex flex-wrap items-center gap-3">
-            {dataframeResult && (
+            {dataframeResult && quillSurface ? (
+                <label data-quill className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span>Saved as</span>
+                    <Input
+                        type="text"
+                        size="sm"
+                        className="w-44 font-mono"
+                        value={returnVariable}
+                        onChange={(event) => onReturnVariableChange(event.target.value)}
+                        placeholder="Output dataframe name"
+                        aria-label="Output dataframe name"
+                        spellCheck={false}
+                    />
+                </label>
+            ) : dataframeResult ? (
                 <label className="flex items-center gap-1.5 text-xxs">
                     <span>Saved as</span>
                     <input
@@ -66,7 +84,7 @@ function OutputFooter({
                         spellCheck={false}
                     />
                 </label>
-            )}
+            ) : null}
             {footerExtra}
         </OutputRow>
     )

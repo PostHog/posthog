@@ -4,10 +4,12 @@ import { useEffect } from 'react'
 
 import { IconPencil } from '@posthog/icons'
 import { Spinner } from '@posthog/lemon-ui'
+import { Spinner as QuillSpinner } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { urls } from 'scenes/urls'
 
 import { Query } from '~/queries/Query/Query'
@@ -31,6 +33,7 @@ type NotebookNodeCustomerJourneyAttributes = {
 
 const Component = ({ attributes }: NotebookNodeProps<NotebookNodeCustomerJourneyAttributes>): JSX.Element | null => {
     const isJourneysEnabled = useFeatureFlag('CUSTOMER_ANALYTICS_JOURNEYS')
+    const quillSurface = useQuillSurface()
     const { expanded, notebookLogic } = useValues(notebookNodeLogic)
     const { setMenuItems, setTitlePlaceholder, setSettingsDisabledReason } = useActions(notebookNodeLogic)
     const { personId, groupKey, groupTypeIndex, tabId } = attributes
@@ -69,8 +72,8 @@ const Component = ({ attributes }: NotebookNodeProps<NotebookNodeCustomerJourney
 
     if (journeysLoading || activeInsightLoading) {
         return (
-            <div className="flex items-center justify-center p-8">
-                <Spinner />
+            <div className="flex items-center justify-center p-8" data-quill={quillSurface ? '' : undefined}>
+                {quillSurface ? <QuillSpinner /> : <Spinner />}
             </div>
         )
     }

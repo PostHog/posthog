@@ -5,20 +5,30 @@ import { type ComponentProps, useEffect, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonDialog, LemonInput, LemonMenu, LemonTabs, Spinner } from '@posthog/lemon-ui'
+import {
+    Button,
+    Callout,
+    CalloutActions,
+    CalloutContent,
+    CalloutDescription,
+    Heading,
+    Skeleton,
+    Text,
+} from '@posthog/quill'
 
-import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { cn } from 'lib/utils/css-classes'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { notebookNodeStalenessLogic } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
 import { NotebookRunAllButton } from 'scenes/notebooks/Notebook/NotebookRunAllButton'
 import { notebookRunLogic } from 'scenes/notebooks/Notebook/notebookRunLogic'
-import { urls } from 'scenes/urls'
 
 import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelTab } from '~/types'
 
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
+import { notebookAppBuilderChrome } from './notebookAppBuilderChrome'
 import { hiddenChoiceSources } from './notebookAppChoices'
 import { NotebookAppChoiceSource } from './NotebookAppChoiceSource'
 import { NotebookAppInspector } from './NotebookAppInspector'
@@ -29,6 +39,9 @@ import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
 import PublishedNotebookApp from './PublishedNotebookApp'
+import { QuillNotebookAppBuilderHeader } from './QuillNotebookAppBuilderHeader'
+import { QuillNotebookAppBuilderNotices } from './QuillNotebookAppBuilderNotices'
+import { QuillNotebookAppTabBar } from './QuillNotebookAppTabBar'
 
 function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
     return visible ? <fieldset {...props} /> : null
@@ -91,6 +104,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         unpublishApp,
         checkRelease,
     } = useActions(logic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     useEffect(() => {
         if (preview && !isRunning && !sourceSavingReason) {
             checkRelease(layout)
@@ -100,6 +114,14 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     const emptyApp = isEmptyAppLayout(layout)
     const selectedTab = layout.tabs.some((tab) => tab.id === activeTabId) ? activeTabId : (layout.tabs[0]?.id ?? '')
     if (!savedNotebook && savedNotebookLoading) {
+        if (todayRailNav) {
+            return (
+                <div data-quill className="flex flex-col gap-4 p-8" aria-busy aria-label="Loading app builder">
+                    <Skeleton className="h-6 w-48" />
+                    <Skeleton className="h-64 w-full" />
+                </div>
+            )
+        }
         return (
             <div className="p-8">
                 <Spinner />
@@ -107,14 +129,117 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         )
     }
     if (!savedNotebook) {
+        if (todayRailNav) {
+            return (
+                <div data-quill>
+                    <Callout tone="destructive">
+                        <CalloutContent>
+                            <CalloutDescription>
+                                {error || 'Could not load the app builder. Try again.'}
+                            </CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button variant="outline" onClick={loadApp}>
+                                Retry
+                            </Button>
+                        </CalloutActions>
+                    </Callout>
+                </div>
+            )
+        }
         return (
             <LemonBanner type="error" action={{ children: 'Retry', onClick: loadApp }}>
                 {error || 'Could not load the app builder. Try again.'}
             </LemonBanner>
         )
     }
-    return (
-        <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
+    const chrome = notebookAppBuilderChrome({
+        shortId,
+        savedNotebook,
+        savedNotebookLoading,
+        sourceSavingReason,
+        isPhaiSandboxFlagOn,
+        dirty,
+        preview,
+        isRunning,
+        releaseReview,
+        releaseReviewLoading,
+        error,
+        history,
+        layout,
+    })
+    const canEdit = canEditNotebook && !isTemplate
+    const askAi = (): void => {
+        setPhaiViewMode('new')
+        openSidePanel(SidePanelTab.Max)
+    }
+    const publish = (): void => (preview ? saveApp(true) : setPreview(true))
+    const renameTab = (title: string): void =>
+        changeLayout({
+            ...layout,
+            tabs: layout.tabs.map((tab) => (tab.id === selectedTab ? { ...tab, title } : tab)),
+        })
+    const previewApp = preview && (
+        <PublishedNotebookApp
+            key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
+            shortId={shortId}
+            draft={{
+                revision: notebook?.version ?? savedNotebook.version ?? 0,
+                title: savedNotebook.title || '',
+                markdown: markdownEditorValue,
+                variables,
+                layout,
+                published_at: null,
+                results_as_of: null,
+                has_previous: false,
+            }}
+        />
+    )
+    const palette = editing && (
+        <NotebookAppPalette
+            cells={cells}
+            variables={variables}
+            onAdd={addBlock}
+            onAddCell={addCell}
+            onUseNotebook={useNotebookLayout}
+        />
+    )
+    const canvas = (
+        <NotebookAppTableCanvas
+            layout={layout}
+            activeTab={selectedTab}
+            cells={cells}
+            staleNodeIds={staleNodeIds}
+            variables={variables}
+            editing={editing}
+            selectedId={selectedBlockId}
+            canInteract={canEdit}
+            onSelect={selectBlock}
+            onResize={updateBlock}
+            onMove={moveBlock}
+            onMoveBy={moveBlockBy}
+            onDuplicate={duplicateBlock}
+            onRemove={removeBlock}
+            onSource={openSource}
+            onChooseTemplate={editing && emptyApp ? () => setTemplateModalOpen(true) : undefined}
+            onInput={setInputValues}
+            onCellOutput={updateCellOutput}
+        />
+    )
+    const inspector = editing && (
+        <NotebookAppInspector
+            layout={layout}
+            block={selectedBlock}
+            cells={cells}
+            variables={variables}
+            onLayout={changeLayout}
+            onBlock={updateBlock}
+            onClose={() => selectBlock(null)}
+            onSource={openSource}
+        />
+    )
+    const sharedTop = (
+        <>
             <NotebookAppEditorAgentContext shortId={shortId} />
             {editing && templateModalOpen && (
                 <NotebookAppTemplateModal
@@ -123,36 +248,98 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     onClose={() => setTemplateModalOpen(false)}
                 />
             )}
-            {canEditNotebook &&
-                !isTemplate &&
+            {canEdit &&
                 hiddenChoiceSources(cells, layout.blocks, selectedTab).map((cell) => (
                     <NotebookAppChoiceSource key={cell.id} shortId={shortId} cell={cell} />
                 ))}
+        </>
+    )
+
+    if (todayRailNav) {
+        return (
+            <div data-quill className="NotebookAppBuilder mt-4 flex flex-col gap-4" data-attr="notebook-app-builder">
+                {sharedTop}
+                <QuillNotebookAppBuilderHeader
+                    shortId={shortId}
+                    chrome={chrome}
+                    canEdit={canEdit}
+                    editing={editing}
+                    emptyApp={emptyApp}
+                    preview={preview}
+                    published={!!savedNotebook.app_published}
+                    saving={savedNotebookLoading}
+                    onAskAi={askAi}
+                    onTogglePreview={() => setPreview(!preview)}
+                    onSave={() => saveApp(false)}
+                    onPublish={publish}
+                    onAddFromTemplate={() => setTemplateModalOpen(true)}
+                    onUndo={undo}
+                    onRedo={redo}
+                    onAppSettings={() => selectBlock(null)}
+                    onUnpublish={unpublishApp}
+                />
+                <QuillNotebookAppBuilderNotices
+                    error={error}
+                    runningLabel={isRunning ? progressLabel || 'Updating notebook results…' : null}
+                    agentUpdatePending={agentUpdatePending}
+                    onLoadSavedDraft={loadApp}
+                />
+                {preview && <NotebookAppPublicationChecks shortId={shortId} sourceSavingReason={sourceSavingReason} />}
+                {previewApp}
+                <DraftWorkspace visible={!preview} disabled={savedNotebookLoading} className="border-0 p-0 m-0 min-w-0">
+                    <div className={editing ? 'NotebookAppBuilder__workspace' : ''}>
+                        {palette}
+                        <main
+                            className={cn(
+                                'flex min-w-0 flex-col gap-4',
+                                !layout.full_width && 'NotebookAppBuilder__page'
+                            )}
+                        >
+                            <div className="flex flex-col gap-1">
+                                <Heading size="2xl" render={<h1 className="m-0" />}>
+                                    {layout.title || notebook?.title || 'Untitled app'}
+                                </Heading>
+                                {layout.description && (
+                                    <Text size="xs" variant="muted" render={<p className="m-0" />}>
+                                        {layout.description}
+                                    </Text>
+                                )}
+                            </div>
+                            <QuillNotebookAppTabBar
+                                layout={layout}
+                                selectedTab={selectedTab}
+                                editing={editing}
+                                chrome={chrome}
+                                onSelectTab={selectTab}
+                                onAddTab={addTab}
+                                onRemoveTab={() => removeTab(selectedTab)}
+                                onRenameTab={renameTab}
+                            />
+                            {canvas}
+                        </main>
+                        {inspector}
+                    </div>
+                </DraftWorkspace>
+            </div>
+        )
+    }
+
+    return (
+        <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
+            {sharedTop}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
                     <h2 className="m-0">App builder</h2>
-                    <span className="text-secondary text-xs">
-                        {dirty ? 'Unsaved changes' : savedNotebook.app_draft ? 'Draft saved' : 'New app'}
-                    </span>
+                    <span className="text-secondary text-xs">{chrome.status}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {canEditNotebook && !isTemplate && (
+                    {canEdit && (
                         <>
                             <LemonButton
                                 type="secondary"
                                 size="small"
-                                disabledReason={
-                                    (!isPhaiSandboxFlagOn
-                                        ? 'App building requires access to PostHog AI 2.0.'
-                                        : undefined) ||
-                                    sourceSavingReason ||
-                                    (savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined) ||
-                                    (dirty ? 'Save your draft before asking AI to edit it.' : undefined)
-                                }
-                                onClick={() => {
-                                    setPhaiViewMode('new')
-                                    openSidePanel(SidePanelTab.Max)
-                                }}
+                                disabledReason={chrome.askAiDisabledReason}
+                                onClick={askAi}
                                 data-attr="notebook-app-ask-ai"
                             >
                                 Ask AI
@@ -160,11 +347,11 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             <LemonButton
                                 type="secondary"
                                 size="small"
-                                disabledReason={preview ? undefined : sourceSavingReason}
+                                disabledReason={chrome.previewDisabledReason}
                                 onClick={() => setPreview(!preview)}
                                 data-attr="notebook-app-preview"
                             >
-                                {preview ? 'Back to builder' : 'Preview'}
+                                {chrome.previewLabel}
                             </LemonButton>
                             {preview && (
                                 <BindLogic logic={notebookLogic} props={{ shortId }}>
@@ -176,7 +363,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 size="small"
                                 loading={savedNotebookLoading}
                                 onClick={() => saveApp(false)}
-                                disabledReason={sourceSavingReason || (!dirty ? 'No unsaved changes' : undefined)}
+                                disabledReason={chrome.saveDisabledReason}
                                 data-attr="notebook-app-save"
                             >
                                 Save draft
@@ -185,67 +372,45 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 type="primary"
                                 size="small"
                                 loading={savedNotebookLoading}
-                                onClick={() => (preview ? saveApp(true) : setPreview(true))}
-                                disabledReason={
-                                    sourceSavingReason ||
-                                    (preview &&
-                                    (isRunning ||
-                                        releaseReviewLoading ||
-                                        !releaseReview ||
-                                        error ||
-                                        releaseReview.problems.length)
-                                        ? 'Check the preview before publishing.'
-                                        : undefined)
-                                }
+                                onClick={publish}
+                                disabledReason={chrome.publishDisabledReason}
                                 data-attr="notebook-app-publish"
                             >
-                                {preview ? 'Publish release' : 'Review and publish'}
+                                {chrome.publishLabel}
                             </LemonButton>
                         </>
                     )}
                     <LemonMenu
                         items={[
-                            { label: 'Open notebook', to: urls.notebook(shortId) },
+                            { label: 'Open notebook', to: chrome.notebookUrl },
                             editing &&
                                 !emptyApp && {
                                     label: 'Add from template…',
                                     'data-attr': 'notebook-app-add-from-template',
-                                    disabledReason: savedNotebookLoading
-                                        ? 'Wait for the draft to finish saving.'
-                                        : undefined,
+                                    disabledReason: chrome.templateDisabledReason,
                                     onClick: () => setTemplateModalOpen(true),
                                 },
                             ...(savedNotebook.app_published
-                                ? [{ label: 'View published app', to: `${urls.notebook(shortId)}?view=app` }]
+                                ? [{ label: 'View published app', to: chrome.appUrl }]
                                 : []),
                             {
                                 label: 'Copy app link',
-                                disabledReason: !savedNotebook.app_published ? 'Publish a layout first' : undefined,
-                                onClick: () =>
-                                    void copyToClipboard(
-                                        `${window.location.origin}${urls.notebook(shortId)}?view=app`,
-                                        'App link'
-                                    ),
+                                disabledReason: chrome.copyLinkDisabledReason,
+                                onClick: chrome.copyAppLink,
                             },
-                            ...(canEditNotebook && !isTemplate
+                            ...(canEdit
                                 ? [
                                       {
                                           label: 'Edit history',
                                           items: [
                                               {
                                                   label: 'Undo',
-                                                  disabledReason:
-                                                      !history.past.length || savedNotebookLoading
-                                                          ? 'Nothing to undo'
-                                                          : undefined,
+                                                  disabledReason: chrome.undoDisabledReason,
                                                   onClick: undo,
                                               },
                                               {
                                                   label: 'Redo',
-                                                  disabledReason:
-                                                      !history.future.length || savedNotebookLoading
-                                                          ? 'Nothing to redo'
-                                                          : undefined,
+                                                  disabledReason: chrome.redoDisabledReason,
                                                   onClick: redo,
                                               },
                                           ],
@@ -254,10 +419,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                       {
                                           label: 'Unpublish',
                                           status: 'danger' as const,
-                                          disabledReason:
-                                              !savedNotebook.app_published || savedNotebookLoading
-                                                  ? 'No published app'
-                                                  : undefined,
+                                          disabledReason: chrome.unpublishDisabledReason,
                                           onClick: unpublishApp,
                                       },
                                   ]
@@ -299,33 +461,10 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     AI updated this app. Your local changes have been kept.
                 </LemonBanner>
             )}
-            {preview && (
-                <PublishedNotebookApp
-                    key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
-                    shortId={shortId}
-                    draft={{
-                        revision: notebook?.version ?? savedNotebook.version ?? 0,
-                        title: savedNotebook.title || '',
-                        markdown: markdownEditorValue,
-                        variables,
-                        layout,
-                        published_at: null,
-                        results_as_of: null,
-                        has_previous: false,
-                    }}
-                />
-            )}
+            {previewApp}
             <DraftWorkspace visible={!preview} disabled={savedNotebookLoading} className="border-0 p-0 m-0 min-w-0">
                 <div className={editing ? 'NotebookAppBuilder__workspace' : ''}>
-                    {editing && (
-                        <NotebookAppPalette
-                            cells={cells}
-                            variables={variables}
-                            onAdd={addBlock}
-                            onAddCell={addCell}
-                            onUseNotebook={useNotebookLayout}
-                        />
-                    )}
+                    {palette}
                     <main className={cn('min-w-0', !layout.full_width && 'NotebookAppBuilder__page')}>
                         <div className="mb-4">
                             <h1 className="mb-2">{layout.title || notebook?.title || 'Untitled app'}</h1>
@@ -343,14 +482,13 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                         {
                                             label: 'Add tab',
                                             icon: <IconPlus />,
-                                            disabledReason: layout.tabs.length >= 20 ? 'Maximum 20 tabs' : undefined,
+                                            disabledReason: chrome.addTabDisabledReason,
                                             onClick: addTab,
                                         },
                                         {
                                             label: 'Remove tab',
                                             status: 'danger',
-                                            disabledReason:
-                                                layout.tabs.length <= 1 ? 'Keep at least one tab' : undefined,
+                                            disabledReason: chrome.removeTabDisabledReason,
                                             onClick: () => removeTab(selectedTab),
                                         },
                                     ]}
@@ -368,49 +506,12 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 aria-label="Tab name"
                                 value={layout.tabs.find((tab) => tab.id === selectedTab)?.title ?? ''}
                                 maxLength={80}
-                                onChange={(title) =>
-                                    changeLayout({
-                                        ...layout,
-                                        tabs: layout.tabs.map((tab) =>
-                                            tab.id === selectedTab ? { ...tab, title } : tab
-                                        ),
-                                    })
-                                }
+                                onChange={renameTab}
                             />
                         )}
-                        <NotebookAppTableCanvas
-                            layout={layout}
-                            activeTab={selectedTab}
-                            cells={cells}
-                            staleNodeIds={staleNodeIds}
-                            variables={variables}
-                            editing={editing}
-                            selectedId={selectedBlockId}
-                            canInteract={canEditNotebook && !isTemplate}
-                            onSelect={selectBlock}
-                            onResize={updateBlock}
-                            onMove={moveBlock}
-                            onMoveBy={moveBlockBy}
-                            onDuplicate={duplicateBlock}
-                            onRemove={removeBlock}
-                            onSource={openSource}
-                            onChooseTemplate={editing && emptyApp ? () => setTemplateModalOpen(true) : undefined}
-                            onInput={setInputValues}
-                            onCellOutput={updateCellOutput}
-                        />
+                        {canvas}
                     </main>
-                    {editing && (
-                        <NotebookAppInspector
-                            layout={layout}
-                            block={selectedBlock}
-                            cells={cells}
-                            variables={variables}
-                            onLayout={changeLayout}
-                            onBlock={updateBlock}
-                            onClose={() => selectBlock(null)}
-                            onSource={openSource}
-                        />
-                    )}
+                    {inspector}
                 </div>
             </DraftWorkspace>
         </div>

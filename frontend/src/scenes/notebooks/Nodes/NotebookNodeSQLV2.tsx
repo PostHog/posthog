@@ -1,13 +1,8 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { IconEllipsis } from '@posthog/icons'
-import { LemonMenu } from '@posthog/lemon-ui'
-
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
 import { useNotebookJupyterCommands } from 'lib/components/MarkdownNotebook/jupyterMode'
-import { LemonButton } from 'lib/lemon-ui/LemonButton'
-import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
@@ -24,16 +19,20 @@ import type { SavedSqlResultTable } from 'products/notebooks/frontend/sqlResultS
 
 import { notebookJupyterLogic } from '../Notebook/notebookJupyterLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
 import { notebookDataframeHintLogic } from './components/notebookDataframeHintLogic'
 import { NotebookDataframeHintPopover } from './components/NotebookDataframeHintPopover'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
-import { getCellLabel } from './components/NotebookNodeTitle'
+import { NotebookReturnVariableUsage } from './components/NotebookReturnVariableUsage'
 import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
 import { NotebookCodeSQLEditorSettings } from './components/NotebookSQLEditor'
+import { NotebookSQLJupyterActions } from './components/NotebookSQLJupyterActions'
+import { NotebookSQLOutputTabs } from './components/NotebookSQLOutputTabs'
 import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
+import { getCellLabel } from './components/useNotebookNodeTitle'
 import { notebookNodeLogic } from './notebookNodeLogic'
 import { initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
 import { SQL_V2_DEFAULT_PAGE_SIZE } from './notebookNodeSQLV2Logic'
@@ -152,23 +151,6 @@ export const toCachedResults = (result: NotebookNodeSQLV2Result): HogQLQueryResp
         ? result.types.map(([column, type]): [string, string] => [column, toClickhouseTypeName(type)])
         : inferTypes(result),
 })
-
-function sqlOutputActions(
-    chartToggle: JSX.Element | null,
-    items: ReturnType<typeof sqlResultMenu>
-): JSX.Element | null {
-    if (!items.length) {
-        return chartToggle
-    }
-    return (
-        <>
-            {chartToggle}
-            <LemonMenu items={items} placement="bottom-end">
-                <LemonButton size="xsmall" icon={<IconEllipsis />} aria-label="SQL result actions" />
-            </LemonMenu>
-        </>
-    )
-}
 
 const Component = ({
     attributes,
@@ -401,22 +383,22 @@ const Component = ({
                 onReturnVariableChange={(returnVariable) => updateAttributes({ returnVariable })}
                 isEditable={isEditable}
                 valueOverride={showsChart ? <div className="h-80 flex flex-col">{visualization}</div> : undefined}
-                footerExtra={sqlOutputActions(
-                    cachedResults ? (
-                        <LemonButton
-                            size="xsmall"
-                            onClick={() =>
-                                updateAttributes({
-                                    outputTab: showsChart ? OutputTab.Results : OutputTab.Visualization,
-                                })
+                footerExtra={
+                    cachedResults || resultMenu.length ? (
+                        <NotebookSQLJupyterActions
+                            showsChart={showsChart}
+                            onToggleChart={
+                                cachedResults
+                                    ? () =>
+                                          updateAttributes({
+                                              outputTab: showsChart ? OutputTab.Results : OutputTab.Visualization,
+                                          })
+                                    : undefined
                             }
-                            data-attr="notebook-jupyter-sql-toggle-chart"
-                        >
-                            {showsChart ? 'Show table' : 'Show chart'}
-                        </LemonButton>
-                    ) : null,
-                    resultMenu
-                )}
+                            items={resultMenu}
+                        />
+                    ) : null
+                }
             />
         )
     }
@@ -442,21 +424,26 @@ const Component = ({
                     </div>
                 ) : null}
                 {isRunning && pendingKernelStart ? (
-                    <div className="shrink-0 px-2 pt-1 pb-2 text-xs text-muted">Starting compute sandbox…</div>
+                    <NotebookCellMessage className="shrink-0 px-2 pt-1 pb-2">
+                        Starting compute sandbox…
+                    </NotebookCellMessage>
                 ) : null}
                 {resultRestoreUnavailable ? (
-                    <div className="p-2 text-xs text-muted">Run the cell again to see its full results.</div>
+                    <NotebookCellMessage className="p-2">
+                        Run the cell again to see its full results.
+                    </NotebookCellMessage>
                 ) : isRestoringResult ? (
-                    <div className="p-2 text-xs text-muted">Loading saved results…</div>
+                    <NotebookCellMessage className="p-2">Loading saved results…</NotebookCellMessage>
                 ) : null}
                 {runError ? (
-                    <div className="p-2 text-xs font-mono text-danger whitespace-pre-wrap">{runError}</div>
+                    <NotebookCellMessage variant="error" className="p-2">
+                        {runError}
+                    </NotebookCellMessage>
                 ) : dataframeResult && cachedResults ? (
                     <>
                         <NotebookCellOutputHeader>
-                            <LemonTabs
-                                size="small"
-                                activeKey={activeTab}
+                            <NotebookSQLOutputTabs
+                                activeTab={activeTab}
                                 onChange={(tab) => {
                                     // Charts need vertical room; the default node height only fits a few table rows.
                                     const height =
@@ -466,13 +453,6 @@ const Component = ({
                                             : attributes.height
                                     updateAttributes({ outputTab: tab, height })
                                 }}
-                                // The strip already carries the bottom border, and the bar draws
-                                // its own as a ::before, so two 1px lines stack without this.
-                                barClassName="mb-0 before:hidden"
-                                tabs={[
-                                    { key: OutputTab.Results, label: 'Results' },
-                                    { key: OutputTab.Visualization, label: 'Visualization' },
-                                ]}
                             />
                         </NotebookCellOutputHeader>
                         {activeTab === OutputTab.Results ? (
@@ -512,7 +492,9 @@ const Component = ({
                         )}
                     </>
                 ) : (
-                    <div className="text-xs text-muted font-mono p-2">Run the query to see execution results.</div>
+                    <NotebookCellMessage variant="code" className="p-2">
+                        Run the query to see execution results.
+                    </NotebookCellMessage>
                 )}
             </div>
             <NotebookCellOutputNameFooter
@@ -525,22 +507,14 @@ const Component = ({
                     notebookShortId={notebookShortId}
                     referenceElement={returnVariableInput}
                 />
-                {returnVariableError ? <span className="text-danger">{returnVariableError}</span> : null}
-                {sqlV2ReturnVariableUsage.length > 0 ? (
-                    <span className="text-muted">
-                        Used in{' '}
-                        {sqlV2ReturnVariableUsage.map((usage) => (
-                            <button
-                                key={usage.nodeId}
-                                type="button"
-                                className="text-muted hover:text-default underline underline-offset-2 ml-1"
-                                onClick={() => navigateToNode(usage.nodeId)}
-                            >
-                                {usageLabel(usage.nodeIndex, usage.title)}
-                            </button>
-                        ))}
-                    </span>
-                ) : null}
+                <NotebookReturnVariableUsage
+                    error={returnVariableError}
+                    usages={sqlV2ReturnVariableUsage.map((usage) => ({
+                        nodeId: usage.nodeId,
+                        label: usageLabel(usage.nodeIndex, usage.title),
+                    }))}
+                    onNavigate={navigateToNode}
+                />
             </NotebookCellOutputNameFooter>
         </div>
     )

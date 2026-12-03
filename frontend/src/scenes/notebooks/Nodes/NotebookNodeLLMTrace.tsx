@@ -3,7 +3,6 @@ import { useEffect } from 'react'
 
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { defineNotebookWidgetViews, getNotebookWidgetDefaultView } from 'scenes/notebooks/notebookWidgetCatalog'
 import { urls } from 'scenes/urls'
@@ -33,6 +32,7 @@ import { formatLLMCost, formatLLMLatency, formatLLMUsage } from 'products/ai_obs
 import { CUSTOMER_ANALYTICS_DEFAULT_QUERY_TAGS } from 'products/customer_analytics/frontend/constants'
 
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { getCustomerProfileRemoveMenuItem } from './customerProfileNotebookNodeMenu'
 import { createPostHogWidgetNode } from './NodeWrapper'
 import { notebookNodeLogic } from './notebookNodeLogic'
@@ -208,7 +208,7 @@ function SingleTraceSummary(props: NotebookNodeProps<NotebookNodeLLMTraceAttribu
     if (responseLoading && !trace) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }

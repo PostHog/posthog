@@ -2,7 +2,9 @@ import { FormEvent, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useR
 
 import { IconCopy } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import { updateNotebookCodeBlockText } from './documentModel'
@@ -167,6 +169,7 @@ export function EditableCodeBlock({
     handleSelectionChange: () => void
     startTextSelectionPointer: (event: TextSelectionPointerStartEvent) => void
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const elementRef = useRef<HTMLPreElement | null>(null)
     const frameRef = useRef<HTMLDivElement | null>(null)
     const skipDomSyncForTextRef = useRef<string | null>(null)
@@ -319,14 +322,26 @@ export function EditableCodeBlock({
                 suppressContentEditableWarning
             />
             <div className="MarkdownNotebook__code-block-actions" contentEditable={false}>
-                <LemonButton
-                    size="xsmall"
-                    icon={<IconCopy />}
-                    tooltip="Copy code"
-                    aria-label="Copy code"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => void copyToClipboard(node.text, 'code')}
-                />
+                {quillSurface ? (
+                    <Button
+                        size="icon"
+                        tooltip="Copy code"
+                        aria-label="Copy code"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void copyToClipboard(node.text, 'code')}
+                    >
+                        <IconCopy />
+                    </Button>
+                ) : (
+                    <LemonButton
+                        size="xsmall"
+                        icon={<IconCopy />}
+                        tooltip="Copy code"
+                        aria-label="Copy code"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void copyToClipboard(node.text, 'code')}
+                    />
+                )}
             </div>
         </div>
     )

@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { FocusEvent, KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { ChangeEvent, FocusEvent, KeyboardEvent, MutableRefObject, useEffect, useRef, useState } from 'react'
 
 import { IconCheck, IconComment, IconSend, IconTrash } from '@posthog/icons'
 import { LemonButton, ProfilePicture } from '@posthog/lemon-ui'
@@ -12,8 +12,11 @@ import {
 } from 'lib/components/MarkdownNotebook/types'
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { uuid } from 'lib/utils/dom'
 import { userLogic } from 'scenes/userLogic'
+
+import { QuillNotebookDiscussionComment } from './QuillNotebookDiscussionComment'
 
 /**
  * One human reply inside a `<Comment ref="…" replies={[…]} />` tag. Replies live in the
@@ -58,20 +61,35 @@ export function getNotebookDiscussionCommentTitle(node: NotebookComponentBlockNo
     return firstReply ? firstReply.text : 'Comment thread'
 }
 
-/**
- * A Google Docs-style inline comment thread anchored to highlighted text: the thread hangs
- * in the right margin and the `<ref>` tag it points at gets a persistent highlight.
- * Deleting the thread also unwraps the highlight (handled by the editor); removing the
- * highlight leaves the thread in place — it holds people's replies and is deleted
- * separately.
- */
-export function NotebookDiscussionComment({
+export type NotebookDiscussionCommentState = {
+    replies: NotebookCommentReply[]
+    draft: string
+    draftText: string
+    repliesRef: MutableRefObject<HTMLDivElement | null>
+    isEditable: boolean
+    isResolved: boolean
+    showComposer: boolean
+    autoFocusComposer: boolean
+    setIsHovered: (isHovered: boolean) => void
+    setIsComposerOpen: (isOpen: boolean) => void
+    submitReply: () => void
+    openComposer: () => void
+    toggleResolved: () => void
+    changeDraft: (event: ChangeEvent<HTMLTextAreaElement>) => void
+    handleComposerBlur: (event: FocusEvent<HTMLDivElement>) => void
+    handleComposerKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+}
+
+/** The thread's draft, composer visibility and handlers, shared by the LemonUI and quill threads. */
+export function useNotebookDiscussionComment({
     node,
     mode,
     notebookMode,
     updateProps,
-    deleteNode,
-}: NotebookComponentRenderProps): JSX.Element {
+}: Pick<
+    NotebookComponentRenderProps,
+    'node' | 'mode' | 'notebookMode' | 'updateProps'
+>): NotebookDiscussionCommentState {
     const { user } = useValues(userLogic)
     const replies = getNotebookCommentReplies(node.props.replies)
     const refId = typeof node.props.ref === 'string' ? node.props.ref : null
@@ -148,6 +166,77 @@ export function NotebookDiscussionComment({
         }
     }
 
+    const toggleResolved = (): void => {
+        if (isResolved) {
+            openComposer()
+        }
+        updateProps({ resolved: !isResolved })
+    }
+
+    const changeDraft = (event: ChangeEvent<HTMLTextAreaElement>): void => {
+        event.stopPropagation()
+        setDraft(event.currentTarget.value)
+    }
+
+    return {
+        replies,
+        draft,
+        draftText,
+        repliesRef,
+        isEditable,
+        isResolved,
+        showComposer,
+        autoFocusComposer: shouldFocusComposer || wasNotebookNodeJustInserted(node.id),
+        setIsHovered,
+        setIsComposerOpen,
+        submitReply,
+        openComposer,
+        toggleResolved,
+        changeDraft,
+        handleComposerBlur,
+        handleComposerKeyDown,
+    }
+}
+
+/**
+ * A Google Docs-style inline comment thread anchored to highlighted text: the thread hangs
+ * in the right margin and the `<ref>` tag it points at gets a persistent highlight.
+ * Deleting the thread also unwraps the highlight (handled by the editor); removing the
+ * highlight leaves the thread in place — it holds people's replies and is deleted
+ * separately.
+ */
+export function NotebookDiscussionComment({
+    node,
+    mode,
+    notebookMode,
+    updateProps,
+    deleteNode,
+}: NotebookComponentRenderProps): JSX.Element {
+    const state = useNotebookDiscussionComment({ node, mode, notebookMode, updateProps })
+    const quillSurface = useQuillSurface()
+    const {
+        replies,
+        draft,
+        repliesRef,
+        isEditable,
+        isResolved,
+        showComposer,
+        autoFocusComposer,
+        setIsHovered,
+        setIsComposerOpen,
+        submitReply,
+        openComposer,
+        toggleResolved,
+        changeDraft,
+        handleComposerBlur,
+        handleComposerKeyDown,
+        draftText,
+    } = state
+
+    if (quillSurface) {
+        return <QuillNotebookDiscussionComment state={state} deleteNode={deleteNode} />
+    }
+
     return (
         <div
             className="MarkdownNotebook__discussion-comment"
@@ -186,15 +275,12 @@ export function NotebookDiscussionComment({
                             <textarea
                                 className="LemonTextArea MarkdownNotebook__discussion-comment-input w-full rounded"
                                 value={draft}
-                                onChange={(event) => {
-                                    event.stopPropagation()
-                                    setDraft(event.currentTarget.value)
-                                }}
+                                onChange={changeDraft}
                                 onKeyDown={handleComposerKeyDown}
                                 onFocus={() => setIsComposerOpen(true)}
                                 placeholder={replies.length ? 'Reply...' : 'Comment...'}
                                 rows={1}
-                                autoFocus={shouldFocusComposer || wasNotebookNodeJustInserted(node.id)}
+                                autoFocus={autoFocusComposer}
                                 data-attr="notebook-discussion-comment-input"
                             />
                         </div>
@@ -213,12 +299,7 @@ export function NotebookDiscussionComment({
                         <LemonButton
                             size="xsmall"
                             icon={<IconCheck />}
-                            onClick={() => {
-                                if (isResolved) {
-                                    openComposer()
-                                }
-                                updateProps({ resolved: !isResolved })
-                            }}
+                            onClick={toggleResolved}
                             data-attr="notebook-discussion-comment-resolve"
                         >
                             {isResolved ? 'Reopen' : 'Resolve'}

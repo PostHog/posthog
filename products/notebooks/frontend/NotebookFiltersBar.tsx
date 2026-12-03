@@ -1,10 +1,12 @@
 import { useActions, useValues } from 'kea'
 
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import type { NotebookNodeLogicProps } from 'scenes/notebooks/Nodes/notebookNodeLogic'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { NotebookNodeType } from 'scenes/notebooks/types'
@@ -31,21 +33,33 @@ export function NotebookFiltersBar(): JSX.Element | null {
     const logic = notebookFilterLogic({ shortId })
     const { filters } = useValues(logic)
     const { setFilters } = useActions(logic)
+    const quillSurface = useQuillSurface()
     if (isShared || mode === 'canvas') {
         return null
     }
 
-    const clearFiltersButton = filters && (
-        <LemonButton size="small" onClick={() => setFilters(null)}>
-            Clear notebook filters
-        </LemonButton>
-    )
+    const clearFiltersButton =
+        filters &&
+        (quillSurface ? (
+            <Button variant="default" onClick={() => setFilters(null)}>
+                Clear notebook filters
+            </Button>
+        ) : (
+            <LemonButton size="small" onClick={() => setFilters(null)}>
+                Clear notebook filters
+            </LemonButton>
+        ))
     if (!Object.values(nodeLogics).some((node) => isFilterableBlock(node.props))) {
         return clearFiltersButton
     }
 
     return (
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Notebook filters">
+        <div
+            className="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label="Notebook filters"
+            data-quill={quillSurface ? '' : undefined}
+        >
             <DateFilter
                 size="small"
                 showCustom

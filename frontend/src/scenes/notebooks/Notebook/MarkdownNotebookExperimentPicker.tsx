@@ -3,10 +3,12 @@ import { useEffect } from 'react'
 
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 
 import { addExperimentsToNotebookModalLogic } from '../AddExperimentsToNotebookModal/addExperimentsToNotebookModalLogic'
 import { ExperimentsNotebookTable } from '../AddExperimentsToNotebookModal/ExperimentsNotebookTable'
+import { QuillNotebookPickerDialog } from './QuillNotebookPickerDialog'
 
 export type MarkdownNotebookExperimentPickerProps = {
     isOpen: boolean
@@ -22,6 +24,7 @@ export function MarkdownNotebookExperimentPicker({
     onSelect,
 }: MarkdownNotebookExperimentPickerProps): JSX.Element {
     const { loadExperiments, closeModal } = useActions(addExperimentsToNotebookModalLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     // The table reads from the shared experiments logic, so this picker drives its lifecycle: load on
     // open, and reset filters on close so a stale search query doesn't carry over to the next open.
@@ -33,6 +36,19 @@ export function MarkdownNotebookExperimentPicker({
             closeModal()
         }
     }, [isOpen, loadExperiments, closeModal])
+
+    if (todayRailNav) {
+        return (
+            <QuillNotebookPickerDialog
+                isOpen={isOpen}
+                title={title}
+                onClose={onClose}
+                closeDataAttr="markdown-notebook-experiment-cancel"
+            >
+                <ExperimentsNotebookTable onSelect={onSelect} />
+            </QuillNotebookPickerDialog>
+        )
+    }
 
     return (
         <LemonModal

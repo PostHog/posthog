@@ -1,8 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { LemonDivider } from '@posthog/lemon-ui'
-
 import { NotFound } from 'lib/components/NotFound'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
@@ -20,6 +18,7 @@ import { FeatureFlagBasicType } from '~/types'
 import { SurveyResult } from 'products/surveys/frontend/SurveyResult'
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeSeparator } from './components/NotebookNodeSeparator'
 import { buildFlagContent } from './NotebookNodeFlag'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
@@ -75,7 +74,7 @@ const Component = ({ attributes }: NotebookNodeProps<SurveyNotebookWidgetAttribu
                         {survey.description && (
                             <>
                                 <div className="p-2">{survey.description}</div>
-                                <LemonDivider className="my-0" />
+                                <NotebookNodeSeparator />
                             </>
                         )}
                         {!survey.start_date ? (

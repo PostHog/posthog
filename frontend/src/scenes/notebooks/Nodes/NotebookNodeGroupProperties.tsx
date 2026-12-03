@@ -1,7 +1,5 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonSkeleton } from '@posthog/lemon-ui'
-
 import { NotFound } from 'lib/components/NotFound'
 import { userPreferencesLogic } from 'lib/logic/userPreferencesLogic'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
@@ -11,6 +9,7 @@ import { PropertyDefinitionType } from '~/types'
 import { groupLogic } from 'products/groups/frontend/logics/groupLogic'
 
 import { NotebookNodeType } from '../types'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { Properties } from './components/Properties'
 import { notebookNodeLogic } from './notebookNodeLogic'
 
@@ -22,7 +21,7 @@ const Component = (): JSX.Element | null => {
     const { pinGroupProperty, unpinGroupProperty } = useActions(userPreferencesLogic)
 
     if (groupDataLoading) {
-        return <LemonSkeleton className="h-6" />
+        return <NotebookNodeSkeleton className="h-6" />
     } else if (!groupData) {
         return <NotFound object="group" />
     }

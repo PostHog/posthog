@@ -981,13 +981,16 @@ h3.MarkdownNotebook__text-block--heading {
     top: var(--markdown-notebook-format-toolbar-top);
     left: var(--markdown-notebook-format-toolbar-left);
     z-index: calc(var(--z-popover) + 2);
+    max-width: calc(100vw - 1rem);
+    margin: 0;
+}
+
+.MarkdownNotebook__format-toolbar--lemon {
     display: inline-flex;
     flex-wrap: wrap;
     gap: 0.125rem;
     align-items: center;
-    max-width: calc(100vw - 1rem);
     padding: 0.25rem;
-    margin: 0;
     color: var(--color-text-primary);
     background: var(--color-bg-surface-primary);
     border: 1px solid var(--color-border-primary);
@@ -1044,11 +1047,14 @@ h3.MarkdownNotebook__text-block--heading {
     width: var(--markdown-notebook-insert-menu-width);
     max-width: 24rem;
     max-height: var(--markdown-notebook-insert-menu-max-height);
-    padding: 0.375rem;
     margin: 0;
     overflow: auto;
-    color: var(--color-text-primary);
     visibility: hidden;
+}
+
+.MarkdownNotebook__insert-menu--lemon {
+    padding: 0.375rem;
+    color: var(--color-text-primary);
     background: var(--color-bg-surface-primary);
     border: 1px solid var(--color-border-primary);
     border-radius: var(--radius-lg);
@@ -1784,6 +1790,41 @@ h3.MarkdownNotebook__text-block--heading {
     background: var(--markdown-notebook-component-background);
 }
 
+// Under the quill surface the block reads as a quill card; the left rail keeps carrying the run status.
+.MarkdownNotebook__component-shell--quill {
+    --markdown-notebook-component-background: var(--card);
+    --markdown-notebook-component-border: var(--border);
+
+    color: var(--card-foreground);
+
+    &:not(.MarkdownNotebook__jupyter-cell) {
+        border-radius: var(--radius-lg);
+    }
+
+    &:focus-visible {
+        box-shadow: 0 0 0 2px var(--ring);
+    }
+
+    .MarkdownNotebook__jupyter-cell-actions {
+        background: var(--card);
+        border-color: var(--border);
+        border-radius: var(--radius-md);
+    }
+
+    .MarkdownNotebook__jupyter-prompt-button--input {
+        color: var(--jupyter-input-prompt-color);
+    }
+
+    .MarkdownNotebook__jupyter-prompt-button--output {
+        color: var(--jupyter-output-prompt-color);
+    }
+
+    .MarkdownNotebook__jupyter-prompt-button--input.line-through,
+    .MarkdownNotebook__jupyter-prompt-button--output.line-through {
+        color: var(--muted-foreground);
+    }
+}
+
 .MarkdownNotebook__component-toolbar {
     display: flex;
     gap: 0.5rem;
@@ -2246,6 +2287,20 @@ button.MarkdownNotebook__component-title:focus-visible {
     border: 1px solid var(--color-border-primary);
     border-radius: 0.375rem;
     box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+}
+
+.MarkdownNotebook__discussion-comment[data-quill] {
+    color: var(--card-foreground);
+    background: var(--card);
+    border-color: var(--border);
+    border-radius: var(--radius);
+    box-shadow: none;
+}
+
+.MarkdownNotebook__component-shell--comment-flash .MarkdownNotebook__discussion-comment[data-quill],
+.MarkdownNotebook__component-shell--comment-linked .MarkdownNotebook__discussion-comment[data-quill] {
+    border-color: var(--warning-foreground);
+    box-shadow: 0 0 0 3px var(--warning);
 }
 
 .MarkdownNotebook__discussion-comment-replies {

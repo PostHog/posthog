@@ -6,7 +6,9 @@ import { SVG } from '@mathjax/src/mjs/output/svg.js'
 import { useEffect, useRef, useState } from 'react'
 
 import { LemonTextArea } from '@posthog/lemon-ui'
+import { Textarea } from '@posthog/quill'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 
 import { CustomNotebookNodeAttributes, NotebookNodeProps, NotebookNodeType } from '../types'
@@ -44,6 +46,7 @@ const LatexComponent = ({
     const [localContent, setLocalContent] = useState(content)
     const containerRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const quillSurface = useQuillSurface()
 
     useEffect(() => {
         setLocalContent(content)
@@ -108,9 +111,10 @@ const LatexComponent = ({
             {/* Display mode: Render the div that MathJax will populate, hidden when editing */}
             <div
                 ref={containerRef} // This ref is for the display div
-                className={`NotebookLatex text-center cursor-pointer hover:bg-border p-1 rounded ${
-                    selected ? 'NotebookNode--selected' : ''
-                } ${editing ? 'hidden' : ''}`}
+                data-quill={quillSurface ? '' : undefined}
+                className={`NotebookLatex text-center cursor-pointer p-1 rounded ${
+                    quillSurface ? 'hover:bg-fill-hover' : 'hover:bg-border'
+                } ${selected ? 'NotebookNode--selected' : ''} ${editing ? 'hidden' : ''}`}
                 data-latex-block
                 onClick={() => {
                     // This div is hidden when editing is true, so this click handler
@@ -122,7 +126,21 @@ const LatexComponent = ({
                 title={editing ? undefined : 'Click to edit LaTeX'}
             />
 
-            {editing && (
+            {editing && quillSurface ? (
+                <div data-quill className="p-2 w-full" data-nodrag="true">
+                    <Textarea
+                        ref={textareaRef}
+                        value={localContent}
+                        onChange={(event) => setLocalContent(event.target.value)}
+                        onBlur={handleSave}
+                        onKeyDown={handleKeyDown}
+                        className="w-full"
+                        placeholder="Enter LaTeX, e.g. E = mc^2"
+                        aria-label="LaTeX"
+                        rows={1}
+                    />
+                </div>
+            ) : editing ? (
                 <div className="p-2 w-full" data-nodrag="true">
                     <LemonTextArea
                         ref={textareaRef}
@@ -135,7 +153,7 @@ const LatexComponent = ({
                         minRows={1}
                     />
                 </div>
-            )}
+            ) : null}
         </>
     )
 }

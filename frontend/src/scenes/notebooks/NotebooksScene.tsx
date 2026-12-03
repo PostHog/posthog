@@ -1,8 +1,9 @@
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
+import { IconPlus } from '@posthog/icons'
 import { LemonButton, LemonTabs } from '@posthog/lemon-ui'
-import { Button } from '@posthog/quill'
+import { Button, Tabs, TabsList, TabsTrigger } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { Shortcut } from 'lib/components/Shortcuts/Shortcut'
@@ -34,6 +35,15 @@ export function NotebooksScene(): JSX.Element {
     const { searchParams } = useValues(router)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const activeTab = searchParams.tab === 'widgets' ? 'widgets' : 'notebooks'
+    const tabs = [
+        { key: 'notebooks', label: 'Notebooks', link: urls.notebooks(), content: <NotebooksTable /> },
+        {
+            key: 'widgets',
+            label: 'Reusable widgets',
+            link: `${urls.notebooks()}?tab=widgets`,
+            content: <ReusableWidgetCatalog />,
+        },
+    ]
 
     return (
         <SceneContent>
@@ -61,6 +71,7 @@ export function NotebooksScene(): JSX.Element {
                                     variant="primary"
                                     tooltip="New notebook"
                                 >
+                                    <IconPlus />
                                     New notebook
                                 </Button>
                             ) : (
@@ -78,24 +89,32 @@ export function NotebooksScene(): JSX.Element {
                     </AccessControlAction>
                 }
             />
-            <LemonTabs
-                activeKey={activeTab}
-                sceneInset
-                tabs={[
-                    {
-                        key: 'notebooks',
-                        label: 'Notebooks',
-                        link: urls.notebooks(),
-                        content: <NotebooksTable />,
-                    },
-                    {
-                        key: 'widgets',
-                        label: 'Reusable widgets',
-                        link: `${urls.notebooks()}?tab=widgets`,
-                        content: <ReusableWidgetCatalog />,
-                    },
-                ]}
-            />
+            {todayRailNav ? (
+                <div className="flex flex-col gap-4" data-quill>
+                    <Tabs
+                        value={activeTab}
+                        onValueChange={(key: string) => {
+                            const tab = tabs.find((candidate) => candidate.key === key)
+                            if (tab) {
+                                router.actions.push(tab.link)
+                            }
+                        }}
+                    >
+                        <div className="border-b border-border">
+                            <TabsList variant="line" aria-label="Notebooks sections">
+                                {tabs.map((tab) => (
+                                    <TabsTrigger key={tab.key} value={tab.key}>
+                                        {tab.label}
+                                    </TabsTrigger>
+                                ))}
+                            </TabsList>
+                        </div>
+                    </Tabs>
+                    {tabs.find((tab) => tab.key === activeTab)?.content}
+                </div>
+            ) : (
+                <LemonTabs activeKey={activeTab} sceneInset tabs={tabs} />
+            )}
         </SceneContent>
     )
 }

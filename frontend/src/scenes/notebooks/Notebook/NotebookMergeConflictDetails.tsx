@@ -5,30 +5,29 @@ import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import { MarkdownTextDiff } from 'lib/components/MarkdownNotebook'
 import type { NotebookCollaborationConflict } from 'lib/components/MarkdownNotebook'
-import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { notebookLogic } from './notebookLogic'
+import {
+    MERGE_CONFLICTS_DESCRIPTION,
+    MERGE_CONFLICTS_TITLE,
+    copyCollaboratorVersion,
+    getMergeConflictMessage,
+    isRemoteDeletion,
+} from './notebookMergeConflicts'
+import { QuillNotebookMergeConflictDetails } from './QuillNotebookMergeConflictDetails'
 
 function ConflictItem({ conflict }: { conflict: NotebookCollaborationConflict }): JSX.Element {
-    const remoteDeleted = !conflict.remoteMarkdown
-    const localDeleted = !conflict.localMarkdown
-
     return (
         <div className="border rounded overflow-hidden">
             <div className="flex items-center justify-between gap-2 p-2 border-b bg-surface-secondary">
-                <span className="text-xs font-medium text-secondary">
-                    {remoteDeleted
-                        ? 'A collaborator deleted this block — your edit was kept'
-                        : localDeleted
-                          ? 'You deleted this block — a collaborator edited it, and your deletion was kept'
-                          : 'You both edited this block — your version was kept'}
-                </span>
-                {!remoteDeleted && (
+                <span className="text-xs font-medium text-secondary">{getMergeConflictMessage(conflict)}</span>
+                {!isRemoteDeletion(conflict) && (
                     <LemonButton
                         size="xsmall"
                         type="secondary"
                         icon={<IconCopy />}
-                        onClick={() => void copyToClipboard(conflict.remoteMarkdown, "the collaborator's version")}
+                        onClick={() => copyCollaboratorVersion(conflict)}
                     >
                         Copy their version
                     </LemonButton>
@@ -44,13 +43,18 @@ function ConflictItem({ conflict }: { conflict: NotebookCollaborationConflict })
 export function NotebookMergeConflictDetails(): JSX.Element {
     const { markdownMergeConflictDetails } = useValues(notebookLogic)
     const { dismissMarkdownMergeConflictDetails } = useActions(notebookLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    if (todayRailNav) {
+        return <QuillNotebookMergeConflictDetails />
+    }
 
     return (
         <LemonModal
             isOpen={!!markdownMergeConflictDetails}
             onClose={dismissMarkdownMergeConflictDetails}
-            title="Review merge conflicts"
-            description="These edits couldn't be merged automatically, so your version is showing. The collaborator's conflicting text is below in case you want to recover it."
+            title={MERGE_CONFLICTS_TITLE}
+            description={MERGE_CONFLICTS_DESCRIPTION}
             footer={
                 <LemonButton type="primary" onClick={dismissMarkdownMergeConflictDetails}>
                     Close

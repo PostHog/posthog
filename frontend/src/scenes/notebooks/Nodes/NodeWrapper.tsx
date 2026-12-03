@@ -1,8 +1,7 @@
 import { memo, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { LemonButton, LemonMenu, LemonMenuItems } from '@posthog/lemon-ui'
+import { LemonMenuItems } from '@posthog/lemon-ui'
 import './NodeWrapper.scss'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
 import { notebookLogic } from '../Notebook/notebookLogic'
 import { useInView } from 'react-intersection-observer'
@@ -11,7 +10,9 @@ import { NotebookNodeLogicProps, notebookNodeLogic } from './notebookNodeLogic'
 import { KNOWN_NODES } from '../utils'
 import { NotebookNodeTitle } from './components/NotebookNodeTitle'
 import { NotebookNodeContext } from './NotebookNodeContext'
-import { IconCollapse, IconEllipsis, IconExpand, IconPencil } from '@posthog/icons'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+import { NodeWrapperActions } from './components/NodeWrapperActions'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import {
     CreatePostHogWidgetNodeOptions,
     CustomNotebookNodeAttributes,
@@ -53,6 +54,7 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
         unmountWhenOutOfView = false,
     } = props
 
+    const quillSurface = useQuillSurface()
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const [titleBadge, setTitleBadge] = useState<ReactNode>(null)
     const { isEditable, editingNodeIds, containerSize, isShared } = useValues(mountedNotebookLogic)
@@ -227,15 +229,15 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
                                 {!inView ? (
                                     <>
                                         <div className="h-10 p-2 flex justify-between">
-                                            <LemonSkeleton className="w-1/4" />
-                                            <LemonSkeleton className="w-20" />
+                                            <NotebookNodeSkeleton className={quillSurface ? 'h-4 w-1/4' : 'w-1/4'} />
+                                            <NotebookNodeSkeleton className={quillSurface ? 'h-4 w-20' : 'w-20'} />
                                         </div>
                                         {/* eslint-disable-next-line react/forbid-dom-props */}
                                         <div
                                             className="flex items-center p-2"
                                             style={isResizeable ? { height, minHeight } : { height: heightEstimate }}
                                         >
-                                            <LemonSkeleton className="w-full h-full" />
+                                            <NotebookNodeSkeleton className="w-full h-full" />
                                         </div>
                                     </>
                                 ) : (
@@ -246,41 +248,15 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
                                                 {titleBadge}
                                             </div>
 
-                                            <div className="flex deprecated-space-x-1">
-                                                {isEditable && Settings ? (
-                                                    <LemonButton
-                                                        onClick={() => toggleEditing()}
-                                                        size="small"
-                                                        icon={<IconPencil />}
-                                                        active={editingNodeIds[nodeId]}
-                                                        tooltip={
-                                                            editingNodeIds[nodeId]
-                                                                ? 'Hide editor'
-                                                                : 'Show editor and settings'
-                                                        }
-                                                        data-attr="notebook-node-edit-settings"
-                                                    />
-                                                ) : null}
-
-                                                {expandable && (
-                                                    <LemonButton
-                                                        onClick={() => setExpanded(!expanded)}
-                                                        size="small"
-                                                        icon={expanded ? <IconCollapse /> : <IconExpand />}
-                                                        tooltip={expanded ? 'Hide output' : 'Show output'}
-                                                    />
-                                                )}
-
-                                                {hasMenu ? (
-                                                    <LemonMenu items={menuItems} placement="bottom-end">
-                                                        <LemonButton
-                                                            icon={<IconEllipsis />}
-                                                            size="small"
-                                                            tooltip="More actions"
-                                                        />
-                                                    </LemonMenu>
-                                                ) : null}
-                                            </div>
+                                            <NodeWrapperActions
+                                                onToggleEditing={
+                                                    isEditable && Settings ? () => toggleEditing() : undefined
+                                                }
+                                                isEditing={!!editingNodeIds[nodeId]}
+                                                onToggleExpanded={expandable ? () => setExpanded(!expanded) : undefined}
+                                                expanded={expanded}
+                                                menuItems={hasMenu ? menuItems : null}
+                                            />
                                         </div>
 
                                         {Settings &&

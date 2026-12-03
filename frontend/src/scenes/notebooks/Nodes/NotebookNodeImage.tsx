@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 
+import { Callout, CalloutContent, CalloutDescription, CalloutIcon, Spinner } from '@posthog/quill'
+
 import { uploadFile } from 'lib/hooks/useUploadFiles'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
@@ -13,6 +16,7 @@ const Component = ({ attributes, updateAttributes }: NotebookNodeProps<NotebookN
     const { file, src, height } = attributes
     const [uploading, setUploading] = useState(false)
     const [error, setError] = useState<string>()
+    const quillSurface = useQuillSurface()
 
     useEffect(() => {
         if (file) {
@@ -54,7 +58,16 @@ const Component = ({ attributes, updateAttributes }: NotebookNodeProps<NotebookN
     if (error) {
         return (
             <div className="flex flex-1 items-center justify-center">
-                <LemonBanner type="error">{error}</LemonBanner>
+                {quillSurface ? (
+                    <Callout tone="destructive">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>{error}</CalloutDescription>
+                        </CalloutContent>
+                    </Callout>
+                ) : (
+                    <LemonBanner type="error">{error}</LemonBanner>
+                )}
             </div>
         )
     }
@@ -67,7 +80,13 @@ const Component = ({ attributes, updateAttributes }: NotebookNodeProps<NotebookN
                 className="w-full object-contain"
                 style={{ height: height ? '100%' : 'auto', maxHeight: height ? undefined : MAX_DEFAULT_HEIGHT }}
             />
-            {uploading ? <SpinnerOverlay className="text-3xl" /> : null}
+            {uploading && quillSurface ? (
+                <div data-quill className="absolute inset-0 flex items-center justify-center">
+                    <Spinner className="size-8" />
+                </div>
+            ) : uploading ? (
+                <SpinnerOverlay className="text-3xl" />
+            ) : null}
         </>
     )
 }

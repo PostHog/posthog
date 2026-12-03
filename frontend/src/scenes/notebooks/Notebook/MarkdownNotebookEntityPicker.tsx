@@ -17,10 +17,8 @@ import * as surveysApi from 'products/surveys/frontend/generated/api'
 import * as workflowsApi from 'products/workflows/frontend/generated/api'
 
 import { NotebookWidgetPickerKind } from '../notebookWidgetCatalog'
-import {
-    MarkdownNotebookEntityListPicker,
-    MarkdownNotebookEntityListPickerItem,
-} from './MarkdownNotebookEntityListPicker'
+import { MarkdownNotebookEntityListPicker } from './MarkdownNotebookEntityListPicker'
+import { MarkdownNotebookEntityListPickerItem } from './markdownNotebookEntityListPickerItems'
 import { MarkdownNotebookExperimentPicker } from './MarkdownNotebookExperimentPicker'
 import { MarkdownNotebookSavedInsightPicker } from './MarkdownNotebookSavedInsightPicker'
 import { MarkdownNotebookTaxonomicPicker } from './MarkdownNotebookTaxonomicPicker'

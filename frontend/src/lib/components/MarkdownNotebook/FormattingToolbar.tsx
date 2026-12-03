@@ -1,7 +1,9 @@
 import clsx from 'clsx'
 import {
     KeyboardEvent as ReactKeyboardEvent,
+    MouseEvent as ReactMouseEvent,
     type CSSProperties,
+    type MutableRefObject,
     useEffect,
     useLayoutEffect,
     useRef,
@@ -12,6 +14,7 @@ import { IconCode, IconComment, IconCopy, IconExternal, IconQuote, IconSparkles 
 import { LemonButton, LemonInput } from '@posthog/lemon-ui'
 
 import { IconBold, IconItalic, IconLink } from 'lib/lemon-ui/icons'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import {
     FloatingToolbarCodeRange,
@@ -22,6 +25,7 @@ import {
 } from './editorTypes'
 import { getSelectedLinkHref } from './inlineContent'
 import { sanitizeNotebookLinkHref } from './markdown'
+import { QuillFormattingToolbar } from './QuillFormattingToolbar'
 import { NotebookInlineMark, NotebookTextBlockNode } from './types'
 
 export const TEXT_BLOCK_STYLE_BUTTONS: {
@@ -38,26 +42,7 @@ export const TEXT_BLOCK_STYLE_BUTTONS: {
     { style: 'code', label: 'Code', icon: <IconCode /> },
 ]
 
-export function FormattingToolbar({
-    selectedBlockStyle,
-    selectedBlockQuoted,
-    placement,
-    top,
-    left,
-    showInlineActions,
-    applyInlineMark,
-    applyInlineLink,
-    currentLinkHref,
-    initialLinkEditorOpen,
-    setBlockStyle,
-    copySelection,
-    askAIAboutSelection,
-    btwAboutSelection,
-    askAIDisabledReason,
-    startInlineCommentAtSelection,
-    lockPosition,
-    returnFocusToEditor,
-}: {
+export type FormattingToolbarProps = {
     selectedBlockStyle: TextBlockStyle | null
     /** Whether every selected block sits inside a blockquote — orthogonal to the text style. */
     selectedBlockQuoted: boolean
@@ -78,7 +63,54 @@ export function FormattingToolbar({
     lockPosition: () => void
     /** Moves focus back into the editor (Escape while the toolbar holds focus). */
     returnFocusToEditor?: () => void
-}): JSX.Element {
+}
+
+export type FormattingToolbarState = {
+    toolbarRef: MutableRefObject<HTMLDivElement | null>
+    linkInputRef: MutableRefObject<HTMLInputElement | null>
+    toolbarStyle: CSSProperties
+    isLinkEditorOpen: boolean
+    shouldFocusLinkInput: boolean
+    linkHref: string
+    setLinkHref: (href: string) => void
+    normalizedLinkHref: string | null
+    hasExistingLink: boolean
+    /** The current link's href when it is safe to open, else null. */
+    openableLinkHref: string | null
+    isStyleButtonActive: (style: TextBlockStyle) => boolean
+    onStyleButtonClick: (style: TextBlockStyle) => void
+    openLinkEditor: () => void
+    openCurrentLink: () => void
+    setLink: () => void
+    removeLink: () => void
+    submitLinkOnEnter: (event: ReactKeyboardEvent<HTMLInputElement>) => void
+    onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void
+    onMouseDown: (event: ReactMouseEvent<HTMLDivElement>) => void
+}
+
+const LINK_EDITOR_SELECTOR = '[data-format-link-editor]'
+
+function isInLinkEditor(target: EventTarget): boolean {
+    return target instanceof HTMLElement && !!target.closest(LINK_EDITOR_SELECTOR)
+}
+
+function useFormattingToolbarState(
+    {
+        selectedBlockStyle,
+        selectedBlockQuoted,
+        placement,
+        top,
+        left,
+        showInlineActions,
+        applyInlineLink,
+        currentLinkHref,
+        initialLinkEditorOpen,
+        setBlockStyle,
+        lockPosition,
+        returnFocusToEditor,
+    }: FormattingToolbarProps,
+    { rovingFocus }: { rovingFocus: boolean }
+): FormattingToolbarState {
     const [isLinkEditorOpen, setIsLinkEditorOpen] = useState(initialLinkEditorOpen || !!currentLinkHref)
     const [shouldFocusLinkInput, setShouldFocusLinkInput] = useState(initialLinkEditorOpen)
     const [linkHref, setLinkHref] = useState(currentLinkHref ?? '')
@@ -125,15 +157,6 @@ export function FormattingToolbar({
         }
     }, [top, left, placement, isLinkEditorOpen, showInlineActions, boundsShift])
 
-    const toolbarStyle = {
-        '--markdown-notebook-format-toolbar-top': `${top}px`,
-        '--markdown-notebook-format-toolbar-left': `${left}px`,
-        '--markdown-notebook-format-toolbar-shift-x': `${boundsShift.x}px`,
-        '--markdown-notebook-format-toolbar-shift-y': `${boundsShift.y}px`,
-    } as CSSProperties
-    const normalizedLinkHref = sanitizeNotebookLinkHref(linkHref)
-    const hasExistingLink = !!currentLinkHref
-
     // Selecting linked text opens the URL editor right away (no extra click), but without
     // stealing focus from the selection: the input only autofocuses on an explicit open.
     useEffect(() => {
@@ -151,12 +174,7 @@ export function FormattingToolbar({
         setLinkHref('')
     }, [currentLinkHref, initialLinkEditorOpen])
 
-    const openLinkEditor = (): void => {
-        setLinkHref(currentLinkHref ?? '')
-        setIsLinkEditorOpen(true)
-        setShouldFocusLinkInput(true)
-        linkInputRef.current?.focus()
-    }
+    const normalizedLinkHref = sanitizeNotebookLinkHref(linkHref)
 
     const setLink = (): void => {
         if (!normalizedLinkHref) {
@@ -167,30 +185,13 @@ export function FormattingToolbar({
         setIsLinkEditorOpen(false)
     }
 
-    const removeLink = (): void => {
-        applyInlineLink(null)
-        setIsLinkEditorOpen(false)
-    }
+    // Quote membership is orthogonal to the text style, so a quoted heading lights up both its
+    // heading button and the quote button. The quote button always dispatches 'blockquote' — the
+    // editor toggles membership based on the selection's current state.
+    const isStyleButtonActive = (style: TextBlockStyle): boolean =>
+        style === 'blockquote' ? selectedBlockQuoted : selectedBlockStyle === style
 
-    // Roving arrow-key navigation between the toolbar's buttons; Escape hands focus back to
-    // the editor. The buttons stay in the tab order, so this only augments focus movement.
-    const handleToolbarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-        if (event.target instanceof HTMLElement && event.target.closest('.MarkdownNotebook__format-link-editor')) {
-            if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation()
-                setIsLinkEditorOpen(false)
-            }
-            return
-        }
-
-        if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            returnFocusToEditor?.()
-            return
-        }
-
+    const moveRovingFocus = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
             return
         }
@@ -221,30 +222,124 @@ export function FormattingToolbar({
         buttons[nextIndex].focus()
     }
 
+    return {
+        toolbarRef,
+        linkInputRef,
+        toolbarStyle: {
+            '--markdown-notebook-format-toolbar-top': `${top}px`,
+            '--markdown-notebook-format-toolbar-left': `${left}px`,
+            '--markdown-notebook-format-toolbar-shift-x': `${boundsShift.x}px`,
+            '--markdown-notebook-format-toolbar-shift-y': `${boundsShift.y}px`,
+        } as CSSProperties,
+        isLinkEditorOpen,
+        shouldFocusLinkInput,
+        linkHref,
+        setLinkHref,
+        normalizedLinkHref,
+        hasExistingLink: !!currentLinkHref,
+        openableLinkHref: sanitizeNotebookLinkHref(currentLinkHref ?? ''),
+        isStyleButtonActive,
+        onStyleButtonClick: (style) =>
+            setBlockStyle(style === 'blockquote' || !isStyleButtonActive(style) ? style : 'paragraph'),
+        openLinkEditor: () => {
+            setLinkHref(currentLinkHref ?? '')
+            setIsLinkEditorOpen(true)
+            setShouldFocusLinkInput(true)
+            linkInputRef.current?.focus()
+        },
+        openCurrentLink: () => {
+            const href = sanitizeNotebookLinkHref(currentLinkHref ?? '')
+            if (href) {
+                window.open(href, '_blank', 'noopener')
+            }
+        },
+        setLink,
+        removeLink: () => {
+            applyInlineLink(null)
+            setIsLinkEditorOpen(false)
+        },
+        submitLinkOnEnter: (event) => {
+            // Cancel the keystroke fully: applying the link unmounts the toolbar
+            // and returns focus/selection to the editor, where an uncancelled
+            // Enter would still insert a paragraph and wipe the selected text
+            event.preventDefault()
+            event.stopPropagation()
+            setLink()
+        },
+        // Escape hands focus back to the editor (or just closes the link editor from inside it).
+        // The Lemon toolbar also adds arrow-key navigation between its buttons; quill's Toolbar
+        // brings its own.
+        onKeyDown: (event) => {
+            if (isInLinkEditor(event.target)) {
+                if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setIsLinkEditorOpen(false)
+                }
+                return
+            }
+
+            if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                returnFocusToEditor?.()
+                return
+            }
+
+            if (rovingFocus) {
+                moveRovingFocus(event)
+            }
+        },
+        onMouseDown: (event) => {
+            lockPosition()
+            if (isInLinkEditor(event.target)) {
+                return
+            }
+            event.preventDefault()
+        },
+    }
+}
+
+export function FormattingToolbar(props: FormattingToolbarProps): JSX.Element {
+    const quillSurface = useQuillSurface()
+    const state = useFormattingToolbarState(props, { rovingFocus: !quillSurface })
+
+    if (quillSurface) {
+        return <QuillFormattingToolbar {...props} state={state} styleButtons={TEXT_BLOCK_STYLE_BUTTONS} />
+    }
+
+    const {
+        placement,
+        showInlineActions,
+        applyInlineMark,
+        copySelection,
+        askAIAboutSelection,
+        btwAboutSelection,
+        askAIDisabledReason,
+        startInlineCommentAtSelection,
+        lockPosition,
+    } = props
+    const { hasExistingLink, isLinkEditorOpen } = state
+
     return (
         <div
-            className={clsx('MarkdownNotebook__format-toolbar', `MarkdownNotebook__format-toolbar--${placement}`)}
+            className={clsx(
+                'MarkdownNotebook__format-toolbar',
+                'MarkdownNotebook__format-toolbar--lemon',
+                `MarkdownNotebook__format-toolbar--${placement}`
+            )}
             contentEditable={false}
-            ref={toolbarRef}
-            style={toolbarStyle}
+            ref={state.toolbarRef}
+            style={state.toolbarStyle}
             role="toolbar"
             aria-label="Text formatting"
             aria-orientation="horizontal"
             aria-keyshortcuts="Alt+F10"
-            onKeyDown={handleToolbarKeyDown}
+            onKeyDown={state.onKeyDown}
             onFocusCapture={lockPosition}
             onPointerDownCapture={lockPosition}
             onTouchStartCapture={lockPosition}
-            onMouseDown={(event) => {
-                lockPosition()
-                if (
-                    event.target instanceof HTMLElement &&
-                    event.target.closest('.MarkdownNotebook__format-link-editor')
-                ) {
-                    return
-                }
-                event.preventDefault()
-            }}
+            onMouseDown={state.onMouseDown}
         >
             <div
                 className={clsx(
@@ -255,11 +350,7 @@ export function FormattingToolbar({
                 aria-label="Text style"
             >
                 {TEXT_BLOCK_STYLE_BUTTONS.map((button) => {
-                    // Quote membership is orthogonal to the text style, so a quoted heading lights up
-                    // both its heading button and the quote button. The quote button always dispatches
-                    // 'blockquote' — the editor toggles membership based on the selection's current state.
-                    const isActive =
-                        button.style === 'blockquote' ? selectedBlockQuoted : selectedBlockStyle === button.style
+                    const isActive = state.isStyleButtonActive(button.style)
                     return (
                         <LemonButton
                             key={button.label}
@@ -270,9 +361,7 @@ export function FormattingToolbar({
                             aria-pressed={isActive}
                             active={isActive}
                             className="MarkdownNotebook__format-style-button"
-                            onClick={() =>
-                                setBlockStyle(button.style === 'blockquote' || !isActive ? button.style : 'paragraph')
-                            }
+                            onClick={() => state.onStyleButtonClick(button.style)}
                         >
                             {button.content}
                         </LemonButton>
@@ -325,7 +414,7 @@ export function FormattingToolbar({
                         aria-label="Link"
                         aria-pressed={hasExistingLink || isLinkEditorOpen}
                         active={hasExistingLink || isLinkEditorOpen}
-                        onClick={openLinkEditor}
+                        onClick={state.openLinkEditor}
                     />
                     <LemonButton
                         size="xsmall"
@@ -369,50 +458,38 @@ export function FormattingToolbar({
                 </LemonButton>
             ) : null}
             {showInlineActions && isLinkEditorOpen ? (
-                <div className="MarkdownNotebook__format-link-editor">
+                <div className="MarkdownNotebook__format-link-editor" data-format-link-editor>
                     <LemonInput
                         size="small"
                         type="url"
                         placeholder="https://..."
                         aria-label="Link URL"
-                        value={linkHref}
-                        onChange={setLinkHref}
-                        onPressEnter={(event) => {
-                            // Cancel the keystroke fully: applying the link unmounts the toolbar
-                            // and returns focus/selection to the editor, where an uncancelled
-                            // Enter would still insert a paragraph and wipe the selected text
-                            event.preventDefault()
-                            event.stopPropagation()
-                            setLink()
-                        }}
-                        inputRef={linkInputRef}
-                        autoFocus={shouldFocusLinkInput}
+                        value={state.linkHref}
+                        onChange={state.setLinkHref}
+                        onPressEnter={state.submitLinkOnEnter}
+                        inputRef={state.linkInputRef}
+                        autoFocus={state.shouldFocusLinkInput}
                         className="MarkdownNotebook__format-link-input"
                     />
-                    {hasExistingLink && sanitizeNotebookLinkHref(currentLinkHref ?? '') ? (
+                    {hasExistingLink && state.openableLinkHref ? (
                         <LemonButton
                             size="xsmall"
                             icon={<IconExternal />}
                             tooltip="Open link in new tab"
                             aria-label="Open link in new tab"
-                            onClick={() => {
-                                const href = sanitizeNotebookLinkHref(currentLinkHref ?? '')
-                                if (href) {
-                                    window.open(href, '_blank', 'noopener')
-                                }
-                            }}
+                            onClick={state.openCurrentLink}
                         />
                     ) : null}
                     {hasExistingLink ? (
-                        <LemonButton size="xsmall" status="danger" onClick={removeLink}>
+                        <LemonButton size="xsmall" status="danger" onClick={state.removeLink}>
                             Remove
                         </LemonButton>
                     ) : null}
                     <LemonButton
                         size="xsmall"
                         type="primary"
-                        onClick={setLink}
-                        disabledReason={!normalizedLinkHref ? 'Enter an http or https URL' : undefined}
+                        onClick={state.setLink}
+                        disabledReason={!state.normalizedLinkHref ? 'Enter an http or https URL' : undefined}
                     >
                         {hasExistingLink ? 'Update' : 'Set'}
                     </LemonButton>

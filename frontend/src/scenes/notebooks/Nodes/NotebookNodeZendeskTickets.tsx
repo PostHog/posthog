@@ -1,9 +1,8 @@
 import { BindLogic, useActions, useValues } from 'kea'
 
-import { LemonInput } from '@posthog/lemon-ui'
-
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { Query } from '~/queries/Query/Query'
 import type { DataTableNode } from '~/queries/schema/schema-general'
@@ -17,6 +16,8 @@ import {
 } from 'products/customer_analytics/frontend/queries/ZendeskTicketsQuery'
 
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeEmptyState } from './components/NotebookNodeEmptyState'
+import { NotebookNodeTextSetting } from './components/NotebookNodeTextSetting'
 import { getCustomerProfileRemoveMenuItem } from './customerProfileNotebookNodeMenu'
 import { createPostHogWidgetNode } from './NodeWrapper'
 import { notebookNodeLogic } from './notebookNodeLogic'
@@ -50,8 +51,14 @@ const Component = ({ attributes }: NotebookNodeProps<NotebookNodeZendeskTicketsA
     return <Query query={{ ...query, embedded: true }} context={context} attachTo={notebookLogic} />
 }
 
+const MISSING_TARGET_MESSAGE = 'Select a person or group to show Zendesk tickets.'
+
 function ZendeskTicketsMissingTarget(): JSX.Element {
-    return <div className="text-secondary text-center p-4">Select a person or group to show Zendesk tickets.</div>
+    const quillSurface = useQuillSurface()
+    if (quillSurface) {
+        return <NotebookNodeEmptyState message={MISSING_TARGET_MESSAGE} />
+    }
+    return <div className="text-secondary text-center p-4">{MISSING_TARGET_MESSAGE}</div>
 }
 
 const Settings = ({
@@ -63,26 +70,18 @@ const Settings = ({
     return (
         <BindLogic logic={zendeskTicketsFiltersLogic} props={{ logicKey: nodeId }}>
             <div className="m-2 flex flex-col gap-2">
-                <label className="flex flex-col gap-1">
-                    <span className="text-xs font-semibold text-secondary">Person UUID</span>
-                    <LemonInput
-                        value={personId ?? ''}
-                        onChange={(value) =>
-                            updateAttributes({ personId: value, groupKey: value.trim() ? '' : groupKey })
-                        }
-                        placeholder="Person UUID"
-                    />
-                </label>
-                <label className="flex flex-col gap-1">
-                    <span className="text-xs font-semibold text-secondary">Group key</span>
-                    <LemonInput
-                        value={groupKey ?? ''}
-                        onChange={(value) =>
-                            updateAttributes({ groupKey: value, personId: value.trim() ? '' : personId })
-                        }
-                        placeholder="Group key"
-                    />
-                </label>
+                <NotebookNodeTextSetting
+                    label="Person UUID"
+                    value={personId ?? ''}
+                    onChange={(value) => updateAttributes({ personId: value, groupKey: value.trim() ? '' : groupKey })}
+                    placeholder="Person UUID"
+                />
+                <NotebookNodeTextSetting
+                    label="Group key"
+                    value={groupKey ?? ''}
+                    onChange={(value) => updateAttributes({ groupKey: value, personId: value.trim() ? '' : personId })}
+                    placeholder="Group key"
+                />
                 <ZendeskTicketsFilters.Root>
                     <ZendeskTicketsFilters.Status />
                     <ZendeskTicketsFilters.Priority />

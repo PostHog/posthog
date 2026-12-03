@@ -2,11 +2,12 @@ import { BindLogic, useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useEffect, useMemo, useRef } from 'react'
 
-import { LemonButton, LemonTag } from '@posthog/lemon-ui'
+import { LemonTag } from '@posthog/lemon-ui'
+import { Badge } from '@posthog/quill'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { ScrollableShadows } from 'lib/lemon-ui/ScrollableShadows/ScrollableShadows'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
@@ -38,6 +39,8 @@ import { NotebookInsightDataframe } from 'products/notebooks/frontend/NotebookIn
 import type { InsightDataframeAttributes } from 'products/notebooks/frontend/notebookInsightDataframeLogic'
 
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
+import { NotebookSavedInsightSettings } from './components/NotebookSavedInsightSettings'
 import {
     getSqlEditorSourceQuery,
     EMBEDDED_SQL_EDITOR_DEFAULT_HEIGHT,
@@ -450,34 +453,7 @@ export const Settings = ({
     const isSqlEditorQuery = !!getSqlEditorSourceQuery(query)
 
     return isSavedInsightNode(query) ? (
-        <div className="p-3 deprecated-space-y-2">
-            <div className="text-lg font-semibold">Insight created outside of this notebook</div>
-            <div>
-                Changes made to the original insight will be reflected in the notebook. Or you can detach from the
-                insight to make changes independently in the notebook.
-            </div>
-
-            <div className="deprecated-space-y-2">
-                <LemonButton
-                    center={true}
-                    type="secondary"
-                    fullWidth
-                    className="flex flex-1"
-                    to={urls.insightEdit(query.shortId)}
-                >
-                    Edit the insight
-                </LemonButton>
-                <LemonButton
-                    center={true}
-                    fullWidth
-                    type="secondary"
-                    className="flex flex-1"
-                    onClick={detachSavedInsight}
-                >
-                    Detach from insight
-                </LemonButton>
-            </div>
-        </div>
+        <NotebookSavedInsightSettings shortId={query.shortId} onDetach={detachSavedInsight} />
     ) : isSqlEditorQuery ? (
         <NotebookSQLEditorSettings attributes={attributes} updateAttributes={updateAttributes} />
     ) : (
@@ -514,6 +490,7 @@ function SavedInsightSummary({ shortId }: { shortId: InsightShortId }): JSX.Elem
     const logic = insightLogic({ dashboardItemId: shortId })
     const { insight, insightLoading, insightName } = useValues(logic)
     const { setTitlePlaceholder } = useActions(notebookNodeLogic)
+    const quillSurface = useQuillSurface()
 
     useEffect(() => {
         setTitlePlaceholder(insightName || 'Insight')
@@ -522,7 +499,7 @@ function SavedInsightSummary({ shortId }: { shortId: InsightShortId }): JSX.Elem
     if (insightLoading && !insight.id) {
         return (
             <div className="p-3">
-                <LemonSkeleton className="h-6 w-full" />
+                <NotebookNodeSkeleton className="h-6 w-full" />
             </div>
         )
     }
@@ -533,7 +510,7 @@ function SavedInsightSummary({ shortId }: { shortId: InsightShortId }): JSX.Elem
         <BindLogic logic={insightLogic} props={{ dashboardItemId: shortId }}>
             <div className="flex flex-wrap items-center gap-2 p-3">
                 <span className="min-w-48 flex-1 truncate">{insight.description || insightName}</span>
-                <LemonTag type="muted">{insightType}</LemonTag>
+                {quillSurface ? <Badge>{insightType}</Badge> : <LemonTag type="muted">{insightType}</LemonTag>}
             </div>
         </BindLogic>
     )

@@ -3,6 +3,9 @@ import { KeyboardEvent, MutableRefObject, useCallback, useEffect, useRef, useSta
 
 import { IconBookmark, IconBookmarkSolid, IconSend, IconTrash } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { getNotebookStringProp, isPromptComponentNode } from './documentModel'
 import { RestoreSelectionRequest } from './editorTypes'
@@ -33,6 +36,7 @@ export function EditablePromptComponent({
     focusRequest?: number
     restoreSelectionRef: MutableRefObject<RestoreSelectionRequest | null>
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const elementRef = useRef<HTMLTextAreaElement | null>(null)
     const handledFocusRequestRef = useRef<number | undefined>(undefined)
     const [isCollapsed, setIsCollapsed] = useState(false)
@@ -215,38 +219,79 @@ export function EditablePromptComponent({
                             disabled={mode !== 'edit'}
                             rows={1}
                         />
-                        <LemonButton
-                            size="xsmall"
-                            icon={keepQuestion ? <IconBookmarkSolid /> : <IconBookmark />}
-                            active={keepQuestion}
-                            tooltip="Keep question with answer"
-                            aria-label="Keep question with answer"
-                            aria-pressed={keepQuestion}
-                            onClick={toggleKeepQuestion}
-                            disabled={mode !== 'edit'}
-                            data-attr="markdown-notebook-ai-keep-question"
-                        />
-                        <LemonButton
-                            type="primary"
-                            size="xsmall"
-                            icon={<IconSend />}
-                            tooltip="Send prompt"
-                            aria-label="Send prompt"
-                            onClick={() => submitPrompt()}
-                            disabled={!!submitDisabledReason || mode !== 'edit'}
-                            disabledReason={submitDisabledReason}
-                        />
+                        {quillSurface ? (
+                            <>
+                                <Button
+                                    size="icon"
+                                    tooltip="Keep question with answer"
+                                    aria-label="Keep question with answer"
+                                    aria-pressed={keepQuestion}
+                                    onClick={toggleKeepQuestion}
+                                    disabled={mode !== 'edit'}
+                                    data-attr="markdown-notebook-ai-keep-question"
+                                >
+                                    {keepQuestion ? <IconBookmarkSolid /> : <IconBookmark />}
+                                </Button>
+                                <Button
+                                    variant="primary"
+                                    size="icon"
+                                    tooltip="Send prompt"
+                                    aria-label="Send prompt"
+                                    onClick={() => submitPrompt()}
+                                    disabled={mode !== 'edit'}
+                                    disabledReason={submitDisabledReason}
+                                >
+                                    <IconSend />
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <LemonButton
+                                    size="xsmall"
+                                    icon={keepQuestion ? <IconBookmarkSolid /> : <IconBookmark />}
+                                    active={keepQuestion}
+                                    tooltip="Keep question with answer"
+                                    aria-label="Keep question with answer"
+                                    aria-pressed={keepQuestion}
+                                    onClick={toggleKeepQuestion}
+                                    disabled={mode !== 'edit'}
+                                    data-attr="markdown-notebook-ai-keep-question"
+                                />
+                                <LemonButton
+                                    type="primary"
+                                    size="xsmall"
+                                    icon={<IconSend />}
+                                    tooltip="Send prompt"
+                                    aria-label="Send prompt"
+                                    onClick={() => submitPrompt()}
+                                    disabled={!!submitDisabledReason || mode !== 'edit'}
+                                    disabledReason={submitDisabledReason}
+                                />
+                            </>
+                        )}
                     </div>
                 )}
-                <LemonButton
-                    size="xsmall"
-                    type="tertiary"
-                    status="danger"
-                    icon={<IconTrash />}
-                    tooltip="Delete prompt"
-                    aria-label="Delete prompt"
-                    onClick={deletePrompt}
-                />
+                {quillSurface ? (
+                    <Button
+                        size="icon"
+                        variant="default"
+                        tooltip="Delete prompt"
+                        aria-label="Delete prompt"
+                        onClick={deletePrompt}
+                    >
+                        <IconTrash />
+                    </Button>
+                ) : (
+                    <LemonButton
+                        size="xsmall"
+                        type="tertiary"
+                        status="danger"
+                        icon={<IconTrash />}
+                        tooltip="Delete prompt"
+                        aria-label="Delete prompt"
+                        onClick={deletePrompt}
+                    />
+                )}
             </div>
         </div>
     )

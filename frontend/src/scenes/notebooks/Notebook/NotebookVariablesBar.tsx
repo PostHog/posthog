@@ -6,35 +6,23 @@ import { LemonButton, LemonCheckbox, LemonInput, LemonSelect } from '@posthog/le
 
 import { dayjs } from 'lib/dayjs'
 import { LemonCalendarSelectInput } from 'lib/lemon-ui/LemonCalendar/LemonCalendarSelect'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { NotebookVariableListInput } from 'products/notebooks/frontend/NotebookVariableListInput'
 
 import { notebookLogic } from './notebookLogic'
+import { MAX_NOTEBOOK_VARIABLE_VALUE_CHARS, NotebookVariable, NotebookVariableValue } from './notebookVariables'
 import {
-    MAX_NOTEBOOK_VARIABLES,
-    MAX_NOTEBOOK_VARIABLE_VALUE_CHARS,
-    NOTEBOOK_VARIABLE_TYPES,
-    NotebookVariable,
-    NotebookVariableType,
-    NotebookVariableValue,
-    coerceNotebookVariableValue,
-} from './notebookVariables'
-
-const TYPE_LABELS: Record<NotebookVariableType, string> = {
-    string: 'String',
-    number: 'Number',
-    boolean: 'Boolean',
-    date: 'Date',
-    list: 'List of text',
-}
-
-const DEFAULT_VALUE_BY_TYPE: Record<NotebookVariableType, NotebookVariableValue> = {
-    string: '',
-    number: 0,
-    boolean: false,
-    date: '',
-    list: [],
-}
+    NOTEBOOK_VARIABLE_TYPE_OPTIONS,
+    READ_ONLY_REASON,
+    addNotebookVariable,
+    addNotebookVariableDisabledReason,
+    changeNotebookVariableType,
+    removeNotebookVariable,
+    updateNotebookVariable,
+    variableDisplayName,
+} from './notebookVariablesPanel'
+import { QuillNotebookVariablesPanel } from './QuillNotebookVariablesPanel'
 
 function NotebookVariableValueInput({
     variable,
@@ -87,7 +75,7 @@ function NotebookVariableValueInput({
                 buttonProps={{
                     id: controlId,
                     size: 'small',
-                    disabledReason: disabled ? 'This notebook is read-only' : undefined,
+                    disabledReason: disabled ? READ_ONLY_REASON : undefined,
                 }}
                 placeholder="Select a date"
             />
@@ -112,23 +100,37 @@ function NotebookVariableValueInput({
  * rather than a block in the document, so it sits above the first block and cannot be reordered,
  * duplicated, or deleted as content.
  */
+export type NotebookVariablesPanelProps = {
+    variables: NotebookVariable[]
+    errors: (string | null)[]
+    disabled: boolean
+    onChange: (next: NotebookVariable[]) => void
+}
+
 export function NotebookVariablesPanel({
     variables,
     errors,
     disabled,
     onChange,
-}: {
-    variables: NotebookVariable[]
-    errors: (string | null)[]
-    disabled: boolean
-    onChange: (next: NotebookVariable[]) => void
-}): JSX.Element {
+}: NotebookVariablesPanelProps): JSX.Element {
     // Scoped to this panel: two panels on one page would otherwise point their labels at each
     // other's inputs.
     const idPrefix = useId()
+    const quillSurface = useQuillSurface()
+
+    if (quillSurface) {
+        return (
+            <QuillNotebookVariablesPanel
+                variables={variables}
+                errors={errors}
+                disabled={disabled}
+                onChange={onChange}
+            />
+        )
+    }
 
     const update = (index: number, patch: Partial<NotebookVariable>): void =>
-        onChange(variables.map((variable, i) => (i === index ? { ...variable, ...patch } : variable)))
+        onChange(updateNotebookVariable(variables, index, patch))
 
     return (
         <div className="NotebookVariables flex w-full min-w-0 flex-col gap-2 rounded border border-primary bg-surface-secondary p-2">
@@ -158,21 +160,9 @@ export function NotebookVariablesPanel({
                                 fullWidth
                                 value={variable.type}
                                 disabled={disabled}
-                                onChange={(type) =>
-                                    update(index, {
-                                        type,
-                                        // A value left over from the previous type would serialize
-                                        // as the wrong shape, so refit it.
-                                        value:
-                                            coerceNotebookVariableValue(type, variable.value) ??
-                                            DEFAULT_VALUE_BY_TYPE[type],
-                                    })
-                                }
-                                options={NOTEBOOK_VARIABLE_TYPES.map((type) => ({
-                                    value: type,
-                                    label: TYPE_LABELS[type],
-                                }))}
-                                aria-label={`Type of ${variable.name || `variable ${index + 1}`}`}
+                                onChange={(type) => onChange(changeNotebookVariableType(variables, index, type))}
+                                options={NOTEBOOK_VARIABLE_TYPE_OPTIONS}
+                                aria-label={`Type of ${variableDisplayName(variable, index)}`}
                             />
                             {/* Wider gap here than between name and type: it separates what the
                                 variable is from what it currently holds. */}
@@ -180,7 +170,7 @@ export function NotebookVariablesPanel({
                                 {/* The name sits in an editable field, so it cannot label the
                                     value. A hidden label gives the control its own name. */}
                                 <label htmlFor={`${idPrefix}-${index}`} className="sr-only">
-                                    {`Value of ${variable.name || `variable ${index + 1}`}`}
+                                    {`Value of ${variableDisplayName(variable, index)}`}
                                 </label>
                                 <NotebookVariableValueInput
                                     variable={variable}
@@ -193,9 +183,9 @@ export function NotebookVariablesPanel({
                                 size="small"
                                 icon={<IconTrash />}
                                 tooltip="Remove variable"
-                                disabledReason={disabled ? 'This notebook is read-only' : undefined}
-                                onClick={() => onChange(variables.filter((_, i) => i !== index))}
-                                aria-label={`Remove ${variable.name || `variable ${index + 1}`}`}
+                                disabledReason={disabled ? READ_ONLY_REASON : undefined}
+                                onClick={() => onChange(removeNotebookVariable(variables, index))}
+                                aria-label={`Remove ${variableDisplayName(variable, index)}`}
                             />
                         </div>
                         {errors[index] ? <span className="text-xs text-danger">{errors[index]}</span> : null}
@@ -207,14 +197,8 @@ export function NotebookVariablesPanel({
                     size="small"
                     type="secondary"
                     icon={<IconPlus />}
-                    disabledReason={
-                        disabled
-                            ? 'This notebook is read-only'
-                            : variables.length >= MAX_NOTEBOOK_VARIABLES
-                              ? `A notebook can have up to ${MAX_NOTEBOOK_VARIABLES} variables`
-                              : undefined
-                    }
-                    onClick={() => onChange([...variables, { name: '', type: 'string', value: '' }])}
+                    disabledReason={addNotebookVariableDisabledReason(variables, disabled)}
+                    onClick={() => onChange(addNotebookVariable(variables))}
                 >
                     Add variable
                 </LemonButton>

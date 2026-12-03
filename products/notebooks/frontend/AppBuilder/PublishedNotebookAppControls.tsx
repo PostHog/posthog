@@ -5,6 +5,7 @@ import { Suspense, useState } from 'react'
 import { LemonButton, LemonCheckbox } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
@@ -13,8 +14,35 @@ import { urls } from 'scenes/urls'
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { notebookAppViewPath } from './notebookAppViewLink'
+import { QuillPublishedNotebookAppControls } from './QuillPublishedNotebookAppControls'
 
 const NotebookAppSavedViews = lazyWithRetry(() => import('./NotebookAppSavedViews'))
+
+function SavedViewsDialog({
+    open,
+    setOpen,
+    viewer,
+    viewPath,
+    dirty,
+}: {
+    open: boolean
+    setOpen: (open: boolean) => void
+    viewer: ViewerProps
+    viewPath: () => string
+    dirty: boolean
+}): JSX.Element | null {
+    return open ? (
+        <Suspense fallback={null}>
+            <NotebookAppSavedViews
+                project={viewer.project}
+                shortId={viewer.shortId}
+                href={viewPath()}
+                dirty={dirty}
+                onClose={() => setOpen(false)}
+            />
+        </Suspense>
+    ) : null
+}
 
 function SavedViewsButton({
     viewer,
@@ -31,17 +59,7 @@ function SavedViewsButton({
             <LemonButton size="small" onClick={() => setOpen(true)}>
                 Saved views
             </LemonButton>
-            {open && (
-                <Suspense fallback={null}>
-                    <NotebookAppSavedViews
-                        project={viewer.project}
-                        shortId={viewer.shortId}
-                        href={viewPath()}
-                        dirty={dirty}
-                        onClose={() => setOpen(false)}
-                    />
-                </Suspense>
-            )}
+            <SavedViewsDialog open={open} setOpen={setOpen} viewer={viewer} viewPath={viewPath} dirty={dirty} />
         </>
     )
 }
@@ -78,6 +96,8 @@ export function PublishedNotebookAppControls({
     const logic = notebookAppViewerLogic(viewer)
     const { variables, results, resultsLoading: busy, auto, dirty } = useValues(logic)
     const { setAuto, refresh } = useActions(logic)
+    const quillSurface = useQuillSurface()
+    const [savedViewsOpen, setSavedViewsOpen] = useState(false)
     const viewPath = (): string => notebookAppViewPath(viewer.project, shortId, activeTab, variables)
     const hasRefreshableOutput = cells.some(
         (cell) =>
@@ -86,6 +106,44 @@ export function PublishedNotebookAppControls({
                 (cell.tagName === 'SQLV2' && !cell.props.connectionId && !cell.props.sendRawQuery)) &&
             layout.blocks.some((block) => block.node_id === cell.id && block.display !== 'source')
     )
+    const copyViewLink = async (): Promise<void> => {
+        if (await copyToClipboard(urls.absolute(viewPath()), 'view link')) {
+            posthog.capture('notebook app view link copied', {
+                short_id: shortId,
+                revision: release.revision,
+            })
+        }
+    }
+
+    if (quillSurface) {
+        return (
+            <>
+                <QuillPublishedNotebookAppControls
+                    shortId={shortId}
+                    release={release}
+                    isDraft={!!viewer.draft}
+                    canOpenBuilder={canEditNotebook && !isTemplate}
+                    updatedAt={results?.updatedAt}
+                    hasVariables={variables.length > 0}
+                    canRefresh={hasRefreshableOutput || variables.length > 0}
+                    auto={auto}
+                    busy={busy}
+                    dirty={dirty}
+                    setAuto={setAuto}
+                    onRefresh={() => refresh(!dirty)}
+                    onCopyViewLink={() => void copyViewLink()}
+                    onOpenSavedViews={() => setSavedViewsOpen(true)}
+                />
+                <SavedViewsDialog
+                    open={savedViewsOpen}
+                    setOpen={setSavedViewsOpen}
+                    viewer={viewer}
+                    viewPath={viewPath}
+                    dirty={dirty}
+                />
+            </>
+        )
+    }
 
     return (
         <div className="flex flex-wrap items-center gap-3 mb-4">
@@ -109,14 +167,7 @@ export function PublishedNotebookAppControls({
                     <LemonButton
                         size="small"
                         disabledReason={dirty ? 'Apply your filters before copying this view.' : undefined}
-                        onClick={async () => {
-                            if (await copyToClipboard(urls.absolute(viewPath()), 'view link')) {
-                                posthog.capture('notebook app view link copied', {
-                                    short_id: shortId,
-                                    revision: release.revision,
-                                })
-                            }
-                        }}
+                        onClick={copyViewLink}
                     >
                         Copy view link
                     </LemonButton>

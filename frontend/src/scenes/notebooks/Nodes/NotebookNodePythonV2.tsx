@@ -1,8 +1,10 @@
+import clsx from 'clsx'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect, useMemo, useRef } from 'react'
 
 import { useNotebookJupyterCommands, useNotebookJupyterStoreValue } from 'lib/components/MarkdownNotebook/jupyterMode'
 import { CodeEditorResizeable } from 'lib/monaco/CodeEditorResizable'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
 
@@ -10,6 +12,7 @@ import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeC
 
 import { notebookJupyterLogic } from '../Notebook/notebookJupyterLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
@@ -60,6 +63,7 @@ const Component = ({
     attributes,
     updateAttributes,
 }: NotebookNodeProps<NotebookNodePythonV2Attributes>): JSX.Element | null => {
+    const quillSurface = useQuillSurface()
     const nodeLogic = useMountedLogic(notebookNodeLogic)
     const { nodeId, notebookLogic, expanded, isEditable } = useValues(nodeLogic)
 
@@ -192,16 +196,27 @@ const Component = ({
                     </div>
                 ) : null}
                 {isRunning && pendingKernelStart ? (
-                    <div className="shrink-0 px-2 pt-1 pb-2 text-xs text-muted">Starting compute sandbox…</div>
+                    <NotebookCellMessage className="shrink-0 px-2 pt-1 pb-2">
+                        Starting compute sandbox…
+                    </NotebookCellMessage>
                 ) : null}
                 {hasOutput ? <NotebookCellOutputHeader>Results</NotebookCellOutputHeader> : null}
                 {hasStreamOutput ? (
-                    <div className="shrink-0 space-y-2 px-2 py-2" onClick={(event) => event.stopPropagation()}>
+                    <div
+                        data-quill={quillSurface ? '' : undefined}
+                        className="shrink-0 space-y-2 px-2 py-2"
+                        onClick={(event) => event.stopPropagation()}
+                    >
                         {result?.stdout ? (
                             <pre className="text-xs font-mono whitespace-pre-wrap select-text m-0">{result.stdout}</pre>
                         ) : null}
                         {result?.stderr ? (
-                            <pre className="text-xs font-mono whitespace-pre-wrap text-danger select-text m-0">
+                            <pre
+                                className={clsx(
+                                    'text-xs font-mono whitespace-pre-wrap select-text m-0',
+                                    quillSurface ? 'text-destructive-foreground' : 'text-danger'
+                                )}
+                            >
                                 {result.stderr}
                             </pre>
                         ) : null}
@@ -216,12 +231,16 @@ const Component = ({
                     </div>
                 ) : null}
                 {resultRestoreUnavailable ? (
-                    <div className="p-2 text-xs text-muted">Run the cell again to see its full results.</div>
+                    <NotebookCellMessage className="p-2">
+                        Run the cell again to see its full results.
+                    </NotebookCellMessage>
                 ) : isRestoringResult ? (
-                    <div className="p-2 text-xs text-muted">Loading saved results…</div>
+                    <NotebookCellMessage className="p-2">Loading saved results…</NotebookCellMessage>
                 ) : null}
                 {runError ? (
-                    <div className="p-2 text-xs font-mono text-danger whitespace-pre-wrap">{runError}</div>
+                    <NotebookCellMessage variant="error" className="p-2">
+                        {runError}
+                    </NotebookCellMessage>
                 ) : dataframeResult ? (
                     <div className="min-h-0 flex-1 overflow-y-auto">
                         <NotebookDataframeTable
@@ -246,7 +265,9 @@ const Component = ({
                         />
                     </div>
                 ) : hasStreamOutput ? null : (
-                    <div className="text-xs text-muted font-mono p-2">Run the cell to see execution results.</div>
+                    <NotebookCellMessage variant="code" className="p-2">
+                        Run the cell to see execution results.
+                    </NotebookCellMessage>
                 )}
             </div>
             <NotebookCellOutputNameFooter

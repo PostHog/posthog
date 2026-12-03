@@ -1,8 +1,11 @@
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { useSummarizeInsight } from 'scenes/insights/summarizeInsight'
 import { SavedInsightsTable } from 'scenes/saved-insights/SavedInsightsTable'
+
+import { QuillNotebookPickerDialog } from './QuillNotebookPickerDialog'
 
 export type MarkdownNotebookSavedInsightPickerProps = {
     isOpen: boolean
@@ -18,6 +21,25 @@ export function MarkdownNotebookSavedInsightPicker({
     onSelect,
 }: MarkdownNotebookSavedInsightPickerProps): JSX.Element {
     const summarizeInsight = useSummarizeInsight()
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const table = (
+        <SavedInsightsTable
+            onToggle={(insight) => onSelect(insight.short_id, insight.name || summarizeInsight(insight.query))}
+        />
+    )
+
+    if (todayRailNav) {
+        return (
+            <QuillNotebookPickerDialog
+                isOpen={isOpen}
+                title={title}
+                onClose={onClose}
+                closeDataAttr="markdown-notebook-saved-insight-cancel"
+            >
+                {table}
+            </QuillNotebookPickerDialog>
+        )
+    }
 
     return (
         <LemonModal
@@ -30,9 +52,7 @@ export function MarkdownNotebookSavedInsightPicker({
                 </LemonButton>
             }
         >
-            <SavedInsightsTable
-                onToggle={(insight) => onSelect(insight.short_id, insight.name || summarizeInsight(insight.query))}
-            />
+            {table}
         </LemonModal>
     )
 }

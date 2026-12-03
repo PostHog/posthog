@@ -10,8 +10,11 @@ import {
     useRef,
 } from 'react'
 
-import { IconX } from '@posthog/icons'
+import { IconPlus, IconX } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import {
     getSlashCommandQuery,
@@ -104,6 +107,7 @@ export function EditableTextBlock({
     restoreSelectionRef: MutableRefObject<RestoreSelectionRequest | null>
     rootEditableInputHtmlByNodeIdRef: MutableRefObject<Record<string, string>>
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const elementRef = useRef<HTMLElement | null>(null)
     const skipDomSyncForHtmlRef = useRef<string | null>(null)
     const renderedHtml = useMemo(() => inlineNodesToHtml(node.children), [node.children])
@@ -651,21 +655,35 @@ export function EditableTextBlock({
                     onMouseEnter={activateInlineInsertMenuButton}
                     onMouseMove={activateInlineInsertMenuButton}
                 >
-                    <LemonButton
-                        size="xsmall"
-                        icon={
-                            <span className="MarkdownNotebook__line-insert-menu-icon">
-                                {isToolInsertMenuOpen ? <IconX /> : '+'}
-                            </span>
-                        }
-                        className="MarkdownNotebook__line-insert-menu-button"
-                        active={isToolInsertMenuOpen}
-                        tooltip={isToolInsertMenuOpen ? 'Close menu' : 'Add block'}
-                        onClick={handleInsertMenuButtonClick}
-                        aria-label={isInsertMenuOpen ? 'Close add block menu' : 'Open add block menu'}
-                        aria-expanded={isInsertMenuOpen}
-                        tabIndex={isInlineInsertMenuButtonVisible ? 0 : -1}
-                    />
+                    {quillSurface ? (
+                        <Button
+                            size="icon-sm"
+                            className="MarkdownNotebook__line-insert-menu-button"
+                            tooltip={isToolInsertMenuOpen ? 'Close menu' : 'Add block'}
+                            onClick={handleInsertMenuButtonClick}
+                            aria-label={isInsertMenuOpen ? 'Close add block menu' : 'Open add block menu'}
+                            aria-expanded={isInsertMenuOpen}
+                            tabIndex={isInlineInsertMenuButtonVisible ? 0 : -1}
+                        >
+                            {isToolInsertMenuOpen ? <IconX /> : <IconPlus />}
+                        </Button>
+                    ) : (
+                        <LemonButton
+                            size="xsmall"
+                            icon={
+                                <span className="MarkdownNotebook__line-insert-menu-icon">
+                                    {isToolInsertMenuOpen ? <IconX /> : '+'}
+                                </span>
+                            }
+                            className="MarkdownNotebook__line-insert-menu-button"
+                            active={isToolInsertMenuOpen}
+                            tooltip={isToolInsertMenuOpen ? 'Close menu' : 'Add block'}
+                            onClick={handleInsertMenuButtonClick}
+                            aria-label={isInsertMenuOpen ? 'Close add block menu' : 'Open add block menu'}
+                            aria-expanded={isInsertMenuOpen}
+                            tabIndex={isInlineInsertMenuButtonVisible ? 0 : -1}
+                        />
+                    )}
                 </span>
             ) : null}
             <TextTag

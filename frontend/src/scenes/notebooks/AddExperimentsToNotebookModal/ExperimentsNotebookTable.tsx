@@ -6,6 +6,7 @@ import { LemonInput, LemonTag, Tooltip } from '@posthog/lemon-ui'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { createdByColumn } from 'lib/lemon-ui/LemonTable/columnUtils'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { Experiment } from '~/types'
 
@@ -13,6 +14,7 @@ import { StatusTag } from 'products/experiments/frontend/components/StatusTag'
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
 
 import { addExperimentsToNotebookModalLogic } from './addExperimentsToNotebookModalLogic'
+import { QuillExperimentsNotebookTable } from './QuillExperimentsNotebookTable'
 
 type ExperimentsNotebookTableProps = {
     onSelect: (experimentId: number) => void
@@ -23,6 +25,11 @@ export function ExperimentsNotebookTable({ onSelect }: ExperimentsNotebookTableP
         addExperimentsToNotebookModalLogic
     )
     const { setModalPage, setModalFilters } = useActions(addExperimentsToNotebookModalLogic)
+    const quillSurface = useQuillSurface()
+
+    if (quillSurface) {
+        return <QuillExperimentsNotebookTable onSelect={onSelect} />
+    }
 
     const columns: LemonTableColumns<Experiment> = [
         {

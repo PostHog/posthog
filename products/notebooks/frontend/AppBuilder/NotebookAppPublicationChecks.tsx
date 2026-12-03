@@ -2,9 +2,11 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonDialog } from '@posthog/lemon-ui'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { notebookRunLogic } from 'scenes/notebooks/Notebook/notebookRunLogic'
 
 import { notebookAppLogic } from './notebookAppLogic'
+import { QuillNotebookAppPublicationChecks } from './QuillNotebookAppPublicationChecks'
 
 export function NotebookAppPublicationChecks({
     shortId,
@@ -17,26 +19,39 @@ export function NotebookAppPublicationChecks({
     const { releaseReview, releaseReviewLoading, layout, savedNotebookLoading } = useValues(logic)
     const { checkRelease, restoreRelease, openSource } = useActions(logic)
     const { isRunning } = useValues(notebookRunLogic({ shortId }))
+    const quillSurface = useQuillSurface()
+    const title = releaseReviewLoading
+        ? 'Checking sources…'
+        : releaseReview?.problems.length
+          ? 'Resolve these issues before publishing'
+          : releaseReview
+            ? 'Ready to publish'
+            : 'Publication checks'
+    const checkAgainDisabledReason =
+        sourceSavingReason || (releaseReviewLoading || isRunning ? 'A check or run is in progress.' : undefined)
+    const restoreDisabledReason = savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined
+    if (quillSurface) {
+        return (
+            <QuillNotebookAppPublicationChecks
+                title={title}
+                releaseReview={releaseReview}
+                checkAgainDisabledReason={checkAgainDisabledReason}
+                restoreDisabledReason={restoreDisabledReason}
+                onCheckAgain={() => checkRelease(layout)}
+                onRestore={restoreRelease}
+                onOpenSource={openSource}
+            />
+        )
+    }
     return (
         <section className="border rounded p-3 mb-4" aria-label="Publication checks">
             <div className="flex flex-wrap gap-2 items-center justify-between">
-                <strong>
-                    {releaseReviewLoading
-                        ? 'Checking sources…'
-                        : releaseReview?.problems.length
-                          ? 'Resolve these issues before publishing'
-                          : releaseReview
-                            ? 'Ready to publish'
-                            : 'Publication checks'}
-                </strong>
+                <strong>{title}</strong>
                 <div className="flex flex-wrap gap-2">
                     <LemonButton
                         size="small"
                         type="secondary"
-                        disabledReason={
-                            sourceSavingReason ||
-                            (releaseReviewLoading || isRunning ? 'A check or run is in progress.' : undefined)
-                        }
+                        disabledReason={checkAgainDisabledReason}
                         onClick={() => checkRelease(layout)}
                     >
                         Check again
@@ -44,7 +59,7 @@ export function NotebookAppPublicationChecks({
                     {releaseReview?.has_previous && (
                         <LemonButton
                             size="small"
-                            disabledReason={savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined}
+                            disabledReason={restoreDisabledReason}
                             onClick={() =>
                                 LemonDialog.open({
                                     title: 'Restore the previous release?',

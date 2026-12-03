@@ -18,6 +18,7 @@ import {
 import { getVideoExportDisabledReason } from 'lib/components/ExportButton/exportStatus'
 import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { LemonMenuItems } from 'lib/lemon-ui/LemonMenu/LemonMenu'
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { NotebookSelectButton } from 'scenes/notebooks/NotebookSelectButton/NotebookSelectButton'
 import { NotebookNodeType } from 'scenes/notebooks/types'
@@ -26,7 +27,6 @@ import {
     SessionRecordingPlayerMode,
     sessionRecordingPlayerLogic,
 } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
-import { QuillMenuItems } from 'scenes/session-recordings/playlist/QuillMenuItems'
 import { personsModalLogic } from 'scenes/trends/persons-modal/personsModalLogic'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
