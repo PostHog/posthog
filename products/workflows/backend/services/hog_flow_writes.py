@@ -559,6 +559,10 @@ def update_workflow(
             )
         ):
             raise WorkflowStale()
+        # A status write with no actions was checked against the graph it saw. If the status moved since, another
+        # write changed the graph, and it may hold an A/B step this status would launch without experiment checks.
+        if "status" in validated_data and "actions" not in validated_data and before_update.status != validated_status:
+            raise WorkflowStale()
         # A batch launched since validation may have taken a raised cap from the stored rate limit.
         if "email_sending_rate_limit" in validated_data and rate_limit_change_unpaces_batch(
             team_id=team_id,

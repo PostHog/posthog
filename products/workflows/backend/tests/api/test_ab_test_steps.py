@@ -20,10 +20,12 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
+from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days, ab_test_metrics_hash
+from products.workflows.backend.services.hog_flow_writes import update_workflow
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -493,6 +495,27 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 409, response.json()
         assert HogFlow.objects.get(id=flow_id).actions[1]["config"] == {"experiment_id": 42}
+        assert not Experiment.objects.filter(team=self.team).exists()
+
+    def test_a_status_write_validated_before_another_write_added_a_test_is_refused(self):
+        # Validation saw an active workflow, so it ran no experiment checks. Another write has since
+        # disabled it and added an A/B step that this status would launch.
+        with _flag(True):
+            flow_id = self._create(_graph()).json()["id"]
+            with self.assertRaises(WorkflowStale):
+                update_workflow(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    hog_flow_id=flow_id,
+                    validated_data={"status": "active"},
+                    route_to_draft=False,
+                    base_updated_at=None,
+                    base_live_updated_at=None,
+                    includes_staged_draft=False,
+                    validated_status="active",
+                )
+
+        assert HogFlow.objects.get(id=flow_id).status == "draft"
         assert not Experiment.objects.filter(team=self.team).exists()
 
     def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):
