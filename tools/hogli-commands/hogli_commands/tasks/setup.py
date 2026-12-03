@@ -55,6 +55,7 @@ MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 
 MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal Development Token' (General)"
 FUNNEL_STEP = "Funnel URLs: connect Tailscale and re-run, or pass --funnel-host <host>"
+NGROK_MARKER = "ngrok"
 RESTART_TEXT = "Restart: re-activate flox, then run"
 VALUES_WIDTH = 60
 REASON_INDENT = " " * 11
@@ -279,7 +280,7 @@ def build_plan(
     for row in unsafe:
         remaining[f"unsafe:{row.key}"] = f"Set {row.key} in {row.file} by hand"
     rows = [row for row in rows if row not in unsafe]
-    rows.extend(_disable_rows(parsed))
+    rows.extend(_disable_rows(parsed, set(desired)))
     remaining.update(_shell_overrides(parsed, environ, desired))
     verified_token = token.value if token is not None and "token" not in remaining else None
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
@@ -329,15 +330,24 @@ def _shell_overrides(
     return {f"shell:{key}": (f"{key} is set only in your shell: re-activate flox or unset it") for key in stale}
 
 
-def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]]) -> list[Row]:
+def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]], managed: set[str]) -> list[Row]:
     rows: list[Row] = []
     for file in (ENV, ENV_LOCAL):
-        for key in LEGACY_KEYS:
-            values = parsed[file].get(key, [])
-            reason = next((reason for value in values if (reason := disable_reason(key, value)) is not None), None)
+        for key, values in parsed[file].items():
+            reason = _stale_reason(key, values, managed)
             if reason is not None:
                 rows.append(Row(key, file, values[-1], None, "disable", reason))
     return rows
+
+
+def _stale_reason(key: str, values: list[str], managed: set[str]) -> str | None:
+    if key in LEGACY_KEYS:
+        return next((reason for value in values if (reason := disable_reason(key, value)) is not None), None)
+    if key in managed:
+        return None
+    if any(NGROK_MARKER in value for value in values):
+        return "dead ngrok URL"
+    return None
 
 
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str], op_ready: bool) -> dict[str, Desired]:
