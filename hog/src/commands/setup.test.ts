@@ -29,6 +29,9 @@ const TELEMETRY = 'https://us.i.posthog.com/batch/'
 const START = Date.UTC(2026, 0, 1)
 const AGENT = { CLAUDECODE: '1' }
 const TOKEN = 'phc_example_project_token'
+const TIMEOUT = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+const TIMED_OUT = "hog couldn't reach https://us.posthog.com (timed out)."
+const VERIFY_COUNTS = 7
 
 function mcpJson(url: string): string {
     return JSON.stringify({ mcpServers: { posthog: { type: 'http', url } } })
@@ -94,10 +97,11 @@ interface World {
     files: Record<string, string>
     // When PostHog received each event, as epoch milliseconds.
     events: number[]
+    queryFailure?: (request: number) => Error | { status: number; body: unknown } | undefined
     intentStatus: number
     enablementStatus: number
     token: string
-    login: 'approved' | 'pending' | 'rejected'
+    login: 'approved' | 'pending' | 'slow_down' | 'rejected'
     catalog: CatalogSkill[]
 }
 
@@ -105,6 +109,7 @@ interface World {
 // device login, the project, product intents and event counts.
 function world(files: Record<string, string> = {}, cwd = '/work'): World {
     let keychain: Record<string, string> = {}
+    let queries = 0
     const state: World = {
         files,
         events: [],
@@ -133,8 +138,12 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 if (url.endsWith('/oauth/token/') && state.login !== 'approved') {
-                    const error = state.login === 'pending' ? 'authorization_pending' : 'access_denied'
-                    return { status: 400, body: { error } }
+                    const errors = {
+                        pending: 'authorization_pending',
+                        slow_down: 'slow_down',
+                        rejected: 'access_denied',
+                    }
+                    return { status: 400, body: { error: errors[state.login] } }
                 }
                 if (url.endsWith('/oauth/token/')) {
                     return {
@@ -166,6 +175,13 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     return { status: 200, body: { distinct_id: 'user-1' } }
                 }
                 if (url.endsWith('/api/environments/42/query')) {
+                    const failure = state.queryFailure?.(queries++)
+                    if (failure instanceof Error) {
+                        throw failure
+                    }
+                    if (failure) {
+                        return failure
+                    }
                     const query = (body as { query: { query: string } }).query.query
                     const since = Date.parse(/created_at >= toDateTime\('([^']+)'\)/.exec(query)?.[1] ?? '')
                     return { status: 200, body: { results: [[state.events.filter((at) => at >= since).length]] } }
@@ -244,8 +260,13 @@ describe('hog setup', () => {
                 command: 'hog setup',
                 url: `${EU}/device?code=BCDF-GHJK`,
                 code: 'BCDF-GHJK',
+                waitSeconds: 90,
+                pollAfterSeconds: 0,
+                maxRuns: 7,
                 message: expect.stringContaining(`approve the code BCDF-GHJK:\n${EU}/device?code=BCDF-GHJK\n`),
-                instructions: expect.stringContaining('Then run `hog setup` without waiting for a reply'),
+                instructions: expect.stringContaining(
+                    'Then run `hog setup` at once, without waiting for the user to reply. Each run waits up to 90 seconds for the approval'
+                ),
             },
         })
         expect(started.stdout).not.toContain('device-secret')
@@ -267,7 +288,7 @@ describe('hog setup', () => {
                 read: [
                     'hog skills read instrument-integration',
                     'hog skills read instrument-integration --file references/COMMANDMENTS.md',
-                    'hog skills read integration-session-replay',
+                    'hog skills search session replay',
                     'hog skills read instrument-feature-flags',
                 ],
             },
@@ -341,7 +362,7 @@ describe('hog setup', () => {
             step: 'connected',
             status: 'connected',
             next: { kind: 'done' },
-            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0 } },
+            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0, status: 'none' } },
         })
 
         expect(reviewed.stdout.length).toBeLessThan(10_000)
@@ -379,7 +400,7 @@ describe('hog setup', () => {
         expect(polls.length).toBeGreaterThan(1)
         expect(polls.every((request) => (request.body as { refresh: string }).refresh === 'force_blocking')).toBe(true)
         expect((reviewed.json() as any).context.products.slice(0, 2)).toMatchObject([
-            { id: 'session-replay', chosen: true, command: 'hog skills read integration-session-replay' },
+            { id: 'session-replay', chosen: true, command: 'hog skills search session replay' },
             { id: 'feature-flags', chosen: true, command: 'hog skills read instrument-feature-flags' },
         ])
 
@@ -398,7 +419,7 @@ describe('hog setup', () => {
         expect((summary.json() as any).next.instructions).not.toContain('tell the user')
         expect(summary.json()).toMatchObject({
             status: 'connected',
-            context: { loggedIn: true, events: { count: 1 } },
+            context: { loggedIn: true, events: { count: 1, status: 'found' } },
         })
 
         const day = 24 * 60 * 60 * 1000
@@ -437,18 +458,42 @@ describe('hog setup', () => {
         })
     })
 
-    test('an agent waits for the approval for a while, then gets the same link back', async () => {
+    test('an agent gets the link at once, and each later run waits as long as it says before it returns the link again', async () => {
         const machine = world()
         machine.login = 'pending'
         const started = await machine.run(['setup', ...ANSWERS])
 
         const waited = await machine.run(['setup'])
 
+        const contract = { waitSeconds: 90, maxRunSeconds: 180, pollAfterSeconds: 0, maxRuns: 7 }
+        expect(started.elapsedMs).toBe(0)
+        expect(started.json()).toMatchObject({ next: contract })
         expect(waited.exitCode).toBe(EXIT_NEEDS_PERSON)
         expect(waited.json()).toMatchObject({
             step: 'login',
-            next: { kind: 'wait', code: 'BCDF-GHJK', url: (started.json() as any).next.url },
+            next: {
+                kind: 'wait',
+                code: 'BCDF-GHJK',
+                url: (started.json() as any).next.url,
+                ...contract,
+                instructions: expect.stringContaining(
+                    "give each run 180 seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. After 7 runs in a row"
+                ),
+            },
         })
+        expect(waited.elapsedMs).toBe((waited.json() as any).next.waitSeconds * 1000)
+    })
+
+    test('a run that PostHog asks to poll more slowly still returns within waitSeconds', async () => {
+        const machine = world()
+        machine.login = 'pending'
+        await machine.run(['setup', ...ANSWERS])
+        machine.login = 'slow_down'
+
+        const waited = await machine.run(['setup'])
+
+        expect(waited.json()).toMatchObject({ code: 'setup_login_pending' })
+        expect(waited.elapsedMs).toBeLessThanOrEqual((waited.json() as any).next.waitSeconds * 1000)
     })
 
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {
@@ -532,6 +577,81 @@ describe('hog setup', () => {
             }
         }
     )
+
+    test.each<[string, World['queryFailure'], string]>([
+        ['times out', () => TIMEOUT, TIMED_OUT],
+        [
+            'gets HTTP 503',
+            () => ({ status: 503, body: { detail: 'Service unavailable.' } }),
+            'PostHog answered with HTTP 503.',
+        ],
+        [
+            'gets an answer without a count',
+            () => ({ status: 200, body: { results: [] } }),
+            "PostHog's answer to the event count had no count in it.",
+        ],
+    ])(
+        'an event count that %s is reported as a failed check, not as zero events',
+        async (_name, queryFailure, error) => {
+            const machine = world()
+            await machine.run(['setup', ...ONE_PRODUCT])
+            await machine.run(['setup'])
+            await machine.run(['skills', 'read', 'instrument-integration'])
+            await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+            await machine.run(['setup'])
+            machine.queryFailure = queryFailure
+
+            const finished = await machine.run(['setup', '--reviewed'])
+            const later = await machine.run(['setup', 'status'])
+
+            expect(finished.json()).toMatchObject({
+                status: 'connected',
+                context: {
+                    events: { count: null, status: 'failed', error },
+                    warnings: [`hog couldn't check for events: ${error}`],
+                },
+            })
+            const message: string = (finished.json() as any).next.message
+            expect(message).toContain(`I couldn't check whether PostHog has received events from the app: ${error}`)
+            expect(message).not.toContain("hasn't received any events")
+            expect(later.json()).toMatchObject({
+                context: { events: { count: null, status: 'failed', error } },
+                next: {
+                    instructions: expect.stringContaining(
+                        `hog couldn't check whether PostHog has received events: ${error} This doesn't mean no events arrived.`
+                    ),
+                },
+            })
+        }
+    )
+
+    test.each<[string, World['queryFailure'], object, string[]]>([
+        [
+            'a count PostHog answered stands when the later counts fail',
+            (request) => (request > 0 ? TIMEOUT : undefined),
+            { count: 0, status: 'none' },
+            [],
+        ],
+        [
+            'the summary does not count again after every count of verify failed',
+            (request) => (request < VERIFY_COUNTS ? TIMEOUT : undefined),
+            { count: null, status: 'failed', error: TIMED_OUT },
+            [`hog couldn't check for events: ${TIMED_OUT}`],
+        ],
+    ])('%s', async (_name, queryFailure, events, warnings) => {
+        const machine = world()
+        await machine.run(['setup', ...ONE_PRODUCT])
+        await machine.run(['setup'])
+        await machine.run(['skills', 'read', 'instrument-integration'])
+        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+        await machine.run(['setup'])
+        machine.queryFailure = queryFailure
+
+        const finished = await machine.run(['setup', '--reviewed'])
+
+        expect(finished.json()).toMatchObject({ status: 'connected', context: { events, warnings } })
+        expect(finished.requests.filter((request) => request.url.endsWith('/query'))).toHaveLength(VERIFY_COUNTS)
+    })
 
     test('a clone without the state file starts over at the first step it can not prove', async () => {
         const machine = world()
