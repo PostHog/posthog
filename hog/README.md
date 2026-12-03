@@ -278,7 +278,7 @@ hog skills add instrument-integration             # copy it into this repository
 
 Each `hog skills read` reads one skill, or one file in it with `--file`. A file too large to show whole comes back as an outline of its headings with line numbers, to read in parts with `--lines`. A skill name works with or without its `posthog:` prefix, and commands in the skill text name the hog commands.
 hog downloads the latest PostHog product skills and the latest context-mill release, the same assets the MCP server serves, every time it runs.
-hog serves a product skill whose header sets `metadata.audience` to `customer` or `scout`, and a context-mill skill whose header sets it to `customer`. It leaves out the rest, such as `internal` skills.
+hog serves a product skill or a context-mill skill whose header sets `metadata.audience` to `customer`. It leaves out the rest, such as `scout` and `internal` skills.
 hog reads each header from the bundle it downloads, so a newly published skill shows up without a hog upgrade.
 hog can't evaluate feature flags, so it leaves out skills that need one, and skills limited to one consumer.
 It saves them in `~/.posthog/skills/` (`HOG_HOME` moves the folder), and serves that copy only when a download fails, saying when the copy was saved. Project skills are only available through the MCP server.
