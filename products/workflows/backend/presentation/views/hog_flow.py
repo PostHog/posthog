@@ -4740,7 +4740,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         data["trigger"] = trigger_actions[0]["config"]
 
         # A save that leaves the graph alone keeps its stored wiring, which earlier rules accepted.
-        if _should_validate_strictly(self.context, is_draft) and ("actions" in data or "edges" in data):
+        # Only a save that changes the graph is checked, so a resume keeps wiring an earlier rule accepted.
+        graph_changed = instance is None or any(
+            sent is not None and sent != stored_value
+            for sent, stored_value in ((submitted_actions, instance.actions), (data.get("edges"), instance.edges))
+        )
+        if _should_validate_strictly(self.context, is_draft) and graph_changed:
             validate_ab_test_flow(actions, data.get("edges", instance.edges if instance else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder

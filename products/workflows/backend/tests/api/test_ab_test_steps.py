@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
+
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
@@ -118,19 +121,34 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 201, response.json()
 
-    def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self):
+    @parameterized.expand([("a_rename", False), ("a_rename_resending_the_same_edges", True)])
+    def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self, _name: str, resend_edges: bool):
         with _flag(True):
             flow_id = self._create(_graph()).json()["id"]
             flow = HogFlow.objects.get(id=flow_id)
             flow.edges = [*flow.edges, {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0}]
             flow.save(update_fields=["edges"])
 
-            response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-                {"name": "Renamed"},
-                format="json",
-                HTTP_X_POSTHOG_CLIENT="mcp",
-            )
+            if resend_edges:
+                # An API key client, which may resend the graph and gets strict checks.
+                key = generate_random_token_personal()
+                PersonalAPIKey.objects.create(
+                    label="workflows", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
+                )
+                self.client.logout()
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                    {"name": "Renamed", "edges": flow.edges},
+                    format="json",
+                    HTTP_AUTHORIZATION=f"Bearer {key}",
+                )
+            else:
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                    {"name": "Renamed"},
+                    format="json",
+                    HTTP_X_POSTHOG_CLIENT="mcp",
+                )
 
         assert response.status_code == 200, response.json()
 
