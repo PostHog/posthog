@@ -80,6 +80,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
     monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
     monkeypatch.setattr(_shared, "_today", lambda: "20261127")
+    monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
         monkeypatch.delenv(key, raising=False)
     return box
@@ -525,6 +526,24 @@ def test_ngrok_values_are_commented_out(sandbox: Sandbox, line: str, disabled: b
     sandbox.run("--yes")
 
     assert (f"{_shared.DISABLE_MARKER}{line}" in sandbox.read(".env")) is disabled
+
+
+def test_a_modal_toml_token_needs_no_env_keys(sandbox: Sandbox) -> None:
+    sandbox.write(".env", "\n".join(line for line in _CONFIGURED.splitlines() if not line.startswith("MODAL_")))
+    sandbox.write("modal.toml", '[default]\ntoken_id = "ak-x"\ntoken_secret = "as-y"\nactive = true\n')
+    sandbox.op_installed = False
+
+    result = sandbox.run("--dry-run")
+
+    assert ("MODAL_TOKEN" in result.stdout, "✗" in result.stdout) == (False, False)
+
+
+def test_long_keys_keep_a_space_before_their_value(sandbox: Sandbox) -> None:
+    sandbox.write(".env", _CONFIGURED + "OBJECT_STORAGE_PUBLIC_ENDPOINT=https://abc.ngrok.app\n")
+
+    result = sandbox.run("--dry-run")
+
+    assert "OBJECT_STORAGE_PUBLIC_ENDPOINT https://" in result.stdout
 
 
 @pytest.mark.parametrize("args,shows_kept", [((), False), (("--verbose",), True)])
