@@ -134,11 +134,25 @@ class TestAIGatewayConsole(BaseTest):
 
         get_org_spend.assert_called_once_with(str(self.organization.pk), date(2026, 2, 14), date(2026, 3, 16))
 
-    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "organization_wallet",
+                "/admin/console/organizations/{organization}/tools/ai-gateway-organization-wallet/",
+            ),
+            # The team link has no flag check of its own, so it must end on the closed page and read nothing.
+            ("team_wallet_link", "/admin/console/projects/{team}/tools/ai-gateway-wallet/"),
+        ]
+    )
+    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(
+        self, _name: str, path: str
+    ) -> None:
         self.control_plane_flag.return_value = False
         with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
-            content = self.client.get(self._organization_wallet_url()).content.decode()
+            response = self.client.get(path.format(organization=self.organization.pk, team=self.team.pk), follow=True)
+            content = response.content.decode()
 
+        assert response.status_code == 200
         assert "not turned on for your account" in content
         assert "Recent ledger entries" not in content
         assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
