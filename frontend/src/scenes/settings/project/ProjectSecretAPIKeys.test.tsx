@@ -15,6 +15,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { ProjectSecretAPIKeyApi } from '~/generated/core/api.schemas'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { ProjectSecretAPIKeys } from './ProjectSecretAPIKeys'
@@ -44,6 +45,37 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         scopes: ['endpoint:read'],
         ai_credential: null,
     }))
+
+// An HTTP fake of the key endpoint per team ID. It accepts only the fields the API takes.
+const useKeyEndpoint = (
+    keysByTeam: Record<number, ProjectSecretAPIKeyApi[]>
+): Record<number, ProjectSecretAPIKeyApi[]> => {
+    useMocks({
+        get: {
+            '/api/projects/:team_id/project_secret_api_keys': ({ params }) => ({
+                results: keysByTeam[Number(params.team_id)] ?? [],
+            }),
+        },
+        post: {
+            '/api/projects/:team_id/project_secret_api_keys': async ({ params, request }) => {
+                const body = (await request.json()) as Record<string, unknown>
+                if (Object.keys(body).sort().join() !== 'label,scopes') {
+                    return [400, { attr: null, detail: `Unexpected fields: ${Object.keys(body).join(', ')}` }]
+                }
+                const key = {
+                    ...createKeys(1)[0],
+                    id: 'created',
+                    label: body.label as string,
+                    scopes: body.scopes as ProjectSecretAPIKeyApi['scopes'],
+                }
+                const teamId = Number(params.team_id)
+                keysByTeam[teamId] = [...(keysByTeam[teamId] ?? []), key]
+                return [201, key]
+            },
+        },
+    })
+    return keysByTeam
+}
 
 describe('<ProjectSecretAPIKeys />', () => {
     let logic: ReturnType<typeof projectSecretAPIKeysLogic.build>
@@ -191,18 +223,9 @@ describe('<ProjectSecretAPIKeys />', () => {
         const environmentId = MOCK_DEFAULT_TEAM.id
         const projectId = ApiConfig.getCurrentProjectId()
         ApiConfig.setCurrentProjectId(environmentId + 1)
-        const keysPath = /api\/projects\/(\d+)\/project_secret_api_keys\/?$/
-        const teamIn = (url: string): string | undefined => url.match(keysPath)?.[1]
-        const { get, create } = api
-        jest.spyOn(api, 'get').mockImplementation(async (url, ...rest) =>
-            teamIn(url) ? { results: [{ ...createKeys(1)[0], label: `Key in ${teamIn(url)}` }] } : get(url, ...rest)
-        )
-        jest.spyOn(api, 'create').mockImplementation(async (url, data, ...rest) => {
-            if (!teamIn(url)) {
-                return create(url, data, ...rest)
-            }
-            const { label, scopes } = data as ProjectSecretAPIKeyApi
-            return { ...createKeys(1)[0], id: 'created', label: `${label} in ${teamIn(url)}`, scopes }
+        const keysByTeam = useKeyEndpoint({
+            [environmentId]: [{ ...createKeys(1)[0], label: 'Environment key' }],
+            [environmentId + 1]: [{ ...createKeys(1)[0], label: 'Parent project key' }],
         })
         try {
             logic.unmount()
@@ -210,11 +233,10 @@ describe('<ProjectSecretAPIKeys />', () => {
             logic.mount()
             render(<ProjectSecretAPIKeys />)
 
-            await waitFor(() => expect(screen.getByText(`Key in ${environmentId}`)).toBeInTheDocument())
+            await waitFor(() => expect(screen.getByText('Environment key')).toBeInTheDocument())
             fireEvent.click(screen.getByText('Create key'))
-            await waitFor(() =>
-                expect(screen.getByText(`Send transactional email in ${environmentId}`)).toBeInTheDocument()
-            )
+            await waitFor(() => expect(keysByTeam[environmentId]).toHaveLength(2))
+            expect(keysByTeam[environmentId + 1].map(({ label }) => label)).toEqual(['Parent project key'])
         } finally {
             ApiConfig.setCurrentProjectId(projectId)
         }
@@ -291,13 +313,7 @@ describe('<ProjectSecretAPIKeys />', () => {
         async ({ path, preset, level, keyCount, visitBeforeKeysLoad, expectsDialog }) => {
             logic.unmount()
             teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
-            jest.spyOn(api.projectSecretApiKeys, 'list').mockResolvedValue(createKeys(keyCount))
-            jest.spyOn(api.projectSecretApiKeys, 'create').mockImplementation(async ({ label, scopes }) => ({
-                ...createKeys(1)[0],
-                id: 'created',
-                label,
-                scopes,
-            }))
+            useKeyEndpoint({ [MOCK_DEFAULT_TEAM.id]: createKeys(keyCount) })
             router.actions.push(path, { preset })
             logic.mount()
             if (visitBeforeKeysLoad) {

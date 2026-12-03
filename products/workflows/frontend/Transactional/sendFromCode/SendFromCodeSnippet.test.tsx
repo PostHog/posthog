@@ -1,12 +1,16 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
+
+import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
+import { SendFromCodeAgentPrompt } from './SendFromCodeAgentPrompt'
 import { SendFromCodeSnippet } from './SendFromCodeSnippet'
-import { useSendFromCodeTarget } from './useSendFromCodeTarget'
 
 // The localStorage key lib/utils/oauthClient reads its OAuth session from.
 const OAUTH_SESSION_KEY = 'ph_oauth_session'
@@ -15,13 +19,14 @@ describe('SendFromCodeSnippet', () => {
     afterEach(() => {
         cleanup()
         window.localStorage.removeItem(OAUTH_SESSION_KEY)
+        Reflect.deleteProperty(navigator, 'clipboard')
     })
 
     it.each([
         ['to the remote US region in OAuth mode', 'https://us.posthog.com', 'https://us.i.posthog.com'],
         ['to the remote EU region in OAuth mode', 'https://eu.posthog.com', 'https://eu.i.posthog.com'],
         ['to this app without an OAuth session', null, 'http://localhost'],
-    ])('sends %s', (_case, backendHost, sdkHost) => {
+    ])('sends %s', async (_case, backendHost, sdkHost) => {
         if (backendHost) {
             window.localStorage.setItem(
                 OAUTH_SESSION_KEY,
@@ -35,6 +40,8 @@ describe('SendFromCodeSnippet', () => {
             )
         }
         initKeaTests()
+        teamLogic.mount()
+        teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
         const { container } = render(
             <Provider>
                 <SendFromCodeSnippet from={null} surface="transactional" />
@@ -48,14 +55,25 @@ describe('SendFromCodeSnippet', () => {
 
         expect(snippet).toHaveTextContent(`curl -X POST ${backendHost ?? 'http://localhost'}/api/projects/`)
 
-        const appHost = backendHost ?? 'http://localhost'
-        const link = new URL(screen.getByText('project secret API key').closest('a')!.getAttribute('href')!, appHost)
-        const { result } = renderHook(() => useSendFromCodeTarget(), { wrapper: Provider })
-        const prompt = new URL(result.current.secretKeysUrl)
-        for (const keyUrl of [link, prompt]) {
-            expect(keyUrl.origin).toBe(appHost)
-            expect(keyUrl.pathname).toMatch(/\/settings\/project-secret-api-keys$/)
-            expect(keyUrl.search).toBe('?preset=transactional_email')
-        }
+        const link = new URL((screen.getByText('project secret API key').closest('a') as HTMLAnchorElement).href)
+        expect(link.pathname).toMatch(/\/settings\/project-secret-api-keys$/)
+        expect(link.search).toBe('?preset=transactional_email')
+
+        let copied = ''
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text: string) => void (copied = text) },
+        })
+        render(
+            <Provider>
+                <SendFromCodeAgentPrompt from={null} surface="transactional" />
+            </Provider>
+        )
+        fireEvent.click(screen.getByText('Copy prompt for your agent'))
+        await waitFor(() => expect(copied).toMatch(/create one at \S+ and/))
+        const prompt = new URL(copied.match(/create one at (\S+) and/)![1])
+        expect(prompt.origin).toBe(backendHost ?? 'http://localhost')
+        expect(prompt.pathname).toMatch(/\/settings\/project-secret-api-keys$/)
+        expect(prompt.search).toBe('?preset=transactional_email')
     })
 })
