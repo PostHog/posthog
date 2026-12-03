@@ -76,7 +76,7 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 // any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
 const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?[^\s;,"'\\]*`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?[^\s;,"'\\]*(?:;[ \t]*[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?[^\s;,"'\\]*(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
