@@ -330,17 +330,17 @@ importers:
         specifier: ^7.0.6
         version: 7.0.6(postcss@8.5.15)
       esbuild:
-        specifier: ^0.25.11
-        version: 0.25.12
+        specifier: ^0.28.2
+        version: 0.28.2
       esbuild-plugin-less:
         specifier: ^1.3.39
-        version: 1.3.39(esbuild@0.25.12)(supports-color@10.2.2)
+        version: 1.3.39(esbuild@0.28.2)(supports-color@10.2.2)
       esbuild-plugin-polyfill-node:
         specifier: 0.3.0
-        version: 0.3.0(esbuild@0.25.12)
+        version: 0.3.0(esbuild@0.28.2)
       esbuild-sass-plugin:
         specifier: 3.0.0
-        version: 3.0.0(esbuild@0.25.12)
+        version: 3.0.0(esbuild@0.28.2)
       express:
         specifier: ^4.22.3
         version: 4.22.3(supports-color@10.2.2)
@@ -37770,18 +37770,18 @@ snapshots:
 
   es6-error@4.1.1: {}
 
-  esbuild-plugin-less@1.3.39(esbuild@0.25.12)(supports-color@10.2.2):
+  esbuild-plugin-less@1.3.39(esbuild@0.28.2)(supports-color@10.2.2):
     dependencies:
       '@types/less': 3.0.8
-      esbuild: 0.25.12
+      esbuild: 0.28.2
       less: 4.9.1(supports-color@10.2.2)
     transitivePeerDependencies:
       - supports-color
 
-  esbuild-plugin-polyfill-node@0.3.0(esbuild@0.25.12):
+  esbuild-plugin-polyfill-node@0.3.0(esbuild@0.28.2):
     dependencies:
       '@jspm/core': 2.1.0
-      esbuild: 0.25.12
+      esbuild: 0.28.2
       import-meta-resolve: 3.1.1
 
   esbuild-register@3.6.0(esbuild@0.28.2)(supports-color@10.2.2):
@@ -37792,9 +37792,9 @@ snapshots:
       - supports-color
     optional: true
 
-  esbuild-sass-plugin@3.0.0(esbuild@0.25.12):
+  esbuild-sass-plugin@3.0.0(esbuild@0.28.2):
     dependencies:
-      esbuild: 0.25.12
+      esbuild: 0.28.2
       resolve: 1.22.8
       sass-embedded: 1.70.0
 
