@@ -53,6 +53,21 @@ class TestDeepLinks(StripeProvisioningTestBase):
         assert res["Location"] == "/?error=expired_or_invalid_token"
         assert "_auth_user_id" not in self.client.session
 
+    def test_disconnect_after_the_link_checks_still_stops_the_login(self):
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_racing_disconnect_token")
+
+        def disconnect_the_app(*_args: object, **_kwargs: object) -> bool:
+            app_token = live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+            revoke_oauth_session(access_token=app_token)
+            return False
+
+        with patch("ee.partners.stripe.api.provisioning.login.account_refused", side_effect=disconnect_the_app):
+            res = self.client.get(f"{LOGIN_URL}?token=stripe_racing_disconnect_token")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
+
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (
             patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()),

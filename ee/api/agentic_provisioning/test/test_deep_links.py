@@ -165,6 +165,19 @@ class TestAgenticLogin(ProvisioningTestBase):
         assert res["Location"] == "/?error=expired_or_invalid_token"
         assert "_auth_user_id" not in self.client.session
 
+    def test_disconnect_after_the_link_checks_still_stops_the_login(self):
+        token = self._create_deep_link_token()
+
+        def disconnect_the_app(*_args: object, **_kwargs: object) -> bool:
+            app_token = live_oauth_access_tokens(self.user).filter(application=self.partner).first()
+            revoke_oauth_session(access_token=app_token)
+            return False
+
+        with patch("ee.api.agentic_provisioning.views.deep_links.account_refused", side_effect=disconnect_the_app):
+            res = self.client.get(f"/agentic/login?token={token}")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
+
     def test_malformed_token_is_rejected_without_a_cache_read(self):
         with patch("ee.api.agentic_provisioning.views.deep_links.provisioning_cache", UnreachableCache()):
             res = self.client.get(f"/agentic/login?token={'a' * 129}")

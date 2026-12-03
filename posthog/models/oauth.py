@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import urlparse
 
 from django.conf import settings
+from django.contrib.auth import login as auth_login
 from django.contrib.auth.signals import user_logged_out
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
@@ -15,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, models, router, transaction
 from django.db.models import Exists, Q
 from django.dispatch import receiver
+from django.http import HttpRequest
 from django.utils import timezone
 
 import structlog
@@ -1006,6 +1008,20 @@ def lock_oauth_connection(*, user_id: int, application_id: uuid.UUID) -> None:
     """
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", [user_id, str(application_id)])
+
+
+def login_with_live_oauth_connection(request: HttpRequest, user: "User", application_id: object) -> bool:
+    try:
+        app_uuid = uuid.UUID(str(application_id))
+    except ValueError:
+        return False
+    with transaction.atomic():
+        # A disconnect revokes the app's tokens under this lock, so the session exists before it or not at all.
+        lock_oauth_connection(user_id=user.id, application_id=app_uuid)
+        if not has_live_oauth_connection(user, app_uuid):
+            return False
+        auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    return True
 
 
 def revoke_oauth_session(
