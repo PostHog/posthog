@@ -1,7 +1,4 @@
 import re
-import pkgutil
-import importlib
-import importlib.util
 from pathlib import Path
 
 from django.test import SimpleTestCase
@@ -11,31 +8,22 @@ import posthog.integrations.shadow as shadow_package
 PUSHGATEWAY_NAMES = re.compile(
     r"\b(push_registry|pushed_metrics_registry|push_to_gateway|pushadd_to_gateway|delete_from_gateway)\b"
 )
-SHADOW_BACKEND_MODULE = "posthog.integrations.backend.shadow_backend"
+SHADOW_DIR = Path(shadow_package.__file__).parent
+SHADOW_BACKEND_FILE = SHADOW_DIR.parent / "backend" / "shadow_backend.py"
 
 
-def _shadow_runtime_modules() -> list[str]:
-    names = [
-        module.name
-        for module in pkgutil.walk_packages(shadow_package.__path__, prefix=f"{shadow_package.__name__}.")
-        if ".test" not in module.name
-    ]
-    if importlib.util.find_spec(SHADOW_BACKEND_MODULE) is not None:
-        names.append(SHADOW_BACKEND_MODULE)
-    return [shadow_package.__name__, *names]
+def _shadow_runtime_files() -> list[Path]:
+    files = [path for path in sorted(SHADOW_DIR.rglob("*.py")) if "test" not in path.relative_to(SHADOW_DIR).parts]
+    if SHADOW_BACKEND_FILE.exists():
+        files.append(SHADOW_BACKEND_FILE)
+    return files
 
 
 class TestShadowCodeAvoidsPushgateway(SimpleTestCase):
     def test_finds_the_shadow_modules(self) -> None:
-        self.assertTrue(
-            {"posthog.integrations.shadow.metrics", "posthog.integrations.shadow.worker"}.issubset(
-                _shadow_runtime_modules()
-            )
-        )
+        self.assertTrue({SHADOW_DIR / "metrics.py", SHADOW_DIR / "worker.py"}.issubset(_shadow_runtime_files()))
 
     def test_no_shadow_module_references_the_pushgateway(self) -> None:
-        for name in _shadow_runtime_modules():
-            with self.subTest(module=name):
-                module = importlib.import_module(name)
-                source = Path(module.__file__ or "").read_text()
-                self.assertIsNone(PUSHGATEWAY_NAMES.search(source), f"{name} references the Pushgateway")
+        for path in _shadow_runtime_files():
+            with self.subTest(module=str(path.relative_to(SHADOW_DIR.parent))):
+                self.assertIsNone(PUSHGATEWAY_NAMES.search(path.read_text()), f"{path} references the Pushgateway")
