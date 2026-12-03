@@ -1,5 +1,0 @@
-version: 1
-owners: []
-rules:
-    - match: ['/APIKeyTable.tsx', '/APIKeyTable.test.ts']
-      owners: team-platform-features

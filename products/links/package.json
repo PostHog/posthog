@@ -1,6 +1,0 @@
-{
-    "name": "@posthog/products-links",
-    "scripts": {
-        "backend:test": "echo 'vestigial app — no tests'"
-    }
-}

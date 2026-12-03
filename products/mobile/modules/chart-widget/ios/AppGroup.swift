@@ -1,1 +1,0 @@
-../../../targets/HedgehogWidget/AppGroup.swift

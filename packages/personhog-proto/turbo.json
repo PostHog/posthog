@@ -1,8 +1,0 @@
-{
-    "extends": ["//"],
-    "tasks": {
-        "backend:test": {
-            "inputs": ["personhog/**/*.py", "personhog/**/*.pyi", "pyproject.toml"]
-        }
-    }
-}

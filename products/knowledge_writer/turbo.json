@@ -1,8 +1,0 @@
-{
-    "extends": ["//"],
-    "tasks": {
-        "backend:test": {
-            "inputs": ["$TURBO_EXTENDS$", "merge_check/**/*.py"]
-        }
-    }
-}

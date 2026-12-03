@@ -1,5 +1,0 @@
-version: 1
-owners: team-surfaces
-rules:
-    - match: '/owners.yaml'
-      owners: team-devex

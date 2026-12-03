@@ -1,5 +1,0 @@
-version: 1
-owners: []
-rules:
-    - match: '/execTool.generated.ts'
-      status: generated
