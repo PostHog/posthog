@@ -21,7 +21,7 @@ export interface SheetDrag {
  */
 export function useSheetDrag(
     visible: boolean,
-    onClose: () => void,
+    onClose: (() => void) | undefined,
     scrollGesture?: NativeGesture,
     dragResetKey?: string | null
 ): SheetDrag {
@@ -35,6 +35,7 @@ export function useSheetDrag(
     }, [visible, drag, dragResetKey])
 
     const pan = Gesture.Pan()
+        .enabled(onClose !== undefined)
         .runOnJS(true)
         .activeOffsetY(8)
         .onUpdate((event) => {
@@ -42,7 +43,7 @@ export function useSheetDrag(
         })
         .onEnd((event) => {
             if (event.translationY > DISMISS_DISTANCE || event.velocityY > DISMISS_VELOCITY) {
-                onClose()
+                onClose?.()
             } else {
                 drag.value = withTiming(0, { duration: motion.sheet })
             }
