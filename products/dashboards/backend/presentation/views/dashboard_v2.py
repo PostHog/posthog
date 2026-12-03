@@ -98,9 +98,12 @@ class QueryBatchTimeSerializer(serializers.Serializer):
 
 
 class QueryBatchPropertySerializer(serializers.Serializer):
-    key = serializers.CharField(max_length=400, help_text="The property's name, such as `$browser`.")
+    key = serializers.CharField(
+        max_length=400, help_text="The property's name, such as `$browser`. For a cohort, the cohort's ID."
+    )
     type = serializers.ChoiceField(
-        choices=QueryBatchPropertyType.choices, help_text="Whether `key` is an event or a person property."
+        choices=QueryBatchPropertyType.choices,
+        help_text="Whether `key` is an event property, a person property, or a cohort the person is in.",
     )
     operator = serializers.CharField(
         max_length=40, help_text="A PostHog property operator, such as `exact`, `is_not` or `icontains`."
@@ -117,6 +120,17 @@ class QueryBatchPropertySerializer(serializers.Serializer):
         if value not in {operator.value for operator in PropertyOperator}:
             raise serializers.ValidationError(f"Unknown property operator: {value!r}.")
         return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["type"] != QueryBatchPropertyType.COHORT:
+            return attrs
+        # Not `str.isdigit()`, which accepts characters such as "²" that `int()` rejects. 18 digits fit a bigint.
+        if not re.fullmatch(r"[0-9]{1,18}", attrs["key"]):
+            raise serializers.ValidationError({"key": "A cohort property's key is the cohort's ID."})
+        if attrs["operator"] not in (PropertyOperator.IN_, PropertyOperator.NOT_IN):
+            raise serializers.ValidationError({"operator": "A cohort property takes `in` or `not_in`."})
+        # Queries read a cohort filter as `{"key": "id", "value": <cohort id>}`.
+        return {"type": attrs["type"], "key": "id", "value": int(attrs["key"]), "operator": attrs["operator"]}
 
 
 class QueryBatchQuerySerializer(serializers.Serializer):

@@ -6,12 +6,10 @@ import { LemonBanner, LemonSkeleton, LemonTabs, Link } from '@posthog/lemon-ui'
 import { NotFound } from 'lib/components/NotFound'
 import { TZLabel } from 'lib/components/TZLabel'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
-import { accessLevelSatisfied, toAccessControlLevel } from 'lib/utils/accessControlUtils'
 import { pluralize } from 'lib/utils/strings'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { urls } from '~/scenes/urls'
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 
@@ -40,6 +38,7 @@ import {
     evaluationSupportsReports,
     evaluationSupportsRunOutcomes,
     evaluationTypeUsesModelConfiguration,
+    reportGenerateAccessReason,
 } from './evaluationCapabilities'
 import { REPORT_RUN_PARAM } from './evaluationReportDrawerLogic'
 import { evaluationReportLogic } from './evaluationReportLogic'
@@ -401,16 +400,7 @@ export function AIObservabilityEvaluation(): JSX.Element {
             {evaluationSupportsReportHistory(originalEvaluation) && (
                 <EvaluationReportDrawer
                     evaluationId={evaluation.id}
-                    generateDisabledReason={
-                        evaluation.user_access_level &&
-                        !accessLevelSatisfied(
-                            AccessControlResourceType.Evaluation,
-                            toAccessControlLevel(evaluation.user_access_level),
-                            AccessControlLevel.Editor
-                        )
-                            ? 'You need edit access to this evaluation to generate reports.'
-                            : generationDisabledReason
-                    }
+                    generateDisabledReason={reportGenerateAccessReason(evaluation) ?? generationDisabledReason}
                     onOpenTrace={(traceId, eventId) =>
                         router.actions.push(router.values.location.pathname, {
                             ...router.values.searchParams,

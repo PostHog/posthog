@@ -88,6 +88,12 @@ x-instance-config: &instance-config
     GROWTH_RESCORE_WEBHOOK_SECRET: ${GROWTH_RESCORE_WEBHOOK_SECRET:-}
     REDIRECT_APP_TO_US: ${REDIRECT_APP_TO_US:-}
 
+# Where Django sends events it submits on a customer's behalf. The defaults point at a dev proxy that hobby does not run.
+x-internal-capture: &internal-capture
+    CAPTURE_INTERNAL_URL: http://capture:3000
+    CAPTURE_AI_INTERNAL_URL: http://capture-ai:3000
+    CAPTURE_REPLAY_INTERNAL_URL: http://replay-capture:3000
+
 # The Node consumers default to a short fetch.wait.max.ms, so on an idle install Redpanda spends its
 # CPU answering empty fetches. A fetch still returns as soon as data arrives, because fetch.min.bytes
 # stays at 1, so a longer wait only cuts the polling while there is nothing to read.
@@ -208,7 +214,7 @@ services:
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *recording-storage]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -295,7 +301,7 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *recording-storage]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -333,6 +339,9 @@ services:
         logging: *default-logging
         environment:
             <<: *slow-idle-kafka-fetch
+            # CDP sends Hog and workflow events here. The default is a cloud-only host.
+            CAPTURE_INTERNAL_URL: http://capture:3000/capture
+            CAPTURE_AI_INTERNAL_URL: http://capture-ai:3000
             SITE_URL: https://$DOMAIN
             SECRET_KEY: $POSTHOG_SECRET
             # Django's TEMPORAL_SECRET_KEY defaults to SECRET_KEY, so the evaluation scheduler must encrypt with the same value.
@@ -941,7 +950,7 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
             # The worker imports only the data warehouse sources that this install has, because
             # importing every source's vendor SDK costs memory that a small host needs.
             TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
