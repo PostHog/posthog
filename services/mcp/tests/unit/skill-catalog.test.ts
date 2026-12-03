@@ -176,7 +176,13 @@ describe('SkillCatalog and exec learn', () => {
         )
         expect(await learn.execute('-d posthog:logs')).toBe('posthog:instrument-logs: Logs.')
         expect(invocations).toEqual([
-            { source: 'posthog', skill: 'creating-experiments', path: undefined, readKind: 'skill' },
+            {
+                source: 'posthog',
+                skill: 'creating-experiments',
+                path: undefined,
+                readKind: 'skill',
+                requestedAlias: 'instrument-experiments',
+            },
             { source: 'posthog', skill: 'creating-experiments', path: undefined, readKind: 'skill' },
         ])
         expect(catalog.listNames()).toEqual([

@@ -73,6 +73,7 @@ interface QualifiedSkill {
     source: SkillSource
     name: string
     identifier: string
+    requestedAlias?: string
 }
 
 interface ExecLearnSkillSources {
@@ -87,6 +88,22 @@ export interface SkillInvocation {
     skill: string
     path?: string
     readKind: 'skill' | 'file' | 'file_search' | 'file_lines'
+    /** The alias the caller typed when it resolved to `skill`, so unused aliases can be removed. */
+    requestedAlias?: string
+}
+
+function invocationOf(
+    skill: QualifiedSkill,
+    path: string | undefined,
+    readKind: SkillInvocation['readKind']
+): SkillInvocation {
+    return {
+        source: skill.source,
+        skill: skill.name,
+        path,
+        readKind,
+        ...(skill.requestedAlias ? { requestedAlias: skill.requestedAlias } : {}),
+    }
 }
 
 /** Combines small bundled guides with PostHog and current-project skills. */
@@ -426,7 +443,7 @@ export class ExecLearnCatalog {
                 : await this.requireProjectSkills().read(skill.name, path)
         return {
             content,
-            invocation: { source: skill.source, skill: skill.name, path, readKind: path ? 'file' : 'skill' },
+            invocation: invocationOf(skill, path, path ? 'file' : 'skill'),
         }
     }
 
@@ -437,7 +454,7 @@ export class ExecLearnCatalog {
                       skills.searchFile(skill.name, path, query, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().searchFile(skill.name, path, query)
-        this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_search' })
+        this.reportInvocation(invocationOf(skill, path, 'file_search'))
         return content
     }
 
@@ -448,7 +465,7 @@ export class ExecLearnCatalog {
                       skills.readLines(skill.name, path, start, end, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().readLines(skill.name, path, start, end)
-        this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_lines' })
+        this.reportInvocation(invocationOf(skill, path, 'file_lines'))
         return content
     }
 
@@ -463,7 +480,9 @@ export class ExecLearnCatalog {
 
     private canonicalSkill(skill: QualifiedSkill): QualifiedSkill {
         const name = skill.source === 'posthog' ? this.skillSources?.posthog?.resolve(skill.name) : undefined
-        return name === undefined || name === skill.name ? skill : { ...skill, name, identifier: `posthog:${name}` }
+        return name === undefined || name === skill.name
+            ? skill
+            : { ...skill, name, identifier: `posthog:${name}`, requestedAlias: skill.name }
     }
 
     private readPostHogSkill<T>(name: string, read: (skills: SkillCatalog) => T): T {
