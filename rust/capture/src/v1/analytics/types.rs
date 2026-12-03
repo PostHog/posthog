@@ -334,7 +334,7 @@ pub struct WrappedEvent {
     /// Set by the gateway-provenance step when a valid signature was verified;
     /// read by the quota shim to exempt the event from the llm_events limiter.
     pub is_gateway_verified: bool,
-    /// Gateway signature result for `options`. `None` for non-AI events or with the flag off.
+    /// Gateway signature result for `options`. `None` for non-AI events.
     pub gateway_provenance: Option<GatewayProvenance>,
 }
 
@@ -457,7 +457,6 @@ impl Publishable for WrappedEvent {
             dlq_step,
             dlq_timestamp,
             content_encoding: None,
-            legacy_property_splice: None,
         }
     }
 
@@ -1409,7 +1408,6 @@ mod tests {
         assert!(h.force_disable_person_processing.is_none());
         assert!(h.session_id.is_none());
         assert!(h.dlq_reason.is_none());
-        assert!(h.legacy_property_splice.is_none());
     }
 
     #[test]

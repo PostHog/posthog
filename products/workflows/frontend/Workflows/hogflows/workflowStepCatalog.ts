@@ -236,12 +236,8 @@ function aiSteps({ featureFlags, currentTeam }: StepCatalogContext): CreateActio
     ]
 }
 
-function posthogSteps({ featureFlags }: StepCatalogContext): CreateActionType[] {
-    return [
-        ...POSTHOG_NODES_TO_SHOW,
-        ...(featureFlags[FEATURE_FLAGS.WORKFLOW_ADD_TO_STATIC_COHORT_ACTION] ? [ADD_TO_STATIC_COHORT_ACTION_NODE] : []),
-        ...(featureFlags[FEATURE_FLAGS.WORKFLOW_OPT_OUT_OF_MESSAGES_ACTION] ? [OPT_OUT_OF_MESSAGES_ACTION_NODE] : []),
-    ]
+function posthogSteps(): CreateActionType[] {
+    return [...POSTHOG_NODES_TO_SHOW, ADD_TO_STATIC_COHORT_ACTION_NODE, OPT_OUT_OF_MESSAGES_ACTION_NODE]
 }
 
 const BETA_TEMPLATE_IDS = new Set(['template-posthog-create-task'])
@@ -262,7 +258,7 @@ export function workflowStepSections(context: StepCatalogContext): StepCatalogSe
         { key: 'ai', title: 'AI', steps: aiSteps(context) },
         { key: 'delays', title: 'Delays', steps: forTrigger(DELAY_NODES_TO_SHOW, context.isRowScopedTrigger) },
         { key: 'split', title: 'Audience split', steps: forTrigger(LOGIC_NODES_TO_SHOW, context.isRowScopedTrigger) },
-        { key: 'posthog', title: 'PostHog actions', steps: posthogSteps(context) },
+        { key: 'posthog', title: 'PostHog actions', steps: posthogSteps() },
         ...getRegisteredActionNodeCategories(context.featureFlags).map((category) => ({
             key: category.label,
             title: category.label,

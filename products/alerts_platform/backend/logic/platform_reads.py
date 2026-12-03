@@ -49,7 +49,12 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertOwner,
     PlatformAlertState,
 )
-from products.alerts_platform.backend.logic import alert_destinations, platform_alert_events, source_configs
+from products.alerts_platform.backend.logic import (
+    alert_destinations,
+    managed_clients,
+    platform_alert_events,
+    source_configs,
+)
 from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
 
 
@@ -91,6 +96,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         evaluation_periods=configuration.evaluation_periods,
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
+        send_resolved=configuration.send_resolved,
         schedule_restriction=configuration.schedule_restriction,
         next_check_at=configuration.next_check_at,
         consecutive_failures=configuration.consecutive_failures,
@@ -725,6 +731,8 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
+            "managed_via",
         )
     )
     return {
@@ -743,8 +751,10 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             grouping=Grouping.from_stored(grouping),
             labels=labels,
             annotations=annotations,
+            send_resolved=send_resolved,
+            managed_via=managed_clients.managed_via_of(managed_via),
         )
-        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations in rows
+        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, send_resolved, managed_via in rows
     }
 
 

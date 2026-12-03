@@ -4,6 +4,7 @@ A source decides whether its data breached; everything about what that means for
 and every write to these rows, stays here. A source never holds one of these models.
 """
 
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -272,7 +273,14 @@ def due_check_ids(
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every configuration in one batch key, with its runtime state, ready to evaluate.
 
@@ -282,6 +290,16 @@ def due_checks(
     due = _due(team_id, source_kind, cutoff)
     if configuration_ids is not None:
         due = due.filter(id__in=list(configuration_ids))
+    if chunks > 1:
+        # Membership from two columns first, so each chunk of a split key loads full rows for its
+        # own configurations only, instead of every chunk loading the team's whole due set.
+        due = due.filter(
+            id__in=[
+                id_
+                for id_, next_check_at in due.values_list("id", "next_check_at")
+                if slot_of(next_check_at, cutoff) == slot and chunk_of(id_, chunks) == chunk
+            ]
+        )
     # Ordered so a retried attempt keeps the same alerts under any downstream cap.
     configurations = list(due.order_by("id"))
     configurations = [c for c in configurations if slot_of(c.next_check_at, cutoff) == slot]
@@ -333,6 +351,17 @@ def _composed(configuration: PlatformAlertConfiguration, alert: PlatformAlert | 
         firing_started_at=alert.firing_started_at if alert else None,
         last_seen_at=alert.last_seen_at if alert else None,
     )
+
+
+def chunk_of(configuration_id: UUID | str, chunks: int) -> int:
+    """Which of a batch key's `chunks` a configuration belongs to.
+
+    The single definition, like `slot_of`: discovery splits a key with it and the batch filters its
+    rows back down with it. A CRC rather than `hash()`, which is salted per process.
+    """
+    if chunks <= 1:
+        return 0
+    return zlib.crc32(str(configuration_id).encode()) % chunks
 
 
 def slot_of(next_check_at: datetime | None, cutoff: datetime) -> str:
@@ -582,6 +611,20 @@ def _held_by_mute(
     return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification=held)
 
 
+def _without_resolve_message(configuration: PlatformAlertConfiguration, group: GroupOutcome) -> GroupOutcome:
+    """The verdict, or the verdict without its resolve message when the alert sends none.
+
+    Stored the way a policy that never notifies a resolve stores it, whatever policy the source ran.
+    Only the message goes: the state and the firing still move, and a delivery still closes an incident,
+    because it decides that from the states rather than from the row's kind.
+    """
+    if configuration.send_resolved:
+        return group
+    if group.kind != AlertEventKind.RESOLVED and group.muted_notification != NotificationAction.RESOLVE.value:
+        return group
+    return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification="")
+
+
 def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now: datetime) -> int:
     """Persists a batch's decisions and advances each configuration's schedule.
 
@@ -665,7 +708,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                     # `max_instances` fell after the source admitted this group, so it overflowed here instead.
                     turned_away += 1
                     continue
-                group = _held_by_mute(configuration, alert, reported, now)
+                group = _without_resolve_message(configuration, _held_by_mute(configuration, alert, reported, now))
                 touched.append(alert)
                 alert.last_seen_at = now
                 # A hashed key's group that a check did not return arrives without labels, and its
@@ -869,7 +912,11 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
         configuration, created = PlatformAlertConfiguration.objects.unscoped().update_or_create(
             legacy_configuration_id=upsert.legacy_configuration_id,
             defaults=defaults,
-            create_defaults={**defaults, "grouping": upsert.grouping.to_stored()},
+            create_defaults={
+                **defaults,
+                "grouping": upsert.grouping.to_stored(),
+                "send_resolved": upsert.send_resolved,
+            },
         )
         # `update()`, because `auto_now_add` replaces any value a create passes.
         if upsert.created_at is not None and configuration.created_at != upsert.created_at:
@@ -923,6 +970,7 @@ def write_edit(
         "evaluation_periods",
         "datapoints_to_alarm",
         "cooldown_minutes",
+        "send_resolved",
         "labels",
         "annotations",
         "updated_at",
@@ -982,6 +1030,7 @@ def _assign_edit(configuration: PlatformAlertConfiguration, edit: PlatformAlertC
     configuration.evaluation_periods = edit.evaluation_periods
     configuration.datapoints_to_alarm = edit.datapoints_to_alarm
     configuration.cooldown_minutes = edit.cooldown_minutes
+    configuration.send_resolved = edit.send_resolved
     configuration.labels = edit.labels
     configuration.annotations = edit.annotations
 

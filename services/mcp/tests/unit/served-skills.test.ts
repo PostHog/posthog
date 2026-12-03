@@ -69,7 +69,13 @@ describe('served skills', () => {
     it.each([
         { label: 'a customer skill', header: { audience: 'customer' }, expected: true },
         { label: 'a scout skill', header: { audience: 'scout' }, expected: true },
-        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: true },
+        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: false },
+        {
+            label: 'a flagged customer skill whose flag is on',
+            header: { audience: 'customer', featureFlag: 'gate' },
+            featureFlags: { gate: true },
+            expected: true,
+        },
         {
             label: 'a skill limited to one consumer',
             header: { audience: 'customer', consumers: ['slack'] },
@@ -77,8 +83,10 @@ describe('served skills', () => {
         },
         { label: 'an internal skill', header: { audience: 'internal' }, expected: false },
         { label: 'a skill with no audience', header: {}, expected: false },
-    ])('the CLI serves $label from its header: $expected', ({ header, expected }) => {
-        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, ['customer', 'scout'])).toBe(expected)
+    ])('the CLI serves $label from its header: $expected', ({ header, featureFlags, expected }) => {
+        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, ['customer', 'scout'], featureFlags)).toBe(
+            expected
+        )
     })
 
     it('does not serve a context-mill skill that names a consumer, because context-mill cannot name one', () => {

@@ -101,6 +101,11 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(uid)).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.get(self._url()).json()["results"] == []
 
+        undeleted = self.client.post(f"{self._url(uid)}undelete/")
+        assert undeleted.status_code == status.HTTP_200_OK, undeleted.json()
+        assert self.client.get(self._url(uid)).json()["title"] == "Renamed"
+        assert self.client.post(f"{self._url(uid)}undelete/").status_code == status.HTTP_404_NOT_FOUND
+
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}
         uid = self._create(spec).json()["uid"]

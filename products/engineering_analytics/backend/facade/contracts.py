@@ -57,6 +57,11 @@ class GitHubSourceNotConnectedError(Exception):
         super().__init__(message)
 
 
+class NotFoundError(Exception):
+    """The source holds no pull request or run with the requested key. The message is safe to show
+    verbatim. Framework-free; the presentation layer maps it to a 404."""
+
+
 # The product's rollout flag: gates the API surface (PostHogFeatureFlagPermission) and the CI-signals sweep.
 ENGINEERING_ANALYTICS_FEATURE_FLAG = "engineering-analytics"
 # Evaluated per organization, not per person: the view sync runs with no user, and a materialized view
@@ -1083,8 +1088,6 @@ class CIStatusRollup:
     passing: int
     failing: int
     pending: int
-    # Completed without a verdict (cancelled, skipped, neutral, action_required). The four counts
-    # partition `runs`, so an all-cancelled PR is not mistaken for a passing one.
     inconclusive: int
     # The workflow names behind `failing`, sorted — what the UI names under the CI tag.
     failing_workflows: list[str] = field(default_factory=list)
@@ -1102,7 +1105,6 @@ class PushCISample:
     wall_seconds: int | None
     # Any latest-per-workflow run on this push reached a decisive failure verdict.
     failed: bool
-    # Any latest-per-workflow run on this push hasn't completed yet.
     pending: bool
 
 
@@ -1366,12 +1368,12 @@ class CostPerMergeBucket:
 @dataclass(frozen=True)
 class TimeToGreenBucket:
     """One time bucket of the repo's median time-to-green: p50 wall clock from a PR push round's
-    first run start until every workflow on that head SHA first completed benign (merge-queue gates
-    and partially-attributed fork rounds excluded). A flake re-run stretches the wall to its
-    recovery; a re-fire after green does not, though a workflow first firing late on the SHA (as
-    marking a draft ready does) stretches it by the wait that preceded it. ``p50_seconds`` is None
-    for a bucket with no fully green round (a gap, not instant CI); the UI carries the last known
-    value forward.
+    first run start until every workflow on that head SHA first completed as success or neutral
+    (no-op-only workflows, merge-queue gates and partially-attributed fork rounds excluded). A flake re-run
+    stretches the wall to its recovery; a re-fire after green does not, though a workflow first
+    firing late on the SHA (as marking a draft ready does) stretches it by the wait that preceded
+    it. ``p50_seconds`` is None for a bucket with no fully green round (a gap, not instant CI); the
+    UI carries the last known value forward.
     """
 
     # Bucket start, aligned to the granularity (top of hour / midnight / Monday). Keyed on round start.

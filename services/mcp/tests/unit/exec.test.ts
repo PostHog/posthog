@@ -2352,6 +2352,23 @@ describe('exec tool', () => {
             )
         })
 
+        it('runs experiment-list when experiment-get-all is called and experiment-list is available', async () => {
+            const handler = vi.fn(async () => ({ results: [] }))
+            const exec = createExec([makeMockTool({ name: 'experiment-list', handler })])
+            await expect(exec.handler(mockContext, { command: 'call experiment-get-all' })).resolves.toBeDefined()
+            expect(handler).toHaveBeenCalledTimes(1)
+        })
+
+        it.each(['info experiment-get-all', 'schema experiment-get-all'])(
+            'answers %s with the experiment-list tool',
+            async (command) => {
+                const exec = createExec([
+                    makeMockTool({ name: 'experiment-list', schema: z.object({ limit: z.number().optional() }) }),
+                ])
+                await expect(exec.handler(mockContext, { command })).resolves.toMatch(/limit/)
+            }
+        )
+
         it('explains that a workflow test run does not replace a real loop run', async () => {
             const exec = createExec()
             await expect(exec.handler(mockContext, { command: 'call loops-run-create {}' })).rejects.toThrow(

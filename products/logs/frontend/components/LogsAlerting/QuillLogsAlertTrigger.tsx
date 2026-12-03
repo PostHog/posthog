@@ -15,6 +15,7 @@ import {
     SelectItem,
     SelectTrigger,
     SelectValue,
+    Switch,
     Text,
     ToggleGroup,
     ToggleGroupItem,
@@ -89,7 +90,7 @@ function QuillCheckDotsTooltip({ datapoints, periods }: { datapoints: number; pe
 }
 
 export function QuillLogsAlertTrigger(): JSX.Element {
-    const { alertForm } = useValues(logsAlertFormLogic)
+    const { alertForm, sendResolvedDisabledReason } = useValues(logsAlertFormLogic)
     const { timezone } = useValues(teamLogic)
     const { setAlertFormValue } = useActions(logsAlertFormLogic)
     const idPrefix = useId()
@@ -234,13 +235,31 @@ export function QuillLogsAlertTrigger(): JSX.Element {
                     </div>
                     <FieldDescription className="flex flex-col gap-1">
                         <span>Set to 0 for no minimum.</span>
-                        <span>The alert notifies once when it starts firing, and once when it resolves.</span>
+                        <span>
+                            The alert notifies once when it starts firing, and once when it resolves if resolve
+                            notifications are on.
+                        </span>
                         <span>It does not re-notify unless it resolves and then fires again.</span>
                         <span>
                             Cooldown sets the minimum time between notifications. No notifications are sent during
                             cooldown.
                         </span>
                         <span>Cooldown does not apply to PagerDuty incidents.</span>
+                    </FieldDescription>
+                </Field>
+                <Field>
+                    <Field orientation="horizontal" className="w-fit">
+                        <Switch
+                            id={`${idPrefix}-send-resolved`}
+                            checked={alertForm.sendResolved}
+                            onCheckedChange={(checked: boolean) => setAlertFormValue('sendResolved', checked)}
+                            disabledReason={sendResolvedDisabledReason}
+                        />
+                        <FieldLabel htmlFor={`${idPrefix}-send-resolved`}>Notify when the alert resolves</FieldLabel>
+                    </Field>
+                    <FieldDescription>
+                        Turn this off to get a message only when the alert fires. Incident destinations like PagerDuty
+                        still close their incidents.
                     </FieldDescription>
                 </Field>
                 <QuillQuietHoursFields
