@@ -36,3 +36,7 @@ def team_recalculation_paused(team_id: int) -> bool:
     except Exception:
         logger.warning("team_recalculation_paused_read_failed", team_id=team_id, exc_info=True)
         return False
+
+
+def recalculation_enabled_for_team(team_id: int) -> bool:
+    return recalculation_enabled() and not team_recalculation_paused(team_id)

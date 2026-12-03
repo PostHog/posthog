@@ -40,7 +40,7 @@ from products.experiments.backend.temporal.recalculation.dispatch import (
 from products.experiments.backend.temporal.timeseries.models import ExperimentTimeseriesRecalculationWorkflowInputs
 
 from . import payloads, runs
-from .kill_switch import recalculation_enabled, team_recalculation_paused
+from .kill_switch import recalculation_enabled_for_team
 
 # rate limiting manual reloads (including agents).
 MIN_USER_RECALCULATION_INTERVAL = timedelta(minutes=5)
@@ -323,7 +323,7 @@ def _request_recalculation(
         raise ValidationError("Cannot recalculate metrics for experiment that hasn't started")
 
     # Read before the transaction: a failed read inside it would abort the transaction instead of failing open.
-    enabled = recalculation_enabled() and not team_recalculation_paused(experiment.team_id)
+    enabled = recalculation_enabled_for_team(experiment.team_id)
 
     with team_scope(experiment.team_id, canonical=True), transaction.atomic():
         # Serialize concurrent POSTs for this experiment by locking the Experiment row up front. Without this,

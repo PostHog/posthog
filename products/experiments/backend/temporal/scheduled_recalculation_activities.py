@@ -162,6 +162,54 @@ async def check_experiment_exposures(experiment_id: int, hour: int) -> bool:
     return await _check_experiment_exposures_sync(experiment_id, hour)
 
 
+def _start_run(experiment: Experiment, hour: int) -> ScheduledRecalculationStartResult:
+    try:
+        started = start_metrics_recalculation(experiment, None, ExperimentMetricsRecalculation.Trigger.SCHEDULED)
+    except RecalculationPaused:
+        # A team pause, or an instance pause that started after the caller's check. As start_failed, it would make
+        # run_scheduled_recalculation raise, and Temporal would retry a run that the pause stops.
+        return ScheduledRecalculationStartResult(
+            experiment_id=experiment.id, started=False, skip_reason=SKIP_RECALCULATION_PAUSED
+        )
+    except RecalculationWorkflowNotStarted as error:
+        # The dispatch rolls the row back to FAILED itself, so an orphaned PENDING row cannot look
+        # active to every later scheduled run.
+        logger.warning(
+            "scheduled_recalculation_dispatch_failed",
+            experiment_id=experiment.id,
+            recalculation_id=error.recalculation_id,
+            exc_info=error.cause,
+        )
+        return ScheduledRecalculationStartResult(
+            experiment_id=experiment.id,
+            started=False,
+            recalculation_id=error.recalculation_id,
+            skip_reason=SKIP_DISPATCH_UNCERTAIN,
+        )
+    except Exception:
+        logger.warning("scheduled_recalculation_request_failed", experiment_id=experiment.id, exc_info=True)
+        return ScheduledRecalculationStartResult(
+            experiment_id=experiment.id, started=False, skip_reason=SKIP_START_FAILED
+        )
+
+    match started.outcome:
+        case MetricsRecalculationStartOutcome.REUSED:
+            # The caller's pre-check and this create are separate, unsynchronized reads: a run can start
+            # between them. The start's own reuse check closes that window instead of relying on the two
+            # staying in step.
+            return ScheduledRecalculationStartResult(
+                experiment_id=experiment.id, started=False, skip_reason=SKIP_ACTIVE_RUN
+            )
+        case MetricsRecalculationStartOutcome.REJECTED:
+            # Discovery selects only experiments younger than the age limit, so a rejected run is not expected here.
+            return ScheduledRecalculationStartResult(experiment_id=experiment.id, started=False)
+        case MetricsRecalculationStartOutcome.STARTED:
+            capture_started(experiment, hour, started.recalculation_id)
+            return ScheduledRecalculationStartResult(
+                experiment_id=experiment.id, started=True, recalculation_id=started.recalculation_id
+            )
+
+
 @database_sync_to_async_pool
 def _start_scheduled_recalculation_sync(
     experiment_id: int, hour: int, start_before: datetime | None = None
@@ -197,51 +245,7 @@ def _start_scheduled_recalculation_sync(
             experiment_id=experiment_id, started=False, skip_reason=SKIP_START_WINDOW_ELAPSED
         )
 
-    try:
-        started = start_metrics_recalculation(experiment, None, ExperimentMetricsRecalculation.Trigger.SCHEDULED)
-    except RecalculationPaused:
-        # A team pause, or an instance pause that started after the check above. As start_failed, it would make
-        # run_scheduled_recalculation raise, and Temporal would retry a run that the pause stops.
-        return ScheduledRecalculationStartResult(
-            experiment_id=experiment_id, started=False, skip_reason=SKIP_RECALCULATION_PAUSED
-        )
-    except RecalculationWorkflowNotStarted as error:
-        # The dispatch rolls the row back to FAILED itself, so an orphaned PENDING row cannot look
-        # active to every later scheduled run.
-        logger.warning(
-            "scheduled_recalculation_dispatch_failed",
-            experiment_id=experiment_id,
-            recalculation_id=error.recalculation_id,
-            exc_info=error.cause,
-        )
-        return ScheduledRecalculationStartResult(
-            experiment_id=experiment_id,
-            started=False,
-            recalculation_id=error.recalculation_id,
-            skip_reason=SKIP_DISPATCH_UNCERTAIN,
-        )
-    except Exception:
-        logger.warning("scheduled_recalculation_request_failed", experiment_id=experiment_id, exc_info=True)
-        return ScheduledRecalculationStartResult(
-            experiment_id=experiment_id, started=False, skip_reason=SKIP_START_FAILED
-        )
-
-    match started.outcome:
-        case MetricsRecalculationStartOutcome.REUSED:
-            # The pre-check above and this create are separate, unsynchronized reads: a run can start
-            # between them. The start's own reuse check closes that window instead of relying on the two
-            # staying in step.
-            return ScheduledRecalculationStartResult(
-                experiment_id=experiment_id, started=False, skip_reason=SKIP_ACTIVE_RUN
-            )
-        case MetricsRecalculationStartOutcome.REJECTED:
-            # Discovery selects only experiments younger than the age limit, so a rejected run is not expected here.
-            return ScheduledRecalculationStartResult(experiment_id=experiment_id, started=False)
-        case MetricsRecalculationStartOutcome.STARTED:
-            capture_started(experiment, hour, started.recalculation_id)
-            return ScheduledRecalculationStartResult(
-                experiment_id=experiment_id, started=True, recalculation_id=started.recalculation_id
-            )
+    return _start_run(experiment, hour)
 
 
 @temporalio.activity.defn
