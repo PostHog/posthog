@@ -1,0 +1,163 @@
+import { get, omit, set } from 'lodash'
+import { Pool } from 'pg'
+
+import { defaultConfig } from '~/common/config/config'
+import { parseJSON } from '~/common/utils/json-parse'
+
+import { EncryptedFields } from '../../utils/encryption-utils'
+import {
+    INTEGRATION_REF_KEY,
+    INTEGRATION_REF_SIG_KEY,
+    isIntegrationRef,
+    isSignedIntegrationRef,
+    signIntegrationRef,
+} from '../../utils/integration-input-refs'
+import type { SealedContent, SerializedJobState } from './job-codec'
+
+// Where job state keeps signed integration references (see sanitizeInvocationForPersistence).
+const INPUT_PATHS = [
+    ['state', 'globals', 'inputs'],
+    ['state', 'currentAction', 'hogFunctionState', 'globals', 'inputs'],
+]
+
+type Rings = { sealed: EncryptedFields[]; salt: EncryptedFields[] }
+type Job = { id: string; teamId: number }
+
+const ring = (keys: string): EncryptedFields[] =>
+    keys
+        .split(',')
+        .filter(Boolean)
+        .map((key) => new EncryptedFields(key))
+
+const keyLabel = (index: number): string => (index < 0 ? 'none' : `key${index}`)
+
+// A token or signature that no configured key accepts stays as it is, so the job fails closed as it would have.
+function resealJobState(raw: Buffer, job: Job, rings: Rings): { before: string[]; after: string[]; state?: Buffer } {
+    const blob: SerializedJobState = parseJSON(raw.toString('utf-8'))
+    const before: string[] = []
+
+    let content: SealedContent | undefined
+    if (blob.sealed !== undefined) {
+        let index = -1
+        for (const [i, key] of rings.sealed.entries()) {
+            const opened = key.tryDecrypt(blob.sealed)
+            if (opened.ok) {
+                index = i
+                content = parseJSON(opened.value)
+                break
+            }
+        }
+        if (!content || content.teamId !== job.teamId || content.id !== job.id) {
+            return { before: ['sealed:none'], after: ['sealed:none'] }
+        }
+        before.push(`sealed:${keyLabel(index)}`)
+        for (const [path, value] of content.fields) {
+            set(blob, path, value)
+        }
+    }
+
+    for (const inputsPath of INPUT_PATHS) {
+        const inputs: Record<string, unknown> | undefined = get(blob, inputsPath)
+        for (const [inputKey, value] of Object.entries(inputs ?? {})) {
+            for (const ref of (Array.isArray(value) ? value : [value]).filter(isIntegrationRef)) {
+                const index = rings.salt.findIndex((key) => isSignedIntegrationRef(key, job.teamId, inputKey, ref))
+                before.push(`ref:${keyLabel(index)}`)
+                if (index > 0) {
+                    ref[INTEGRATION_REF_SIG_KEY] = signIntegrationRef(
+                        rings.salt[0],
+                        job.teamId,
+                        inputKey,
+                        ref[INTEGRATION_REF_KEY]
+                    )
+                }
+            }
+        }
+    }
+
+    const after = before.map((label) => label.replace(/key\d+$/, 'key0'))
+    if (after.every((label, i) => label === before[i])) {
+        return { before, after }
+    }
+    let next: object = blob
+    if (content) {
+        const paths = content.fields.map(([path]) => path)
+        const fields = paths.map((path): [string[], unknown] => [path, get(blob, path)])
+        const resealed = rings.sealed[0].encrypt(JSON.stringify({ ...content, fields }))
+        // lodash reads each element of one array argument as a deep path, which its types do not express.
+        next = { ...omit(blob, paths as unknown as string[]), sealed: resealed }
+    }
+    return { before, after, state: Buffer.from(JSON.stringify(next)) }
+}
+
+export type ResealReport = {
+    scanned: number
+    changed: number
+    written: number
+    conflicts: number
+    before: Record<string, number>
+    after: Record<string, number>
+}
+
+// Covers due jobs as well as parked ones, so a dry run that reports no job on an older key means that key can go.
+export async function resealAvailableJobs(
+    pool: Pick<Pool, 'query'>,
+    keys: { sealedStateKeys: string; saltKeys: string },
+    { apply = false, batchSize = 500 }: { apply?: boolean; batchSize?: number } = {}
+): Promise<ResealReport> {
+    const rings = { sealed: ring(keys.sealedStateKeys), salt: ring(keys.saltKeys) }
+    const report: ResealReport = { scanned: 0, changed: 0, written: 0, conflicts: 0, before: {}, after: {} }
+    const count = (into: Record<string, number>, labels: string[]): void =>
+        labels.forEach((label) => (into[label] = (into[label] ?? 0) + 1))
+
+    let lastId = '00000000-0000-0000-0000-000000000000'
+    for (;;) {
+        const { rows } = await pool.query(
+            `SELECT id, team_id, state FROM cyclotron_jobs
+             WHERE status = 'available' AND state IS NOT NULL AND id > $1
+             ORDER BY id LIMIT $2`,
+            [lastId, batchSize]
+        )
+        for (const row of rows) {
+            const result = resealJobState(row.state, { id: row.id, teamId: row.team_id }, rings)
+            report.scanned++
+            count(report.before, result.before)
+            count(report.after, result.after)
+            if (!result.state) {
+                continue
+            }
+            report.changed++
+            if (apply) {
+                // A worker that claimed or re-parked the job in the meantime changed the state, so the write misses.
+                const { rowCount } = await pool.query(
+                    `UPDATE cyclotron_jobs SET state = $2 WHERE id = $1 AND status = 'available' AND state = $3`,
+                    [row.id, result.state, row.state]
+                )
+                if (rowCount) {
+                    report.written++
+                } else {
+                    report.conflicts++
+                }
+            }
+        }
+        if (rows.length < batchSize) {
+            return report
+        }
+        lastId = rows[rows.length - 1].id
+    }
+}
+
+// Run with `node dist/cdp/services/cyclotron-v2/reseal-available-jobs.js [--apply]`.
+if (require.main === module) {
+    const pool = new Pool({ connectionString: defaultConfig.CYCLOTRON_NODE_DATABASE_URL })
+    resealAvailableJobs(
+        pool,
+        { sealedStateKeys: defaultConfig.CDP_SEALED_STATE_KEYS, saltKeys: defaultConfig.ENCRYPTION_SALT_KEYS },
+        { apply: process.argv.includes('--apply') }
+    )
+        .then((report) => console.log(JSON.stringify(report)))
+        .catch((error) => {
+            console.error(error)
+            process.exitCode = 1
+        })
+        .finally(() => pool.end())
+}
