@@ -81,11 +81,6 @@ def recent_team_credits(team_id: int, limit: int) -> list[contracts.TeamCreditTo
     return logic.recent_team_credits(team_id, limit)
 
 
-def team_wallet(team_id: int) -> contracts.TeamWallet:
-    """Reads the balance and recent ledger from the gateway. Raises `contracts.TeamWalletUnavailable`."""
-    return logic.team_wallet(team_id)
-
-
 def control_plane_enabled(user: User) -> bool:
     """Whether this staff member sees the AI gateway control plane views in the admin console."""
     return logic.control_plane_enabled(user)
@@ -98,3 +93,9 @@ def organization_access(org_id: str) -> contracts.OrganizationAccess:
 def organization_wallet(org_id: str, start: date, end: date) -> contracts.OrganizationWallet:
     """Reads the balance and the spend on the UTC days [start, end). Raises `contracts.OrganizationWalletUnavailable`."""
     return logic.organization_wallet(org_id, start, end)
+
+
+def organization_ledger(org_id: str, limit: int, cursor: str | None) -> contracts.OrganizationLedgerPage:
+    """Reads one page of the organization's ledger entries of every kind, newest first. `cursor` is the
+    `next_cursor` of the page before. Raises `contracts.OrganizationWalletUnavailable`."""
+    return logic.organization_ledger(org_id, limit, cursor)

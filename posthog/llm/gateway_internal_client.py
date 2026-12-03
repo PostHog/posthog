@@ -26,28 +26,6 @@ class AIGatewayNotConfigured(AIGatewayInternalError):
 
 
 @dataclasses.dataclass(frozen=True)
-class LedgerEntry:
-    when: str
-    kind: str
-    source: str
-    destination: str
-    amount: str
-    reference: str
-
-
-@dataclasses.dataclass(frozen=True)
-class Wallet:
-    team_id: int
-    # known=False is a real team with no gateway account yet; has_ledger=False
-    # is a deploy without the ledger backend wired (e.g. dev) — balance is None
-    # in both cases.
-    known: bool
-    has_ledger: bool
-    balance: str | None
-    recent: list[LedgerEntry]
-
-
-@dataclasses.dataclass(frozen=True)
 class CreditResult:
     team_id: int
     entry_id: str
@@ -78,46 +56,11 @@ def _auth_headers(token: str, extra: dict[str, str] | None = None) -> dict[str, 
     return headers
 
 
-def get_wallet(team_id: int) -> Wallet:
-    url, token = _config()
-    try:
-        # trust_env=False keeps the in-cluster call off the egress proxy.
-        response = httpx.get(
-            f"{url}/internal/admin/api/teams/{team_id}",
-            headers=_auth_headers(token),
-            timeout=INTERNAL_API_TIMEOUT_SECONDS,
-            trust_env=False,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise AIGatewayInternalError(f"wallet read failed: {exc}") from exc
-
-    wallet = data.get("wallet") or {}
-    recent = [
-        LedgerEntry(
-            when=row.get("when", ""),
-            kind=row.get("kind", ""),
-            source=row.get("source", ""),
-            destination=row.get("destination", ""),
-            amount=row.get("amount", ""),
-            reference=row.get("reference", ""),
-        )
-        for row in data.get("recent") or []
-    ]
-    return Wallet(
-        team_id=int(data.get("team_id", team_id)),
-        known=bool(data.get("known", False)),
-        has_ledger=bool(wallet.get("has_ledger", False)),
-        balance=wallet.get("balance"),
-        recent=recent,
-    )
-
-
 def add_credit(team_id: int, org_id: str, amount_usd: str, reason: str, idempotency_key: str) -> CreditResult:
     # Credits the organization balance that all of its teams spend from.
     url, token = _config()
     try:
+        # trust_env=False keeps the in-cluster call off the egress proxy.
         response = httpx.post(
             f"{url}/internal/accounts/{org_id}/credits",
             headers=_auth_headers(token, {IDEMPOTENCY_KEY_HEADER: idempotency_key, INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),
@@ -227,6 +170,86 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
         ],
         truncated=bool(data.get("truncated", False)),
     )
+
+
+@dataclasses.dataclass(frozen=True)
+class OrgLedgerRow:
+    when: str
+    kind: str
+    # None on an organization credit.
+    team_id: int | None
+    # Never negative. `kind` gives the direction.
+    amount_usd: str
+    list_cost_usd: str | None
+    charge_kind: str
+    pool_type: str
+    reference: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class OrgLedgerPage:
+    rows: list[OrgLedgerRow]
+    # None on the last page.
+    next_cursor: str | None
+
+
+def _org_ledger_row(row: Any) -> OrgLedgerRow:
+    if not isinstance(row, dict):
+        raise AIGatewayInternalError(f"organization ledger response had a row that is not an object, got {row!r}")
+    for field in ("when", "kind", "amount_usd"):
+        if not isinstance(row.get(field), str):
+            raise AIGatewayInternalError(f"organization ledger response had a row with no {field}")
+    team_id = row.get("team_id")
+    if team_id is not None and (isinstance(team_id, bool) or not isinstance(team_id, int)):
+        raise AIGatewayInternalError(f"organization ledger response had a team_id that is not an integer: {team_id!r}")
+    list_cost = row.get("list_cost_usd")
+    reference = row.get("reference")
+    return OrgLedgerRow(
+        when=row["when"],
+        kind=row["kind"],
+        team_id=team_id,
+        amount_usd=row["amount_usd"],
+        list_cost_usd=None if list_cost is None else str(list_cost),
+        charge_kind=str(row.get("charge_kind") or ""),
+        pool_type=str(row.get("pool_type") or ""),
+        reference=None if reference is None else str(reference),
+    )
+
+
+def get_org_ledger(org_id: str, limit: int, cursor: str | None) -> OrgLedgerPage:
+    """One page of an organization's ledger entries of every kind, newest first. `cursor` is the `next_cursor` of
+    the page before, and None reads the newest page."""
+    url, token = _config()
+    params = {"limit": str(limit)}
+    if cursor:
+        params["cursor"] = cursor
+    try:
+        response = httpx.get(
+            f"{url}/internal/accounts/{org_id}/ledger",
+            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),
+            params=params,
+            timeout=INTERNAL_API_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise AIGatewayInternalError(f"organization ledger read failed: {exc}") from exc
+    if response.status_code >= 400:
+        raise AIGatewayInternalError(f"organization ledger read failed: {_error_detail(response)}")
+    try:
+        data: Any = response.json()
+    except ValueError as exc:
+        raise AIGatewayInternalError(f"organization ledger read failed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AIGatewayInternalError("organization ledger response was not an object")
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise AIGatewayInternalError("organization ledger response had no rows")
+    next_cursor = data.get("next_cursor")
+    if next_cursor is not None and not isinstance(next_cursor, str):
+        raise AIGatewayInternalError(
+            f"organization ledger response had a next_cursor that is not a string: {next_cursor!r}"
+        )
+    return OrgLedgerPage(rows=[_org_ledger_row(row) for row in rows], next_cursor=next_cursor or None)
 
 
 @dataclasses.dataclass(frozen=True)

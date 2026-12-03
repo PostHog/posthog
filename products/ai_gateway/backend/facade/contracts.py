@@ -137,32 +137,6 @@ class TeamCreditRefused(Exception):
 
 
 @dataclass(frozen=True)
-class TeamWalletEntry:
-    when: str
-    kind: str
-    amount: str
-    reference: str
-
-
-@dataclass(frozen=True)
-class TeamWallet:
-    # False when the team has no gateway account yet. The balance is then zero until the first credit or spend.
-    known: bool
-    # False when this region's gateway has no ledger backend, so there is no wallet to read.
-    has_ledger: bool
-    balance_usd: str | None
-    recent: list[TeamWalletEntry]
-
-
-class TeamWalletUnavailable(Exception):
-    """The wallet could not be read: the gateway's internal API is not set up in this region, or the call failed."""
-
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-        self.detail = detail
-
-
-@dataclass(frozen=True)
 class OrganizationAccess:
     teams: int
     # Teams that are enrolled and not revoked.
@@ -188,8 +162,33 @@ class OrganizationWallet:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class OrganizationLedgerEntry:
+    when: datetime
+    # The gateway's transaction type: debit, topup, adjustment, refund or reversal.
+    kind: str
+    # None on an organization credit.
+    team_id: int | None
+    # Never negative. `kind` gives the direction.
+    amount_usd: Decimal
+    # None on every kind but a debit.
+    list_cost_usd: Decimal | None
+    charge_kind: str
+    pool_type: str
+    reference: str | None
+
+
+@dataclass(frozen=True)
+class OrganizationLedgerPage:
+    # Newest first.
+    entries: list[OrganizationLedgerEntry]
+    # Reads the next older page. None on the last page.
+    next_cursor: str | None
+
+
 class OrganizationWalletUnavailable(Exception):
-    """The wallet could not be read: the gateway's internal API is not set up in this region, or a call failed."""
+    """The wallet or its ledger entries could not be read: the gateway's internal API is not set up in this region,
+    or a call failed."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)

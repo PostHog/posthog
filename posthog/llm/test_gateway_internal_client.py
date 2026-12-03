@@ -12,12 +12,13 @@ from posthog.llm.gateway_internal_client import (
     USAGE_REPORT_TIMEOUT_SECONDS,
     AIGatewayInternalError,
     AIGatewayNotConfigured,
+    OrgLedgerRow,
     OrgProductSpend,
     add_credit,
+    get_org_ledger,
     get_org_spend,
     get_usage_report,
     get_usage_report_rows,
-    get_wallet,
 )
 
 ORG_ID = "0190b3a1-1111-7000-8000-000000000001"
@@ -30,75 +31,6 @@ def _response(status: int, payload: dict | None = None) -> httpx.Response:
 def _configured(mock_settings) -> None:
     mock_settings.AI_GATEWAY_INTERNAL_URL = "http://gw"
     mock_settings.AI_GATEWAY_INTERNAL_TOKEN = "tok"
-
-
-class TestGetWallet:
-    @patch("posthog.llm.gateway_internal_client.settings")
-    def test_parses_known_team_with_ledger_and_recent(self, mock_settings):
-        _configured(mock_settings)
-        payload = {
-            "team_id": 42,
-            "known": True,
-            "wallet": {"has_ledger": True, "balance": "9.500000"},
-            "recent": [
-                {
-                    "when": "2026-06-01T00:00:00Z",
-                    "kind": "topup",
-                    "source": "funding",
-                    "destination": "prepaid",
-                    "amount": "10.000000",
-                    "reference": "admin-topup:42:abc",
-                }
-            ],
-        }
-        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)) as mock_get:
-            wallet = get_wallet(42)
-
-        url = mock_get.call_args.args[0]
-        assert url == "http://gw/internal/admin/api/teams/42"
-        assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok"
-        assert wallet.team_id == 42
-        assert wallet.known is True
-        assert wallet.has_ledger is True
-        assert wallet.balance == "9.500000"
-        assert len(wallet.recent) == 1
-        assert wallet.recent[0].kind == "topup"
-        assert wallet.recent[0].amount == "10.000000"
-
-    @patch("posthog.llm.gateway_internal_client.settings")
-    def test_no_ledger_backend(self, mock_settings):
-        _configured(mock_settings)
-        payload = {"team_id": 42, "known": False, "wallet": {"has_ledger": False}}
-        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)):
-            wallet = get_wallet(42)
-        assert wallet.has_ledger is False
-        assert wallet.balance is None
-        assert wallet.recent == []
-
-    @patch("posthog.llm.gateway_internal_client.settings")
-    def test_unknown_team(self, mock_settings):
-        _configured(mock_settings)
-        payload = {"team_id": 42, "known": False, "wallet": {"has_ledger": True}}
-        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)):
-            wallet = get_wallet(42)
-        assert wallet.has_ledger is True
-        assert wallet.known is False
-        assert wallet.balance is None
-
-    @patch("posthog.llm.gateway_internal_client.settings")
-    def test_raises_on_http_error(self, mock_settings):
-        _configured(mock_settings)
-        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(500)):
-            with pytest.raises(AIGatewayInternalError, match="wallet read failed"):
-                get_wallet(42)
-
-    @patch("posthog.llm.gateway_internal_client.settings")
-    def test_raises_on_non_json_success_body(self, mock_settings):
-        _configured(mock_settings)
-        non_json = httpx.Response(200, text="<html>not json</html>", request=httpx.Request("GET", "http://gw"))
-        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=non_json):
-            with pytest.raises(AIGatewayInternalError, match="wallet read failed"):
-                get_wallet(42)
 
 
 class TestAddCredit:
@@ -270,14 +202,103 @@ class TestGetOrgSpend:
                 get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
 
 
+class TestGetOrgLedger:
+    DEBIT = {
+        "when": "2026-11-02T10:00:00.123456Z",
+        "kind": "debit",
+        "team_id": 42,
+        "amount_usd": "0.25",
+        "list_cost_usd": "0.3",
+        "charge_kind": "tokens",
+        "pool_type": "prepaid",
+        "reference": "42:req-1",
+    }
+    TOP_UP = {
+        "when": "2026-11-01T09:00:00Z",
+        "kind": "topup",
+        "team_id": None,
+        "amount_usd": "50",
+        "list_cost_usd": None,
+        "charge_kind": "tokens",
+        "pool_type": "prepaid",
+        "reference": None,
+    }
+
+    @pytest.mark.parametrize(
+        "cursor,payload,expected_params,expected_cursor",
+        [
+            (None, {"rows": [DEBIT, TOP_UP], "next_cursor": "c1"}, {"limit": "2"}, "c1"),
+            ("c1", {"rows": [DEBIT, TOP_UP]}, {"limit": "2", "cursor": "c1"}, None),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_one_page_and_its_cursor(self, mock_settings, cursor, payload, expected_params, expected_cursor):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)) as mock_get:
+            page = get_org_ledger(ORG_ID, 2, cursor)
+
+        assert mock_get.call_args.args[0] == f"http://gw/internal/accounts/{ORG_ID}/ledger"
+        # The gateway refuses any query parameter but these two.
+        assert mock_get.call_args.kwargs["params"] == expected_params
+        assert page.rows == [
+            OrgLedgerRow(
+                when="2026-11-02T10:00:00.123456Z",
+                kind="debit",
+                team_id=42,
+                amount_usd="0.25",
+                list_cost_usd="0.3",
+                charge_kind="tokens",
+                pool_type="prepaid",
+                reference="42:req-1",
+            ),
+            OrgLedgerRow(
+                when="2026-11-01T09:00:00Z",
+                kind="topup",
+                team_id=None,
+                amount_usd="50",
+                list_cost_usd=None,
+                charge_kind="tokens",
+                pool_type="prepaid",
+                reference=None,
+            ),
+        ]
+        assert page.next_cursor == expected_cursor
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(400, {"error": "limit must be between 1 and 200, got 500"}), "limit must be between 1 and 200"),
+            (_response(404), "organization ledger read failed"),
+            (_response(200, {"next_cursor": "c1"}), "no rows"),
+            (_response(200, {"rows": [{**DEBIT, "amount_usd": None}]}), "no amount_usd"),
+            (_response(200, {"rows": [{**DEBIT, "team_id": "42"}]}), "team_id that is not an integer: '42'"),
+            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string: 7"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                get_org_ledger(ORG_ID, 50, None)
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_timeout(self, mock_settings):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", side_effect=httpx.ReadTimeout("timed out")):
+            with pytest.raises(AIGatewayInternalError, match="organization ledger read failed: timed out"):
+                get_org_ledger(ORG_ID, 50, None)
+
+
 class TestNotConfigured:
     @pytest.mark.parametrize("url,token", [("", "tok"), ("http://gw", ""), ("", "")])
     @patch("posthog.llm.gateway_internal_client.settings")
-    def test_get_wallet_raises_when_unconfigured(self, mock_settings, url, token):
+    def test_get_org_ledger_raises_when_unconfigured(self, mock_settings, url, token):
         mock_settings.AI_GATEWAY_INTERNAL_URL = url
         mock_settings.AI_GATEWAY_INTERNAL_TOKEN = token
         with pytest.raises(AIGatewayNotConfigured):
-            get_wallet(42)
+            get_org_ledger(ORG_ID, 50, None)
 
     @patch("posthog.llm.gateway_internal_client.settings")
     def test_add_credit_raises_when_unconfigured(self, mock_settings):

@@ -50,6 +50,8 @@ from .facade.contracts import (
     DevUserUsage,
     MintedDevToken,
     OrganizationAccess,
+    OrganizationLedgerEntry,
+    OrganizationLedgerPage,
     OrganizationProductSpend,
     OrganizationWallet,
     OrganizationWalletUnavailable,
@@ -57,9 +59,6 @@ from .facade.contracts import (
     TeamCreditAdded,
     TeamCreditRefused,
     TeamCreditTopUp,
-    TeamWallet,
-    TeamWalletEntry,
-    TeamWalletUnavailable,
 )
 from .facade.enums import DevTokenClient, DevTokenStatus, TeamAccessAction
 from .models import DevGatewayToken
@@ -906,24 +905,6 @@ def recent_team_credits(team_id: int, limit: int) -> list[TeamCreditTopUp]:
     return top_ups
 
 
-def team_wallet(team_id: int) -> TeamWallet:
-    try:
-        wallet = gateway_internal_client.get_wallet(team_id)
-    except gateway_internal_client.AIGatewayNotConfigured as exc:
-        raise TeamWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
-    except gateway_internal_client.AIGatewayInternalError as exc:
-        raise TeamWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
-    return TeamWallet(
-        known=wallet.known,
-        has_ledger=wallet.has_ledger,
-        balance_usd=wallet.balance,
-        recent=[
-            TeamWalletEntry(when=entry.when, kind=entry.kind, amount=entry.amount, reference=entry.reference)
-            for entry in wallet.recent
-        ],
-    )
-
-
 # One flag for every AI gateway control plane view in the admin console, so a staff member gets them together.
 CONTROL_PLANE_FLAG = "ai-gateway-control-plane"
 
@@ -973,3 +954,37 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
         raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
     except gateway_internal_client.AIGatewayInternalError as exc:
         raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+def _gateway_time(value: str, field: str) -> datetime:
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a timestamp, got {value!r}") from exc
+
+
+def organization_ledger(org_id: str, limit: int, cursor: str | None) -> OrganizationLedgerPage:
+    try:
+        page = gateway_internal_client.get_org_ledger(org_id, limit, cursor)
+        return OrganizationLedgerPage(
+            entries=[
+                OrganizationLedgerEntry(
+                    when=_gateway_time(row.when, "when"),
+                    kind=row.kind,
+                    team_id=row.team_id,
+                    amount_usd=_gateway_usd(row.amount_usd, "amount_usd"),
+                    list_cost_usd=None
+                    if row.list_cost_usd is None
+                    else _gateway_usd(row.list_cost_usd, "list_cost_usd"),
+                    charge_kind=row.charge_kind,
+                    pool_type=row.pool_type,
+                    reference=row.reference,
+                )
+                for row in page.rows
+            ],
+            next_cursor=page.next_cursor,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise OrganizationWalletUnavailable(f"Ledger entries are unavailable: {exc}") from exc

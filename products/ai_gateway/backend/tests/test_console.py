@@ -10,14 +10,30 @@ from parameterized import parameterized
 from posthog.llm.gateway_internal_client import (
     AIGatewayInternalError,
     AIGatewayNotConfigured,
-    LedgerEntry,
+    OrgLedgerPage,
+    OrgLedgerRow,
     OrgProductSpend,
     OrgSpend,
-    Wallet,
 )
 from posthog.models.team import Team
 
 from products.ai_gateway.backend.facade.contracts import TeamCreditAdded, TeamCreditRefused
+
+
+def _ledger_row(kind: str, reference: str | None, team_id: int | None = None, **fields: str) -> OrgLedgerRow:
+    return OrgLedgerRow(
+        when=fields.get("when", "2026-11-01T09:00:00Z"),
+        kind=kind,
+        team_id=team_id,
+        amount_usd=fields.get("amount_usd", "1"),
+        list_cost_usd=fields.get("list_cost_usd"),
+        charge_kind="tokens",
+        pool_type="prepaid",
+        reference=reference,
+    )
+
+
+NO_SPEND = OrgSpend(balance_usd="12", spend_usd="0", free_usd="0", products=[], truncated=False)
 
 
 class TestAIGatewayConsole(BaseTest):
@@ -29,11 +45,17 @@ class TestAIGatewayConsole(BaseTest):
         control_plane = patch("products.ai_gateway.backend.logic.feature_enabled_or_false", return_value=True)
         self.control_plane_flag = control_plane.start()
         self.addCleanup(control_plane.stop)
+        ledger = patch(
+            "posthog.llm.gateway_internal_client.get_org_ledger",
+            return_value=OrgLedgerPage(rows=[], next_cursor=None),
+        )
+        self.get_org_ledger = ledger.start()
+        self.addCleanup(ledger.stop)
 
-    def test_the_team_page_links_to_the_wallet_tool(self) -> None:
+    def test_the_team_page_links_to_the_wallet_of_its_organization(self) -> None:
         content = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
 
-        assert f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/" in content
+        assert self._organization_wallet_url() in content
 
     @patch("products.ai_gateway.backend.facade.api.add_team_credit")
     def test_a_double_submitted_credit_form_reuses_its_idempotency_key(self, add_credit: MagicMock) -> None:
@@ -56,40 +78,22 @@ class TestAIGatewayConsole(BaseTest):
 
     @parameterized.expand(
         [
-            (
-                "balance_and_ledger",
-                Wallet(
-                    team_id=0,
-                    known=True,
-                    has_ledger=True,
-                    balance="9.500000",
-                    recent=[LedgerEntry("2026-06-01", "topup", "funding", "prepaid", "10.000000", "ref-1")],
-                ),
-                ["Balance: $9.500000", "ref-1"],
-            ),
-            (
-                "no_gateway_account",
-                Wallet(team_id=0, known=False, has_ledger=True, balance=None, recent=[]),
-                ["no gateway account yet", "No ledger entries yet."],
-            ),
-            ("not_configured", AIGatewayNotConfigured(), ["not configured in this region"]),
-            ("gateway_fails", AIGatewayInternalError("boom"), ["The wallet is unavailable: boom"]),
+            ("old_django_admin_page", "/admin/posthog/team/{team}/ai-gateway-wallet/"),
+            ("team_wallet_tool", "/admin/console/projects/{team}/tools/ai-gateway-wallet/"),
         ]
     )
-    def test_the_old_wallet_page_opens_the_wallet_tool(
-        self, _name: str, wallet: Wallet | Exception, expected: list[str]
-    ) -> None:
-        with patch(
-            "posthog.llm.gateway_internal_client.get_wallet",
-            **({"side_effect": wallet} if isinstance(wallet, Exception) else {"return_value": wallet}),
-        ) as get_wallet:
-            response = self.client.get(f"/admin/posthog/team/{self.team.pk}/ai-gateway-wallet/", follow=True)
+    def test_a_team_wallet_link_opens_the_wallet_of_the_teams_organization(self, _name: str, path: str) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=NO_SPEND):
+            response = self.client.get(path.format(team=self.team.pk), follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
-        get_wallet.assert_called_once_with(self.team.pk)
-        content = response.content.decode()
-        for text in expected:
-            assert text in content
+        assert response.redirect_chain[-1] == (self._organization_wallet_url(), 302)
+        assert "Recent ledger entries" in response.content.decode()
+
+    def test_the_team_wallet_tool_without_a_team_says_where_the_wallet_is(self) -> None:
+        response = self.client.get("/admin/console/tools/ai-gateway-wallet/")
+
+        assert response.status_code == 200
+        assert "the wallet of its organization" in response.content.decode()
 
     def test_the_organization_page_counts_enrolled_teams_and_links_to_the_wallet(self) -> None:
         self.team.llm_gateway_enabled_at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -136,8 +140,10 @@ class TestAIGatewayConsole(BaseTest):
             content = self.client.get(self._organization_wallet_url()).content.decode()
 
         assert "not turned on for your account" in content
+        assert "Recent ledger entries" not in content
         assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
         get_org_spend.assert_not_called()
+        self.get_org_ledger.assert_not_called()
 
     def _organization_wallet_url(self) -> str:
         return f"/admin/console/organizations/{self.organization.pk}/tools/ai-gateway-organization-wallet/"
@@ -208,6 +214,90 @@ class TestAIGatewayConsole(BaseTest):
         content = response.content.decode()
         assert expected in content
         assert "Back to the organization" in content
+
+    def test_the_organization_wallet_lists_ledger_entries_and_pages_to_older_ones(self) -> None:
+        pages = {
+            None: OrgLedgerPage(
+                rows=[
+                    _ledger_row(
+                        "debit",
+                        "42:req-1",
+                        team_id=self.team.pk,
+                        when="2026-11-02T10:00:00.123456Z",
+                        amount_usd="0.004828",
+                        list_cost_usd="0.3",
+                    ),
+                    _ledger_row("topup", None, amount_usd="1250"),
+                ],
+                next_cursor="c 1",
+            ),
+            "c 1": OrgLedgerPage(rows=[_ledger_row("refund", "refund:older")], next_cursor=None),
+        }
+        self.get_org_ledger.side_effect = lambda _org_id, _limit, cursor: pages[cursor]
+
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=NO_SPEND):
+            first = self.client.get(self._organization_wallet_url(), {"period": "this-month"}).content.decode()
+            older_url = re.search(r'href="([^"]*cursor=[^"]*)"', first)
+            assert older_url is not None
+            second = self.client.get(older_url.group(1).replace("&amp;", "&")).content.decode()
+
+        for text in [
+            # The debit a team made, paid from the organization balance.
+            "2026-11-02 10:00:00 UTC",
+            "Debit, tokens",
+            f'href="/admin/console/projects/{self.team.pk}/"',
+            "Balance",
+            "$0.004828",
+            "$0.30",
+            "42:req-1",
+            # The top-up of the organization, which names no team.
+            "Top-up",
+            "Organization",
+            "$1,250.00",
+            "Older entries",
+        ]:
+            assert text in first, text
+        assert "refund:older" not in first
+        assert self.get_org_ledger.call_args.args == (str(self.organization.pk), 50, "c 1")
+        assert "refund:older" in second
+        assert "42:req-1" not in second and "$1,250.00" not in second
+        assert "Older entries" not in second
+        # The way back keeps the period.
+        assert f"{self._organization_wallet_url()}?period=this-month" in second
+        assert "Newest entries" in second
+
+    @parameterized.expand(
+        [
+            (
+                "not_deployed_or_failing",
+                AIGatewayInternalError("organization ledger read failed: HTTP 404"),
+                "HTTP 404",
+            ),
+            (
+                "amount_is_not_a_number",
+                OrgLedgerPage(rows=[_ledger_row("debit", "r", amount_usd="lots")], next_cursor=None),
+                "amount_usd is not a decimal, got &#x27;lots&#x27;",
+            ),
+            (
+                "when_is_not_a_time",
+                OrgLedgerPage(rows=[_ledger_row("debit", "r", when="yesterday")], next_cursor=None),
+                "when is not a timestamp, got &#x27;yesterday&#x27;",
+            ),
+        ]
+    )
+    def test_the_organization_wallet_shows_the_balance_when_the_ledger_is_unavailable(
+        self, _name: str, ledger: OrgLedgerPage | Exception, expected: str
+    ) -> None:
+        self.get_org_ledger.side_effect = [ledger]
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=NO_SPEND):
+            response = self.client.get(self._organization_wallet_url())
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "$12.00" in content
+        assert "Ledger entries are unavailable" in content
+        assert expected in content
+        assert "Recent ledger entries" not in content
 
     @patch(
         "products.ai_gateway.backend.facade.api.add_team_credit",
