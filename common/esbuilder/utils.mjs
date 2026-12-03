@@ -215,6 +215,12 @@ async function transformStylesheet(source, filePath) {
         plugins.push(cssnano({ preset: 'default' }))
     }
     const result = await postcss(plugins).process(source, { from: filePath })
+    if (!isDev) {
+        // Without a .gitignore, as in the Docker build, Tailwind scans frontend/dist and reports
+        // files there that another bundle's cleanup deletes. The sass plugin stats every watch
+        // file, so a deleted one fails the build. Only watch mode needs the list.
+        return { contents: result.css, loader: 'css' }
+    }
     // Tailwind reports each scanned source file as a PostCSS `dependency` message.
     // Surface them as esbuild watchFiles so editing a TSX file re-runs this
     // transform on tailwind.css in watch mode.
