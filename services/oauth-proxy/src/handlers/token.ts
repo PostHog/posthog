@@ -91,7 +91,24 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
 
     const mapping = response.ok && clientId ? await getClientMapping(kv, clientId) : null
     if (response.ok && clientId && !mapping) {
-        await recordRefreshRoute(kv, response.clone())
+        try {
+            await recordRefreshRoute(kv, response.clone())
+        } catch {
+            console.error(
+                JSON.stringify({ handler: 'token', grant_type: grantType, error: 'refresh_route_put_failed' })
+            )
+            // A refresh may already have rotated its token, so only a code exchange, which the client
+            // can start again, fails closed.
+            if (grantType === 'authorization_code') {
+                return new Response(
+                    JSON.stringify({
+                        error: 'temporarily_unavailable',
+                        error_description: 'Unable to record the region for this token',
+                    }),
+                    { status: 503, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+                )
+            }
+        }
     }
 
     return reissueIdTokenInResponse(response, {
@@ -130,11 +147,7 @@ async function recordRefreshRoute(kv: KVNamespace, response: Response): Promise<
     if (typeof refreshToken !== 'string' || !isRegion(region)) {
         return
     }
-    try {
-        await putRefreshRoute(kv, refreshToken, region)
-    } catch {
-        console.warn(JSON.stringify({ handler: 'token', error: 'refresh_route_put_failed' }))
-    }
+    await putRefreshRoute(kv, refreshToken, region)
 }
 
 interface RecordedRegion {
@@ -160,9 +173,9 @@ async function recordedRegion(kv: KVNamespace, params: TokenParams): Promise<Rec
 }
 
 /**
- * /oauth/authorize takes no credentials, so anyone who knows a flow's challenge can rewrite its
- * PKCE record. A code that region rejects is therefore retried in the other region. A refresh
- * record comes only from the issuing region's own response, so a refresh goes nowhere else.
+ * A flow's browser may move its PKCE record after the code is issued, so a code that region rejects
+ * is retried in the other region. A refresh record comes only from the issuing region's own response,
+ * so a refresh goes nowhere else.
  */
 async function proxyToRecordedRegion(
     rebuild: () => Request,

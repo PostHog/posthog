@@ -25,7 +25,7 @@ const PENDING_CALLBACK_TTL = 3600
 // Regional servers expire authorization codes after 5 minutes (AUTHORIZATION_CODE_EXPIRE_SECONDS).
 const CODE_ROUTE_TTL = 600
 // Written at authorize, before login and consent, so it must outlive that step and not only the code.
-const PKCE_ROUTE_TTL = 3600
+export const PKCE_ROUTE_TTL = 3600
 // A regional server deletes a refresh token only once its access token has been expired for
 // REFRESH_TOKEN_EXPIRE_SECONDS plus OAUTH_EXPIRED_TOKEN_RETENTION_PERIOD (products/growth/dags/oauth.py).
 const REFRESH_ROUTE_TTL = 60 * 60 * 24 * 90
@@ -173,18 +173,33 @@ async function pkceRouteKey(clientId: string, codeChallenge: string): Promise<st
     return `${PKCE_ROUTE_PREFIX}${await hashKey(`${clientId}\n${codeChallenge}`)}`
 }
 
+interface PkceRoute {
+    region: Region
+    owner: string
+}
+
+/** The challenge travels in the authorize URL, so only the browser that started a flow may move it. */
 export async function putPkceRoute(
     kv: KVNamespace,
     clientId: string,
     codeChallenge: string,
-    region: Region
-): Promise<void> {
-    await kv.put(await pkceRouteKey(clientId, codeChallenge), region, { expirationTtl: PKCE_ROUTE_TTL })
+    region: Region,
+    owner: string
+): Promise<boolean> {
+    const key = await pkceRouteKey(clientId, codeChallenge)
+    const ownerHash = await hashKey(owner)
+    const existing = (await kv.get(key, 'json')) as PkceRoute | null
+    if (existing && existing.owner !== ownerHash) {
+        return false
+    }
+    await kv.put(key, JSON.stringify({ region, owner: ownerHash }), { expirationTtl: PKCE_ROUTE_TTL })
+    return true
 }
 
 export async function getPkceRoute(kv: KVNamespace, clientId: string, codeVerifier: string): Promise<Region | null> {
-    const data = await kv.get(await pkceRouteKey(clientId, base64url.encode(await sha256(codeVerifier))))
-    return isRegion(data) ? data : null
+    const key = await pkceRouteKey(clientId, base64url.encode(await sha256(codeVerifier)))
+    const region = ((await kv.get(key, 'json')) as PkceRoute | null)?.region
+    return isRegion(region) ? region : null
 }
 
 export async function putRefreshRoute(kv: KVNamespace, refreshToken: string, region: Region): Promise<void> {

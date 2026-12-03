@@ -100,16 +100,21 @@ class RegionalServers {
     }
 }
 
+interface Browser {
+    cookie?: string
+}
+
 interface Connect {
     region: Region
     code: string
     verifier: string
+    browser: Browser
 }
 
 let env: Env
 let regions: RegionalServers
 
-async function authorize(region: Region, codeChallenge: string): Promise<string> {
+async function authorize(region: Region, codeChallenge: string, browser: Browser = {}): Promise<string> {
     const url = new URL('https://oauth.posthog.com/oauth/authorize/')
     url.search = new URLSearchParams({
         client_id: CLIENT_ID,
@@ -121,18 +126,25 @@ async function authorize(region: Region, codeChallenge: string): Promise<string>
         resource: 'https://mcp.posthog.com/',
     }).toString()
 
-    const response = await worker.fetch(new Request(url, { headers: { Cookie: `ph_authenticated_${region}=1` } }), env)
+    const cookies = [`ph_authenticated_${region}=1`, browser.cookie].filter(Boolean).join('; ')
+    const response = await worker.fetch(new Request(url, { headers: { Cookie: cookies } }), env)
     expect(response.status).toBe(302)
+    browser.cookie = response.headers.get('set-cookie')?.split(';')[0] ?? browser.cookie
     return response.headers.get('location')!
 }
 
+function newVerifier(): string {
+    return `${crypto.randomUUID()}${crypto.randomUUID()}`
+}
+
 async function startConnect(region: Region): Promise<Connect> {
-    const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`
-    const regionalAuthorize = await authorize(region, await s256(verifier))
+    const browser: Browser = {}
+    const verifier = newVerifier()
+    const regionalAuthorize = await authorize(region, await s256(verifier), browser)
     expect(new URL(regionalAuthorize).searchParams.get('redirect_uri')).toBe(REDIRECT_URI)
 
     const { code } = regions.consent(regionalAuthorize)
-    return { region, code, verifier }
+    return { region, code, verifier, browser }
 }
 
 function tokenRequest(params: Record<string, string>, format: BodyFormat): Promise<Response> {
@@ -230,13 +242,42 @@ describe('a CIMD client shared by users in both regions', () => {
         expect(regions.regionsThatSaw(unrecorded)).toEqual(['us', 'eu', 'eu'])
     })
 
-    it('retries a code in the other region when a later authorize rewrote its flow record', async () => {
+    it('moves a flow to another region only for the browser that started it', async () => {
+        const browser: Browser = {}
+        const verifier = newVerifier()
+        const challenge = await s256(verifier)
+        await authorize('us', challenge, browser)
+        const { code } = regions.consent(await authorize('eu', challenge, browser))
+        await authorize('us', challenge)
+
+        await refreshTokenIssuedBy(await exchange({ region: 'eu', code, verifier, browser }), 'eu')
+
+        expect(regions.regionsThatSaw(code)).toEqual(['eu'])
+    })
+
+    it('retries a code in the other region when its browser later moved the flow record', async () => {
         const connect = await startConnect('eu')
-        await authorize('us', await s256(connect.verifier))
+        await authorize('us', await s256(connect.verifier), connect.browser)
 
         await refreshTokenIssuedBy(await exchange(connect), 'eu')
 
         expect(regions.regionsThatSaw(connect.code)).toEqual(['us', 'eu'])
+    })
+
+    it('fails a code exchange when it cannot record the region of the refresh token', async () => {
+        const connect = await startConnect('eu')
+        const put = vi.mocked(env.AUTH_KV.put)
+        const store = put.getMockImplementation()!
+        put.mockImplementation(async (key, ...rest) => {
+            if (key.startsWith('refresh_route:')) {
+                throw new Error('KV write failed')
+            }
+            return store(key, ...rest)
+        })
+
+        const response = await exchange(connect)
+
+        expect(response.status).toBe(503)
     })
 
     it('reads the code verifier and refresh token from a JSON body', async () => {
