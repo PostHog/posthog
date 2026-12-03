@@ -11,6 +11,7 @@ STORED_COLUMNS = {
     "id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True},
     "c": {"hogql": "IntegerDatabaseField", "clickhouse": "UInt64", "valid": True},
 }
+INCREMENTAL = {"enabled": True, "incremental_key": "id", "unique_key": ["id"]}
 RECORDED = {"run_sequence": 4, "history_table_uri": "s3://bucket/history_1", "lock_job_id": "job-4"}
 
 
@@ -108,6 +109,50 @@ class TestSavedQuerySnapshot(APIBaseTest):
         assert confirmed.status_code == 200, confirmed.json()
         view.refresh_from_db()
         assert view.snapshot_state == {"run_sequence": 4}
+
+    @parameterized.expand(
+        [
+            ("incremental_to_snapshot", {"incremental_config": INCREMENTAL}, {"incremental": None, "snapshot": CHECK}),
+            ("snapshot_to_incremental", {"snapshot_config": CHECK}, {"snapshot": None, "incremental": INCREMENTAL}),
+        ]
+    )
+    def test_one_request_switches_between_history_and_incremental(self, _name: str, stored: dict, body: dict):
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="customers",
+            query={"kind": "HogQLQuery", "query": QUERY},
+            columns=STORED_COLUMNS,
+            **stored,
+        )
+
+        with _flag():
+            response = self.client.patch(
+                self._url(f"{view.id}/"), {**body, "edited_history_id": str(view.query_revision)}, format="json"
+            )
+
+        assert response.status_code == 200, response.json()
+        view.refresh_from_db()
+        assert view.snapshot_config == body["snapshot"]
+        assert bool((view.incremental_config or {}).get("enabled")) == (body["incremental"] is not None)
+
+    def test_one_request_setting_history_and_incremental_is_refused(self):
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="customers",
+            query={"kind": "HogQLQuery", "query": QUERY},
+            columns=STORED_COLUMNS,
+            incremental_config=INCREMENTAL,
+        )
+
+        with _flag():
+            response = self.client.patch(
+                self._url(f"{view.id}/"),
+                {"incremental": INCREMENTAL, "snapshot": CHECK, "edited_history_id": str(view.query_revision)},
+                format="json",
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "keeps a history or updates rows incrementally" in str(response.json())
 
     def test_an_added_column_keeps_the_history(self):
         view = self._recorded()

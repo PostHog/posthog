@@ -1082,10 +1082,9 @@ class DataWarehouseSavedQuerySerializer(
 
         # Falls back to the stored config so editing the query of an already-incremental view is
         # checked too. Otherwise a query that incremental cannot serve would save while the view
-        # stays incremental, and only fail at the next run.
-        config = attrs.get("incremental_config")
-        if config is None and self.instance is not None:
-            config = self.instance.incremental_config
+        # stays incremental, and only fail at the next run. An explicit null turns incremental off.
+        stored_config = self.instance.incremental_config if self.instance is not None else None
+        config = attrs.get("incremental_config", stored_config)
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
         self._validate_snapshot(attrs, incremental)
 
