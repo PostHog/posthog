@@ -255,13 +255,17 @@ describe('EmailStatusService', () => {
         ['fails', false, ['failed']],
     ])('produces the queued row of a refused send only after its failed row %s', async (_desc, delivered, expected) => {
         let settleFailedRow!: () => void
-        const produce = jest.fn((_output, message: { value: Buffer }) =>
-            parseJSON(message.value.toString()).status === 'failed'
-                ? new Promise<void>((resolve, reject) => {
-                      settleFailedRow = delivered ? resolve : () => reject(new Error('broker down'))
-                  })
-                : Promise.resolve()
-        )
+        let failedRowArrived!: () => void
+        const failedRowSent = new Promise<void>((resolve) => (failedRowArrived = resolve))
+        const produce = jest.fn((_output, message: { value: Buffer }) => {
+            if (parseJSON(message.value.toString()).status !== 'failed') {
+                return Promise.resolve()
+            }
+            failedRowArrived()
+            return new Promise<void>((resolve, reject) => {
+                settleFailedRow = delivered ? resolve : () => reject(new Error('broker down'))
+            })
+        })
         const statusesProduced = (): string[] =>
             produce.mock.calls.map(([, message]) => parseJSON(message.value.toString()).status)
         const service = new EmailStatusService({ produce } as unknown as IngestionOutputs<EmailStatusOutput>, {
@@ -277,6 +281,7 @@ describe('EmailStatusService', () => {
             messageCreatedAt: undefined,
         })
         const flushed = service.flush()
+        await failedRowSent
         expect(statusesProduced()).toEqual(['failed'])
         settleFailedRow()
         await flushed

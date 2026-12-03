@@ -5855,6 +5855,12 @@ describe('CDP API', () => {
                             )
                         )
                     )
+                    const refusedIds = emailStatusRows()
+                        .filter(
+                            (row) => [accepted.to, refused.to].includes(row.recipient) && row.message_id !== acceptedId
+                        )
+                        .map((row) => row.message_id)
+                    expect(new Set(refusedIds).size).toEqual(loggedReason ? 2 : 0)
                     expect(
                         emailStatusRows()
                             .filter((row) => row.message_id === acceptedId)
