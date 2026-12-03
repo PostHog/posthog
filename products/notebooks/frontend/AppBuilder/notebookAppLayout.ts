@@ -80,6 +80,24 @@ export function newCanvasAppLayout(): NotebookAppLayoutApi {
     }
 }
 
+export function appLayoutForPresentation(
+    layout: NotebookAppLayoutApi,
+    presentation: 'canvas' | 'grid'
+): NotebookAppLayoutApi {
+    const inputs = layout.blocks.filter((block) => block.kind === 'input')
+    if (presentation === 'grid') {
+        return { ...layout, presentation, blocks: inputs }
+    }
+    const tab = layout.tabs[0]
+    return {
+        ...layout,
+        presentation,
+        full_width: true,
+        tabs: [tab],
+        blocks: [...inputs, ...newCanvasAppLayout().blocks].map((block) => ({ ...block, tab_id: tab.id })),
+    }
+}
+
 export function canvasExportSources(markdown: string, cells = appSourceCells(markdown)): NotebookFrameNodeSummary[] {
     const nativeSql = new Set(
         cells

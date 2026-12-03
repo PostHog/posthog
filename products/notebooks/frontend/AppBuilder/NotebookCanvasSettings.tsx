@@ -103,27 +103,6 @@ export function NotebookCanvasSettings({
                         Open widget in notebook
                     </LemonButton>
                 )}
-                {root && (
-                    <LemonButton
-                        size="small"
-                        type="secondary"
-                        data-attr="notebook-app-switch-to-grid"
-                        onClick={() =>
-                            LemonDialog.open({
-                                title: 'Switch to a grid of cards?',
-                                description:
-                                    'This removes the app design from the draft layout and keeps your input controls. Add notebook cells as cards, or undo to restore the design.',
-                                primaryButton: {
-                                    children: 'Switch to grid',
-                                    onClick: () => onChange({ ...layout, presentation: 'grid', blocks: inputs }),
-                                },
-                                secondaryButton: { children: 'Cancel' },
-                            })
-                        }
-                    >
-                        Switch to grid
-                    </LemonButton>
-                )}
             </div>
             {root && (
                 <div className="flex flex-wrap gap-8 mt-4">

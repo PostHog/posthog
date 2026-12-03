@@ -13,6 +13,7 @@ import {
     LemonInput,
     LemonMenu,
     LemonModal,
+    LemonSegmentedButton,
     LemonTabs,
     Spinner,
 } from '@posthog/lemon-ui'
@@ -32,7 +33,7 @@ import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
 import { hiddenResultSources } from './notebookAppChoices'
 import { NotebookAppInspector } from './NotebookAppInspector'
-import { isEmptyAppLayout } from './notebookAppLayout'
+import { appLayoutForPresentation, isEmptyAppLayout } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
 import { NotebookAppPalette } from './NotebookAppPalette'
 import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
@@ -125,8 +126,40 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     const emptyApp = isEmptyAppLayout(layout)
     const canvas = layout.blocks.find((block) => block.canvas_exports !== undefined)
     const canvasPresentation = !!canvas || layout.presentation === 'canvas'
+    const canvasNeedsSave =
+        canvas?.kind === 'widget' &&
+        ![savedNotebook?.app_draft, savedNotebook?.app_published].some((savedLayout) =>
+            savedLayout?.blocks.some((block) => block.node_id === canvas.node_id)
+        )
+    const previewDisabledReason =
+        sourceSavingReason || (canvasNeedsSave ? 'Save the draft before previewing this canvas.' : undefined)
+    const changePresentation = (presentation: 'canvas' | 'grid'): void => {
+        if (presentation === (canvasPresentation ? 'canvas' : 'grid')) {
+            return
+        }
+        const apply = (): void => {
+            changeLayout(appLayoutForPresentation(layout, presentation))
+            posthog.capture('notebook app presentation changed', { short_id: shortId, presentation })
+        }
+        if (layout.blocks.some((block) => block.kind !== 'input') || layout.tabs.length > 1) {
+            LemonDialog.open({
+                title: presentation === 'canvas' ? 'Switch to an interactive canvas?' : 'Switch to a notebook grid?',
+                description:
+                    presentation === 'canvas'
+                        ? 'This replaces the draft grid with a blank canvas. Your notebook content and input controls stay intact. Use Edit history → Undo to restore the grid.'
+                        : 'This replaces the draft canvas with a grid for notebook cells. Your notebook content and input controls stay intact. Use Edit history → Undo to restore the canvas.',
+                primaryButton: {
+                    children: presentation === 'canvas' ? 'Switch to canvas' : 'Switch to grid',
+                    onClick: apply,
+                },
+                secondaryButton: { children: 'Cancel' },
+            })
+        } else {
+            apply()
+        }
+    }
     const emptyCanvas = canvasPresentation && !canvas
-    const showViewer = !emptyCanvas && (preview || !!canvas)
+    const showViewer = !emptyCanvas && !canvasNeedsSave && (preview || !!canvas)
     const selectedTab = layout.tabs.some((tab) => tab.id === activeTabId) ? activeTabId : (layout.tabs[0]?.id ?? '')
     if (!savedNotebook && savedNotebookLoading) {
         return (
@@ -183,14 +216,16 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                 <LemonModal title="App settings" onClose={() => setSettingsOpen(false)} width={640}>
                     <div className="flex flex-col gap-3">
                         <NotebookAppSettings layout={layout} onChange={changeLayout} />
-                        <NotebookCanvasSettings
-                            layout={layout}
-                            markdown={markdownEditorValue}
-                            cells={cells}
-                            variables={variables}
-                            onChange={changeLayout}
-                            onSource={openSource}
-                        />
+                        {!canvasNeedsSave && (
+                            <NotebookCanvasSettings
+                                layout={layout}
+                                markdown={markdownEditorValue}
+                                cells={cells}
+                                variables={variables}
+                                onChange={changeLayout}
+                                onSource={openSource}
+                            />
+                        )}
                     </div>
                     <LemonModal.Footer>
                         <LemonButton type="primary" onClick={() => setSettingsOpen(false)}>
@@ -217,7 +252,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             <LemonButton
                                 type="secondary"
                                 size="small"
-                                disabledReason={preview ? undefined : sourceSavingReason}
+                                disabledReason={preview ? undefined : previewDisabledReason}
                                 onClick={() => setPreview(!preview)}
                                 data-attr="notebook-app-preview"
                             >
@@ -244,7 +279,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 loading={savedNotebookLoading}
                                 onClick={() => (preview ? saveApp(true) : setPreview(true))}
                                 disabledReason={
-                                    sourceSavingReason ||
+                                    previewDisabledReason ||
                                     (preview &&
                                     (isRunning ||
                                         releaseReviewLoading ||
@@ -335,6 +370,39 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     </LemonMenu>
                 </div>
             </div>
+            {editing && (
+                <div className="mb-4" role="group" aria-label="App type">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">App type</span>
+                        <LemonSegmentedButton
+                            size="small"
+                            value={canvasPresentation ? 'canvas' : 'grid'}
+                            onChange={changePresentation}
+                            disabledReason={
+                                sourceSavingReason ||
+                                (savedNotebookLoading ? 'Wait for the draft to finish saving.' : undefined)
+                            }
+                            options={[
+                                {
+                                    value: 'canvas',
+                                    label: 'Interactive canvas',
+                                    'data-attr': 'notebook-app-switch-to-canvas',
+                                },
+                                {
+                                    value: 'grid',
+                                    label: 'Notebook grid',
+                                    'data-attr': 'notebook-app-switch-to-grid',
+                                },
+                            ]}
+                        />
+                    </div>
+                    <p className="text-secondary text-sm mt-2 mb-0">
+                        {canvasPresentation
+                            ? 'Describe an interactive app to build on a full-page canvas.'
+                            : 'Arrange notebook cells into a grid of cards and tabs.'}
+                    </p>
+                </div>
+            )}
             {error && (
                 <LemonBanner type="error" className="mb-4">
                     {error}
@@ -345,11 +413,6 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     <div className="w-full max-w-160">
                         <h2>{layout.title || savedNotebook.title || 'New app'}</h2>
                         {prompt}
-                        {editing && (
-                            <LemonButton onClick={() => changeLayout({ ...layout, presentation: 'grid' })}>
-                                Build a grid of notebook cells
-                            </LemonButton>
-                        )}
                     </div>
                 </main>
             )}
@@ -378,6 +441,14 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     AI updated this app. Your local changes have been kept.
                 </LemonBanner>
             )}
+            {canvasNeedsSave && (
+                <div
+                    className="NotebookAppBuilder__canvas-loading border rounded p-12 text-secondary text-center"
+                    role="status"
+                >
+                    Save the draft to start building your canvas.
+                </div>
+            )}
             {showViewer && (
                 <PublishedNotebookApp
                     key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
@@ -395,7 +466,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                 />
             )}
             <DraftWorkspace
-                visible={!showViewer && !emptyCanvas}
+                visible={!showViewer && !emptyCanvas && !canvasNeedsSave}
                 disabled={savedNotebookLoading}
                 className="border-0 p-0 m-0 min-w-0"
             >
