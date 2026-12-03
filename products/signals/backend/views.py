@@ -769,7 +769,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 "starter_expressions": source.bundle.starter_expressions,
                 "preview_supported": preview_supported(source.source_product, source.source_type),
             }
-            for source in writable_sources(str(self.team.organization_id))
+            for source in writable_sources()
         ]
         return Response(SourceFilterCatalogListSerializer({"results": catalogs}).data)
 
@@ -828,7 +828,6 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def filter_validate(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         try:
             validation = validate_source_filter(
-                organization_id=str(self.team.organization_id),
                 source_product=request.validated_data["source_product"],
                 source_type=request.validated_data["source_type"],
                 expression=request.validated_data["expression"],

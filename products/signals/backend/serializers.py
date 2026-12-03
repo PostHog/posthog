@@ -580,17 +580,10 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
             return current
         if not isinstance(raw, str):
             raise serializers.ValidationError({"config": f"{HOGQL_FILTER_KEY} must be a string expression"})
-        get_team = self.context.get("get_team")
-        team = get_team() if get_team else None
-        if team is None or not source_product or not source_type:
-            raise serializers.ValidationError({"config": f"{HOGQL_FILTER_KEY} needs a project and source"})
+        if not source_product or not source_type:
+            raise serializers.ValidationError({"config": f"{HOGQL_FILTER_KEY} needs a source"})
         try:
-            saved = compile_source_filter(
-                organization_id=str(team.organization_id),
-                source_product=source_product,
-                source_type=source_type,
-                expression=raw,
-            )
+            saved = compile_source_filter(source_product=source_product, source_type=source_type, expression=raw)
         except FilterValidationError as error:
             raise serializers.ValidationError({"config": f"{HOGQL_FILTER_KEY}: {error}"})
         return saved.to_config()

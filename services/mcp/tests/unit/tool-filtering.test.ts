@@ -1166,7 +1166,6 @@ describe('Tool Filtering - Feature Flags', () => {
             'platform-alerts-source-warehouse',
             'dwh-custom-source-ai-builder',
             'data-warehouse-rename-saved-view',
-            'signals-source-filters',
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
             'scout-send-message',

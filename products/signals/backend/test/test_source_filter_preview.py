@@ -100,10 +100,13 @@ class _LinearSourceFilterTest(APIBaseTest):
         )
         source = SignalFilterSourceDefinition.objects.get(source_product="linear", source_type="issue")
         source.filter_query_eligible = True
+        source.rollout_state = SignalFilterSourceDefinition.RolloutState.ENABLED
         source.save()
-        flag = patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=True)
-        flag.start()
-        self.addCleanup(flag.stop)
+
+    def _close_source(self) -> None:
+        source = SignalFilterSourceDefinition.objects.get(source_product="linear", source_type="issue")
+        source.rollout_state = SignalFilterSourceDefinition.RolloutState.INTERNAL
+        source.save()
 
     def _post(self, action: str, expression: str, **extra_body: object) -> dict:
         response = self.client.post(
@@ -437,12 +440,14 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
     def test_preview_is_refused(
         self, _name: str, filter_writable: bool, extra_body: dict[str, object], expected_attr: str
     ) -> None:
-        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=filter_writable):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/signals/source_configs/filter_preview/",
-                {"source_product": "linear", "source_type": "issue", "expression": "", **extra_body},
-                format="json",
-            )
+        if not filter_writable:
+            self._close_source()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/signals/source_configs/filter_preview/",
+            {"source_product": "linear", "source_type": "issue", "expression": "", **extra_body},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == expected_attr
@@ -460,12 +465,13 @@ class TestSourceFilterPreview(ClickhouseTestMixin, _LinearSourceFilterTest):
         assert queries == []
 
     def test_validate_is_refused_where_the_filter_cannot_be_saved(self) -> None:
-        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=False):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/signals/source_configs/filter_validate/",
-                {"source_product": "linear", "source_type": "issue", "expression": ""},
-                format="json",
-            )
+        self._close_source()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/signals/source_configs/filter_validate/",
+            {"source_product": "linear", "source_type": "issue", "expression": ""},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == "source_type"
