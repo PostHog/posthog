@@ -79,6 +79,23 @@ function ResultTimestamp({
     ) : null
 }
 
+function canRefreshPublishedApp(
+    cells: NotebookBlockNode[],
+    layout: NotebookAppReleaseApi['layout'],
+    hasVariables: boolean
+): boolean {
+    return (
+        hasVariables ||
+        cells.some(
+            (cell) =>
+                cell.type === 'component' &&
+                (cell.tagName === 'Widget' ||
+                    (cell.tagName === 'SQLV2' && !cell.props.connectionId && !cell.props.sendRawQuery)) &&
+                layout.blocks.some((block) => block.node_id === cell.id && block.display !== 'source')
+        )
+    )
+}
+
 export function PublishedNotebookAppControls({
     viewer,
     release,
@@ -99,13 +116,8 @@ export function PublishedNotebookAppControls({
     const quillSurface = useQuillSurface()
     const [savedViewsOpen, setSavedViewsOpen] = useState(false)
     const viewPath = (): string => notebookAppViewPath(viewer.project, shortId, activeTab, variables)
-    const hasRefreshableOutput = cells.some(
-        (cell) =>
-            cell.type === 'component' &&
-            (cell.tagName === 'Widget' ||
-                (cell.tagName === 'SQLV2' && !cell.props.connectionId && !cell.props.sendRawQuery)) &&
-            layout.blocks.some((block) => block.node_id === cell.id && block.display !== 'source')
-    )
+    const canRefresh = canRefreshPublishedApp(cells, layout, variables.length > 0)
+    const canOpenBuilder = canEditNotebook && !isTemplate
     const copyViewLink = async (): Promise<void> => {
         if (await copyToClipboard(urls.absolute(viewPath()), 'view link')) {
             posthog.capture('notebook app view link copied', {
@@ -122,10 +134,10 @@ export function PublishedNotebookAppControls({
                     shortId={shortId}
                     release={release}
                     isDraft={!!viewer.draft}
-                    canOpenBuilder={canEditNotebook && !isTemplate}
+                    canOpenBuilder={canOpenBuilder}
                     updatedAt={results?.updatedAt}
                     hasVariables={variables.length > 0}
-                    canRefresh={hasRefreshableOutput || variables.length > 0}
+                    canRefresh={canRefresh}
                     auto={auto}
                     busy={busy}
                     dirty={dirty}
@@ -159,7 +171,7 @@ export function PublishedNotebookAppControls({
                     <LemonButton size="small" to={urls.notebook(shortId)}>
                         Open notebook
                     </LemonButton>
-                    {canEditNotebook && !isTemplate && (
+                    {canOpenBuilder && (
                         <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
                             App builder
                         </LemonButton>
@@ -176,7 +188,7 @@ export function PublishedNotebookAppControls({
             )}
             <ResultTimestamp updatedAt={results?.updatedAt} publishedAsOf={release.results_as_of} />
             {variables.length > 0 && <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} />}
-            {(hasRefreshableOutput || variables.length > 0) && (
+            {canRefresh && (
                 <LemonButton type="secondary" size="small" loading={busy} onClick={() => refresh(!dirty)}>
                     {dirty ? 'Apply filters' : 'Refresh results'}
                 </LemonButton>

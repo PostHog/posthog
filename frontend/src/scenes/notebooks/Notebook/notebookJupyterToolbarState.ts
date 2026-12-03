@@ -53,6 +53,26 @@ export type NotebookJupyterToolbarViewProps = {
     hasCollapsedContainer: boolean
 }
 
+function getKernelStatus(isRestarting: boolean, isBusy: boolean, statusLabel: string | undefined): string {
+    if (isRestarting) {
+        return 'Restarting'
+    }
+    if (isBusy) {
+        return 'Busy'
+    }
+    return !statusLabel || statusLabel === 'Running' ? 'Idle' : statusLabel
+}
+
+function getRunCellDisabledReason(
+    activeCellKind: ReturnType<JupyterCommands['getCellKind']>,
+    runHandlerDisabledReason: string | null | undefined
+): string | undefined {
+    if (!activeCellKind) {
+        return NO_CELL_REASON
+    }
+    return activeCellKind === 'code' ? runHandlerDisabledReason || undefined : undefined
+}
+
 /** Everything the Jupyter toolbar shows and does, shared by the LemonUI and quill toolbars. Null outside Jupyter mode. */
 export function useNotebookJupyterToolbarState(): NotebookJupyterToolbarState | null {
     const jupyter = useNotebookJupyterCommands()
@@ -77,39 +97,26 @@ export function useNotebookJupyterToolbarState(): NotebookJupyterToolbarState | 
     }
 
     const activeCellKind = jupyter.getCellKind(activeCellId)
-    const isActiveCell = activeCellKind === 'code'
     const isBusy = !!runningHandler || isRunAllRunning || isRestartingKernel || isStarting
-    const kernelStatus = isRestartingKernel
-        ? 'Restarting'
-        : isBusy
-          ? 'Busy'
-          : !statusInfo || statusInfo.label === 'Running'
-            ? 'Idle'
-            : statusInfo.label
+    const kernelStatus = getKernelStatus(isRestartingKernel, isBusy, statusInfo?.label)
+    const activeCellType = activeCellKind === 'code' || activeCellKind === 'markdown' ? activeCellKind : null
     const restartingReason = isRestartingKernel ? 'The kernel is restarting' : undefined
 
     return {
         jupyter,
         activeCellId,
         activeCellKind,
-        activeCellType: activeCellKind === 'code' || activeCellKind === 'markdown' ? activeCellKind : null,
+        activeCellType,
         isBusy,
         kernelStatus,
         showKernelInfo,
-        runCellDisabledReason: !activeCellKind
-            ? NO_CELL_REASON
-            : isActiveCell
-              ? (activeRunHandler?.disabledReason ?? undefined) || undefined
-              : undefined,
+        runCellDisabledReason: getRunCellDisabledReason(activeCellKind, activeRunHandler?.disabledReason),
         interruptDisabledReason: runningHandler || isRunAllRunning ? undefined : 'Nothing is running',
         restartDisabledReason: restartingReason,
         restartAndRunAllDisabledReason:
             restartingReason ?? (isRunAllRunning ? 'All cells are already running' : undefined),
         moveDisabledReason: activeCellKind ? undefined : NO_CELL_REASON,
-        cellTypeDisabledReason:
-            activeCellKind === 'code' || activeCellKind === 'markdown'
-                ? undefined
-                : 'Select a code or markdown cell to change its type',
+        cellTypeDisabledReason: activeCellType ? undefined : 'Select a code or markdown cell to change its type',
         runCell: () => jupyter.executeCommand('run-and-advance', activeCellId),
         interrupt: () => {
             if (isRunAllRunning) {

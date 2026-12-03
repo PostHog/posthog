@@ -10,6 +10,24 @@ import type { NotebookAppComputeResultApi } from '../generated/api.schemas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { QuillViewerComputeControls } from './QuillViewerComputeControls'
 
+type ViewerComputeKind = 'python' | 'connected_sql' | 'dataframe_sql'
+
+function getViewerComputeKind(cell: NotebookComponentBlockNode): ViewerComputeKind {
+    if (cell.tagName === 'PythonV2') {
+        return 'python'
+    }
+    return cell.props.connectionId ? 'connected_sql' : 'dataframe_sql'
+}
+
+function getViewerComputeHint(kind: ViewerComputeKind, inputsChanged: boolean): string {
+    if (inputsChanged) {
+        return 'Inputs changed. Run again to update this result.'
+    }
+    return kind !== 'connected_sql'
+        ? 'Runs in a private sandbox with your current inputs.'
+        : 'Uses your access to the connected data source.'
+}
+
 export function ViewerComputeControls({
     viewer,
     cell,
@@ -28,15 +46,9 @@ export function ViewerComputeControls({
         return null
     }
     const { result, loading, error } = privateCells[cell.id] ?? {}
-    const kind = cell.tagName === 'PythonV2' ? 'python' : cell.props.connectionId ? 'connected_sql' : 'dataframe_sql'
-    const python = cell.tagName === 'PythonV2'
-    const runLabel = python ? 'Run Python for me' : 'Run query for me'
-    const hint =
-        result && !objectsEqual(variables, result.inputs)
-            ? 'Inputs changed. Run again to update this result.'
-            : kind !== 'connected_sql'
-              ? 'Runs in a private sandbox with your current inputs.'
-              : 'Uses your access to the connected data source.'
+    const kind = getViewerComputeKind(cell)
+    const runLabel = kind === 'python' ? 'Run Python for me' : 'Run query for me'
+    const hint = getViewerComputeHint(kind, !!result && !objectsEqual(variables, result.inputs))
     if (quillSurface) {
         return (
             <QuillViewerComputeControls

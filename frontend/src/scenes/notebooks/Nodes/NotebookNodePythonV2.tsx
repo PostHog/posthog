@@ -1,10 +1,8 @@
-import clsx from 'clsx'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect, useMemo, useRef } from 'react'
 
 import { useNotebookJupyterCommands, useNotebookJupyterStoreValue } from 'lib/components/MarkdownNotebook/jupyterMode'
 import { CodeEditorResizeable } from 'lib/monaco/CodeEditorResizable'
-import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
 
@@ -17,6 +15,7 @@ import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
+import { NotebookPythonStreamOutput } from './components/NotebookPythonStreamOutput'
 import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
 import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
 import { notebookNodeLogic } from './notebookNodeLogic'
@@ -63,7 +62,6 @@ const Component = ({
     attributes,
     updateAttributes,
 }: NotebookNodeProps<NotebookNodePythonV2Attributes>): JSX.Element | null => {
-    const quillSurface = useQuillSurface()
     const nodeLogic = useMountedLogic(notebookNodeLogic)
     const { nodeId, notebookLogic, expanded, isEditable } = useValues(nodeLogic)
 
@@ -201,35 +199,7 @@ const Component = ({
                     </NotebookCellMessage>
                 ) : null}
                 {hasOutput ? <NotebookCellOutputHeader>Results</NotebookCellOutputHeader> : null}
-                {hasStreamOutput ? (
-                    <div
-                        data-quill={quillSurface ? '' : undefined}
-                        className="shrink-0 space-y-2 px-2 py-2"
-                        onClick={(event) => event.stopPropagation()}
-                    >
-                        {result?.stdout ? (
-                            <pre className="text-xs font-mono whitespace-pre-wrap select-text m-0">{result.stdout}</pre>
-                        ) : null}
-                        {result?.stderr ? (
-                            <pre
-                                className={clsx(
-                                    'text-xs font-mono whitespace-pre-wrap select-text m-0',
-                                    quillSurface ? 'text-destructive-foreground' : 'text-danger'
-                                )}
-                            >
-                                {result.stderr}
-                            </pre>
-                        ) : null}
-                        {result?.media?.map((item, index) => (
-                            <img
-                                key={index}
-                                src={`data:${item.mime_type};base64,${item.data}`}
-                                alt="Python output"
-                                className="max-w-full rounded border border-border bg-white"
-                            />
-                        ))}
-                    </div>
-                ) : null}
+                {hasStreamOutput && result ? <NotebookPythonStreamOutput result={result} /> : null}
                 {resultRestoreUnavailable ? (
                     <NotebookCellMessage className="p-2">
                         Run the cell again to see its full results.

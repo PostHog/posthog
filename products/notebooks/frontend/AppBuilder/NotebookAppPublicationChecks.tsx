@@ -5,8 +5,19 @@ import { LemonButton, LemonDialog } from '@posthog/lemon-ui'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { notebookRunLogic } from 'scenes/notebooks/Notebook/notebookRunLogic'
 
+import type { NotebookAppReleaseReviewApi } from '../generated/api.schemas'
 import { notebookAppLogic } from './notebookAppLogic'
 import { QuillNotebookAppPublicationChecks } from './QuillNotebookAppPublicationChecks'
+
+function getPublicationChecksTitle(loading: boolean, releaseReview: NotebookAppReleaseReviewApi | null): string {
+    if (loading) {
+        return 'Checking sources…'
+    }
+    if (releaseReview?.problems.length) {
+        return 'Resolve these issues before publishing'
+    }
+    return releaseReview ? 'Ready to publish' : 'Publication checks'
+}
 
 export function NotebookAppPublicationChecks({
     shortId,
@@ -20,13 +31,7 @@ export function NotebookAppPublicationChecks({
     const { checkRelease, restoreRelease, openSource } = useActions(logic)
     const { isRunning } = useValues(notebookRunLogic({ shortId }))
     const quillSurface = useQuillSurface()
-    const title = releaseReviewLoading
-        ? 'Checking sources…'
-        : releaseReview?.problems.length
-          ? 'Resolve these issues before publishing'
-          : releaseReview
-            ? 'Ready to publish'
-            : 'Publication checks'
+    const title = getPublicationChecksTitle(releaseReviewLoading, releaseReview)
     const checkAgainDisabledReason =
         sourceSavingReason || (releaseReviewLoading || isRunning ? 'A check or run is in progress.' : undefined)
     const restoreDisabledReason = savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined

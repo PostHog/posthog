@@ -58,7 +58,6 @@ import {
     SelectItem,
     SelectTrigger,
     SelectValue,
-    Skeleton,
     Text,
 } from '@posthog/quill'
 
@@ -82,7 +81,6 @@ import {
 import { getSerializableProps, isNotebookPropValue } from 'lib/components/MarkdownNotebook/utils'
 import { useUploadFiles } from 'lib/hooks/useUploadFiles'
 import { LemonFileInput } from 'lib/lemon-ui/LemonFileInput'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -94,6 +92,7 @@ import { NotebookGeneratedWidgetRunButton } from 'products/notebooks/frontend/No
 
 import { NODE_ICONS } from '../nodeIcons'
 import { NotebookCodeCellRunButton } from '../Nodes/components/NotebookCodeCellRunButton'
+import { NotebookNodeSkeleton } from '../Nodes/components/NotebookNodeSkeleton'
 import { NotebookNodeContext } from '../Nodes/NotebookNodeContext'
 import { notebookNodeLogic } from '../Nodes/notebookNodeLogic'
 import { getNotebookWidgetViewMenuItem } from '../notebookWidgetMenu'
@@ -845,7 +844,6 @@ export function MountedRealNotebookNodeComponent({
 }): JSX.Element {
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const { preparingPrint } = useValues(notebookExportLogic({ shortId: mountedNotebookLogic.props.shortId }))
-    const quillSurface = useQuillSurface()
     const contentRef = useRef<HTMLDivElement | null>(null)
     const [scrollContainer, setScrollContainer] = useState<Element | null | undefined>(undefined)
     const { ref: inViewRef, inView } = useInView({
@@ -1034,10 +1032,8 @@ export function MountedRealNotebookNodeComponent({
                         >
                             {preparingPrint || !(options.unmountWhenOutOfView || options.deferUntilInView) || inView ? (
                                 <Component attributes={attributes} updateAttributes={updateAttributes} />
-                            ) : quillSurface ? (
-                                <Skeleton className="h-full w-full" />
                             ) : (
-                                <LemonSkeleton className="h-full w-full" />
+                                <NotebookNodeSkeleton className="h-full w-full" />
                             )}
                             {isResizeable ? (
                                 <div
