@@ -72,12 +72,7 @@ class Command(BaseCommand):
         if missing:
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
 
-        recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
-        if "jev" in names and recorded:
-            raise CommandError(
-                f"jev cannot grade {', '.join(recorded)}: scenarios drafted from recorded usage can quote "
-                "a customer, and TypeSafe may receive no customer data"
-            )
+        _keep_recorded_text_from_jev(names, run)
 
         judge_model = cast(str, options["judge_model"])
         grader_settings = GraderSettings(anthropic_api_key=settings.ANTHROPIC_API_KEY or "", judge_model=judge_model)
@@ -114,3 +109,12 @@ async def _grade_all(
             return await grade_trial(scenarios[trial.scenario_id], trial, graders)
 
     return tuple(await asyncio.gather(*(bounded(trial) for trial in trials)))
+
+
+def _keep_recorded_text_from_jev(names: list[str], run: AgentRunReport) -> None:
+    recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
+    if "jev" in names and recorded:
+        raise CommandError(
+            f"jev cannot grade {', '.join(recorded)}: scenarios drafted from recorded usage can quote "
+            "a customer, and TypeSafe may receive no customer data"
+        )
