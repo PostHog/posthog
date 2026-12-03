@@ -1342,7 +1342,7 @@ AUTO_APPROVE_MAX_TOTAL_UUIDS = 10_000_000
 AUTO_APPROVE_INTERVAL_MINUTES = 30
 
 
-@dataclass
+@frozen
 class PendingUuidDeletions:
     """Event uuids that the scheduled deletes_job has yet to remove, in total and per team."""
 
@@ -1352,9 +1352,10 @@ class PendingUuidDeletions:
     def for_team(self, team_id: int) -> int:
         return self.by_team.get(team_id, 0)
 
-    def add(self, team_id: int, uuids: int) -> None:
-        self.total += uuids
-        self.by_team[team_id] = self.for_team(team_id) + uuids
+    def add(self, team_id: int, uuids: int) -> "PendingUuidDeletions":
+        return PendingUuidDeletions(
+            total=self.total + uuids, by_team={**self.by_team, team_id: self.for_team(team_id) + uuids}
+        )
 
 
 def _queued_uuids_by_team() -> dict[int, int]:
@@ -1399,7 +1400,7 @@ def pending_uuid_deletions() -> PendingUuidDeletions:
     by_team = _queued_uuids_by_team()
     pending = PendingUuidDeletions(total=sum(by_team.values()), by_team=by_team)
     for row in will_queue:
-        pending.add(row["team_id"], row["uuids"])
+        pending = pending.add(row["team_id"], row["uuids"])
     return pending
 
 
@@ -1530,7 +1531,7 @@ def auto_approve_pending_requests(
             log(f"Request {request.pk}: changed while being evaluated, left alone.")
             continue
         assert request.count is not None
-        pending.add(request.team_id, request.count)
+        pending = pending.add(request.team_id, request.count)
         approved += 1
         log(f"Request {request.pk}: auto-approved (deferred), {request.count:,} matching events.")
 
