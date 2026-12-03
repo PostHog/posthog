@@ -43,7 +43,7 @@ Organization admins and owners create roles in **Organization settings → Roles
 
 If an admin deletes, rejects, or reassigns an approved member mapping, the former member immediately loses membership in roles that sync automatically from GitHub. The next sync restores any memberships backed by another approved mapping or a personal GitHub connection.
 
-Removing an active team link or pointing it at a different role clears the former role’s human members. The same happens if GitHub deletes the team or its last connected installation goes away. Only an organization admin or owner can disconnect the last installation that manages a role from PostHog.
+Removing an active team link or pointing it at a different role clears the former role’s human members. The same happens if GitHub deletes the team or its last connected installation goes away. Only an organization admin or owner can disconnect the last installation that manages a role from PostHog. If deleting a project would remove the last connection syncing an organization role, you need permission to delete that role. The deletion dialog names the affected roles. Select **View organization roles** to open the role list in settings.
 
 ## GitHub permissions
 

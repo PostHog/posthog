@@ -7,6 +7,7 @@ from uuid import UUID
 
 from django.db import DEFAULT_DB_ALIAS, IntegrityError, transaction
 from django.db.models import Q, QuerySet
+from django.db.models.functions import Lower
 from django.db.models.signals import post_save
 from django.utils import timezone
 
@@ -128,6 +129,24 @@ def has_active_external_role_source(*, organization_id: UUID, provider: str, pro
         .filter(organization_id=organization_id, provider_organization_id__iexact=provider_organization_id)
         .exists()
     )
+
+
+def roles_managed_by_external_sources(
+    *, organization_id: UUID, provider: str, provider_organization_ids: Collection[str]
+) -> list[contracts.UserRole]:
+    rows = (
+        _active_role_sources(provider)
+        .alias(source_org=Lower("provider_organization_id"))
+        .filter(
+            organization_id=organization_id,
+            role__organization_id=organization_id,
+            source_org__in=provider_organization_ids,
+        )
+        .order_by("role__name", "role_id")
+        .values_list("role_id", "role__name")
+        .distinct()
+    )
+    return [contracts.UserRole(id=role_id, name=name) for role_id, name in rows]
 
 
 def list_active_external_role_sources(*, provider: str, after_organization_id: UUID | None, limit: int) -> list[UUID]:

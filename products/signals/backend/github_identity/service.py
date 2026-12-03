@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.utils import timezone
 
 import structlog
@@ -319,7 +319,12 @@ def _collect_candidate_logins(
     ]
 
 
-def _roster_source_is_current(source: IntegrationRecord, github_org: str) -> bool:
+def _roster_source_is_current(source: IntegrationRecord, github_org: str, *, require_active_project: bool) -> bool:
+    if (
+        require_active_project
+        and Team.objects.using(DEFAULT_DB_ALIAS).filter(pk=source.team_id, project__is_pending_deletion=True).exists()
+    ):
+        return False
     # Listing reads current installation metadata even when the credentials service caches individual records.
     rows = IntegrationManager.github.oauth.list_across_teams(
         CrossTeamFilter(team_ids=(source.team_id,), external_id=source.integration_id, use_primary=True)
@@ -335,8 +340,12 @@ def sync_matched_team_reference(
     source: IntegrationRecord,
     synced_at: datetime,
 ) -> bool:
-    with github_role_source_transaction(organization_id, team.provider_organization_id):
-        if not _roster_source_is_current(source, team.provider_organization_id):
+    reactivating = reference.sync_mode == RoleSyncMode.AUTO and reference.orphaned_at is not None
+    with (
+        github_role_source_lock(organization_id, team.provider_organization_id) if reactivating else nullcontext(),
+        github_role_source_transaction(organization_id, team.provider_organization_id),
+    ):
+        if not _roster_source_is_current(source, team.provider_organization_id, require_active_project=reactivating):
             return False
         return access_control_api.refresh_external_role_reference(
             organization_id=organization_id,
@@ -595,7 +604,7 @@ def sync_organization_github_identity(
 
 
 def _require_github_role_source(org_id: UUID, github_org: str) -> IntegrationRecord:
-    record = org_github_integrations(org_id).get(github_org)
+    record = org_github_integrations(org_id, exclude_pending_projects=True).get(github_org)
     if record is None or integration_lacks_members_permission(record):
         raise ExternalRoleSyncUnavailableError(
             "No connected GitHub installation with organization Members: Read permission was found for this team."
@@ -653,7 +662,7 @@ def apply_role_external_reference_sync(
         github_role_source_lock(org_id, github_org) if mode == RoleSyncActionMode.AUTO else nullcontext(),
         github_role_source_transaction(org_id, github_org),
     ):
-        if not _roster_source_is_current(source, github_org):
+        if not _roster_source_is_current(source, github_org, require_active_project=True):
             raise ExternalRoleSyncUnavailableError("The GitHub installation changed while its team roster was syncing.")
         return access_control_api.set_external_role_sync(
             organization_id=org_id,

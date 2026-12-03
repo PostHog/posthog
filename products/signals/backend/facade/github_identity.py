@@ -34,6 +34,7 @@ from products.signals.backend.github_identity.lookup import (
 )
 from products.signals.backend.github_identity.oauth_sync import (
     GitHubRoleSourceBusy as GitHubRoleSourceBusy,
+    guard_github_project_deletion as guard_github_project_deletion,
     guard_github_role_source_disconnect as guard_github_role_source_disconnect,
 )
 

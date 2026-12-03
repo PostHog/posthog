@@ -24,7 +24,7 @@ from copy import copy
 from typing import Any, cast
 from uuid import UUID
 
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import Q
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.http import Http404
@@ -65,6 +65,7 @@ from products.access_control.backend.external_role_references import (
     refresh_external_role_reference,
     refresh_moved_external_role_slugs,
     revoke_auto_role_memberships,
+    roles_managed_by_external_sources,
     set_external_role_sync,
     valid_role_member_user_ids_by_role,
 )
@@ -406,18 +407,21 @@ def can_write_access_rules(*, team_id: int, user_id: int) -> bool:
     return config.terraform_managed_by is not None and config.terraform_managed_by.user_id == user_id
 
 
-def can_delete_role(*, role_id: UUID, user_id: int) -> bool:
-    """False when the role has rules in a project that Terraform manages and the user is not the
-    Terraform account. AccessControl.role cascades, so the delete would remove those rules without
-    any rule endpoint running."""
-    return not (
-        TeamAccessControlConfig.objects.filter(
-            is_managed_by_terraform=True,
-            team_id__in=AccessControl.objects.filter(role_id=role_id).values("team_id"),
-        )
-        .exclude(terraform_managed_by__user_id=user_id)
-        .exists()
+def roles_protected_from_deletion(*, role_ids: Collection[UUID], user_id: int) -> set[UUID]:
+    """Deleting a role cascades to its rules, including those managed by another Terraform account."""
+    protected_teams = TeamAccessControlConfig.objects.filter(is_managed_by_terraform=True).exclude(
+        terraform_managed_by__user_id=user_id
     )
+    return set(
+        AccessControl.objects.using(DEFAULT_DB_ALIAS)
+        .filter(role_id__in=role_ids, team_id__in=protected_teams.values("team_id"))
+        .values_list("role_id", flat=True)
+        .distinct()
+    )
+
+
+def can_delete_role(*, role_id: UUID, user_id: int) -> bool:
+    return not roles_protected_from_deletion(role_ids=[role_id], user_id=user_id)
 
 
 def get_terraform_lock(*, team_id: int) -> contracts.TerraformLock:
@@ -1296,6 +1300,7 @@ __all__ = [
     "refresh_external_role_reference",
     "refresh_moved_external_role_slugs",
     "revoke_auto_role_memberships",
+    "roles_managed_by_external_sources",
     "set_external_role_sync",
     "stored_property_rule_floor",
     "upsert_property_access_control",

@@ -170,15 +170,13 @@ from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
     DenyWorkloadAccessToken,
-    OrganizationAdminWritePermissions,
     TeamMemberAccessPermission,
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
     TimeSensitiveActionPermission,
-    get_authenticator_scoped_team_ids,
+    can_manage_organization_roles,
     get_authenticator_scopes,
     is_service_auth,
-    scopes_caller_lacks,
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
@@ -1985,11 +1983,7 @@ class IntegrationViewSet(
         try:
             with guard_github_role_source_disconnect(self.team.organization_id, instance) as removes_role_source:
                 if removes_role_source:
-                    if (
-                        get_authenticator_scoped_team_ids(request.successful_authenticator)
-                        or scopes_caller_lacks(request, ["organization:write"])
-                        or not OrganizationAdminWritePermissions().has_permission(request, self)
-                    ):
+                    if not can_manage_organization_roles(request, self.team.organization):
                         raise PermissionDenied(
                             "Only organization admins can disconnect GitHub while it manages role memberships."
                         )

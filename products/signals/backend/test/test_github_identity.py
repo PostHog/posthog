@@ -1507,13 +1507,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             other_team.pk, external_id="778899", config=self.integration.config
         )
         for team in [self.team, other_team]:
-            create_access_control(
-                team_id=team.pk,
-                resource="project",
-                resource_id=str(team.pk),
-                organization_member_id=self.unlinked_membership.pk,
-                access_level="admin",
-            )
+            self._grant_project_admin(team)
         ref = self._auto_linked_team_with_member(901, "support")
         self.client.force_login(self.unlinked_user)
         replica_url = f"/api/projects/{other_team.pk}/integrations/{replica.id}/"
@@ -1538,9 +1532,18 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             assert authorized.status_code == status.HTTP_204_NO_CONTENT, authorized.content
         assert not access_control.valid_role_member_user_ids(role_id=ref.role_id)
 
-    def test_roster_from_disconnected_installation_cannot_reactivate_an_orphaned_role(self) -> None:
+    @parameterized.expand([("disconnected",), ("project_pending_deletion",)])
+    def test_retiring_installation_cannot_reactivate_an_orphaned_role(self, source_state: str) -> None:
         reference = self._auto_linked_team_with_member(901, "support")
-        IntegrationManager.github.oauth.delete(self.team.pk, self.integration.id)
+        if source_state == "disconnected":
+            IntegrationManager.github.oauth.delete(self.team.pk, self.integration.id)
+        else:
+            access_control.orphan_disconnected_role_source(
+                organization_id=self.organization.pk, provider="github", provider_organization_id="acme-org"
+            )
+            with patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow"):
+                response = self.client.delete(f"/api/projects/{self.team.project_id}/")
+            assert response.status_code == status.HTTP_204_NO_CONTENT, response.content
         reference = self._reload_reference(reference)
         assert reference.orphaned_at is not None
 
@@ -1635,6 +1638,127 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert IntegrationManager.github.oauth.get(self.team.pk, self.integration.id)
         assert self._reload_reference(reference).orphaned_at is None
         assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == [self.user.pk]
+
+    def _grant_project_admin(self, team: Team) -> None:
+        create_access_control(
+            team_id=team.pk,
+            resource="project",
+            resource_id=str(team.pk),
+            organization_member_id=self.unlinked_membership.pk,
+            access_level="admin",
+        )
+
+    @patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
+    @patch("products.managed_warehouse.backend.facade.api.get_team_deletion_block_reason", return_value=None)
+    def test_deleting_projects_requires_authority_over_roles_losing_their_last_source(self, warehouse, dispatch):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        other = Team.objects.create(organization=self.organization, name="Second project")
+        sibling = Team.objects.create(
+            organization=self.organization, project=self.team.project, name="Second environment"
+        )
+        for team in (other, sibling):
+            IntegrationManager.github.oauth.create(team.pk, external_id=str(team.pk), config=self.integration.config)
+        for team in (other, self.team):
+            self._grant_project_admin(team)
+        first = self._auto_linked_team_with_member(901, "Support")
+        self._auto_linked_team_with_member(902, "Engineering")
+        self.client.force_login(self.unlinked_user)
+
+        redundant = self.client.delete(f"/api/projects/{other.project_id}/")
+        assert redundant.status_code == status.HTTP_204_NO_CONTENT, redundant.content
+        dispatch.assert_called_once()
+        warehouse.reset_mock()
+        dispatch.reset_mock()
+
+        url = f"/api/projects/{self.team.project_id}/"
+        denied = self.client.delete(url)
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
+        assert denied.json()["code"] == "project_deletion_blocked_by_role"
+        detail = denied.json()["detail"]
+        for text in ("Support", "Engineering", "GitHub", "Organization settings", "Roles"):
+            assert text in detail
+        warehouse.assert_not_called()
+        dispatch.assert_not_called()
+        self.team.project.refresh_from_db()
+        assert not self.team.project.is_pending_deletion
+        assert access_control.valid_role_member_user_ids(role_id=first.role_id) == [self.user.pk]
+
+        self.client.force_login(self.user)
+        authorized = self.client.delete(url)
+        assert authorized.status_code == status.HTTP_204_NO_CONTENT, authorized.content
+        dispatch.assert_called_once()
+        assert sorted(dispatch.call_args.kwargs["team_ids"]) == sorted((self.team.pk, sibling.pk))
+
+    @parameterized.expand([("project_scoped", True), ("missing_organization_write", False)])
+    @patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
+    def test_project_deletion_requires_role_authority_on_the_credential(self, _case, project_scoped, dispatch):
+        self._auto_linked_team_with_member(901, "Support")
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["project:write", "organization:write"] if project_scoped else ["project:write"],
+            scoped_teams=[self.team.pk] if project_scoped else [],
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        denied = self.client.delete(f"/api/projects/{self.team.project_id}/")
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
+        assert "Support" in denied.json()["detail"]
+        dispatch.assert_not_called()
+
+    @patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
+    def test_project_scheduled_during_first_auto_approval_cannot_become_a_role_source(self, dispatch):
+        ref = create_external_role_reference(
+            organization_id=self.organization.pk,
+            role_id=create_role(organization_id=self.organization.pk, name="Support"),
+            provider="github",
+            provider_organization_id="acme-org",
+            provider_role_id="901",
+            provider_role_name="Support",
+        )
+
+        def schedule_during_roster_fetch(_team_id: int) -> dict:
+            scheduled = self.client.delete(f"/api/projects/{self.team.project_id}/")
+            assert scheduled.status_code == status.HTTP_204_NO_CONTENT, scheduled.content
+            return {"success": True, "logins": ["oauth-eng"], "member_ids_by_login": {"oauth-eng": 5001}}
+
+        with patch.object(GitHubIntegration, "list_team_members_by_id", side_effect=schedule_during_roster_fetch):
+            response = self.client.post(
+                self._api_url("apply_role_sync/"),
+                {
+                    "reference_id": str(ref.id),
+                    "mode": "auto",
+                    "updated_at": ref.updated_at.isoformat(),
+                },
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert self._reload_reference(ref).sync_mode == RoleSyncMode.MANUAL
+        dispatch.assert_called_once()
+
+    @patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
+    def test_project_deletion_respects_the_roles_terraform_lock(self, dispatch):
+        ref = self._auto_linked_team_with_member(901, "Operations")
+        self._auto_linked_team_with_member(902, "Support")
+        other = Team.objects.create(organization=self.organization, name="Infrastructure")
+        create_access_control(team_id=other.pk, role_id=ref.role_id, resource="insight", access_level="viewer")
+        access_control.set_terraform_lock(team_id=other.pk, enabled=True)
+        url = f"/api/environments/{self.team.project_id}/"
+
+        denied = self.client.delete(url)
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
+        assert "Operations" in denied.json()["detail"]
+        assert "Support" not in denied.json()["detail"]
+        assert "Terraform" in denied.json()["detail"]
+        dispatch.assert_not_called()
+
+        access_control.set_terraform_lock(team_id=other.pk, enabled=False)
+        authorized = self.client.delete(url)
+        assert authorized.status_code == status.HTTP_204_NO_CONTENT, authorized.content
+        dispatch.assert_called_once()
 
     def test_project_cascade_revokes_only_its_last_github_role_source(self) -> None:
         ref = self._auto_linked_team_with_member(901, "support")

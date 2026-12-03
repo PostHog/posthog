@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from uuid import UUID
 
@@ -24,7 +24,9 @@ from products.access_control.backend.facade.api import (
     ExternalRoleSyncConflictError,
     has_active_external_role_source,
     revoke_auto_role_memberships,
+    roles_managed_by_external_sources,
 )
+from products.access_control.backend.facade.contracts import UserRole
 from products.signals.backend.models import GitHubMemberMapping
 
 IDENTITY_PAGE_SIZE = 500
@@ -69,9 +71,15 @@ def github_role_source_login(record: IntegrationRecord) -> str | None:
 
 
 def org_github_integrations(
-    organization_id: UUID, *, exclude_ids: Collection[int] = (), use_primary: bool = False
+    organization_id: UUID,
+    *,
+    exclude_ids: Collection[int] = (),
+    use_primary: bool = False,
+    exclude_pending_projects: bool = False,
 ) -> dict[str, IntegrationRecord]:
     teams = Team.objects.filter(organization_id=organization_id)
+    if exclude_pending_projects:
+        teams = teams.filter(project__is_pending_deletion=False)
     if use_primary:
         teams = teams.using(DEFAULT_DB_ALIAS)
     team_ids = tuple(teams.values_list("id", flat=True))
@@ -100,7 +108,9 @@ class GitHubRoleSourceBusy(ExternalRoleSyncConflictError):
 @contextmanager
 def github_role_source_lock(organization_id: UUID, github_org: str) -> Iterator[None]:
     lock = get_client().lock(
-        f"signals:github_identity:source:{organization_id}:{github_org}", timeout=30 * 60, blocking=False
+        f"signals:github_identity:source:{organization_id}:{github_org.strip().lower()}",
+        timeout=30 * 60,
+        blocking=False,
     )
     if not lock.acquire():
         raise GitHubRoleSourceBusy()
@@ -122,24 +132,48 @@ def github_role_source_transaction(organization_id: UUID, github_org: str) -> It
 
 
 @contextmanager
-def guard_github_role_source_disconnect(organization_id: UUID, record: IntegrationRecord) -> Iterator[bool]:
-    github_org = github_role_source_login(record)
-    if github_org is None:
-        yield False
+def _guard_removed_github_sources(
+    organization_id: UUID, records: Collection[IntegrationRecord]
+) -> Iterator[list[UserRole]]:
+    logins = {login for record in records if (login := github_role_source_login(record))}
+    if not logins:
+        yield []
         return
-    # The first AUTO approval and every disconnect check the same source while holding this lock.
-    with github_role_source_lock(organization_id, github_org):
-        alternative = org_github_integrations(organization_id, exclude_ids=(record.id,), use_primary=True).get(
-            github_org
+    with ExitStack() as locks:
+        for login in sorted(logins):
+            locks.enter_context(github_role_source_lock(organization_id, login))
+        alternatives = org_github_integrations(
+            organization_id,
+            exclude_ids={record.id for record in records},
+            use_primary=True,
+            exclude_pending_projects=True,
         )
-        final_source = (
-            alternative is None or integration_lacks_members_permission(alternative)
-        ) and has_active_external_role_source(
-            organization_id=organization_id, provider="github", provider_organization_id=github_org
+        lost = {
+            login
+            for login in logins
+            if login not in alternatives or integration_lacks_members_permission(alternatives[login])
+        }
+        yield roles_managed_by_external_sources(
+            organization_id=organization_id, provider="github", provider_organization_ids=lost
         )
-        token = _redundant_disconnect.set(None if final_source else (organization_id, github_org, record.id))
+
+
+@contextmanager
+def guard_github_project_deletion(organization_id: UUID, team_ids: Collection[int]) -> Iterator[list[UserRole]]:
+    installations = IntegrationManager.github.oauth.list_across_teams(
+        CrossTeamFilter(team_ids=tuple(team_ids), use_primary=True)
+    )
+    with _guard_removed_github_sources(organization_id, installations) as roles:
+        yield roles
+
+
+@contextmanager
+def guard_github_role_source_disconnect(organization_id: UUID, record: IntegrationRecord) -> Iterator[bool]:
+    with _guard_removed_github_sources(organization_id, [record]) as roles:
+        login = github_role_source_login(record)
+        token = _redundant_disconnect.set((organization_id, login, record.id) if login and not roles else None)
         try:
-            yield final_source
+            yield bool(roles)
         finally:
             _redundant_disconnect.reset(token)
 

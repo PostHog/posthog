@@ -104,6 +104,26 @@ describe('projectLogic', () => {
         expect(router.values.location.pathname === path).toBe(staysOpen)
     })
 
+    it('passes the role named in the deletion error back to the confirmation dialog', async () => {
+        const detail = 'Deleting this project would clear membership for the organization role “Support”.'
+        useMocks({
+            delete: {
+                '/api/projects/:id': () => [
+                    403,
+                    { type: 'permission_error', code: 'project_deletion_blocked_by_role', detail },
+                ],
+            },
+        })
+        initKeaTests()
+        const logic = projectLogic()
+        logic.mount()
+        const onRoleBlocked = jest.fn()
+        await expectLogic(logic, () =>
+            logic.actions.deleteProject(MOCK_DEFAULT_PROJECT, onRoleBlocked)
+        ).toDispatchActions(['deleteProjectFailure'])
+        expect(onRoleBlocked).toHaveBeenCalledWith(detail)
+    })
+
     it.each([
         ['createProject', 'createProjectFailure'],
         ['updateCurrentProject', 'updateCurrentProjectFailure'],
