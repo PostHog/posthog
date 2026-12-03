@@ -311,7 +311,6 @@ if TYPE_CHECKING:
 
     from products.canvas.backend.facade.contracts import CanvasSummary
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
-    from products.tasks.backend.logic.services.custom_prompt_internals import AgentError, TurnLogState
 
 logger = logging.getLogger(__name__)
 
@@ -14040,48 +14039,3 @@ def get_agent_egress_registration(
         lease_expires_at=registration.lease_expires_at,
         revoked=registration.revoked,
     )
-
-
-def run_dev_task(
-    *,
-    prompt: str,
-    repo: str | None,
-    user_email: str | None,
-    team_id: int | None,
-    github: bool,
-    wait: bool,
-    timeout_seconds: int,
-    emit: Callable[[dict[str, Any]], None],
-) -> bool:
-    from products.tasks.backend.logic.services import dev_task_run  # noqa: PLC0415
-
-    return dev_task_run.run_dev_task(
-        prompt=prompt,
-        repo=repo,
-        user_email=user_email,
-        team_id=team_id,
-        github=github,
-        wait=wait,
-        timeout_seconds=timeout_seconds,
-        emit=emit,
-    )
-
-
-def show_dev_task_run_logs(
-    *, run_id: str, follow: bool, timeout_seconds: int, emit: Callable[[dict[str, Any]], None]
-) -> bool:
-    from products.tasks.backend.logic.services import dev_task_run  # noqa: PLC0415
-
-    return dev_task_run.show_dev_task_run_logs(run_id=run_id, follow=follow, timeout_seconds=timeout_seconds, emit=emit)
-
-
-def read_task_run_turn(log_content: str, skip_lines: int) -> "TurnLogState":
-    from products.tasks.backend.logic.services.custom_prompt_internals import _check_log_content  # noqa: PLC0415
-
-    return _check_log_content(log_content, skip_lines)
-
-
-def find_task_run_agent_error(log_content: str, skip_lines: int) -> "AgentError | None":
-    from products.tasks.backend.logic.services.custom_prompt_internals import _extract_agent_error  # noqa: PLC0415
-
-    return _extract_agent_error(log_content, skip_lines)

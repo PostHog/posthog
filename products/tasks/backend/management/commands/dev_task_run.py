@@ -6,7 +6,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandParser
 
-from products.tasks.backend.facade.api import run_dev_task, show_dev_task_run_logs
+from products.tasks.backend.logic.services.dev_task_run import run_dev_task, show_dev_task_run_logs
 
 PROTOCOL_KEY = "dev_task_run"
 PROTOCOL_VERSION = 1
