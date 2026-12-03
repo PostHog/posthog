@@ -292,8 +292,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5)
       posthog-node:
-        specifier: ^6.3.0
-        version: 6.3.0(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
+        specifier: ^6.4.1
+        version: 6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -10791,8 +10791,8 @@ packages:
       react:
         optional: true
 
-  posthog-node@6.3.0:
-    resolution: {integrity: sha512-4Al32deH/2Z0qJmMybbwZcq762j90v1HoKiDHZEJsEyfw9iI6gf1WkoyzQ21YoooNBMxyz4V2iypRCw5GqBOEQ==}
+  posthog-node@6.4.1:
+    resolution: {integrity: sha512-WPC9BI4nfQJy4dvK8cYBibt8dggXuqUY0Khs1HIQfDfw3V0cJ33ixdOGExJTYcAHEKihu9xZQCZb5Nm+LY88OA==}
     engines: {node: ^20.20.0 || >=22.22.0}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -23230,9 +23230,9 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-node@6.3.0(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
+  posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.69.9
+      '@posthog/core': 1.70.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       rxjs: 7.8.2
