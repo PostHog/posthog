@@ -22,47 +22,56 @@ function unitOf(frame: DataFrame): string {
     return frame.fields.find((field) => field.type === 'number')?.unit ?? ''
 }
 
-function hash(text: string): number {
-    return [...text].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 7)
-}
-
-// Series names can change on every refresh, so only this many colours are kept for keys that are no longer drawn.
+// Series names can change on every refresh, so only this many slots are kept across the dashboard. Past it, keys this
+// chart does not draw are forgotten first.
 export const MAX_REMEMBERED_COLORS = 500
 
 /**
- * Picks a palette colour from each series' key rather than its position, so a series keeps its colour when another
- * target fails or returns more series. `assigned` holds the colours given out before and is added to. A key keeps its
- * remembered colour unless an earlier key drawn alongside it holds that colour. Keys without one take their hashed
- * slot, or the next free one, in key order.
+ * Gives each series key a palette colour that sticks to the key, so a series keeps its colour when another series
+ * comes or goes. `assigned` holds the palette slots given out before, by key, and is added to: share one map between
+ * charts and a key gets the same slot in each, whichever palette a chart draws with. A key keeps its remembered slot
+ * unless an earlier key drawn alongside it holds that slot. Other keys take the first free slot, in series order, so a
+ * chart whose keys are all new reads like the palette in order.
  */
 export function stableSeriesColors(
     keys: string[],
     palette: string[],
-    assigned: Map<string, string> = new Map()
+    assigned: Map<string, number> = new Map()
 ): Map<string, string> {
     const colors = new Map<string, string>()
     if (palette.length === 0) {
         return colors
     }
-    const sorted = [...new Set(keys)].sort()
+    const unique = [...new Set(keys)]
     const taken = new Set<number>()
-    for (const key of sorted) {
-        const slot = palette.indexOf(assigned.get(key) ?? '')
-        if (slot >= 0 && !taken.has(slot)) {
+    for (const key of unique) {
+        const remembered = assigned.get(key)
+        // A shorter palette wraps the slot, so a tile with a smaller theme still agrees with the rest of the board.
+        const slot = remembered === undefined ? undefined : remembered % palette.length
+        if (slot !== undefined && !taken.has(slot)) {
             taken.add(slot)
             colors.set(key, palette[slot])
         }
     }
-    for (const key of sorted) {
+    // Past the palette's length, extra series cycle through it again.
+    let overflow = 0
+    for (const key of unique) {
         if (colors.has(key)) {
             continue
         }
-        let slot = hash(key) % palette.length
-        for (let tries = 0; taken.has(slot) && tries < palette.length; tries++) {
-            slot = (slot + 1) % palette.length
+        let slot = 0
+        if (taken.size < palette.length) {
+            while (taken.has(slot)) {
+                slot++
+            }
+        } else {
+            slot = overflow++ % palette.length
         }
         taken.add(slot)
-        assigned.set(key, palette[slot])
+        // A key that only collided here keeps its slot for the other charts that draw it.
+        if (!assigned.has(key)) {
+            assigned.set(key, slot)
+        }
         colors.set(key, palette[slot])
     }
     for (const key of assigned.keys()) {
@@ -76,7 +85,7 @@ export function stableSeriesColors(
     return colors
 }
 
-function timeOf(label: string): number {
+export function timeOf(label: string): number {
     return label.trim() !== '' && Number.isFinite(Number(label)) ? Number(label) : Date.parse(label)
 }
 
@@ -88,23 +97,39 @@ function inTimeOrder(a: string, b: string): number {
 }
 
 /** Joins times by the instant they name, so a date-only `2026-11-01` meets a full `2026-11-01T00:00:00.000Z`. */
-function timeKey(value: unknown): string {
+export function timeKey(value: unknown): string {
     const text = String(value)
     const ms = timeOf(text)
     return Number.isFinite(ms) ? String(ms) : text
+}
+
+/** Each frame's series key and label. Frames from several targets are told apart by their target. */
+export function seriesNames(frames: DataFrame[]): { key: string; label: string }[] {
+    const multiTarget = frames.some((frame) => frame.refId !== undefined)
+    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
+    const keyCounts = new Map<string, number>()
+    return frames.map((frame, index) => {
+        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
+        const repeats = keyCounts.get(baseKey) ?? 0
+        keyCounts.set(baseKey, repeats + 1)
+        return {
+            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
+            label: frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`),
+        }
+    })
 }
 
 /**
  * Turns frames that each hold a `time` field and a number field into one set of x-axis labels and one series per
  * frame, the shape the time-series charts take. Frames are joined on their timestamps, so a frame with no value at a
  * timestamp gets a gap there. Frames from several targets are drawn together: each keeps its own series, a second
- * unit gets its own axis, and, given a `palette`, each series a colour that does not move between refreshes. Pass the
- * same `assignedColors` map on every refresh to keep those colours when a colliding series comes and goes.
+ * unit gets its own axis. Given a `palette`, each series gets a colour from its key that does not move between
+ * refreshes. Pass the same `assignedSlots` map on every refresh, or to every chart, to keep those colours.
  */
 export function timeSeriesFromFrames(
     frames: DataFrame[],
     palette?: string[],
-    assignedColors?: Map<string, string>
+    assignedSlots?: Map<string, number>
 ): TimeSeriesData {
     const keyByTime = new Map<string, string>()
     const keyOf = (time: unknown): string => {
@@ -117,7 +142,17 @@ export function timeSeriesFromFrames(
         return key
     }
     const labelByKey = new Map<string, string>()
-    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map(String))) {
+    // Epoch milliseconds become ISO strings, the form the chart's date formatting reads.
+    const labelOf = new Map<string, string>()
+    const asLabel = (time: string): string => {
+        let label = labelOf.get(time)
+        if (label === undefined) {
+            label = /^\d+$/.test(time) ? new Date(Number(time)).toISOString() : time
+            labelOf.set(time, label)
+        }
+        return label
+    }
+    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map((value) => asLabel(String(value))))) {
         const key = keyOf(time)
         const existing = labelByKey.get(key)
         if (existing === undefined || time.length > existing.length) {
@@ -133,19 +168,13 @@ export function timeSeriesFromFrames(
         units.length > 1 || units[0]
             ? units.map((unit, index) => ({ id: index === 0 ? LEFT_AXIS : `unit-${index}`, unit }))
             : []
-    // A legend such as `{{job}}` can give several frames of one target the same name, and the chart needs unique keys.
-    const keyCounts = new Map<string, number>()
+    const names = seriesNames(frames)
     const series = frames.map((frame, index): Series => {
         const values = fieldValues(frame, 'number')
         const axis = axes.find((candidate) => candidate.unit === unitOf(frame))
         const byTime = new Map(fieldValues(frame, 'time').map((time, position) => [keyOf(time), values[position]]))
-        const name = frame.name ?? (multiTarget ? `${frame.refId}` : `Series ${index + 1}`)
-        const baseKey = multiTarget ? `${frame.refId}:${frame.name ?? index}` : (frame.name ?? `series-${index}`)
-        const repeats = keyCounts.get(baseKey) ?? 0
-        keyCounts.set(baseKey, repeats + 1)
         return {
-            key: repeats === 0 ? baseKey : `${baseKey}#${repeats + 1}`,
-            label: name,
+            ...names[index],
             data: labelKeys.map((labelKey) => {
                 const value = byTime.get(labelKey)
                 return typeof value === 'number' ? value : NaN
@@ -153,11 +182,12 @@ export function timeSeriesFromFrames(
             ...(axis && axis.id !== LEFT_AXIS ? { yAxisId: axis.id } : {}),
         }
     })
-    if (multiTarget && palette) {
+    // A lone series keeps the palette's first color, so a plain chart reads as the theme's main color.
+    if (palette && (multiTarget || series.length > 1)) {
         const colors = stableSeriesColors(
             series.map((one) => one.key),
             palette,
-            assignedColors
+            assignedSlots
         )
         series.forEach((one) => (one.color = colors.get(one.key)))
     }

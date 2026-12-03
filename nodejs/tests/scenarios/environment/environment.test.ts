@@ -62,6 +62,7 @@ import {
     terminateRoleConnections,
     topicCreateFailures,
     withPostgres,
+    writerUrlOf,
 } from './stack'
 import { createSupervisor } from './supervisor'
 
@@ -98,7 +99,7 @@ const writeFake = (file: string, body: string): void => {
     writeFileSync(file, `#!${process.execPath}\n${body}`, { mode: 0o755 })
 }
 
-const sendThrough = async (edgeUrl: string): Promise<string> => {
+const sendThrough = async (edgeUrl: string, configurationSetName?: string): Promise<string> => {
     const ses = new SESv2Client({
         endpoint: edgeUrl,
         region: 'us-east-1',
@@ -111,6 +112,7 @@ const sendThrough = async (edgeUrl: string): Promise<string> => {
                 FromEmailAddress: 'flows@www.example.com',
                 Destination: { ToAddresses: ['run-1-1@www.example.com'] },
                 Content: { Simple: { Subject: { Data: 'Hello' }, Body: { Text: { Data: 'Hello there' } } } },
+                ConfigurationSetName: configurationSetName,
             })
         )
         return 'sent'
@@ -537,12 +539,14 @@ describe('scenario environment', () => {
 
         it('splits the role processes evenly across the poolers the host names, spreading a role over them', () => {
             const poolers = ['postgres://a@127.0.0.1:6432/cyclotron_node', 'postgres://a@127.0.0.1:6433/cyclotron_node']
+            const writer = 'postgres://posthog:posthog@localhost:5432/cyclotron_writer'
+            const pooled = { ...base, SCENARIO_POOLER_URLS: poolers.join(','), SCENARIO_WRITER_URL: writer }
             const split = roleSpecs(
-                { ...base, SCENARIO_POOLER_URLS: poolers.join(',') },
+                pooled,
                 EDGE,
                 secretsOf({}),
                 STATE_DIR,
-                { CYCLOTRON_NODE_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/cyclotron_node' },
+                { CYCLOTRON_NODE_DATABASE_URL: writer },
                 undefined,
                 { 'cdp-cyclotron-worker-hogflow': 2 }
             )
@@ -552,7 +556,29 @@ describe('scenario environment', () => {
             expect(
                 shares.map((share) => share.filter(({ role }) => role === 'cdp-cyclotron-worker-hogflow').length)
             ).toEqual([1, 1])
-            expect(split.filter(({ env }) => 'SCENARIO_POOLER_URLS' in env)).toEqual([])
+            expect(split.filter(({ env }) => 'SCENARIO_POOLER_URLS' in env || 'SCENARIO_WRITER_URL' in env)).toEqual([])
+        })
+
+        it.each([
+            ['the host names', { SCENARIO_WRITER_URL: 'postgres://a@writer.example.com:5432/cyclotron_node' }, {}],
+            [
+                "a cloud run's host names",
+                {
+                    SCENARIO_RUN_MANIFEST: '/opt/scenario/input/manifest.json',
+                    SCENARIO_WRITER_URL: 'postgres://a@writer.example.com:5432/cyclotron_node',
+                    CYCLOTRON_NODE_DATABASE_URL: 'postgres://a@127.0.0.1:5432/cyclotron_node',
+                },
+                { CYCLOTRON_NODE_DATABASE_URL: 'postgres://a@profile.example.com:5432/cyclotron_node' },
+            ],
+            [
+                'the profile sets',
+                {},
+                { CYCLOTRON_NODE_DATABASE_URL: 'postgres://a@writer.example.com:5432/cyclotron_node' },
+            ],
+        ])('probes the writer %s itself, past the poolers the roles reach it through', (_, env, settings) => {
+            const pooled = { ...base, SCENARIO_POOLER_URLS: 'postgres://a@127.0.0.1:6432/cyclotron_node', ...env }
+
+            expect(writerUrlOf(pooled, settings)).toBe('postgres://a@writer.example.com:5432/cyclotron_node')
         })
 
         const POOLERS = ['postgres://a@127.0.0.1:6432/cyclotron_node', 'postgres://a@127.0.0.1:6433/cyclotron_node']
@@ -1598,7 +1624,7 @@ describe('scenario environment', () => {
                     ? JSON.parse(fs.readFileSync(process.env.HOGLI_MPROCS_PATH, 'utf8'))._posthog
                     : { intents: ['product_analytics'], exclude_units: [] }
                 const excluded = [...saved.exclude_units, ...flags.without]
-                const units = ['backend', 'frontend', 'nodejs', 'ingestion', 'ngrok', ...saved.intents, ...flags.with].filter(
+                const units = ['backend', 'frontend', 'nodejs', 'ingestion-analytics-processor', 'ingestion-analytics-main-consumer', 'ngrok', ...saved.intents, ...flags.with].filter(
                     (unit) => !excluded.includes(unit)
                 )
                 const compose = 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml'
@@ -1618,7 +1644,7 @@ describe('scenario environment', () => {
                 if (!fs.existsSync(flags.custom)) {
                     fail('No mprocs config at ' + flags.custom)
                 }
-                const started = /^  (nodejs|frontend|ingestion|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
+                const started = /^  (nodejs|frontend|ingestion-[a-z-]+|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
                 if (started) {
                     fail('The config at ' + flags.custom + ' starts ' + started[1])
                 }
@@ -2580,6 +2606,21 @@ describe('scenario environment', () => {
                 'cdp_intake_workflow_webhook',
                 'scenario_intake_dlq',
             ])
+        })
+
+        it('accepts sends on the configuration sets the profile names, once the card starts', async () => {
+            environment = environmentOf()
+            await environment.up(NEVER_ABORTED)
+
+            await environment.reset({
+                SES_TRACKED_CONFIGURATION_SET: 'profile-tracking',
+                SES_UNTRACKED_CONFIGURATION_SET: 'profile-untracked',
+            })
+
+            expect([
+                await sendThrough(environment.edgeUrl(), 'profile-tracking'),
+                await sendThrough(environment.edgeUrl(), 'profile-untracked'),
+            ]).toEqual(['sent', 'sent'])
         })
 
         it("starts the next card without the last card's unfinished jobs, spent SES tokens or events backlog, keeping the resident backlog", async () => {

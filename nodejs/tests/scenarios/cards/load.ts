@@ -8,7 +8,7 @@ import { parseNumberFromEnv } from '~/common/config'
 import { getDefaultConfig } from '~/common/config/config'
 
 import { durationMs } from '../duration'
-import { EMAIL_ACTION, TRAFFIC } from '../generator/traffic'
+import { EMAIL_ACTION, TRAFFIC, TrafficKind } from '../generator/traffic'
 import { MIN_BASELINE_SECONDS, SAMPLE_INTERVAL_MS, SCRAPE_TIMEOUT_MS } from '../judge/measurements'
 import { roleFreeze, roleKill, roleTerminate } from '../valves/valves'
 import { DEFINITIONS, Definition, Definitions } from './definitions'
@@ -175,6 +175,8 @@ function checkProfile(card: Card, profile: Profile, definitions: Definitions, de
 // the queue.
 const RATE_LIMIT_SHARE = 0.8
 
+const RATE_LIMITED_INTAKES: readonly TrafficKind['intake'][] = ['event', 'capture']
+
 // The card may load on a machine other than the run host, so only the profile can set the limit its roles run with.
 function settingOf(profile: Profile, defaults: Settings, key: string): number {
     const fallback = Number(defaults[key])
@@ -190,7 +192,7 @@ function checkWorkflowRate(card: Card, profile: Profile, defaults: Settings): st
     return card.drive.traffic.flatMap(({ name }) => {
         const kind = TRAFFIC.find((traffic) => traffic.name === name)
         const shape = kind?.profile.safeParse(profile.traffic[name])
-        if (kind === undefined || kind.intake === 'transactional' || !shape?.success) {
+        if (kind === undefined || !RATE_LIMITED_INTAKES.includes(kind.intake) || !shape?.success) {
             return []
         }
         const perWorkflow = (shape.data.ratePerSecond * topScale) / card.setup.teams
@@ -204,14 +206,18 @@ function checkWorkflowRate(card: Card, profile: Profile, defaults: Settings): st
 
 const ROLE_STOPPING_VALVES = [roleKill.name, roleTerminate.name, roleFreeze.name]
 
+const WHAT_REPLICA_0_CANNOT_STOP: Record<string, string> = {
+    'cdp-api': 'the runner keeps sending every other request to it',
+    'cdp-ses-webhooks': 'another replica can keep consuming SES notifications',
+}
+
 function checkIntakeReplicaValves(card: Card, profile: Profile): string[] {
-    if ((profile.replicas['cdp-api'] ?? 1) === 1) {
-        return []
-    }
     return card.valves.flatMap(({ valve, target }, i) =>
-        ROLE_STOPPING_VALVES.includes(valve) && target === 'cdp-api'
+        ROLE_STOPPING_VALVES.includes(valve) &&
+        Object.hasOwn(WHAT_REPLICA_0_CANNOT_STOP, target) &&
+        (profile.replicas[target as keyof Profile['replicas']] ?? 1) > 1
             ? [
-                  `valves.${i}.target: ${valve} stops cdp-api replica 0 only, and the runner keeps sending every other request to it; run one cdp-api replica on this card`,
+                  `valves.${i}.target: ${valve} stops ${target} replica 0 only, and ${WHAT_REPLICA_0_CANNOT_STOP[target]}; run one ${target} replica on this card`,
               ]
             : []
     )
@@ -232,6 +238,28 @@ function checkAcceptedBoundary(card: Card): string[] {
               ]
             : []
     )
+}
+
+function checkTerminateTrigger(card: Card): string[] {
+    return card.valves.flatMap(({ valve, when }, i) =>
+        valve === roleTerminate.name && when?.name === 'running_on_queue'
+            ? [
+                  `valves.${i}.when: arm ${valve} on edge_accepted or at, since a worker given SIGTERM drains its jobs before it exits`,
+              ]
+            : []
+    )
+}
+
+function checkTerminationGrace(card: Card, profile: Profile): string[] {
+    return profile.terminationGrace !== undefined
+        ? []
+        : card.valves.flatMap(({ valve, dose }, i) =>
+              valve === roleTerminate.name && dose.grace === undefined
+                  ? [
+                        `valves.${i}.dose.grace: ${valve} needs a grace; give one here or terminationGrace in profile ${profile.name}`,
+                    ]
+                  : []
+          )
 }
 
 function checkAcceptedBoundaryReplicas(card: Card, profile: Profile): string[] {
@@ -494,6 +522,7 @@ function check(
         ...checkTrafficOnce(card),
         ...checkIntakeVerdict(card),
         ...checkAcceptedBoundary(card),
+        ...checkTerminateTrigger(card),
         ...('profile' in loaded
             ? [
                   ...checkProfile(card, loaded.profile, DEFINITIONS, defaults),
@@ -503,6 +532,7 @@ function check(
                   ...checkFaultFreeBaseline(card, loaded.profile),
                   ...checkIntakeReplicaValves(card, loaded.profile),
                   ...checkAcceptedBoundaryReplicas(card, loaded.profile),
+                  ...checkTerminationGrace(card, loaded.profile),
                   ...checkIntakeProfile(loaded.profile),
                   ...targetProblems(card, loaded.profile, target),
                   ...checkAlerts(loaded.profile, readAlertFile !== undefined, target),

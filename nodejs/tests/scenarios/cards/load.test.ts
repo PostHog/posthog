@@ -291,6 +291,18 @@ describe('load', () => {
             { ...profile, replicas: { 'cdp-api': 2 } },
             `valves.0.target: ${valve} stops cdp-api replica 0 only, and the runner keeps sending every other request to it; run one cdp-api replica on this card`,
         ]),
+        ...(
+            [
+                ['role.kill', {}],
+                ['role.terminate', { dose: { grace: '20s' }, when: undefined, at: '5s' }],
+                ['role.freeze', {}],
+            ] as [string, object][]
+        ).map(([valve, shape]): [string, object, object, string] => [
+            `${valve} on cdp-ses-webhooks while the profile runs more than one cdp-ses-webhooks`,
+            { ...card, valves: [{ ...emailWorkerKill, valve, target: 'cdp-ses-webhooks', ...shape }] },
+            { ...profile, replicas: { 'cdp-ses-webhooks': 2 } },
+            `valves.0.target: ${valve} stops cdp-ses-webhooks replica 0 only, and another replica can keep consuming SES notifications; run one cdp-ses-webhooks replica on this card`,
+        ]),
         ...[
             ['role.kill', 'cdp-api'],
             ['role.freeze', 'cdp-cyclotron-worker-email'],
@@ -327,13 +339,31 @@ describe('load', () => {
             'valves.0.dose.share: ',
         ],
         [
+            'a terminate armed on running_on_queue',
+            { ...card, valves: [{ ...emailWorkerKill, valve: 'role.terminate', dose: { grace: '20s' } }] },
+            undefined,
+            'valves.0.when: arm role.terminate on edge_accepted or at, since a worker given SIGTERM drains its jobs before it exits',
+        ],
+        [
+            'a terminate with no grace on a profile that names none',
+            { ...card, valves: [{ ...emailWorkerKill, valve: 'role.terminate', when: edgeAccepted }] },
+            profile,
+            'valves.0.dose.grace: role.terminate needs a grace; give one here or terminationGrace in profile synthetic',
+        ],
+        [
             'a terminate whose grace is longer than a stopped run waits for its release',
             {
                 ...card,
-                valves: [{ ...emailWorkerKill, valve: 'role.terminate', dose: { grace: '301s' } }],
+                valves: [{ ...emailWorkerKill, valve: 'role.terminate', dose: { grace: '301s' }, when: edgeAccepted }],
             },
             undefined,
             'valves.0.dose.grace: at most 5m, so a stopped run releases the role within its release window',
+        ],
+        [
+            'a profile whose termination grace is longer than a stopped run waits for its release',
+            { ...card, valves: [{ ...emailWorkerKill, valve: 'role.terminate', when: edgeAccepted }] },
+            { ...profile, terminationGrace: '301s' },
+            'terminationGrace: at most 5m, so a stopped run releases the role within its release window',
         ],
         [
             'a kill aimed at something that is not a role',
@@ -491,6 +521,16 @@ describe('load', () => {
                 synthetic: ['transactional_email_parks'],
             },
             'profile.synthetic: transactional_email_parks requires positive transactional email parks',
+        ],
+        [
+            'feedback shares on a profile with more than one cdp-api replica',
+            card,
+            {
+                ...profile,
+                replicas: { 'cdp-api': 2 },
+                feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 },
+            },
+            'profile.feedback: the edge posts feedback to the first cdp-api replica only, so feedback shares need one cdp-api replica',
         ],
         [
             'a profile the repository does not ship',
@@ -723,6 +763,12 @@ describe('load', () => {
         ],
         ['a host block', devCard, { ...devProfile, host: { cpuCeiling: 0.5 } }, 'profile: dev does not run host'],
         [
+            'feedback shares, which only the local edge posts',
+            devCard,
+            { ...devProfile, feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 } },
+            'profile: dev does not run feedback',
+        ],
+        [
             'parked flows, which the workflow on dev does not have',
             devCard,
             { ...devProfile, traffic: { capture_webhook: { ratePerSecond: 1, parks: 2 } } },
@@ -913,15 +959,15 @@ describe('load', () => {
             overTheLimit,
             { ...profile, settings: { CDP_RATE_LIMITER_REFILL_RATE: '"1000"' } },
         ],
-        [
-            'a transactional load, which no workflow rate limit slows',
+        ...['transactional_email', 'workflow_webhook'].map((name): [string, object, object] => [
+            `a ${name} load, which no workflow rate limit slows`,
             {
                 ...overTheLimit,
-                drive: { ...overTheLimit.drive, traffic: [{ name: 'transactional_email' }] },
+                drive: { ...overTheLimit.drive, traffic: [{ name }] },
                 invariants: [{ name: 'at_least_once' }, { name: 'refused_at_intake' }],
             },
-            { ...profile, traffic: { transactional_email: { ratePerSecond: 2 } } },
-        ],
+            { ...profile, traffic: { [name]: { ratePerSecond: 2 } } },
+        ]),
         [
             'an email load under half of a refill the profile raises',
             emailRamp,

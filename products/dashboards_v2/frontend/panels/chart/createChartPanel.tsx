@@ -1,20 +1,31 @@
+// TODO(2026-11-27): Replace with quill once it can; the app does not mount quill's ToastProvider yet.
+// oxlint-disable-next-line no-restricted-imports
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { downloadFile } from 'lib/utils/dom'
 import { lazyWithRetry } from 'lib/utils/retryImport'
+import { slugify } from 'lib/utils/strings'
 
 import type { MenuAction } from '../../menu/menuAction'
 import type { RunQuery } from '../../query/queryTypes'
 import { type PanelType, type PanelMenuContext, definePanel } from '../core/panelDefinition'
 import { type ContentPanel } from '../core/panelSchema'
 import { PanelLoading } from '../core/PanelView'
+import { type ChartClickAction, DEFAULT_CHART_CLICK_ACTIONS } from './chartClick'
 import { chartMenuActions } from './chartMenuActions'
-import { ChartPanel } from './ChartPanel'
+import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
+import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
+import { framesToCsv } from './data/framesToCsv'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
 import { BarLoading } from './viz/bar/BarLoading'
 import { barSpec } from './viz/bar/barSpec'
 import { BarListLoading } from './viz/barList/BarListLoading'
 import { barListSpec } from './viz/barList/barListSpec'
+import { BigNumberLoading } from './viz/bigNumber/BigNumberLoading'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { BoxPlotLoading } from './viz/boxPlot/BoxPlotLoading'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
@@ -40,17 +51,22 @@ import { ScatterLoading } from './viz/scatter/ScatterLoading'
 import { scatterSpec } from './viz/scatter/scatterSpec'
 import { SlopeLoading } from './viz/slope/SlopeLoading'
 import { slopeSpec } from './viz/slope/slopeSpec'
+import { tableSpec } from './viz/table/tableSpec'
 import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
 const MetricViz = lazyWithRetry(() =>
     import('./viz/metric/MetricViz').then((module) => ({ default: module.MetricViz }))
 )
+const BigNumberViz = lazyWithRetry(() =>
+    import('./viz/bigNumber/BigNumberViz').then((module) => ({ default: module.BigNumberViz }))
+)
 const LineViz = lazyWithRetry(() => import('./viz/line/LineViz').then((module) => ({ default: module.LineViz })))
 const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => ({ default: module.BarViz })))
 const AreaViz = lazyWithRetry(() => import('./viz/area/AreaViz').then((module) => ({ default: module.AreaViz })))
 const ComboViz = lazyWithRetry(() => import('./viz/combo/ComboViz').then((module) => ({ default: module.ComboViz })))
 const PieViz = lazyWithRetry(() => import('./viz/pie/PieViz').then((module) => ({ default: module.PieViz })))
+const TableViz = lazyWithRetry(() => import('./viz/table/TableViz').then((module) => ({ default: module.TableViz })))
 const BarListViz = lazyWithRetry(() =>
     import('./viz/barList/BarListViz').then((module) => ({ default: module.BarListViz }))
 )
@@ -81,22 +97,69 @@ const FlameGraphViz = lazyWithRetry(() =>
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
-    defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading }),
-    defineViz({ ...barSpec, Component: BarViz, Loading: BarLoading }),
-    defineViz({ ...areaSpec, Component: AreaViz, Loading: AreaLoading }),
-    defineViz({ ...comboSpec, Component: ComboViz, Loading: BarLoading }),
+    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
+    defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
+    defineViz({
+        ...barSpec,
+        Component: BarViz,
+        Loading: BarLoading,
+        // Horizontal bars draw categories, which have no time field.
+        isEmpty: (frames, options) =>
+            options.orientation === 'horizontal' ? categoriesFromFrames(frames).length === 0 : hasNoTimes(frames),
+    }),
+    defineViz({ ...areaSpec, Component: AreaViz, Loading: AreaLoading, isEmpty: hasNoTimes }),
+    defineViz({ ...comboSpec, Component: ComboViz, Loading: BarLoading, isEmpty: hasNoTimes }),
     defineViz({ ...pieSpec, Component: PieViz, Loading: PieLoading }),
     defineViz({ ...barListSpec, Component: BarListViz, Loading: BarListLoading }),
+    defineViz({ ...tableSpec, Component: TableViz, Loading: BarListLoading }),
     defineViz({ ...proportionSpec, Component: ProportionViz, Loading: ProportionLoading }),
     defineViz({ ...funnelSpec, Component: FunnelViz, Loading: FunnelLoading }),
     defineViz({ ...gaugeSpec, Component: GaugeViz, Loading: GaugeLoading }),
     defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading }),
     defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading }),
     defineViz({ ...boxPlotSpec, Component: BoxPlotViz, Loading: BoxPlotLoading }),
-    defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading }),
+    defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
 ]
+
+// The data the chart drew, so it matches the chart whatever runner, time range and filters gave it.
+function csvOf(panel: ContentPanel<ChartConfig>, delimiter?: ',' | '\t'): string | null {
+    const frames = shownFramesOf(panel)
+    if (!frames || hasNoValues(frames)) {
+        lemonToast.warning('This chart has no data to export.')
+        return null
+    }
+    return framesToCsv(frames, delimiter)
+}
+
+function downloadCsv(panel: ContentPanel<ChartConfig>): void {
+    const csv = csvOf(panel)
+    if (csv !== null) {
+        downloadFile(new File([csv], `${slugify(panel.title ?? '') || 'chart'}.csv`, { type: 'text/csv' }))
+    }
+}
+
+function copyCsv(panel: ContentPanel<ChartConfig>): void {
+    const csv = csvOf(panel, '\t')
+    if (csv !== null) {
+        void copyToClipboard(csv, 'chart data')
+    }
+}
+
+// CSV joins the image formats under the tile's `download` and `copy` entries, so a tile has one entry for each.
+function withCsv(action: MenuAction, panel: ContentPanel<ChartConfig>): MenuAction {
+    const csv = { label: '.csv', section: 'Data', disabledReason: null }
+    if (action.key === 'download' && action.submenu) {
+        const download = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-download-csv' }
+        return { ...action, submenu: [...action.submenu, { ...download, onSelect: () => downloadCsv(panel) }] }
+    }
+    if (action.key === 'copy' && action.submenu) {
+        const copy = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv' }
+        return { ...action, submenu: [...action.submenu, { ...copy, onSelect: () => copyCsv(panel) }] }
+    }
+    return action
+}
 
 // A host's `states` replace the built-in kinds' own states, but not those of the host's own kinds.
 function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefined): VizDefinition[] {
@@ -112,6 +175,8 @@ function withExtraVizTypes(extra: VizDefinition[], states: ChartStates | undefin
  * - `runQuery` runs each chart's query. The host supplies it, so the dashboard never fetches data itself.
  * - `states` sets the loading, empty, error and sample data states for every chart, unless one of the host's own kinds sets its own.
  * - `sampleData` draws every chart from made-up data and runs no queries, such as in a project with no events yet.
+ * - `backgroundColor` colors a chart's tile from the data it drew, such as red while a number is past its limit. It wins
+ *   over the color a person picked.
  * - `menuActions` gets every chart's menu, with the chart's own entries added, so the host can add entries such as
  *   "Open in traces" or remove ones it does not want.
  */
@@ -120,13 +185,21 @@ export function createChartPanel({
     runQuery,
     states,
     sampleData = false,
+    backgroundColor,
     menuActions,
+    clickActions = DEFAULT_CHART_CLICK_ACTIONS,
+    defaultClick,
 }: {
     extraVizTypes?: VizDefinition[]
     runQuery?: RunQuery
     states?: ChartStates
     sampleData?: boolean
+    backgroundColor?: ChartBackgroundColor
     menuActions?: (actions: MenuAction[], context: PanelMenuContext<ChartConfig>) => MenuAction[]
+    /** What a click on a chart's item can do. Each tile picks one, all of them as a menu, or none. */
+    clickActions?: ChartClickAction[]
+    /** What a click does on a chart that doesn't set its own `click`: `menu` or an action's key. Left out, nothing. */
+    defaultClick?: string
 } = {}): PanelType {
     const vizTypes = withExtraVizTypes(extraVizTypes, states)
     // Shaped like the chart's own kind, so a tile waiting to mount or load already looks like its chart.
@@ -153,7 +226,17 @@ export function createChartPanel({
         if (sampleData) {
             return <ChartSample panel={panel} />
         }
-        return <ChartPanel panel={panel} vizTypes={vizTypes} runQuery={runQuery} states={states} />
+        return (
+            <ChartPanel
+                panel={panel}
+                vizTypes={vizTypes}
+                runQuery={runQuery}
+                states={states}
+                backgroundColor={backgroundColor}
+                clickActions={clickActions}
+                defaultClick={defaultClick}
+            />
+        )
     }
     const firstType = vizTypes.find((viz) => viz.type === 'line')?.type ?? vizTypes[0]?.type ?? 'line'
     return definePanel<ChartConfig, 'chart'>({
@@ -176,7 +259,12 @@ export function createChartPanel({
         Component: Chart,
         Loading: ChartLoading,
         menuActions: (actions, context) => {
-            const withChart = [...actions, ...chartMenuActions(vizTypes, context)]
+            // Without a runner the chart draws no data, or made-up data, so there is nothing to export.
+            const offersCsv = !!runQuery && !sampleData
+            const withChart = [
+                ...(offersCsv ? actions.map((action) => withCsv(action, context.panel)) : actions),
+                ...chartMenuActions(vizTypes, context, clickActions, defaultClick),
+            ]
             return menuActions ? menuActions(withChart, context) : withChart
         },
     })

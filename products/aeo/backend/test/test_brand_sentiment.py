@@ -4,8 +4,11 @@ import datetime as dt
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.db import ProgrammingError
+from django.db.backends.utils import CursorWrapper
 from django.utils import timezone
 
+import psycopg.errors
 from asgiref.sync import sync_to_async
 from temporalio.testing import ActivityEnvironment
 
@@ -215,6 +218,56 @@ async def test_activity_scores_each_other_brand_on_the_sentences_that_name_it(se
         ("recent", "rival.io", "negative"),
         ("old", "rival.io", None),
     }
+
+
+def _brand_rows_raise(cause: Exception):
+    execute = CursorWrapper.execute
+
+    def deny(cursor: CursorWrapper, sql: str, params=None):
+        if "posthog_aeo_check_brand" in sql:
+            # Django re-raises the driver's error as its own class with the original as the cause.
+            raise ProgrammingError(str(cause)) from cause
+        return execute(cursor, sql, params)
+
+    return patch.object(CursorWrapper, "execute", deny)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_activity_scores_the_own_brand_when_the_worker_cannot_read_the_brand_rows(settings) -> None:
+    team = await sync_to_async(_team)()
+    run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
+    classify = MagicMock(return_value=[_result(positive=0.9, neutral=0.08, negative=0.02)])
+
+    with (
+        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _brand_rows_raise(psycopg.errors.InsufficientPrivilege("permission denied for table posthog_aeo_check_brand")),
+    ):
+        result = await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+
+    assert result == {"scored": 1, "answers": 1, "brands_scored": 0}
+    sentiment = await sync_to_async(
+        lambda: AEOCitationCheck.objects.for_team(team.id).values_list("brand_sentiment", flat=True).get(id=recent.id)
+    )()
+    assert sentiment == "positive"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_activity_raises_other_database_errors_on_the_brand_rows(settings) -> None:
+    team = await sync_to_async(_team)()
+    run_id, _, _ = await sync_to_async(_seed_competitor_answers)(team)
+
+    with (
+        patch("posthog.temporal.ai_observability.sentiment.model.classify", MagicMock()),
+        _brand_rows_raise(psycopg.errors.UndefinedColumn('column "sentiment" does not exist')),
+        pytest.raises(ProgrammingError),
+    ):
+        await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
 
 
 def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitationCheck, AEOCitationCheck]:

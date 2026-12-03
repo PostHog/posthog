@@ -3,10 +3,11 @@
 import hmac
 import hashlib
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import asdict, replace
 from datetime import timedelta
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 from uuid import UUID
 
 from django.conf import settings as django_settings
@@ -37,6 +38,7 @@ from products.messaging.backend.provider_imports.base import (
     PeopleImportPlan,
     StepCheckpoint,
 )
+from products.messaging.backend.provider_imports.images import TemplateImages
 from products.messaging.backend.provider_imports.metrics import IMPORT_CONTACTS, IMPORT_RUNS
 from products.messaging.backend.provider_imports.registry import get_provider
 from products.messaging.backend.temporal.client import RUN_EXECUTION_TIMEOUT, start_provider_import_workflow
@@ -63,6 +65,11 @@ PEOPLE_IMPORT_FAILED_MESSAGE = "Some contacts couldn't become people or join the
 PEOPLE_IMPORT_FAILED_CLASS = "PeopleImportFailed"
 # The class a failed step reports when nothing raised, because its workflow ended before the step finished.
 STEP_NOT_FINISHED_CLASS = "StepNotFinished"
+
+
+ImageAccess = Literal["copy", "no_access"]
+COPY_IMAGES: ImageAccess = "copy"
+NO_IMAGE_ACCESS: ImageAccess = "no_access"
 
 
 class ProviderImportAlreadyRunning(Exception):
@@ -98,8 +105,12 @@ def start_run(
     api_key: str | None,
     created_by_id: int | None,
     settings: Mapping[str, str] | None = None,
+    image_access: ImageAccess | None = None,
 ) -> ProviderImportRun:
     """Check the credentials, claim a queued run, store the credentials, and start the run's workflow.
+
+    `image_access` says whether the run may copy the images its emails show, which only the request knows. None copies
+    nothing and says nothing about images.
 
     Raises UnknownImportProvider, InvalidImportSteps, InvalidImportSettings, ProviderImportAlreadyRunning, the
     ImportCredentials* errors and ImportProviderUnavailable.
@@ -115,6 +126,9 @@ def start_run(
     credentials = provider.check_credentials(team_id, api_key, resolved_settings, ordered_steps)
     provider.check_step_access(team_id, credentials, ordered_steps)
     progress = {step: _new_step_progress() for step in ordered_steps}
+    if provider.image_source is not None and image_access is not None:
+        for step_progress in progress.values():
+            step_progress["images"] = image_access
     if provider.resumes_after_failure:
         fresh = {
             required
@@ -166,6 +180,8 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
     if claim.completed:
         return _people_imports(team_id, run_id, step)
 
+    # Grows with each saved page, so a later page sees the categories this step already matched.
+    category_matches = saved_category_matches(team_id, run.provider)
     context = ImportContext(
         team_id=team_id,
         created_by_id=run.created_by_id,
@@ -177,14 +193,22 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         completed_steps=tuple(
             key for key in run.steps if run.progress.get(key, {}).get("status") == ImportStepStatus.COMPLETED.value
         ),
+        images=_template_images(provider, run, step),
+        category_matches=category_matches,
     )
     try:
         _check_required_steps(provider, run, step)
-        for page in provider.run_step(step, context, claim.checkpoint):
-            _check_creator_access(team_id, run.created_by_id)
-            _save_page(team_id, run_id, step, attempt, page)
-            if page.checkpoint is None:
-                return _people_imports(team_id, run_id, step)
+        pages = provider.run_step(step, context, claim.checkpoint)
+        try:
+            for page in pages:
+                _check_creator_access(team_id, run.created_by_id)
+                category_matches.update(_save_page(team_id, run_id, step, attempt, page))
+                if page.checkpoint is None:
+                    return _people_imports(team_id, run_id, step)
+        finally:
+            # Closed on a failed save too, so a provider reading ahead stops sending requests before the step retries.
+            if isinstance(pages, Generator):
+                pages.close()
         _update_owned_step(team_id, run_id, step, attempt, _mark_completed)
         return _people_imports(team_id, run_id, step)
     except (StaleImportAttempt, ImportRunClosed):
@@ -200,11 +224,36 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
                 run_id,
                 step,
                 attempt,
-                lambda progress: progress.update(last_error=last_error, error_class=error_class),
+                partial(_mark_failed_attempt, last_error=last_error, error_class=error_class),
             )
         except (StaleImportAttempt, ImportRunClosed):
             pass
         raise
+
+
+def saved_category_matches(team_id: int, provider: str) -> dict[str, str]:
+    """The category each imported key was matched to by this team's imports from `provider`. The newest match wins."""
+    matches: dict[str, str] = {}
+    runs = _runs(team_id).filter(provider=provider).order_by("-created_at").values_list("progress", flat=True)
+    for progress in runs.iterator(chunk_size=100):
+        for step_progress in (progress or {}).values():
+            if isinstance(step_progress, dict) and isinstance(step_progress.get("category_matches"), dict):
+                for key, category_id in step_progress["category_matches"].items():
+                    matches.setdefault(key, category_id)
+    return matches
+
+
+def _template_images(provider: ImportProvider, run: ProviderImportRun, step: str) -> TemplateImages:
+    # A run an older release started has no image access stored, and copies nothing.
+    access = run.progress.get(step, {}).get("images")
+    if access is None or provider.image_source is None:
+        return TemplateImages()
+    return TemplateImages(
+        team_id=run.team_id,
+        user_id=run.created_by_id,
+        source=provider.image_source,
+        can_upload=access == COPY_IMAGES,
+    )
 
 
 def _check_creator_access(team_id: int, created_by_id: int | None) -> None:
@@ -368,7 +417,8 @@ def _order_steps(provider: ImportProvider, steps: list[str]) -> list[str]:
         missing = [labels[key] for key in spec.needs if key not in steps]
         if spec.key in steps and missing:
             raise InvalidImportSteps(f"{spec.label} needs {', '.join(missing)} selected too.")
-    return [key for key in known if key in steps]
+    replaced = {spec.replaces for spec in provider.steps if spec.key in steps and spec.replaces}
+    return [key for key in known if key in steps and key not in replaced]
 
 
 def _resolve_settings(provider: ImportProvider, settings: Mapping[str, str]) -> dict[str, str]:
@@ -473,7 +523,15 @@ def _claim_step(team_id: int, run_id: UUID, step: str, attempt: int) -> _StepCla
         progress = run.progress.setdefault(step, _new_step_progress())
         if progress["status"] == ImportStepStatus.COMPLETED:
             return _StepClaim(completed=True, checkpoint=None)
-        progress.update(status=ImportStepStatus.RUNNING.value, attempt=attempt)
+        if progress.get("checkpoint") and not progress["processed"]:
+            # Continued from an earlier run, which read the records before the checkpoint, so this run's count can't
+            # say how many there are.
+            progress["continued"] = True
+        progress.update(
+            status=ImportStepStatus.RUNNING.value,
+            attempt=attempt,
+            reading_since={"at": timezone.now().isoformat(), "processed": progress["processed"]},
+        )
         update_fields = ["progress"]
         if run.status == ProviderImportStatus.QUEUED:
             run.status = ProviderImportStatus.RUNNING
@@ -483,7 +541,7 @@ def _claim_step(team_id: int, run_id: UUID, step: str, attempt: int) -> _StepCla
         return _StepClaim(completed=False, checkpoint=progress.get("checkpoint"))
 
 
-def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> None:
+def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: ImportPage) -> Mapping[str, str]:
     with transaction.atomic():
         run, progress = _lock_owned_step(team_id, run_id, step, attempt)
         saved = page.save()
@@ -495,6 +553,8 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             _add_items(progress, saved.items)
             if saved.skipped:
                 progress["skipped"] = True
+            if saved.category_matches:
+                progress["category_matches"] = {**progress.get("category_matches", {}), **saved.category_matches}
             if saved.people_imports:
                 progress["people_imports"] = progress.get("people_imports", []) + [
                     _stored_plan(replace(plan, created_by_id=run.created_by_id)) for plan in saved.people_imports
@@ -505,6 +565,7 @@ def _save_page(team_id: int, run_id: UUID, step: str, attempt: int, page: Import
             run.save(update_fields=["progress"])
     if saved.error is not None:
         raise ImportStepError(saved.error)
+    return saved.category_matches
 
 
 def _update_owned_step(
@@ -562,9 +623,16 @@ def _new_step_progress() -> dict[str, Any]:
     }
 
 
+def _mark_failed_attempt(progress: dict[str, Any], last_error: str, error_class: str) -> None:
+    progress.update(last_error=last_error, error_class=error_class)
+    # Waiting for the retry reads nothing, so the pace so far can't say how long is left. The next attempt starts anew.
+    progress.pop("reading_since", None)
+
+
 def _mark_completed(progress: dict[str, Any]) -> None:
     progress.update(status=ImportStepStatus.COMPLETED.value, last_error=None, checkpoint=None)
     progress.pop("error_class", None)
+    progress.pop("reading_since", None)
 
 
 def _step_outcomes(progress: Mapping[str, Any]) -> dict[str, int]:

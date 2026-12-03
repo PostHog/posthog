@@ -616,7 +616,12 @@ class FakeSlackClient:
         joined: list[str],
         fail_thread_replies: bool,
         fail_permalinks: bool = False,
+        reactions: dict[tuple[str, str], set[str]] | None = None,
+        members_by_email: dict[str, dict[str, str]] | None = None,
     ) -> None:
+        self._reactions = reactions if reactions is not None else {}
+        self._members_by_email = members_by_email or {}
+        self.retry_handlers: list[Any] = []
         self._posted = posted
         self._updated = updated
         self._needs_join = needs_join
@@ -647,8 +652,28 @@ class FakeSlackClient:
             raise SlackApiError("message_not_found", {"ok": False, "error": "message_not_found"})
         return {"ok": True, "permalink": slack_permalink(channel, message_ts)}
 
+    def users_lookupByEmail(self, *, email: str) -> dict[str, Any]:
+        member = self._members_by_email.get(email)
+        if member is None:
+            raise SlackApiError("users_not_found", {"ok": False, "error": "users_not_found"})
+        return {"ok": True, "user": member}
+
     def conversations_join(self, *, channel: str) -> dict[str, Any]:
         self._joined.append(channel)
+        return {"ok": True}
+
+    def reactions_add(self, *, channel: str, timestamp: str, name: str) -> dict[str, Any]:
+        names = self._reactions.setdefault((channel, timestamp), set())
+        if name in names:
+            raise SlackApiError("already_reacted", {"ok": False, "error": "already_reacted"})
+        names.add(name)
+        return {"ok": True}
+
+    def reactions_remove(self, *, channel: str, timestamp: str, name: str) -> dict[str, Any]:
+        names = self._reactions.get((channel, timestamp), set())
+        if name not in names:
+            raise SlackApiError("no_reaction", {"ok": False, "error": "no_reaction"})
+        names.remove(name)
         return {"ok": True}
 
 
@@ -676,6 +701,9 @@ class FakeSlackIntegration:
     fail_thread_replies: bool = False
     # Makes every permalink lookup fail, as Slack does when it rate limits the call.
     fail_permalinks: bool = False
+    reactions: dict[tuple[str, str], set[str]] = {}
+    # The workspace directory: an email maps to the member Slack returns for it.
+    members_by_email: dict[str, dict[str, str]] = {}
 
     def __init__(self, integration: Any, *, source: str = "integration") -> None:
         self.integration = integration
@@ -689,6 +717,8 @@ class FakeSlackIntegration:
             FakeSlackIntegration.joined_channels,
             FakeSlackIntegration.fail_thread_replies,
             FakeSlackIntegration.fail_permalinks,
+            FakeSlackIntegration.reactions,
+            FakeSlackIntegration.members_by_email,
         )
 
     def list_channels(self, should_include_private_channels: bool = False, authed_user: str = "") -> list[dict]:
@@ -711,6 +741,8 @@ class FakeSlackIntegration:
         cls.joined_channels = []
         cls.fail_thread_replies = fail_thread_replies
         cls.fail_permalinks = False
+        cls.reactions = {}
+        cls.members_by_email = {}
 
 
 # --- Sandbox fake at the ``get_sandbox_class_for_backend`` seam ---

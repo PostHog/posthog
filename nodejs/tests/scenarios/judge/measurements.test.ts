@@ -2,6 +2,8 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
+import type { RoleTermination } from '../environment/supervisor'
+import type { VacuumRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -18,6 +20,7 @@ import {
     janitorResetsOf,
     measure,
     phasesOf,
+    readActivity,
     sampleOf,
     startSampler,
 } from './measurements'
@@ -38,6 +41,7 @@ const sample = (atS: number, startedAtS: number, cpuSeconds: number, rssBytes = 
     consumerLoopErrors: 0,
     janitorStalled: 0,
     lateness: {},
+    sesNotifications: {},
 })
 
 const offered = (unitId: string, offeredAtMs: number): JournalEntry => ({
@@ -62,6 +66,8 @@ const record = (seq: number, unitId: string, atMs: number, status = 200): TruthR
 const evidence = (partial: Partial<MeasureEvidence>): MeasureEvidence => ({
     journal: [],
     truth: [],
+    truthFrom: 0,
+    unobserved: [],
     fetchRetries: 3,
     samples: [],
     missed: [],
@@ -131,6 +137,25 @@ const probedQueue = (lag: (second: number) => Read, step = 5): QueueSample[] =>
               : [{ at: atS(second), running: 1, inserted: (second + 5) / 2, ...read }]
     })
 
+const vacuumAt = (second: number, deadTuples: number): VacuumRead => ({
+    at: atS(second),
+    liveTuples: 0,
+    deadTuples,
+    autovacuums: 0,
+    vacuums: 0,
+    lastAutovacuumAt: null,
+    vacuumingSince: null,
+    untrackedWorkers: 0,
+    heapBytes: 0,
+    toastBytes: 0,
+    indexBytes: {},
+    oldestXminAge: null,
+    idleInTransactionSeconds: null,
+    indexReads: {},
+})
+
+const DEAD_TUPLES_PEAK = [{ name: 'step_dead_tuples_peak', params: {} }]
+
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
 describe('measurements', () => {
@@ -192,6 +217,127 @@ describe('measurements', () => {
         ])
     })
 
+    const at = (ms: number): string => new Date(FROM + ms).toISOString()
+    const terminated = (exit: Partial<RoleTermination>): ValveTimelineEntry => ({
+        valve: 'role.terminate',
+        target: 'cdp-cyclotron-worker-email',
+        requestedAt: at(5000),
+        appliedAt: at(5000),
+        exit: { signalledAt: at(5000), ...exit },
+    })
+    const resent = [
+        { ...record(1, 'run-a-1', 4000), invocationId: 'inv-a' },
+        { ...record(2, 'run-a-1', 42_000), invocationId: 'inv-a' },
+    ]
+
+    it.each([
+        ['a role that stopped on SIGTERM', [{ exitedAt: at(8000), code: 0 }], [{ key: 'sigterm', value: 3000 }]],
+        [
+            'a role that needed the SIGKILL',
+            [{ killedAt: at(15_000), exitedAt: at(15_200), signal: 'SIGKILL' }],
+            [
+                {
+                    key: 'sigterm',
+                    value: null,
+                    censored: true,
+                    unmeasured: 'a SIGKILL exit is not measured in this release',
+                },
+            ],
+        ],
+        [
+            'a role that exited on its own as its grace ran out',
+            [{ killedAt: at(15_000), exitedAt: at(15_010), code: 0 }],
+            [{ key: 'sigterm', value: 10_010 }],
+        ],
+        [
+            'two terminated roles',
+            [
+                { exitedAt: at(8000), code: 0 },
+                { exitedAt: at(9000), code: 0 },
+            ],
+            [
+                {
+                    value: null,
+                    censored: true,
+                    unmeasured: 'the card terminates more than one role, so its exits have no stable key',
+                },
+            ],
+        ],
+        [
+            'a role killed by another valve during its grace',
+            [{ exitedAt: at(7000), signal: 'SIGKILL' }],
+            [
+                {
+                    key: 'sigterm',
+                    value: null,
+                    censored: true,
+                    unmeasured: 'a SIGKILL exit is not measured in this release',
+                },
+            ],
+        ],
+        [
+            'a role whose exit never arrived',
+            [{}],
+            [{ key: 'sigterm', value: null, censored: true, unmeasured: 'cdp-cyclotron-worker-email did not exit' }],
+        ],
+    ])('times how long %s took to exit after the signal', (_story, exits, measured) => {
+        expect(measure([{ name: 'role_exit_ms', params: {} }], evidence({ timeline: exits.map(terminated) }))).toEqual(
+            measured.map((value) => ({ name: 'role_exit_ms', unit: 'ms', ...value }))
+        )
+    })
+
+    it('leaves role_exit_ms unmeasured on a card with a second terminate entry that never fired', () => {
+        const pending: ValveTimelineEntry = {
+            valve: 'role.terminate',
+            target: 'cdp-cyclotron-worker-email',
+            requestedAt: at(0),
+        }
+
+        expect(
+            measure(
+                [{ name: 'role_exit_ms', params: {} }],
+                evidence({ timeline: [terminated({ exitedAt: at(8000), code: 0 }), pending] })
+            )
+        ).toEqual([
+            {
+                name: 'role_exit_ms',
+                unit: 'ms',
+                value: null,
+                censored: true,
+                unmeasured: 'the card terminates more than one role, so its exits have no stable key',
+            },
+        ])
+    })
+
+    it('leaves lease_reclaim_ms unmeasured in this release, though a stranded send went out again', () => {
+        const timeline = [terminated({ exitedAt: at(10_000), code: 0 })]
+
+        expect(measure([{ name: 'lease_reclaim_ms', params: {} }], evidence({ timeline, truth: resent }))).toEqual([
+            {
+                name: 'lease_reclaim_ms',
+                unit: 'ms',
+                value: null,
+                censored: true,
+                unmeasured: 'not measured in this release',
+            },
+        ])
+    })
+
+    it('leaves resent_invocations unmeasured in this release, though this run sent one invocation twice', () => {
+        const journal = [offered('run-a-1', 0)]
+
+        expect(measure([{ name: 'resent_invocations', params: {} }], evidence({ journal, truth: resent }))).toEqual([
+            {
+                name: 'resent_invocations',
+                unit: 'invocations',
+                key: 'total',
+                value: null,
+                censored: true,
+                unmeasured: 'not measured: a run-scoped resend count is a follow-up',
+            },
+        ])
+    })
+
     it('times each delivery from its offer to its first accepted send, skipping refused and undelivered units', () => {
         const latencies = Array.from({ length: 20 }, (_, i) => (i + 1) * 100)
         const journal = [
@@ -211,6 +357,103 @@ describe('measurements', () => {
             { name: 'delivery_latency_ms', key: 'p95', value: 1900, unit: 'ms' },
             { name: 'delivery_latency_ms', key: 'max', value: 2000, unit: 'ms' },
         ])
+    })
+
+    const throttledAt = (seq: number, unitId: string, atMs: number): TruthRecord => ({
+        ...record(seq, unitId, atMs, 429),
+        detail: { errorType: 'TooManyRequestsException' },
+    })
+    const THROTTLED_REQUESTS = [{ name: 'ses_throttled_requests', params: {} }]
+
+    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name'>[]]>([
+        [
+            'counts each throttle of an accepted delivery, and none of a refused one or of an earlier run',
+            [
+                offered('run-a-1', 0),
+                offered('run-a-2', 0),
+                offered('run-a-3', 0),
+                { ...offered('run-a-refused', 0), answer: { accepted: false as const, status: 503 } },
+            ],
+            [
+                throttledAt(1, 'run-a-1', 0),
+                throttledAt(2, 'run-a-2', 500),
+                record(3, 'run-a-1', 600, 503),
+                throttledAt(4, 'run-a-1', 1000),
+                record(5, 'run-a-2', 1500),
+                record(6, 'run-a-3', 100),
+                record(7, 'run-a-1', 3000),
+                throttledAt(8, 'run-a-refused', 0),
+                throttledAt(9, 'run-earlier-1', 0),
+            ],
+            {},
+            [
+                { key: 'total', value: 3, unit: 'requests' },
+                { key: 'deliveries', value: 2, unit: 'requests' },
+                { key: 'max_per_delivery', value: 2, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a throttle after SES accepted the delivery',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
+            {},
+            [
+                { key: 'total', value: 1, unit: 'requests' },
+                { key: 'deliveries', value: 1, unit: 'requests' },
+                { key: 'max_per_delivery', value: 1, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a delivery SES throttled and never accepted, and marks every row incomplete when the run did not converge',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { converged: false },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'marks every row incomplete when the run converged but the truth never settled',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            { unsettled: 'a send arrived during the last truth read' },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'reports no throttled requests when SES throttled nothing',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 100)],
+            {},
+            [
+                { key: 'total', value: 0, unit: 'requests' },
+                { key: 'deliveries', value: 0, unit: 'requests' },
+                { key: 'max_per_delivery', value: 0, unit: 'requests' },
+            ],
+        ],
+        [
+            'leaves it unmeasured when the truth could not be read',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { unread: 'the edge did not answer' },
+            [
+                {
+                    value: null,
+                    unit: 'requests',
+                    censored: true,
+                    unmeasured: 'the truth could not be read (the edge did not answer)',
+                },
+            ],
+        ],
+    ])('ses_throttled_requests %s', (_, journal, truth, partial, expected) => {
+        expect(
+            measure(THROTTLED_REQUESTS, evidence({ journal, truth, ...partial })).map(({ name, ...rest }) => rest)
+        ).toEqual(expected)
     })
 
     it('samples the process metrics a role serves at start and at stop', async () => {
@@ -242,6 +485,7 @@ describe('measurements', () => {
                 consumerLoopErrors: 0,
                 janitorStalled: 0,
                 lateness: {},
+                sesNotifications: {},
             })
             expect(samples.at(-1)!.rssBytes).toBeGreaterThan(0)
             expect(host).toEqual<HostSample[]>([
@@ -333,7 +577,15 @@ describe('measurements', () => {
         [
             string,
             string[],
-            Pick<MetricSample, 'processed' | 'pgClientErrors' | 'consumerLoopErrors' | 'janitorStalled' | 'lateness'>,
+            Pick<
+                MetricSample,
+                | 'processed'
+                | 'pgClientErrors'
+                | 'consumerLoopErrors'
+                | 'janitorStalled'
+                | 'lateness'
+                | 'sesNotifications'
+            >,
         ]
     >([
         [
@@ -351,6 +603,8 @@ describe('measurements', () => {
                 'cdp_cyclotron_job_lateness_seconds_bucket{le="5",queue="email",wait="deferred"} 1',
                 'cdp_cyclotron_job_lateness_seconds_bucket{le="+Inf",queue="email",wait="deferred"} 2',
                 'cdp_cyclotron_job_lateness_seconds_count{queue="email",wait="scheduled"} 7',
+                'email_tracking_ses_queued_notifications_total{stage="queued"} 9',
+                'email_tracking_ses_queued_notifications_total{stage="recorded"} 8',
             ],
             {
                 processed: { email: 7, hogflow: 3 },
@@ -358,12 +612,20 @@ describe('measurements', () => {
                 consumerLoopErrors: 4,
                 janitorStalled: 5,
                 lateness: { email: { '5': 7, '+Inf': 9 } },
+                sesNotifications: { queued: 9, recorded: 8 },
             },
         ],
         [
             'a role whose labelled counters never moved',
             [],
-            { processed: {}, pgClientErrors: 0, consumerLoopErrors: 0, janitorStalled: 0, lateness: {} },
+            {
+                processed: {},
+                pgClientErrors: 0,
+                consumerLoopErrors: 0,
+                janitorStalled: 0,
+                lateness: {},
+                sesNotifications: {},
+            },
         ],
     ])('samples the Cyclotron counters of %s', (_story, lines, counters) => {
         const text = [METRICS, '# HELP cdp_cyclotron_jobs_processed The number of jobs', ...lines].join('\n')
@@ -1259,6 +1521,229 @@ describe('measurements', () => {
             { name: 'step_claims_per_second', key: 'email_10x', unit: 'jobs/s', value: 0, incomplete: true },
             { name: 'step_claims_per_second', key: 'fetch_10x', unit: 'jobs/s', value: 53 / 55, incomplete: true },
             { name: 'step_claims_per_second', key: 'fanout_10x', unit: 'jobs/s', value: 1, incomplete: true },
+        ])
+    })
+
+    it("reads each step's host busy share, each role's CPU cores and busiest replica, and the writer's mean backends", () => {
+        const HOGFLOW = 'cdp-cyclotron-worker-hogflow'
+        const every5s = Array.from({ length: 24 }, (_, i) => i * 5)
+        const cpuAt = (second: number, coresBefore: number, coresAfter: number): number =>
+            Math.min(second, 60) * coresBefore + Math.max(second - 60, 0) * coresAfter
+        const worker = (role: string, replica: number, cores: [number, number]): MetricSample[] =>
+            every5s.map((second) => ({
+                ...sample(second, -60, cpuAt(second, ...cores), 100, replica),
+                role,
+            }))
+        const recorded = evidence({
+            samples: [
+                ...worker(HOGFLOW, 0, [0.5, 1]),
+                ...worker(HOGFLOW, 1, [0.25, 0.5]),
+                ...worker(ROLE, 0, [0.25, 0.25]),
+            ],
+            host: every5s.map((second) => ({
+                at: atS(second),
+                totalTicks: second * 80,
+                busyTicks: cpuAt(second, 20, 60),
+            })),
+            activity: [
+                ...every5s.map((second) => ({
+                    at: atS(second),
+                    backends:
+                        second < 60
+                            ? [
+                                  { state: 'active', wait: 'cpu', count: 2 },
+                                  { state: 'idle', wait: 'client', count: 6 },
+                              ]
+                            : [
+                                  { state: 'active', wait: 'cpu', count: 3 },
+                                  { state: 'active', wait: 'lock', count: second % 10 === 0 ? 4 : 6 },
+                                  { state: 'idle in transaction', wait: 'client', count: 1 },
+                              ],
+                })),
+                { at: atS(87), error: 'Postgres at db failed: timeout' },
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(120) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+            ],
+        })
+
+        expect(
+            measure(
+                [
+                    { name: 'step_writer_backends', params: {} },
+                    { name: 'step_writer_active_waits', params: {} },
+                    { name: 'step_host_busy_percent', params: {} },
+                    { name: 'step_role_cpu_cores', params: {} },
+                    { name: 'step_role_busiest_cpu_cores', params: {} },
+                ],
+                recorded
+            )
+        ).toEqual([
+            { name: 'step_writer_backends', key: 'active_1x', unit: 'backends', value: 2 },
+            { name: 'step_writer_backends', key: 'idle_1x', unit: 'backends', value: 6 },
+            { name: 'step_writer_backends', key: 'active_10x', unit: 'backends', value: 8, incomplete: true },
+            {
+                name: 'step_writer_backends',
+                key: 'idle_in_transaction_10x',
+                unit: 'backends',
+                value: 1,
+                incomplete: true,
+            },
+            { name: 'step_writer_active_waits', key: 'cpu_1x', unit: 'backends', value: 2 },
+            { name: 'step_writer_active_waits', key: 'cpu_10x', unit: 'backends', value: 3, incomplete: true },
+            { name: 'step_writer_active_waits', key: 'lock_10x', unit: 'backends', value: 5, incomplete: true },
+            { name: 'step_host_busy_percent', key: '1x', unit: '%', value: 25 },
+            { name: 'step_host_busy_percent', key: '10x', unit: '%', value: 75 },
+            { name: 'step_role_cpu_cores', key: `${ROLE}_1x`, unit: 'cores', value: 0.25 },
+            { name: 'step_role_cpu_cores', key: `${HOGFLOW}_1x`, unit: 'cores', value: 0.75 },
+            { name: 'step_role_cpu_cores', key: `${ROLE}_10x`, unit: 'cores', value: 0.25 },
+            { name: 'step_role_cpu_cores', key: `${HOGFLOW}_10x`, unit: 'cores', value: 1.5 },
+            { name: 'step_role_busiest_cpu_cores', key: `${ROLE}_1x`, unit: 'cores', value: 0.25 },
+            { name: 'step_role_busiest_cpu_cores', key: `${HOGFLOW}_1x`, unit: 'cores', value: 0.5 },
+            { name: 'step_role_busiest_cpu_cores', key: `${ROLE}_10x`, unit: 'cores', value: 0.25 },
+            { name: 'step_role_busiest_cpu_cores', key: `${HOGFLOW}_10x`, unit: 'cores', value: 1 },
+        ])
+    })
+
+    it("calls a step's writer backends unmeasured when no read landed in it or every read failed, and marks one whose reads failed in part", () => {
+        const every5s = Array.from({ length: 24 }, (_, i) => i * 5)
+        const recorded = evidence({
+            samples: every5s.map((second) => ({ ...sample(second, -60, second, 100), role: ROLE })),
+            activity: every5s.map((second) =>
+                second < 60 && second !== 25
+                    ? { at: atS(second), backends: [{ state: 'idle', wait: 'client', count: 3 }] }
+                    : { at: atS(second), error: 'timeout' }
+            ),
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+        const unread = {
+            key: '10x',
+            unit: 'backends',
+            value: null,
+            censored: true,
+            unmeasured: 'every pg_stat_activity read in the step failed: timeout',
+        }
+        const unlanded = {
+            key: '100x',
+            unit: 'backends',
+            value: null,
+            censored: true,
+            unmeasured: 'no pg_stat_activity read landed in the step',
+        }
+
+        expect(
+            measure(
+                [
+                    { name: 'step_writer_backends', params: {} },
+                    { name: 'step_writer_active_waits', params: {} },
+                ],
+                recorded
+            )
+        ).toEqual([
+            { name: 'step_writer_backends', key: 'idle_1x', unit: 'backends', value: 3, incomplete: true },
+            { name: 'step_writer_backends', ...unread },
+            { name: 'step_writer_backends', ...unlanded },
+            { name: 'step_writer_active_waits', key: '1x', unit: 'backends', value: 0, incomplete: true },
+            { name: 'step_writer_active_waits', ...unread },
+            { name: 'step_writer_active_waits', ...unlanded },
+        ])
+    })
+
+    it("reads each step's dead tuples at their highest read, from the step's start up to its end, and a halted step up to the halt", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(0, 300),
+                vacuumAt(30, 400),
+                vacuumAt(30, 450),
+                vacuumAt(59.999, 200),
+                vacuumAt(60, 900),
+                vacuumAt(119, 100),
+                vacuumAt(120, 700),
+                vacuumAt(150, 5000),
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(150) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 450 },
+            { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 900 },
+            { name: 'step_dead_tuples_peak', key: '100x', unit: 'tuples', value: 700 },
+        ])
+    })
+
+    it("calls a step's dead tuples incomplete when some reads in it failed, and unmeasured when every one failed or none landed", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(10, 300),
+                { at: atS(20), error: 'timeout' },
+                { at: atS(70), error: 'timeout' },
+                { at: atS(80), error: 'connection refused' },
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 300, incomplete: true },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '10x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'every vacuum read in the step failed: timeout',
+            },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '100x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'no vacuum read landed in the step',
+            },
+        ])
+    })
+
+    it('counts a writer read for the step in which the writer answered it, also when that step was halted short and the read closed after it', async () => {
+        const clock = [atS(58), atS(62.5)]
+        const answeredLate = await readActivity(
+            () => Promise.resolve({ at: atS(61), backends: [{ state: 'active', wait: 'lock', count: 4 }] }),
+            () => clock.shift()!
+        )
+        const recorded = evidence({
+            activity: [
+                ...Array.from({ length: 12 }, (_, i) => ({
+                    at: atS(i * 5),
+                    backends: [{ state: 'idle', wait: 'client', count: 2 }],
+                })),
+                answeredLate,
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(62) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 62_000 },
+            ],
+        })
+
+        expect(measure([{ name: 'step_writer_backends', params: {} }], recorded)).toEqual([
+            { name: 'step_writer_backends', key: 'idle_1x', unit: 'backends', value: 2 },
+            { name: 'step_writer_backends', key: 'active_10x', unit: 'backends', value: 4 },
         ])
     })
 

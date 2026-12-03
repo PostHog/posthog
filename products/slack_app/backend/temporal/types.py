@@ -21,6 +21,10 @@ class PostHogSlackInboxOnboardingInputs:
     # Absent in workflows started before the field existed.
     team_id: int | None = None
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"team_id": self.team_id, "integration_id": self.integration_id}
+
 
 @dataclass(frozen=True)
 class SlackAppOnboardingInputs:
@@ -30,6 +34,10 @@ class SlackAppOnboardingInputs:
     # Spreads a burst of new members over time. Only a fresh run waits; continue_as_new resets it to 0.
     start_delay_seconds: int = 0
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
+
 
 @dataclass(frozen=True)
 class SlackAppDailySummaryIndexInputs:
@@ -38,6 +46,10 @@ class SlackAppDailySummaryIndexInputs:
     # The people in this workspace whose daily run the sweep is about to start. The index is built when one of them
     # gets the daily summary.
     slack_user_ids: list[str]
+
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 @dataclass(frozen=True)
@@ -51,6 +63,10 @@ class SlackAppWorkFocusInputs:
     # names it, so a retry that a later sweep overtook sends nothing.
     run_at: int | None = None
     start_delay_seconds: int = 0
+
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 @frozen
@@ -141,6 +157,10 @@ class SlackAppUnfurlChartsWorkflowInputs:
     charts: list[SlackUnfurlChartRequest]
     # Read from settings by the starter, because a workflow body must not read settings.
     export_task_queue: str
+
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"team_id": self.team_id, "integration_id": self.integration_id}
 
 
 @frozen
@@ -242,6 +262,12 @@ class PostHogCodeSlackMentionWorkflowInputs:
     @property
     def untagged_confirmed(self) -> bool:
         return self.untagged_followup_confirmed or self.untagged_question_confirmed
+
+    # PostHogClientInterceptor adds ``properties_to_log`` to the exception it captures when an activity or a
+    # workflow that takes these inputs fails, which ties the error to the Slack workspace.
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 def coerce_mention_workflow_inputs(inputs: object) -> PostHogCodeSlackMentionWorkflowInputs:
@@ -365,6 +391,9 @@ class SlackAppProjectRouteInput(BaseModel):
     user_id: int
     slack_user_id: str
     thread_ts: str | None = None
+    channel: str | None = None
+    # An untagged question that started without the author's click. Only a project that answers it automatically can take it.
+    automatic_untagged_question: bool = False
 
 
 class SlackAppProjectRoute(BaseModel):
@@ -391,6 +420,10 @@ class PostHogCodeSlackMentionCommandWorkflowInputs:
     # Read from the payload rather than hardcoded, because a workspace can rename the command.
     command_prefix: str = "/posthog"
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id}
+
 
 @frozen
 class PostHogCodeRepoCascadeOutcome:
@@ -402,8 +435,9 @@ class PostHogCodeRepoCascadeOutcome:
     mention.
 
     `needs_repo_classified` marks an `agent_needed` outcome whose ask the cascade already
-    judged to need code, so the workflow skips its own needs-repo check. It defaults to
-    False, so histories recorded before it existed decode to that check.
+    judged to need code. The current workflow does not read it. Workflow code from before
+    the needs-repo classifier activity was removed reads it, and a False value makes that
+    code schedule the removed activity, so the cascade keeps setting it.
     """
 
     mode: Literal["auto", "no_repo", "agent_needed"]

@@ -227,6 +227,7 @@ describe('AccountPropertiesWidget source resolution', () => {
         const definition: CustomPropertyDefinitionApi = {
             id: '22222222-2222-4222-8222-222222222222',
             name: 'Plan',
+            key: null,
             display_type: 'text',
             target_type: 'account',
             is_canonical: false,
