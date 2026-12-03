@@ -609,6 +609,15 @@ describe('scenario environment', () => {
             }
         )
 
+        it("sends only the events consumer's reads through the edge's read proxy", () => {
+            const reader = 'postgres://a@127.0.0.1:7001/reader-proxy'
+            const specs = roleSpecs(base, EDGE, secretsOf({}), STATE_DIR, {}, undefined, {}, undefined, reader)
+
+            expect(specs.filter(({ env }) => env.DATABASE_READONLY_URL === reader).map(({ role }) => role)).toEqual([
+                'cdp-processed-events',
+            ])
+        })
+
         it('refuses to route a role to a database the edge has no proxy for', () => {
             const { through } = routed({}, { CYCLOTRON_NODE_DATABASE_URL: SECOND })
 
@@ -1473,6 +1482,68 @@ describe('scenario environment', () => {
             },
             15_000
         )
+
+        describe('with a liveness probe', () => {
+            const LIVENESS = { period: '50ms', timeout: '50ms', failures: 3, initialDelay: '0s' }
+            const healthRole = (answer: string): string =>
+                `const log = process.env.SCENARIO_HEALTH_LOG; require('http').createServer((request, response) => { require('fs').appendFileSync(log, request.url + '\\n'); ${answer} }).listen(Number(process.env.HTTP_SERVER_PORT))`
+            const probed = (logFile: string): number =>
+                existsSync(logFile)
+                    ? readFileSync(logFile, 'utf8')
+                          .split('\n')
+                          .filter((url) => url === '/_health').length
+                    : 0
+
+            const started = async (answer: string) => {
+                const logDir = mkdtempSync(path.join(tempRoot, 'logs-'))
+                const healthLog = path.join(logDir, 'health.log')
+                const watched = createSupervisor({
+                    command: process.execPath,
+                    args: ['-e', healthRole(answer)],
+                    cwd: os.tmpdir(),
+                    logDir,
+                    graceMs: 1000,
+                    restartBackoffMs: 60_000,
+                })
+                const [spec] = roleSpecs(process.env, EDGE, secretsOf({}), STATE_DIR)
+                await watched.start([{ ...spec, env: { ...spec.env, SCENARIO_HEALTH_LOG: healthLog } }], LIVENESS)
+                return { watched, spec, probes: () => probed(healthLog) }
+            }
+
+            it.each([
+                ['answers 503', 'response.statusCode = 503; response.end()'],
+                ['never answers, as a stalled loop does', 'undefined'],
+            ])(
+                'kills a role that %s, and records the kill as its liveness probe',
+                async (_, answer) => {
+                    const { watched, spec } = await started(answer)
+                    try {
+                        await waitForExpect(
+                            () =>
+                                expect(watched.exits()).toEqual([
+                                    expect.objectContaining({ role: spec.role, byValve: false, byLiveness: true }),
+                                ]),
+                            5000,
+                            20
+                        )
+                    } finally {
+                        await watched.stop()
+                    }
+                },
+                15_000
+            )
+
+            it('leaves a role that answers alive running', async () => {
+                const { watched, probes } = await started('response.end()')
+                try {
+                    await waitForExpect(() => expect(probes()).toBeGreaterThanOrEqual(2 * LIVENESS.failures), 5000, 20)
+
+                    expect(watched.exits()).toEqual([])
+                } finally {
+                    await watched.stop()
+                }
+            }, 15_000)
+        })
 
         it('refuses to kill a role that something else killed before its exit was reported', async () => {
             const killedElsewhere = createSupervisor({

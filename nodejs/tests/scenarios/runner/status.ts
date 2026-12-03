@@ -124,7 +124,7 @@ export type Verdict = {
     ramp?: Ramp
 }
 
-const DATABASE_TARGETS = new Set(['postgres', 'cyclotron'])
+const DATABASE_TARGETS = new Set(['postgres', 'cyclotron', 'reader'])
 const SUSTAINED_FAILURES = 5
 const CONNECTION_LOST = /^(08...|57P01)$/
 
@@ -160,7 +160,9 @@ const exitedByValve = (exit: RoleExit, timeline: ValveTimelineEntry[]): boolean 
 function unexpectedExit(exit: RoleExit, timeline: ValveTimelineEntry[]): string {
     const applied = timeline.filter((entry) => DATABASE_TARGETS.has(entry.target) && appliedWithin(entry, exit.at, 0))
     return [
-        `${nameOf(exit)} exited (${exit.signal ?? `code ${exit.code}`}) without a valve causing it`,
+        exit.byLiveness
+            ? `${nameOf(exit)} was killed by its liveness probe`
+            : `${nameOf(exit)} exited (${exit.signal ?? `code ${exit.code}`}) without a valve causing it`,
         ...applied.map(({ valve, target }) => `while ${valve} on ${target} was applied`),
     ].join(', ')
 }

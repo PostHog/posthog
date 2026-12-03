@@ -570,6 +570,11 @@ const settingsOf = (spec: RoleSpec): PluginsServerConfig =>
 
 export const postgresUrlOf = (spec: RoleSpec): string => settingsOf(spec).DATABASE_URL
 
+export const readUrlOf = (spec: RoleSpec): string => {
+    const { DATABASE_READONLY_URL, DATABASE_URL } = settingsOf(spec)
+    return DATABASE_READONLY_URL || DATABASE_URL
+}
+
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 const POSTGRES_URL = /^postgres(ql)?:\/\//
 

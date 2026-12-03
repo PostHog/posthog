@@ -383,3 +383,86 @@ describe('the edge in front of Cyclotron', () => {
         socket.destroy()
     })
 })
+
+describe('the edge in front of the main read database', () => {
+    const READ_UPSTREAM = defaultConfig.DATABASE_URL!
+    const ROW_BYTES = 100_000
+    let edge: ProviderEdge
+    let reader: Client
+
+    const throttle = (params: { bytesPerSecond: number; latency?: string }) =>
+        edge.hold(ruleOf({ name: 'pg.read_throttle', params }))
+
+    const timedRead = async (client: Client): Promise<{ bytes: number; tookMs: number }> => {
+        const startedAt = performance.now()
+        const { rows } = await client.query('SELECT repeat($1::text, $2::int) AS payload', ['x', ROW_BYTES])
+        return { bytes: rows[0].payload.length, tookMs: performance.now() - startedAt }
+    }
+
+    beforeEach(async () => {
+        edge = await startProviderEdge({ port: 0 })
+        reader = new Client({ connectionString: await edge.pgReaderOf(READ_UPSTREAM) })
+        await reader.connect()
+    })
+
+    afterEach(async () => {
+        await reader.end().catch(() => undefined)
+        await edge.close()
+    })
+
+    test('sends a read no faster than the throttle allows, and observes the throttle once it holds bytes back', async () => {
+        const held = throttle({ bytesPerSecond: ROW_BYTES / 2 })
+
+        const read = await timedRead(reader)
+
+        expect(read.bytes).toBe(ROW_BYTES)
+        expect(read.tookMs).toBeGreaterThanOrEqual(1500)
+        expect(await held.observed()).toBe(true)
+    })
+
+    test('observes the throttle from a first read later than a held answer would be, since the reader reads on its own schedule', async () => {
+        const start = Date.now()
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start)
+        const released = new AbortController()
+        try {
+            const observed = throttle({ bytesPerSecond: 10 ** 9, latency: '10ms' }).observed(released.signal)
+            clock.mockReturnValue(start + 30_000)
+            await reader.query('SELECT 1')
+            clock.mockReturnValue(start + 60_000)
+            released.abort()
+
+            expect(await observed).toBe(true)
+        } finally {
+            clock.mockRestore()
+        }
+    })
+
+    test('holds every answer back by the latency', async () => {
+        throttle({ bytesPerSecond: 10 ** 9, latency: '400ms' })
+
+        const startedAt = performance.now()
+        await reader.query('SELECT 1')
+
+        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(400)
+    })
+
+    test('lets a client log in unthrottled, as a pooler answers a login itself', async () => {
+        const held = throttle({ bytesPerSecond: 1, latency: '60m' })
+        const late = new Client({ connectionString: await edge.pgReaderOf(READ_UPSTREAM) })
+
+        await late.connect()
+        await late.end()
+
+        expect(await held.observed(AbortSignal.timeout(100))).toBe(false)
+    })
+
+    test('leaves the Cyclotron proxy unthrottled', async () => {
+        const held = throttle({ bytesPerSecond: ROW_BYTES / 2 })
+        const cyclotron = new Client({ connectionString: await edge.pgProxyOf(READ_UPSTREAM) })
+        await cyclotron.connect()
+
+        await timedRead(cyclotron).finally(() => cyclotron.end())
+
+        expect(await held.observed(AbortSignal.timeout(100))).toBe(false)
+    })
+})

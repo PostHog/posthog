@@ -10,7 +10,14 @@ import type { Observation } from '../environment/failover'
 import type { RoleTermination } from '../environment/supervisor'
 import type { CyclotronProbe, Queue } from '../probe/cyclotron-probe'
 import type { WriterSample } from '../probe/writer-probe'
-import { AmbiguousParams, FaultRule, SesRejectParams, SesThrottleParams, WEBHOOK_HOST } from '../provider-edge'
+import {
+    AmbiguousParams,
+    FaultRule,
+    ReadThrottleParams,
+    SesRejectParams,
+    SesThrottleParams,
+    WEBHOOK_HOST,
+} from '../provider-edge'
 import { heldAnswerRule, ruleOf } from '../provider-edge/faults'
 
 export type ValveContext = {
@@ -34,6 +41,7 @@ export type ValveDefinition = Definition & {
     restarts?: readonly z.infer<typeof CdpRole>[]
     journalsIntent?: true
     cyclotronThroughEdge?: true
+    readerThroughEdge?: true
     apply(context: EntryContext, target: string, dose: unknown, holdMs: number, signal: AbortSignal): Promise<Actuation>
 }
 
@@ -259,6 +267,19 @@ export const pgWriterDown: ValveDefinition = {
     apply: ({ environment }) => environment.actuate({ kind: 'edge.fault', rule: ruleOf({ name: 'pg.writer_down' }) }),
 }
 
+export const pgReadThrottle: ValveDefinition = {
+    name: 'pg.read_throttle',
+    params: ReadThrottleParams,
+    target: z.literal('reader'),
+    strandsRunningJobs: false,
+    readerThroughEdge: true,
+    apply: ({ environment }, _target, dose) =>
+        environment.actuate({
+            kind: 'edge.fault',
+            rule: ruleOf({ name: 'pg.read_throttle', params: ReadThrottleParams.parse(dose) }),
+        }),
+}
+
 export const VALVES: ValveDefinition[] = [
     roleKill,
     roleTerminate,
@@ -273,10 +294,18 @@ export const VALVES: ValveDefinition[] = [
     pgEnqueueRefused,
     pgCommitReplyLost,
     pgWriterDown,
+    pgReadThrottle,
 ]
 
-export const cyclotronThroughEdge = (entries: readonly ValveEntry[]): boolean =>
-    entries.some(({ valve }) => VALVES.find(({ name }) => name === valve)?.cyclotronThroughEdge === true)
+export type Routing = { cyclotronThroughEdge: boolean; readerThroughEdge: boolean }
+
+const anyValve = (entries: readonly ValveEntry[], routes: (valve: ValveDefinition) => boolean): boolean =>
+    entries.some(({ valve }) => VALVES.some((definition) => definition.name === valve && routes(definition)))
+
+export const routingOf = (entries: readonly ValveEntry[]): Routing => ({
+    cyclotronThroughEdge: anyValve(entries, (valve) => valve.cyclotronThroughEdge === true),
+    readerThroughEdge: anyValve(entries, (valve) => valve.readerThroughEdge === true),
+})
 
 const POLL_MS = 1000
 

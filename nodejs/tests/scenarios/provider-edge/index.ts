@@ -7,7 +7,7 @@ import { EmailTrackingCodeSigner } from '~/cdp/services/messaging/helpers/tracki
 import { parseJSON } from '~/common/utils/json-parse'
 
 import { createCertificates } from './certificates'
-import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, ruleOf } from './faults'
+import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, isReadThrottle, ruleOf } from './faults'
 import {
     FeedbackEvent,
     FeedbackPlan,
@@ -17,7 +17,7 @@ import {
     notificationOf,
     postFeedback,
 } from './feedback'
-import { PgProxy, startPgProxy } from './postgres'
+import { NO_PG_FAULTS, PgProxy, startPgProxy } from './postgres'
 import { problemsOf } from './problems'
 import { Proxy, serveConnect } from './proxy'
 import {
@@ -33,7 +33,7 @@ import { TRUTH_PAGE_LIMIT, Truth, truthMessageOf } from './truth'
 
 export type { CardFault, FaultRule } from './faults'
 export { FeedbackShares } from './feedback'
-export { AmbiguousParams, SesRejectParams, SesThrottleParams } from './faults'
+export { AmbiguousParams, ReadThrottleParams, SesRejectParams, SesThrottleParams } from './faults'
 export type { SesAttachment, SesMessage } from './ses'
 export { UNIT_EMAIL_DOMAIN } from './ses'
 export type { TruthAttachment, TruthHead, TruthMessage, TruthPage, TruthRecord } from './truth'
@@ -88,10 +88,14 @@ async function appliedBefore(
     }
 }
 
-export function holdOf(fault: HeldFault): FaultHold {
+// A throttle shapes reads that a role makes on its own schedule, so it counts as observed anywhere in its hold.
+export const observedWithinMsOf = (rule: FaultRule): number =>
+    isReadThrottle(rule.answer) ? Infinity : FAULT_OBSERVED_WITHIN_MS
+
+export function holdOf(fault: HeldFault, observedWithinMs = FAULT_OBSERVED_WITHIN_MS): FaultHold {
     return {
         observed: async (holdEnds) =>
-            !holdEnds?.aborted && (await appliedBefore(fault, holdEnds, Date.now() + FAULT_OBSERVED_WITHIN_MS)),
+            !holdEnds?.aborted && (await appliedBefore(fault, holdEnds, Date.now() + observedWithinMs)),
         accepted: (until) => appliedBefore(fault, until, Infinity),
         hits: () => fault.hits?.() ?? Promise.resolve([]),
         release: () => fault.remove(),
@@ -112,6 +116,7 @@ export type ProviderEdge = {
     url: string
     caCertPath?: string
     pgProxyOf(upstream: string): Promise<string>
+    pgReaderOf(upstream: string): Promise<string>
     sent: readonly SesMessage[]
     addFault(rule: FaultRule): string
     firstAppliedAt(faultId: string): number | undefined
@@ -484,17 +489,24 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
     const { port } = server.address() as AddressInfo
     // One proxy per Cyclotron database, opened when a card first routes roles through the edge to it.
     const pgProxies = new Map<string, Promise<PgProxy>>()
-    const pgProxyOf = (upstream: string): Promise<PgProxy> => {
-        const proxy = pgProxies.get(upstream) ?? startPgProxy(upstream, faults)
-        pgProxies.set(upstream, proxy)
-        proxy.catch(() => pgProxies.delete(upstream))
+    const opened = (proxies: Map<string, Promise<PgProxy>>, upstream: string, start: () => Promise<PgProxy>) => {
+        const proxy = proxies.get(upstream) ?? start()
+        proxies.set(upstream, proxy)
+        proxy.catch(() => proxies.delete(upstream))
         return proxy
     }
+    const pgProxyOf = (upstream: string): Promise<PgProxy> =>
+        opened(pgProxies, upstream, () => startPgProxy(upstream, faults))
+    // One proxy per read database, opened when a card first routes the events consumer's reads through the edge.
+    const pgReaders = new Map<string, Promise<PgProxy>>()
+    const pgReaderOf = (upstream: string): Promise<PgProxy> =>
+        opened(pgReaders, upstream, () => startPgProxy(upstream, NO_PG_FAULTS, () => faults.pgReadThrottle()))
 
     return {
         url: `http://127.0.0.1:${port}`,
         caCertPath: certificates?.caCertPath,
         pgProxyOf: async (upstream) => (await pgProxyOf(upstream)).url,
+        pgReaderOf: async (upstream) => (await pgReaderOf(upstream)).url,
         sent,
         addFault: (rule) => faults.add(rule),
         setConfigurationSets: (sets) => {
@@ -505,17 +517,20 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         removeFault: (faultId) => void removeFault(faultId),
         hold: (rule) => {
             const id = faults.add(rule)
-            return holdOf({
-                firstAppliedAt: () => Promise.resolve(faults.firstAppliedAt(id)),
-                hits: () => Promise.resolve(faults.hitsOf(id)),
-                remove: () => Promise.resolve(void removeFault(id)),
-            })
+            return holdOf(
+                {
+                    firstAppliedAt: () => Promise.resolve(faults.firstAppliedAt(id)),
+                    hits: () => Promise.resolve(faults.hitsOf(id)),
+                    remove: () => Promise.resolve(void removeFault(id)),
+                },
+                observedWithinMsOf(rule)
+            )
         },
         clearFaults,
         close: async () => {
             proxy?.close()
             await Promise.all(
-                [...pgProxies.values()].map((pg) =>
+                [...pgProxies.values(), ...pgReaders.values()].map((pg) =>
                     pg.then(
                         (started) => started.close(),
                         () => undefined

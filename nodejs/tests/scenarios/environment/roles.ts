@@ -40,6 +40,9 @@ export const MODES_WITHOUT_A_ROLE: Partial<Record<PluginServerMode, string>> = {
     [PluginServerMode.cdp_hogflow_scheduler]: 'no card runs a scheduled workflow',
 }
 
+// The role whose reads a card can route through the edge: the events consumer loads its workflows there.
+export const READS_THROUGH_EDGE: Role = 'cdp-processed-events'
+
 export const SES_WEBHOOKS_GROUP = 'cdp-ses-webhooks-consumer'
 
 export const INTAKE_TRANSACTIONAL_EMAIL_GROUP = 'cdp-intake-transactional-email-consumer'
@@ -125,7 +128,8 @@ export function roleSpecs(
     settings: Profile['settings'] = {},
     sesValkey: { host: string; port: number } = SES_RATE_LIMITER_VALKEY,
     replicas: Replicas = {},
-    cyclotronThroughEdge?: ThroughEdge
+    cyclotronThroughEdge?: ThroughEdge,
+    readerThroughEdge?: string
 ): RoleSpec[] {
     const {
         AWS_PROFILE: _profile,
@@ -181,6 +185,9 @@ export function roleSpecs(
                 ...(isIntake(id.role) ? { CDP_DLQ_ENABLED: 'true' } : {}),
                 ...configured,
                 ...(cyclotron === undefined ? {} : { CYCLOTRON_NODE_DATABASE_URL: cyclotron }),
+                ...(readerThroughEdge === undefined || id.role !== READS_THROUGH_EDGE
+                    ? {}
+                    : { DATABASE_READONLY_URL: readerThroughEdge }),
                 SES_ENDPOINT: edge.url,
                 HTTPS_PROXY: edge.url,
                 ...(edge.caCertPath ? { NODE_EXTRA_CA_CERTS: edge.caCertPath } : {}),
