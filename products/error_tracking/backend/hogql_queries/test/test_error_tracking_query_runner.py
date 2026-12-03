@@ -40,6 +40,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
+from posthog.hogql.database.database import Database
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client import sync_execute
@@ -411,6 +412,14 @@ class TestErrorTrackingQueryRunner(ClickhouseTestMixin, NonAtomicBaseTestKeepIde
             ErrorTrackingQueryRunner.parse_relative_date_from("-1d", ZoneInfo("America/Los_Angeles")),
             datetime(2022, 1, 9, 0, 0, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
         )
+
+    @time_machine.travel("2022-01-10T12:11:00", tick=False)
+    def test_event_fetch_reuses_the_list_query_database(self):
+        with mock.patch.object(Database, "create_for", wraps=Database.create_for) as create_database:
+            results = self._calculate(withFirstEvent=True)["results"]
+
+        self.assertIsNotNone(results[0]["first_event"])
+        self.assertEqual(create_database.call_count, 1)
 
     def test_event_fetching_defaults_off(self):
         runner = ErrorTrackingQueryRunner(
