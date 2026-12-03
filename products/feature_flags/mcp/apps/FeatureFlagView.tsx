@@ -15,8 +15,8 @@ export interface FeatureFlagData {
     active: boolean
     filters?: {
         groups: Array<{
-            properties: Array<{ key: string; value: unknown; operator?: string; type?: string }>
-            rollout_percentage: number
+            properties?: Array<{ key: string; value: unknown; operator?: string; type?: string }> | null
+            rollout_percentage?: number | null
             variant?: string | null
         }>
         multivariate?: {
@@ -95,7 +95,9 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
                                         </TooltipContent>
                                     </Tooltip>
                                     {groups.map((group, i) => {
-                                        const isCatchAll = group.properties.length === 0 && groups.length > 1
+                                        const properties = group.properties ?? []
+                                        const rollout = group.rollout_percentage ?? 100
+                                        const isCatchAll = properties.length === 0 && groups.length > 1
 
                                         return (
                                             <div key={i} className="flex flex-col gap-2">
@@ -106,15 +108,15 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
                                                     </span>
                                                 )}
                                                 <RolloutBar
-                                                    percentage={group.rollout_percentage}
+                                                    percentage={rollout}
                                                     tooltip={
                                                         isCatchAll
-                                                            ? `${group.rollout_percentage}% of all remaining users`
+                                                            ? `${rollout}% of all remaining users`
                                                             : group.variant
-                                                              ? `${group.rollout_percentage}% of matching users will get ${group.variant}`
+                                                              ? `${rollout}% of matching users will get ${group.variant}`
                                                               : isMultivariate
                                                                 ? 'Percentage of users matching these conditions'
-                                                                : `${group.rollout_percentage}% of matching users will see this flag`
+                                                                : `${rollout}% of matching users will see this flag`
                                                     }
                                                 />
                                                 {group.variant && (
@@ -125,10 +127,8 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
                                                         <Badge variant="info">{group.variant}</Badge>
                                                     </div>
                                                 )}
-                                                {group.properties.length > 0 && (
-                                                    <PropertyFilterList
-                                                        filters={group.properties as PropertyFilter[]}
-                                                    />
+                                                {properties.length > 0 && (
+                                                    <PropertyFilterList filters={properties as PropertyFilter[]} />
                                                 )}
                                             </div>
                                         )
