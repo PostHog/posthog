@@ -675,6 +675,7 @@ export const productRedirects: Record<
         return urls.workflows()
     },
     '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
+    '/workflows/library/templates': () => urls.workflows('library'),
 }
 
 /** This const is auto-generated, as is the whole file */
