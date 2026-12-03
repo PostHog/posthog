@@ -27,6 +27,7 @@ def _only_hooks(
         patch.object(lifecycle, "_registered_saved", list(saved)),
         patch.object(lifecycle, "_product_delete", []),
         patch.object(lifecycle, "_product_saved", []),
+        patch.object(lifecycle, "_product_batch_delete", []),
         patch.object(usages, "_registered", []),
         patch.object(usages, "_product_providers", []),
     ):
@@ -236,6 +237,7 @@ class TestIntegrationLifecycleHooks(BaseTest):
             patch.object(lifecycle, "_registered_saved", []),
             patch.object(lifecycle, "_product_delete", None),
             patch.object(lifecycle, "_product_saved", None),
+            patch.object(lifecycle, "_product_batch_delete", []),
             patch.object(lifecycle, "load_product_modules", return_value=iter([module])) as load,
         ):
             loaded_delete: list[object] = list(lifecycle.delete_hooks())

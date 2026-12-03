@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 
-from django.db import IntegrityError, transaction
+from django.db import DEFAULT_DB_ALIAS, IntegrityError, transaction
 from django.db.models import Count, Q
 
 import structlog
@@ -37,6 +37,7 @@ from posthog.integrations.contracts import (
     UpdatedRows,
 )
 from posthog.integrations.enums import AuthType
+from posthog.integrations.lifecycle import sdk_runs_hooks
 from posthog.integrations.secret_reads import (
     UndecryptedIntegrationSecretError,
     integration_secret_decrypt_counter,
@@ -118,7 +119,8 @@ def peel_secret_layers(row: Integration) -> None:
 
 def _rows() -> IntegrationQuerySet:
     # The GitHub repository cache can be large. Django loads a deferred column when code reads it.
-    return defer_repository_cache_fields(Integration.objects._with_auth(ANY))
+    rows = defer_repository_cache_fields(Integration.objects._with_auth(ANY))
+    return rows.using(DEFAULT_DB_ALIAS) if sdk_runs_hooks() else rows
 
 
 def _auth_type_q(kind: str, auth_type: AuthType) -> Q:
@@ -267,6 +269,8 @@ class DjangoBackend:
         f = cross_team_filter
         # The scope always names kinds here, so Postgres can use the `(kind, integration_id)` index.
         rows = _rows().filter(_scope_q(scope), _cross_team_config_q(f))
+        if f.use_primary:
+            rows = rows.using(DEFAULT_DB_ALIAS)
         if f.team_ids is not None:
             rows = rows.filter(team_id__in=builtins.list(f.team_ids))
         if f.exclude_team_ids:

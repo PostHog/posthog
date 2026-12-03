@@ -2,29 +2,40 @@ import pytest
 from posthog.test.base import BaseTest
 
 from django.db import connection
+from django.db.models.signals import post_save
 from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.constants import AvailableFeature
+from posthog.constants import AvailableFeature, UserType
+from posthog.dbrouter import ReplicaRouter
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 
 from products.access_control.backend.facade import contracts
 from products.access_control.backend.facade.api import (
+    ExternalRoleSyncConflictError,
     InvalidObjectAccessControlError,
     bulk_set_object_access_controls,
     every_member_has_resource_access,
+    get_external_role_reference,
+    has_active_external_role_source,
+    list_active_external_role_sources,
+    mark_external_role_references_orphaned,
     object_ids_restricted_from_any_member,
+    orphan_disconnected_role_source,
     replace_object_access_rules,
+    revoke_auto_role_memberships,
     role_belongs_to_organization,
+    set_external_role_sync,
     set_object_access_control,
     valid_role_member_user_ids,
 )
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
+from products.access_control.backend.models.role_external_reference import RoleExternalReference
 from products.dashboards.backend.models.dashboard import Dashboard
 
 
@@ -481,3 +492,205 @@ class TestRoleReads(BaseTest):
         RoleMembership.objects.create(role=self.role, user=outsider, organization_member=outside_membership)
 
         assert valid_role_member_user_ids(role_id=self.role.id) == [self.user.id]
+
+
+class TestExternalRoleSync(BaseTest):
+    def test_pages_distinct_organizations_with_active_external_sources(self) -> None:
+        second = Organization.objects.create(name="Second")
+        inactive = Organization.objects.create(name="Inactive")
+        auto, manual = contracts.RoleSyncMode.AUTO, contracts.RoleSyncMode.MANUAL
+        references = (
+            (self.organization, "github", auto, None),
+            (self.organization, "github", auto, None),
+            (second, "github", auto, None),
+            (inactive, "github", auto, inactive.created_at),
+            (inactive, "github", manual, None),
+            (inactive, "slack", auto, None),
+        )
+        for i, (org, provider, mode, orphaned_at) in enumerate(references):
+            role = Role.objects.create(organization=org, name=f"Role {i}")
+            RoleExternalReference.objects.create(
+                organization=org,
+                role=role,
+                provider=provider,
+                provider_organization_id="example",
+                provider_role_id=str(role.id),
+                provider_role_name=role.name,
+                sync_mode=mode,
+                orphaned_at=orphaned_at,
+            )
+
+        first_id, second_id = sorted((self.organization.id, second.id))
+        with self.settings(DATABASE_ROUTERS=[ReplicaRouter(["RoleExternalReference"])]):
+            assert has_active_external_role_source(
+                organization_id=self.organization.id, provider="github", provider_organization_id="example"
+            )
+        assert list_active_external_role_sources(provider="github", after_organization_id=None, limit=10) == [
+            first_id,
+            second_id,
+        ]
+        assert list_active_external_role_sources(provider="github", after_organization_id=None, limit=1) == [first_id]
+        assert list_active_external_role_sources(provider="github", after_organization_id=first_id, limit=1) == [
+            second_id
+        ]
+        assert list_active_external_role_sources(provider="github", after_organization_id=second_id, limit=1) == []
+
+    def test_only_one_reference_can_control_the_roster_until_paused(self) -> None:
+        role = Role.objects.create(name="Support", organization=self.organization)
+
+        def reference_for(provider_role_id: str) -> contracts.ExternalRoleReference:
+            row = RoleExternalReference.objects.create(
+                organization=self.organization,
+                role=role,
+                provider="github",
+                provider_organization_id="example",
+                provider_role_id=provider_role_id,
+                provider_role_name=provider_role_id,
+            )
+            return get_external_role_reference(organization_id=self.organization.id, reference_id=row.id)
+
+        def enable(reference: contracts.ExternalRoleReference, members: list[int]) -> contracts.ExternalRoleReference:
+            return set_external_role_sync(
+                organization_id=self.organization.id,
+                reference=reference,
+                sync_mode=contracts.RoleSyncMode.AUTO,
+                desired_user_ids=members,
+                synced_at=reference.updated_at,
+            )
+
+        first, second = reference_for("123"), reference_for("456")
+        first = enable(first, [self.user.id])
+        first = enable(first, [self.user.id])
+        with pytest.raises(ExternalRoleSyncConflictError):
+            enable(second, [])
+        assert valid_role_member_user_ids(role_id=role.id) == [self.user.id]
+        for _ in range(2):
+            first = set_external_role_sync(
+                organization_id=self.organization.id,
+                reference=first,
+                sync_mode=contracts.RoleSyncMode.MANUAL,
+                desired_user_ids=None,
+                synced_at=None,
+            )
+        assert enable(second, []).sync_mode == contracts.RoleSyncMode.AUTO
+        assert valid_role_member_user_ids(role_id=role.id) == []
+
+    def test_revocation_removes_only_the_selected_members_automatic_provider_grants(self) -> None:
+        other_org = Organization.objects.create(name="Other organization")
+        OrganizationMembership.objects.create(organization=other_org, user=self.user)
+        auto, manual = contracts.RoleSyncMode.AUTO, contracts.RoleSyncMode.MANUAL
+        roles = {}
+        for name, org, provider, mode in (
+            ("automatic", self.organization, "github", auto),
+            ("paused", self.organization, "github", manual),
+            ("manual", self.organization, None, manual),
+            ("other provider", self.organization, "slack", auto),
+            ("other organization", other_org, "github", auto),
+        ):
+            role = Role.objects.create(organization=org, name=name)
+            roles[name] = role
+            if provider:
+                RoleExternalReference.objects.create(
+                    role=role,
+                    organization=org,
+                    provider=provider,
+                    provider_organization_id="example",
+                    provider_role_id=str(role.id),
+                    provider_role_name=name,
+                    sync_mode=mode,
+                )
+            RoleMembership.objects.create(role=role, user=self.user)
+
+        other = User.objects.create_and_join(self.organization, "other@example.com", None)
+        service = User.objects.create_and_join(self.organization, "service@example.com", None)
+        User.objects.filter(pk=service.pk).update(type=UserType.SERVICE_ACCOUNT)
+        for user in (other, service):
+            RoleMembership.objects.create(role=roles["automatic"], user=user)
+
+        for member in (
+            service.organization_memberships.get(organization=self.organization),
+            self.organization_membership,
+        ):
+            revoke_auto_role_memberships(
+                organization_id=self.organization.id, organization_member_id=member.id, provider="github"
+            )
+
+        assert set(valid_role_member_user_ids(role_id=roles["automatic"].id)) == {other.pk, service.pk}
+        assert set(RoleMembership.objects.filter(user=self.user).values_list("role__name", flat=True)) == {
+            "paused",
+            "manual",
+            "other provider",
+            "other organization",
+        }
+
+    def test_bulk_sync_notifies_receivers_and_orphaning_revokes_only_the_auto_role(self) -> None:
+        role = Role.objects.create(name="Engineering", organization=self.organization)
+        manual = Role.objects.create(name="Design", organization=self.organization)
+        joined = User.objects.create_and_join(self.organization, "joined@example.com", "password")
+        bot = User.objects.create_and_join(self.organization, "bot@example.com", "password")
+        User.objects.filter(pk=bot.pk).update(type=UserType.SERVICE_ACCOUNT)
+        RoleMembership.objects.create(role=role, user=self.user)
+        RoleMembership.objects.create(role=role, user=bot)
+        RoleMembership.objects.create(role=manual, user=self.user)
+
+        def mapped(role: Role) -> contracts.ExternalRoleReference:
+            row = RoleExternalReference.objects.create(
+                organization=self.organization,
+                role=role,
+                provider="github",
+                provider_organization_id="example",
+                provider_role_id=str(role.id),
+                provider_role_name=role.name,
+            )
+            return get_external_role_reference(organization_id=self.organization.id, reference_id=row.id)
+
+        automatic, manual_ref = mapped(role), mapped(manual)
+        saved = {}
+
+        def on_save(sender, instance, created, **kwargs):
+            saved[instance.user_id] = (created, instance.organization_member_id, instance.pk)
+
+        post_save.connect(on_save, sender=RoleMembership)
+        try:
+            with (
+                self.settings(DATABASE_ROUTERS=[ReplicaRouter(["RoleMembership", "OrganizationMembership"])]),
+                CaptureQueriesContext(connection) as queries,
+            ):
+                set_external_role_sync(
+                    organization_id=self.organization.id,
+                    reference=automatic,
+                    sync_mode=contracts.RoleSyncMode.AUTO,
+                    desired_user_ids=[self.user.pk, joined.pk],
+                    synced_at=automatic.updated_at,
+                )
+        finally:
+            post_save.disconnect(on_save, sender=RoleMembership)
+        membership_writes = [q["sql"] for q in queries if q["sql"].startswith('INSERT INTO "ee_rolemembership"')]
+        assert len(membership_writes) == 1
+        assert {user_id: state[0] for user_id, state in saved.items()} == {self.user.pk: False, joined.pk: True}
+        assert set(
+            RoleMembership.objects.filter(role=role, user_id__in=saved).values_list("organization_member_id", "id")
+        ) == {(member_id, pk) for _, member_id, pk in saved.values()}
+        assert (
+            mark_external_role_references_orphaned(
+                organization_id=self.organization.id, reference_ids=[automatic.id], orphaned_at=automatic.updated_at
+            )
+            == 0
+        )
+        RoleExternalReference.objects.filter(pk=manual_ref.id).update(provider_organization_id="moved")
+        assert (
+            orphan_disconnected_role_source(
+                organization_id=self.organization.id, provider="github", provider_organization_id="EXAMPLE"
+            )
+            == 1
+        )
+        assert (
+            get_external_role_reference(organization_id=self.organization.id, reference_id=manual_ref.id).orphaned_at
+            is None
+        )
+        assert (
+            mark_external_role_references_orphaned(organization_id=self.organization.id, reference_ids=[manual_ref.id])
+            == 1
+        )
+        assert set(valid_role_member_user_ids(role_id=role.id)) == {bot.pk}
+        assert set(valid_role_member_user_ids(role_id=manual.id)) == {self.user.pk}

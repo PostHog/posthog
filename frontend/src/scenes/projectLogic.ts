@@ -103,7 +103,11 @@ export interface projectLogicActions {
             name: string
         }
     }
-    deleteProject: (project: ProjectType) => {
+    deleteProject: (
+        project: ProjectType,
+        onRoleBlocked?: (detail: string) => void
+    ) => {
+        onRoleBlocked: ((detail: string) => void) | undefined
         project: ProjectType
     }
     deleteProjectFailure: () => {
@@ -198,7 +202,7 @@ export type projectLogicType = MakeLogicType<
 export const projectLogic = kea<projectLogicType>([
     path(['scenes', 'projectLogic']),
     actions({
-        deleteProject: (project: ProjectType) => ({ project }),
+        deleteProject: (project: ProjectType, onRoleBlocked?: (detail: string) => void) => ({ project, onRoleBlocked }),
         deleteProjectSuccess: true,
         deleteProjectFailure: true,
         guardPendingDeletion: (pathname: string, isPendingDeletion: boolean | null | undefined) => ({
@@ -367,14 +371,18 @@ export const projectLogic = kea<projectLogicType>([
                 router.actions.replace(urls.projectHomepage())
             }
         },
-        deleteProject: async ({ project }) => {
+        deleteProject: async ({ project, onRoleBlocked }) => {
             try {
                 // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. organizationsProjectsDestroy() from '~/generated/core/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
                 await api.delete(`api/projects/${project.id}`)
                 actions.deleteProjectSuccess()
             } catch (e) {
-                const apiError = e as Record<string, any>
-                lemonToast.error(apiError.detail || 'Failed to delete project. Please try again.')
+                const error = e as ApiError
+                if (error.code === 'project_deletion_blocked_by_role' && error.detail && onRoleBlocked) {
+                    onRoleBlocked(error.detail)
+                } else {
+                    lemonToast.error(error.detail || 'Failed to delete project. Please try again.')
+                }
                 actions.deleteProjectFailure()
             }
         },

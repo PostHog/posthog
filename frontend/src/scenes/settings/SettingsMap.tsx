@@ -27,6 +27,7 @@ import { OrganizationMembershipLevel } from 'lib/constants'
 import { PersonalPosthogConnections } from 'lib/integrations/PosthogConnect'
 import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { retryImport } from 'lib/utils/retryImport'
+import { ChunkLoadErrorBoundary } from 'scenes/ChunkLoadErrorBoundary'
 import { DefaultMinimumDetectableEffect } from 'scenes/experiments/DefaultMinimumDetectableEffect'
 import { GitHub, GitLab, Linear, Slack } from 'scenes/integrations/definitions'
 import { AgentPersonalInstructionsSettings } from 'scenes/settings/environment/AgentPersonalInstructionsSettings'
@@ -97,7 +98,6 @@ import { ProjectEventsTableSetting } from 'products/product_analytics/frontend/s
 import { AgentSteeringSection } from 'products/signals/frontend/inbox/components/config/AgentSteeringSection'
 import { SelfDrivingSection } from 'products/signals/frontend/inbox/components/config/SelfDrivingSection'
 import { SlackNotificationsSection } from 'products/signals/frontend/inbox/components/config/SlackNotificationsSection'
-import { SelfDrivingCodeAccessSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingCodeAccessSetting'
 import { SelfDrivingUsageSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingUsageSetting'
 import { SlackAppSettings } from 'products/slack_app/frontend/settings/SlackAppSettings'
 import { TracingRetentionSettingsBlock } from 'products/tracing/frontend/components/TracingRetention/TracingRetentionSettings'
@@ -249,6 +249,14 @@ const EvalSuggestionsSettings = lazy(() =>
     retryImport(() =>
         import('@posthog/products-ai-observability/frontend/settings/EvalSuggestionsSettings').then((m) => ({
             default: m.EvalSuggestionsSettings,
+        }))
+    )
+)
+
+const SelfDrivingCodeAccessSetting = lazy(() =>
+    retryImport(() =>
+        import('products/signals/frontend/inbox/components/settings/SelfDrivingCodeAccessSetting').then((m) => ({
+            default: m.SelfDrivingCodeAccessSetting,
         }))
     )
 )
@@ -1635,7 +1643,13 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'self-driving-code-access',
                 title: 'Code access',
                 description: 'Connect GitHub so agents can read repositories and open pull requests.',
-                component: <SelfDrivingCodeAccessSetting />,
+                component: (
+                    <ChunkLoadErrorBoundary>
+                        <Suspense fallback={<Spinner />}>
+                            <SelfDrivingCodeAccessSetting />
+                        </Suspense>
+                    </ChunkLoadErrorBoundary>
+                ),
                 keywords: ['github', 'repositories', 'repo routing', 'code access'],
             },
             {

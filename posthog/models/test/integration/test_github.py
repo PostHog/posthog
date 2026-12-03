@@ -17,6 +17,7 @@ from django.utils import timezone
 
 import jwt
 import requests
+import responses
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from parameterized import parameterized
@@ -1601,7 +1602,7 @@ class TestGitHubIntegrationModel(BaseTest):
         integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
         github = GitHubIntegration(integration, source="test", priority=Priority.CRITICAL)
         first = MagicMock(status_code=200)
-        first.json.return_value = [{"login": "alice"}]
+        first.json.return_value = [{"login": "alice"}, {"id": 44}]
         second = MagicMock(status_code=200 if complete else 403, text="Resource not accessible by integration")
         second.json.return_value = [{"login": "bob"}]
         with patch.object(
@@ -1610,6 +1611,37 @@ class TestGitHubIntegrationModel(BaseTest):
             result = github.list_team_members("PostHog", "team-devex")
         assert {key: result[key] for key in expected} == expected
         assert mock_pages.call_args.args[0] == "https://api.github.com/orgs/PostHog/teams/team-devex/members"
+
+    def test_get_user_id_by_login_requires_a_matching_account(self) -> None:
+        integration = self.create_integration(sensitive_config={"access_token": "ACCESS_TOKEN"})
+        github = GitHubIntegration(integration, source="test", priority=Priority.CRITICAL)
+        with responses.RequestsMock() as github_api:
+            endpoint = "https://api.github.com/users/alice"
+            github_api.get(endpoint, json={"login": "Alice", "id": 88})
+            github_api.get(endpoint, json={"login": "another-account", "id": 89})
+            github_api.get(endpoint, json={"login": "Alice", "id": True})
+            github_api.get(endpoint, status=404)
+            assert github.get_user_id_by_login("alice") == 88
+            assert github.get_user_id_by_login("alice") is None
+            assert github.get_user_id_by_login("alice") is None
+            assert github.get_user_id_by_login("alice") is None
+
+    def test_list_team_members_by_id_uses_the_linked_team_and_requires_a_complete_roster(self) -> None:
+        integration = self.create_integration(
+            config={"account": {"name": "example-org"}}, sensitive_config={"access_token": "ACCESS_TOKEN"}
+        )
+        github = GitHubIntegration(integration, source="test", priority=Priority.CRITICAL)
+        members_url = "https://api.github.com/organizations/123/team/42/members"
+        with responses.RequestsMock() as github_api:
+            github_api.get("https://api.github.com/orgs/example-org", json={"id": 123})
+            github_api.get(members_url, json=[{"login": "Alice", "id": 88}, {}])
+            github_api.get(members_url, json=[{"login": "Alice", "id": 88}])
+            assert not github.list_team_members_by_id(42)["success"]
+            assert github.list_team_members_by_id(42) == {
+                "success": True,
+                "logins": ["Alice"],
+                "member_ids_by_login": {"alice": 88},
+            }
 
     @parameterized.expand(
         [

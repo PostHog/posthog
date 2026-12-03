@@ -20,6 +20,7 @@ from products.signals.backend.tasks import (
     sweep_monitoring_tracker_issues,
     sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
+    sync_all_github_identity_mappings,
     sync_pending_signals_refund_credits,
 )
 
@@ -39,5 +40,6 @@ __all__ = [
     "sweep_monitoring_tracker_issues",
     "sweep_signal_scout_fleet",
     "sweep_stuck_research_reports",
+    "sync_all_github_identity_mappings",
     "sync_pending_signals_refund_credits",
 ]

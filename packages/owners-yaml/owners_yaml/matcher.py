@@ -114,11 +114,12 @@ def _char_class(seg: str, start: int) -> tuple[str, int] | None:
     return None
 
 
-def _seg_to_regex(seg: str) -> re.Pattern[str]:
-    """Compile one pattern segment (may contain ``*``, ``?``, ``[...]`` classes and
-    ``\\`` escapes) into an anchored regex matching exactly one path segment (never
-    crossing ``/``)."""
+def _segment_matcher(seg: str) -> Callable[[str], bool]:
+    """Match fixed-width runs in order. Taking the earliest interior match leaves
+    the most room for later runs, so a star never needs to revisit a choice."""
+    runs: list[re.Pattern[str]] = []
     out = ["^"]
+    last_bracket = seg.rfind("]")
     i = 0
     while i < len(seg):
         ch = seg[i]
@@ -126,7 +127,7 @@ def _seg_to_regex(seg: str) -> re.Pattern[str]:
             out.append(re.escape(seg[i + 1]))
             i += 2
             continue
-        if ch == "[":
+        if ch == "[" and i < last_bracket:
             compiled = _char_class(seg, i)
             if compiled is not None:
                 out.append(compiled[0])
@@ -134,14 +135,26 @@ def _seg_to_regex(seg: str) -> re.Pattern[str]:
                 continue
             out.append(re.escape(ch))
         elif ch == "*":
-            out.append("[^/]*")
+            runs.append(re.compile("".join(out)))
+            out.clear()
         elif ch == "?":
             out.append("[^/]")
         else:
             out.append(re.escape(ch))
         i += 1
     out.append("$")
-    return re.compile("".join(out))
+    runs.append(re.compile("".join(out)))
+
+    def matches(segment: str) -> bool:
+        start = 0
+        for run in runs:
+            match = run.search(segment, start)
+            if match is None:
+                return False
+            start = match.end()
+        return True
+
+    return matches
 
 
 class _Token:
@@ -209,8 +222,7 @@ class PatternMatcher:
             elif seg == "*":
                 self._tokens.append(_Token("one", lambda s: len(s) >= 1))
             else:
-                regex = _seg_to_regex(seg)
-                self._tokens.append(_Token("lit", lambda s, r=regex: bool(r.match(s))))
+                self._tokens.append(_Token("lit", _segment_matcher(seg)))
 
     def test(self, path: str) -> bool:
         prefix = self._literal_prefix

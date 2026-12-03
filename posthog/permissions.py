@@ -252,6 +252,14 @@ class OrganizationAdminWritePermissions(BasePermission):
         return _can_in_required_organization(request, extract_organization(object, view), Action.EDIT)
 
 
+def can_manage_organization_roles(request: Request, organization: Organization) -> bool:
+    return (
+        not get_authenticator_scoped_team_ids(request.successful_authenticator)
+        and not scopes_caller_lacks(request, ["organization:write"])
+        and _can_in_required_organization(request, organization, Action.EDIT)
+    )
+
+
 class OrganizationAdminReadPermissions(BasePermission):
     """
     Require organization admin or owner level for ALL access, including reads.

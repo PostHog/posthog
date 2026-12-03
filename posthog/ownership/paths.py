@@ -5,6 +5,7 @@ needs no team and gets whoever owes the work now.
 """
 
 from collections.abc import Mapping, Sequence
+from dataclasses import field
 
 import structlog
 from owners_yaml import OwnersResolver
@@ -39,6 +40,8 @@ class PathOwnership:
     team_by_path: Mapping[str, str]
     registry: Mapping[str, TeamEntry]
     resolved: bool
+    owners_by_path: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    github_org: str | None = None
 
 
 def _team(owners: list[str] | None) -> str:
@@ -47,11 +50,14 @@ def _team(owners: list[str] | None) -> str:
 
 
 def own_paths(files: RepoFiles, root: str, paths: list[str]) -> PathOwnership:
-    owners = OwnersResolver(source=files).map(paths)
+    resolver = OwnersResolver(source=files)
+    owners = resolver.map(paths)
     return PathOwnership(
         team_by_path={path: _team(owners[path].owners) for path in paths},
         registry=teams_registry(root),
         resolved=True,
+        owners_by_path={path: tuple(entry.owners or ()) for path, entry in owners.items()},
+        github_org=resolver.settings().github_org,
     )
 
 

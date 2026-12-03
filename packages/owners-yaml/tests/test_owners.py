@@ -16,6 +16,7 @@ from owners_yaml import (
     newly_unowned,
     owner_handle,
     package_dirs_from,
+    path_matches_pattern,
     project,
     runner_for_path,
     spellings,
@@ -40,6 +41,20 @@ def _write(root: Path, rel: str, text: str) -> None:
     p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("reports/notes-v1-to-v3.md", True),
+        ("reports/notes-v1-v2.md-v3.md", True),
+        ("reports/notes-v3.md", False),
+        ("reports/notes-v1-v2.md.bak", False),
+        ("reports/notes-v1/to-v3.md", False),
+    ],
+)
+def test_stars_separate_nonoverlapping_parts_of_one_filename(path: str, expected: bool) -> None:
+    assert path_matches_pattern("reports/*-v[0-9]*-v?.md", path) is expected
 
 
 def test_invalid_rule_glob_is_a_schema_error_not_a_crash(tmp_path: Path) -> None:

@@ -977,6 +977,20 @@ export interface PaginatedRoleMembershipListApi {
     results: RoleMembershipApi[]
 }
 
+export interface RoleOptionApi {
+    id: string
+    name: string
+}
+
+export interface PaginatedRoleOptionListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: RoleOptionApi[]
+}
+
 export interface _WelcomeInviterApi {
     name: string
     email: string
@@ -1653,6 +1667,17 @@ export type RolesListParams = {
 }
 
 export type RolesRoleMembershipsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+}
+
+export type RolesOptionsListParams = {
     /**
      * Number of results to return per page.
      */

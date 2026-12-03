@@ -113,6 +113,19 @@ export interface OrganizationIntegrationApi {
     readonly created_by: UserBasicApi
 }
 
+/**
+ * * `manual` - Manual
+ * * `proposed` - Proposed
+ * * `auto` - Auto
+ */
+export type RoleSyncModeEnumApi = (typeof RoleSyncModeEnumApi)[keyof typeof RoleSyncModeEnumApi]
+
+export const RoleSyncModeEnumApi = {
+    Manual: 'manual',
+    Proposed: 'proposed',
+    Auto: 'auto',
+} as const
+
 export interface RoleExternalReferenceApi {
     readonly id: string
     /**
@@ -143,8 +156,30 @@ export interface RoleExternalReferenceApi {
     provider_role_name: string
     /** PostHog role UUID this external role maps to. */
     role: string
+    /** How membership updates from the external team apply (`manual`, `proposed`, or `auto`).
+     *
+     * * `manual` - Manual
+     * * `proposed` - Proposed
+     * * `auto` - Auto */
+    readonly sync_mode: RoleSyncModeEnumApi
+    /**
+     * Matching evidence for organization admins and owners.
+     * @nullable
+     */
+    readonly match_reason: string | null
+    /**
+     * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
+     * @nullable
+     */
+    readonly orphaned_at: string | null
+    /**
+     * Timestamp of the most recent external team sync.
+     * @nullable
+     */
+    readonly last_synced_at: string | null
     readonly created_at: string
-    readonly created_by: UserBasicApi
+    readonly updated_at: string
+    readonly created_by: UserBasicApi | null
 }
 
 export interface PaginatedRoleExternalReferenceListApi {
@@ -154,6 +189,62 @@ export interface PaginatedRoleExternalReferenceListApi {
     /** @nullable */
     previous?: string | null
     results: RoleExternalReferenceApi[]
+}
+
+export interface PatchedRoleExternalReferenceApi {
+    readonly id?: string
+    /**
+     * Integration kind (e.g., github, linear, jira, slack).
+     * @maxLength 32
+     */
+    provider?: string
+    /**
+     * Provider organization/workspace/site identifier.
+     * @maxLength 255
+     */
+    provider_organization_id?: string
+    /**
+     * Stable provider role identifier.
+     * @maxLength 255
+     */
+    provider_role_id?: string
+    /**
+     * Human-friendly provider role identifier.
+     * @maxLength 255
+     * @nullable
+     */
+    provider_role_slug?: string | null
+    /**
+     * Display name of the provider role.
+     * @maxLength 255
+     */
+    provider_role_name?: string
+    /** PostHog role UUID this external role maps to. */
+    role?: string
+    /** How membership updates from the external team apply (`manual`, `proposed`, or `auto`).
+     *
+     * * `manual` - Manual
+     * * `proposed` - Proposed
+     * * `auto` - Auto */
+    readonly sync_mode?: RoleSyncModeEnumApi
+    /**
+     * Matching evidence for organization admins and owners.
+     * @nullable
+     */
+    readonly match_reason?: string | null
+    /**
+     * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
+     * @nullable
+     */
+    readonly orphaned_at?: string | null
+    /**
+     * Timestamp of the most recent external team sync.
+     * @nullable
+     */
+    readonly last_synced_at?: string | null
+    readonly created_at?: string
+    readonly updated_at?: string
+    readonly created_by?: UserBasicApi | null
 }
 
 export interface RoleLookupResponseApi {
@@ -1362,6 +1453,20 @@ export type RoleExternalReferencesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * Filter references by integration kind (e.g., github, linear, jira, slack).
+     * @minLength 1
+     */
+    provider?: string
+    /**
+     * Filter references by provider organization/workspace/site identifier.
+     * @minLength 1
+     */
+    provider_organization_id?: string
+    /**
+     * Filter references mapped to a specific PostHog role UUID.
+     */
+    role_id?: string
 }
 
 export type RoleExternalReferencesLookupRetrieveParams = {

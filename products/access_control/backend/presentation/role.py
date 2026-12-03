@@ -7,7 +7,10 @@ from django.db.models import Prefetch, QuerySet
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from rest_framework import mixins, serializers, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.request import Request
+from rest_framework.response import Response
 from social_django.models import UserSocialAuth
 
 from posthog.api.organization_member import OrganizationMemberSerializer
@@ -134,12 +137,31 @@ class RoleSerializer(serializers.ModelSerializer):
         return organization.default_role_id == role.id
 
 
+class RoleOptionSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    name = serializers.CharField()
+
+
 @extend_schema(extensions={"x-product": "platform_features"})
 class RoleViewSet(RestrictedMemberVisibilityMixin, TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "organization"
+    scope_object_read_actions = ["list", "retrieve", "role_options"]
     serializer_class = RoleSerializer
     queryset = Role.objects.prefetch_related(role_memberships_prefetch())
     permission_classes = [OrganizationAdminWritePermissions, TimeSensitiveActionPermission]
+
+    @extend_schema(
+        operation_id="roles_options_list",
+        description="List role IDs and names for an organization role picker.",
+        responses=RoleOptionSerializer(many=True),
+    )
+    @action(detail=False, methods=["get"], url_path="options")
+    def role_options(self, request: Request, **kwargs: object) -> Response:
+        roles = (
+            self.filter_queryset(self.get_queryset()).prefetch_related(None).order_by("name", "id").values("id", "name")
+        )
+        page = self.paginate_queryset(roles)
+        return self.get_paginated_response(page) if page is not None else Response(list(roles))
 
     def get_serializer_context(self) -> dict:
         context = super().get_serializer_context()

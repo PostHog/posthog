@@ -217,6 +217,53 @@ export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Manually assign a GitHub username to an active PostHog organization member.
+ * @summary Create or override a GitHub member mapping
+ */
+export const signalsGithubIdentityCreateBodyGithubLoginMax = 255
+
+export const SignalsGithubIdentityCreateBody = /* @__PURE__ */ zod.object({
+    organization_member_id: zod.uuid().describe('PostHog organization membership UUID shown in this mapping.'),
+    github_login: zod
+        .string()
+        .max(signalsGithubIdentityCreateBodyGithubLoginMax)
+        .describe('GitHub username to link (with or without leading `@`).'),
+})
+
+/**
+ * Confirm a proposed GitHub handle mapping. Members may confirm their own proposal; admins may confirm any.
+ * @summary Confirm a proposed GitHub member mapping
+ */
+export const SignalsGithubIdentityConfirmCreateBody = /* @__PURE__ */ zod.object({
+    organization_member_id: zod.uuid().describe('PostHog organization membership UUID shown in this mapping.'),
+})
+
+/**
+ * Reject a proposed GitHub handle mapping and record a negative constraint so it is not re-proposed.
+ * @summary Reject a proposed GitHub member mapping
+ */
+export const SignalsGithubIdentityRejectCreateBody = /* @__PURE__ */ zod.object({
+    organization_member_id: zod.uuid().describe('PostHog organization membership UUID shown in this mapping.'),
+})
+
+/**
+ * Sync role members once (`once`), keep the role in sync (`auto`), or pause automatic sync (`manual`).
+ * @summary Apply sync mode to a GitHub role reference
+ */
+export const SignalsGithubIdentityApplyRoleSyncCreateBody = /* @__PURE__ */ zod.object({
+    reference_id: zod.uuid().describe('UUID of the `RoleExternalReference` to update.'),
+    updated_at: zod.iso
+        .datetime({ offset: true })
+        .describe('Last modification time of the external role reference being reviewed.'),
+    mode: zod
+        .enum(['once', 'auto', 'manual'])
+        .describe('\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only')
+        .describe(
+            'Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).\n\n\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only'
+        ),
+})
+
+/**
  * @summary Monitor a pull request
  */
 export const signalsMonitorPrCreateBodyPrUrlMax = 500

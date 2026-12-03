@@ -9,6 +9,7 @@ from typing import Any
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
+from posthog.integrations.lifecycle import run_batch_delete_hooks, sdk_runs_hooks
 from posthog.integrations.mirror.schedule import schedule_mirror
 from posthog.models.integration.model import Integration
 
@@ -22,4 +23,6 @@ def mirror_saved_integration(
 
 @receiver(post_delete, sender=Integration, dispatch_uid="integration_mirror_deleted")
 def mirror_deleted_integration(sender: type[Integration], instance: Integration, **kwargs: Any) -> None:
+    if not sdk_runs_hooks():
+        run_batch_delete_hooks([instance])
     schedule_mirror(instance.team_id, instance.kind, instance.id, deleted=True)

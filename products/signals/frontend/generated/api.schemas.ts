@@ -1124,6 +1124,169 @@ export interface SignalTeamConfigApi {
 }
 
 /**
+ * * `verified` - Verified
+ * * `confirmed` - Confirmed
+ * * `proposed` - Proposed
+ * * `unmatched` - Unmatched
+ */
+export type GitHubMemberMappingStatusEnumApi =
+    (typeof GitHubMemberMappingStatusEnumApi)[keyof typeof GitHubMemberMappingStatusEnumApi]
+
+export const GitHubMemberMappingStatusEnumApi = {
+    Verified: 'verified',
+    Confirmed: 'confirmed',
+    Proposed: 'proposed',
+    Unmatched: 'unmatched',
+} as const
+
+export interface GitHubMemberMappingApi {
+    /** UUID of the GitHub member mapping row. */
+    readonly id: string
+    /**
+     * PostHog organization membership UUID matched to this GitHub handle, or null when unmatched.
+     * @nullable
+     */
+    readonly organization_member_id: string | null
+    /**
+     * PostHog user integer ID for the matched member, or null when unmatched.
+     * @nullable
+     */
+    readonly user_id: number | null
+    /**
+     * PostHog user UUID for the matched member, or null when unmatched.
+     * @nullable
+     */
+    readonly user_uuid: string | null
+    /**
+     * Email address of the matched PostHog member, or null when unmatched.
+     * @nullable
+     */
+    readonly user_email: string | null
+    /**
+     * First name of the matched PostHog member, or null when unmatched.
+     * @nullable
+     */
+    readonly user_first_name: string | null
+    /**
+     * Last name of the matched PostHog member, or null when unmatched.
+     * @nullable
+     */
+    readonly user_last_name: string | null
+    /** Normalized lowercased GitHub login (without leading `@`). */
+    readonly github_login: string
+    /**
+     * Numeric GitHub account ID when known.
+     * @nullable
+     */
+    readonly github_user_id: number | null
+    /** Verification state: `verified`, `confirmed`, `proposed`, or `unmatched`.
+     *
+     * * `verified` - Verified
+     * * `confirmed` - Confirmed
+     * * `proposed` - Proposed
+     * * `unmatched` - Unmatched */
+    readonly status: GitHubMemberMappingStatusEnumApi
+    /** Whether GitHub OAuth or an organization admin verified this mapping for role sync. */
+    readonly role_sync_approved: boolean
+    /** Confidence score between 0.0 and 1.0. */
+    readonly confidence: number
+    /** Matching evidence for organization admins and owners. */
+    readonly reason: string
+    /**
+     * When automated evaluation last checked this GitHub handle.
+     * @nullable
+     */
+    readonly last_evaluated_at: string | null
+    /** When this mapping record was last modified. */
+    readonly updated_at: string
+}
+
+/**
+ * * `idle` - Idle
+ * * `running` - Running
+ * * `succeeded` - Succeeded
+ * * `failed` - Failed
+ */
+export type GitHubIdentitySyncStatusEnumApi =
+    (typeof GitHubIdentitySyncStatusEnumApi)[keyof typeof GitHubIdentitySyncStatusEnumApi]
+
+export const GitHubIdentitySyncStatusEnumApi = {
+    Idle: 'idle',
+    Running: 'running',
+    Succeeded: 'succeeded',
+    Failed: 'failed',
+} as const
+
+export interface GitHubMemberMappingListResponseApi {
+    /** Total number of visible mappings matching the search. */
+    readonly count: number
+    /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
+    readonly mappings: readonly GitHubMemberMappingApi[]
+    /** Status of the latest requested GitHub sync.
+     *
+     * * `idle` - Idle
+     * * `running` - Running
+     * * `succeeded` - Succeeded
+     * * `failed` - Failed */
+    readonly sync_status: GitHubIdentitySyncStatusEnumApi
+    /** True while a background GitHub identity and role sync is running for this organization. */
+    readonly sync_in_progress: boolean
+}
+
+export interface GitHubMemberMappingUpsertApi {
+    /** PostHog organization membership UUID shown in this mapping. */
+    organization_member_id: string
+    /**
+     * GitHub username to link (with or without leading `@`).
+     * @maxLength 255
+     */
+    github_login: string
+}
+
+export interface GitHubIdentityErrorApi {
+    /** Why the request failed. */
+    detail: string
+}
+
+export interface GitHubMemberMappingReviewApi {
+    /** PostHog organization membership UUID shown in this mapping. */
+    organization_member_id: string
+}
+
+/**
+ * * `once` - Sync once
+ * * `auto` - Keep in sync
+ * * `manual` - Manual only
+ */
+export type RoleSyncActionModeEnumApi = (typeof RoleSyncActionModeEnumApi)[keyof typeof RoleSyncActionModeEnumApi]
+
+export const RoleSyncActionModeEnumApi = {
+    Once: 'once',
+    Auto: 'auto',
+    Manual: 'manual',
+} as const
+
+export interface ApplyRoleSyncRequestApi {
+    /** UUID of the `RoleExternalReference` to update. */
+    reference_id: string
+    /** Last modification time of the external role reference being reviewed. */
+    updated_at: string
+    /** Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).
+     *
+     * * `once` - Sync once
+     * * `auto` - Keep in sync
+     * * `manual` - Manual only */
+    mode: RoleSyncActionModeEnumApi
+}
+
+export interface GitHubIdentitySyncResponseApi {
+    /** True when at least one GitHub organization installation lacked `members: read` permission. */
+    readonly skipped_missing_members_permission: boolean
+    /** True when an on-demand background sandbox sync was queued for the organization. */
+    readonly sync_queued: boolean
+}
+
+/**
  * * `not_started` - Not started
  * * `in_progress` - In progress
  * * `active` - Active
@@ -14704,6 +14867,22 @@ export const SignalsAnomaliesSearchRetrieveViewedWithinDays = {
     Number45: 45,
     Number90: 90,
 } as const
+
+export type SignalsGithubIdentityListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 200
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Search by GitHub login, member name, or email.
+     */
+    search?: string
+}
 
 export type SignalsProcessingListParams = {
     /**

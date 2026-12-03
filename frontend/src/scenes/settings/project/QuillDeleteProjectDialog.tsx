@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { ReactNode, useId } from 'react'
 
 import {
     AlertDialog,
@@ -21,6 +21,7 @@ export function QuillDeleteProjectDialog({
     isOpen,
     onClose,
     onCancel,
+    roleNotice,
     projectName,
     environmentNames,
     isDeletionConfirmed,
@@ -32,6 +33,7 @@ export function QuillDeleteProjectDialog({
     /** Undefined while the deletion is in progress, so the dialog cannot be dismissed. */
     onClose: (() => void) | undefined
     onCancel: () => void
+    roleNotice?: ReactNode
     projectName: string | undefined
     environmentNames: { id: number; name: string }[]
     isDeletionConfirmed: boolean
@@ -87,6 +89,7 @@ export function QuillDeleteProjectDialog({
                             onChange={(event) => onConfirmationChange(event.target.value)}
                         />
                     </Field>
+                    {roleNotice}
                 </div>
                 <AlertDialogFooter>
                     <Button

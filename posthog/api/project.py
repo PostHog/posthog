@@ -4,7 +4,7 @@ from functools import cached_property
 from typing import Any, Optional, cast
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
@@ -122,7 +122,9 @@ from posthog.permissions import (
     OrganizationMemberPermissions,
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
+    TimeSensitiveActionPermission,
     UserCanCreateProjectPermission,
+    can_manage_organization_roles,
     get_authenticator_scoped_organization_ids,
     get_organization_from_view,
     get_personal_api_key_blocked_organization_ids,
@@ -145,7 +147,8 @@ from posthog.session_recordings.data_retention import (
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
 from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.facade import api as access_control_api
+from products.access_control.backend.facade.contracts import ObjectAccessRef, UserRole
 from products.access_control.backend.facade.user_access_control import (
     get_field_access_control_map,
     resource_to_display_name,
@@ -1786,14 +1789,49 @@ class ProjectViewSet(
                 "Please cancel your subscription first in the billing page."
             )
 
+        from products.signals.backend.facade.github_identity import (  # noqa: PLC0415
+            GitHubRoleSourceBusy,
+            guard_github_project_deletion,
+        )
+
+        teams = list(project.teams.using(DEFAULT_DB_ALIAS).only("id", "uuid", "name", "organization_id"))
+        try:
+            with guard_github_project_deletion(project.organization_id, [team.pk for team in teams]) as roles:
+                if roles:
+                    self._check_role_deletion_permissions(project, roles)
+                self._schedule_project_deletion(project, teams)
+        except GitHubRoleSourceBusy as exc:
+            raise Conflict(str(exc)) from exc
+
+    def _check_role_deletion_permissions(self, project: Project, roles: list[UserRole]) -> None:
+        if can_manage_organization_roles(self.request, project.organization):
+            protected = access_control_api.roles_protected_from_deletion(
+                role_ids=[role.id for role in roles], user_id=cast(User, self.request.user).pk
+            )
+            blocked = [role for role in roles if role.id in protected]
+            reason = "Terraform manages the access rules. Use the account that manages those rules."
+        else:
+            blocked = roles
+            reason = "Ask an organization admin or owner with role deletion permission to delete this project."
+        if blocked:
+            names = ", ".join(f"“{role.name}”" for role in blocked)
+            role_label = "role" if len(blocked) == 1 else "roles"
+            raise exceptions.PermissionDenied(
+                f"You can’t delete this project. It has the last GitHub connection syncing the organization {role_label} {names}. "
+                f"Deleting it would remove all human members from the {role_label}. {reason} "
+                "See Organization settings → Roles.",
+                code="project_deletion_blocked_by_role",
+            )
+        recent_auth = TimeSensitiveActionPermission()
+        if not recent_auth.has_permission(self.request, self):
+            self.permission_denied(self.request, message=recent_auth.message, code=recent_auth.code)
+
+    def _schedule_project_deletion(self, project: Project, teams: list[Team]) -> None:
         project_id = project.pk
         organization_id = project.organization_id
         project_name = project.name
-
         user = cast(User, self.request.user)
-
-        teams = list(project.teams.only("id", "uuid", "name", "organization_id").all())
-        team_ids = [team.id for team in teams]
+        team_ids = [team.pk for team in teams]
 
         # Remove each environment from the org's managed warehouse first (no-op for orgs
         # without one). Blocks when duckgres refuses — e.g. the warehouse's last team, which

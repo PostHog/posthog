@@ -5,6 +5,8 @@ from django.db.models.functions import Lower
 
 from posthog.models.utils import UUIDModel
 
+from products.access_control.backend.facade.contracts import RoleSyncMode
+
 
 class RoleExternalReference(UUIDModel):
     """Maps an external provider role/group to a PostHog role.
@@ -44,6 +46,15 @@ class RoleExternalReference(UUIDModel):
     provider_role_slug = models.CharField(max_length=255, null=True, blank=True)
     # Display name
     provider_role_name = models.CharField(max_length=255)
+    sync_mode = models.CharField(
+        max_length=32,
+        choices=RoleSyncMode.choices,
+        default=RoleSyncMode.MANUAL.value,
+        db_default=RoleSyncMode.MANUAL.value,
+    )
+    match_reason = models.CharField(max_length=500, null=True, blank=True)
+    orphaned_at = models.DateTimeField(null=True, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -52,6 +63,9 @@ class RoleExternalReference(UUIDModel):
     class Meta:
         app_label = "posthog"
         constraints = [
+            models.UniqueConstraint(
+                fields=["role"], condition=models.Q(sync_mode=RoleSyncMode.AUTO.value), name="unique_auto_sync_per_role"
+            ),
             models.UniqueConstraint(
                 Lower("provider_organization_id"),
                 Lower("provider_role_slug"),

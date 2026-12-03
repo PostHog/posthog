@@ -13,8 +13,9 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import Any, Literal, TypedDict, cast
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from django.core.cache import cache
 from django.db.models import Count, F, Func, JSONField, Value
@@ -205,6 +206,7 @@ class GitHubCommitAttribution:
     is_bot: bool
     # Git author display name — untrusted free text, for display only, never parse it.
     name: str | None = None
+    email: str | None = field(default=None, repr=False)
 
 
 @frozen
@@ -950,6 +952,7 @@ class GitHubIntegrationBase:
         endpoint: str,
         params: dict[str, str | int] | None = None,
         timeout: int = 10,
+        pace_pages: bool = False,
     ) -> tuple[list[requests.Response], bool]:
         """Follow GitHub's trusted ``next`` links and report whether every page was fetched."""
         responses: list[requests.Response] = []
@@ -983,6 +986,8 @@ class GitHubIntegrationBase:
             parsed_next_url = urlparse(next_link_url)
             if parsed_next_url.scheme != "https" or parsed_next_url.netloc != "api.github.com":
                 return responses, False
+            if pace_pages:
+                self._wait_for_budget()
             next_url = next_link_url
             next_params = None
 
@@ -1060,6 +1065,32 @@ class GitHubIntegrationBase:
             raise ValueError(f"GitHub integration account name is not a string: {name}")
         return name
 
+    def list_team_page(self, *, page: int, per_page: int) -> list[object]:
+        organization = self.organization()
+        response = self._installation_authenticated_get(
+            f"https://api.github.com/orgs/{organization}/teams?page={page}&per_page={per_page}",
+            endpoint="/orgs/{org}/teams",
+        )
+        if response is None or response.status_code != 200:
+            logger.warning(
+                "GitHubIntegration: list_teams failed",
+                integration_id=self.integration.id,
+                organization=organization,
+                status_code=response.status_code if response is not None else None,
+            )
+            raise GitHubIntegrationError("GitHubIntegration: list_teams failed")
+
+        body = response.json()
+        if not isinstance(body, list):
+            logger.warning(
+                "GitHubIntegration: list_teams invalid payload",
+                integration_id=self.integration.id,
+                organization=organization,
+            )
+            raise GitHubIntegrationError("GitHubIntegration: list_teams invalid payload")
+
+        return body
+
     def list_teams(self, *, search: str = "", limit: int = 100, offset: int = 0) -> tuple[list[dict[str, Any]], bool]:
         """List GitHub teams for the integration account organization with bounded API calls."""
         account = self.integration.config.get("account", {})
@@ -1088,28 +1119,7 @@ class GitHubIntegrationBase:
         teams: list[dict[str, Any]] = []
 
         for page in range(first_page, last_page + 1):
-            response = self._installation_authenticated_get(
-                f"https://api.github.com/orgs/{organization}/teams?page={page}&per_page={per_page}",
-                endpoint="/orgs/{org}/teams",
-            )
-            if response is None or response.status_code != 200:
-                logger.warning(
-                    "GitHubIntegration: list_teams failed",
-                    integration_id=self.integration.id,
-                    organization=organization,
-                    status_code=response.status_code if response is not None else None,
-                )
-                raise GitHubIntegrationError("GitHubIntegration: list_teams failed")
-
-            body = response.json()
-            if not isinstance(body, list):
-                logger.warning(
-                    "GitHubIntegration: list_teams invalid payload",
-                    integration_id=self.integration.id,
-                    organization=organization,
-                )
-                raise GitHubIntegrationError("GitHubIntegration: list_teams invalid payload")
-
+            body = self.list_team_page(page=page, per_page=per_page)
             for team in body:
                 if not isinstance(team, dict):
                     continue
@@ -1306,6 +1316,7 @@ class GitHubIntegrationBase:
                         login=author["login"],
                         is_bot=author.get("type") == "Bot",
                         name=git_author.get("name") if isinstance(git_author.get("name"), str) else None,
+                        email=git_author.get("email") if isinstance(git_author.get("email"), str) else None,
                     )
                 )
             if len(body) < 100:
@@ -1894,10 +1905,58 @@ class GitHubIntegrationBase:
         Needs the app's organization members read permission. Without it GitHub answers 403, which
         comes back as a failure.
         """
+        return self._list_team_members(
+            f"/orgs/{org}/teams/{team_slug}/members", "/orgs/{org}/teams/{team_slug}/members"
+        )
+
+    def get_user_id_by_login(self, login: str) -> int | None:
+        response = self._installation_authenticated_get(
+            f"https://api.github.com/users/{quote(login, safe='')}", endpoint="/users/{username}"
+        )
+        if response is None or response.status_code != 200:
+            return None
+        try:
+            account = response.json()
+        except ValueError:
+            return None
+        if (
+            not isinstance(account, dict)
+            or not isinstance(account.get("login"), str)
+            or account["login"].lower() != login.lower()
+        ):
+            return None
+        account_id = account.get("id")
+        return account_id if type(account_id) is int and account_id > 0 else None
+
+    @cached_property
+    def _github_organization_id(self) -> int | None:
+        response = self._installation_authenticated_get(
+            f"https://api.github.com/orgs/{self.organization()}", endpoint="/orgs/{org}"
+        )
+        if response is None or response.status_code != 200:
+            return None
+        try:
+            org = response.json()
+        except ValueError:
+            return None
+        return org["id"] if isinstance(org, dict) and isinstance(org.get("id"), int) else None
+
+    def list_team_members_by_id(self, team_id: int) -> dict[str, Any]:
+        org_id = self._github_organization_id
+        if org_id is None:
+            return {"success": False, "error": "Could not resolve the GitHub organization ID"}
+        return self._list_team_members(
+            f"/organizations/{org_id}/team/{team_id}/members",
+            "/organizations/{org_id}/team/{team_id}/members",
+            include_account_ids=True,
+        )
+
+    def _list_team_members(self, path: str, endpoint: str, *, include_account_ids: bool = False) -> dict[str, Any]:
         responses, complete = self._installation_authenticated_get_pages(
-            f"https://api.github.com/orgs/{org}/teams/{team_slug}/members",
-            endpoint="/orgs/{org}/teams/{team_slug}/members",
+            f"https://api.github.com{path}",
+            endpoint=endpoint,
             params={"per_page": 100},
+            pace_pages=include_account_ids,
         )
         if not complete:
             last = responses[-1] if responses else None
@@ -1907,16 +1966,31 @@ class GitHubIntegrationBase:
                 "status_code": last.status_code if last is not None else None,
             }
         logins: list[str] = []
+        member_ids: dict[str, int] = {}
         for response in responses:
             try:
                 members = response.json()
             except Exception:
                 return {"success": False, "error": "Failed to parse team members JSON"}
-            logins.extend(
-                entry["login"]
-                for entry in (members if isinstance(members, list) else [])
-                if isinstance(entry, dict) and isinstance(entry.get("login"), str)
-            )
+            if not include_account_ids:
+                if isinstance(members, list):
+                    logins.extend(
+                        row["login"] for row in members if isinstance(row, dict) and isinstance(row.get("login"), str)
+                    )
+                continue
+
+            if not isinstance(members, list):
+                return {"success": False, "error": "Team members response is not a list"}
+            for entry in members:
+                if not isinstance(entry, dict) or not isinstance(entry.get("login"), str) or not entry["login"]:
+                    return {"success": False, "error": "Team member has no GitHub login"}
+                if not isinstance(entry.get("id"), int):
+                    return {"success": False, "error": "Team member has no GitHub account ID"}
+                login = entry["login"]
+                logins.append(login)
+                member_ids[login.lower()] = entry["id"]
+        if include_account_ids:
+            return {"success": True, "logins": logins, "member_ids_by_login": member_ids}
         return {"success": True, "logins": logins}
 
     def add_pull_request_assignees_from_url(self, pr_url: str, assignees: Iterable[str]) -> dict[str, Any]:
