@@ -21,6 +21,7 @@ import type {
     WizardRunCreateRequestApi,
 } from '../generated/api.schemas'
 import { wizardEventProperties, wizardRunEventProperties } from '../lib/wizardAnalytics'
+import { isWizardLibraryProgram } from '../lib/wizardPrograms'
 import { WIZARD_LOCAL_RUNS_VISIBLE, wizardCommand } from '../lib/wizardRunDisplay'
 import { type WizardRunDetailSource, wizardRunDetailsLogic } from './wizardRunDetailsLogic'
 import { wizardRunsLogic } from './wizardRunsLogic'
@@ -251,9 +252,10 @@ export const wizardLibraryLogic = kea<wizardLibraryLogicType>([
         filteredPrograms: [
             (s) => [s.registry, s.librarySearch],
             (programs: WizardProgramApi[], search: string): WizardProgramApi[] => {
+                const libraryPrograms = programs.filter(isWizardLibraryProgram)
                 const availablePrograms = WIZARD_LOCAL_RUNS_VISIBLE
-                    ? programs
-                    : programs.filter((program) => program.supported_environments.includes('cloud'))
+                    ? libraryPrograms
+                    : libraryPrograms.filter((program) => program.supported_environments.includes('cloud'))
                 const searchText = search.trim().toLowerCase()
 
                 if (!searchText) {
@@ -444,9 +446,10 @@ export const wizardLibraryLogic = kea<wizardLibraryLogicType>([
             actions.refreshRuns()
         },
         loadRegistrySuccess: ({ registry }) => {
+            const libraryPrograms = registry.filter(isWizardLibraryProgram)
             const availablePrograms = WIZARD_LOCAL_RUNS_VISIBLE
-                ? registry
-                : registry.filter((program) => program.supported_environments.includes('cloud'))
+                ? libraryPrograms
+                : libraryPrograms.filter((program) => program.supported_environments.includes('cloud'))
 
             const pendingRunAgainProgramId: string | null = cache.pendingRunAgainProgramId ?? null
 
