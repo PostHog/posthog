@@ -1150,6 +1150,13 @@ class ReopenedSweptRunsRow:
 
 
 @dataclass(frozen=True)
+class StaleResumeSnapshotCleanup:
+    task_count: int
+    snapshot_count: int
+    failed_snapshot_external_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class TaskRunGaugeRow:
     """One metric value keyed by (status, environment, origin_product)."""
 
