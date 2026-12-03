@@ -2,7 +2,6 @@ from posthog.models import Team, User
 
 from ..logic.clustering.latest_run import TOP_TOPICS_LEVEL, latest_cluster_run, preferred_scheduled_run, scheduled_jobs
 from ..logic.clustering.latest_run_queries import load_clustering_setup, load_job_runs, load_run_clusters
-from ..logic.clustering.retired_job_queries import cleanup_retired_evaluation_jobs as cleanup_retired_evaluation_jobs
 from ..logic.traces.cluster_queries import can_read_clusters
 from .clustering_contracts import LatestClusterRun
 
