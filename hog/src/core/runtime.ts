@@ -118,7 +118,8 @@ export interface Runtime {
     secrets: Secrets
     // Resolves to false when no process could start, and the caller then sends the batch itself.
     sendTelemetryInBackground: ((body: string) => Promise<boolean>) | undefined
-    // The project token for anonymous usage events. Undefined turns them off, as in tests.
+    // The token of PostHog's own project, for usage events and the feature flags that gate tools and
+    // skills. Undefined turns both off, as in tests.
     telemetryToken: string | undefined
     // Accepts any TLS certificate from here on, for every request, including the API tools' own.
     skipTlsVerification: () => void
