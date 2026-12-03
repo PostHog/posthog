@@ -744,7 +744,7 @@ class SnowflakeClient:
         return self._connection
 
     @contextlib.asynccontextmanager
-    async def connect(self, use_namespace: bool = True) -> collections.abc.AsyncIterator[typing.Self]:
+    async def connect(self, use_namespace: bool = True):
         """Manage a `SnowflakeConnection`.
 
         Methods that require a connection should be ran within this block.

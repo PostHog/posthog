@@ -18,15 +18,15 @@ from urllib3.connection import HTTPConnection
 _PATCHED_MARKER = "_posthog_flags_proxy_after_tunnel"
 
 
-def install(connection_class: type[HTTPConnection] = HTTPConnection) -> None:
-    if connection_class.__dict__.get(_PATCHED_MARKER, False):
+def install() -> None:
+    if getattr(HTTPConnection, _PATCHED_MARKER, False):
         return
-    original_tunnel = connection_class._tunnel
+    original_tunnel = HTTPConnection._tunnel
 
     def _tunnel(self: HTTPConnection, *args: object, **kwargs: object) -> None:
         self._has_connected_to_proxy = False
         original_tunnel(self, *args, **kwargs)
         self._has_connected_to_proxy = True
 
-    connection_class._tunnel = _tunnel  # type: ignore[method-assign]
-    setattr(connection_class, _PATCHED_MARKER, True)
+    HTTPConnection._tunnel = _tunnel  # type: ignore[method-assign]
+    setattr(HTTPConnection, _PATCHED_MARKER, True)

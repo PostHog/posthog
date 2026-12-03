@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse
     _get_incremental_row_count,
     _get_partition_settings,
     _has_duplicate_primary_keys,
+    _is_retryable_connect_error,
     _parse_mv_target,
     _project_columns,
     _quote_identifier,
@@ -579,6 +580,34 @@ class TestGetClientTransientRetry:
                 self._connect()
         assert mock_get_client.call_count == 1
         mock_sleep.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                "tunnel_500",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Error'))",
+                True,
+            ),
+            (
+                "refused",
+                "ProxyError('Unable to connect to proxy', NewConnectionError(\"HTTPSConnection(host='p', port=3128): "
+                'Failed to establish a new connection: [Errno 111] Connection refused"))',
+                True,
+            ),
+            (
+                "reset",
+                "ProxyError('Unable to connect to proxy', ConnectionResetError(104, 'Connection reset by peer'))",
+                True,
+            ),
+            (
+                "proxy_auth",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+                False,
+            ),
+        ]
+    )
+    def test_egress_proxy_blips_redial_and_proxy_auth_does_not(self, _name, message, retryable):
+        assert _is_retryable_connect_error(f"Error HTTPSConnectionPool(host='h', port=8443): {message}") is retryable
 
     @parameterized.expand(
         [
