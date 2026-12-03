@@ -23,7 +23,7 @@ from products.data_modeling.backend.models.data_modeling_job import (
 )
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node
-from products.endpoints.backend.models import Endpoint, EndpointVersion
+from products.endpoints.backend.facade.models import Endpoint, EndpointVersion
 
 CUSTOMER_ERROR = "Code: 47. DB::Exception: Unknown expression identifier 'foo'"
 ABORT_ERROR = "Preempted: a new DAG run started before this job completed"
