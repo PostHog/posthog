@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,6 +27,7 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
     DEFAULT_TRUSTED_DOMAINS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
@@ -1132,24 +1134,35 @@ class TestGetTaskProcessingContextActivity:
             (None, None),
             ("business_knowledge", "business_knowledge"),
             ("test.unregistered", None),
+            ("test.short_snapshot_ttl", "test.short_snapshot_ttl"),
         ],
     )
     def test_get_task_processing_context_carries_the_stored_profile_timeouts(
         self, activity_environment, test_task, stored_profile, expected_profile
     ):
+        short_ttl_profile = replace(
+            get_task_profile("business_knowledge"), key="test.short_snapshot_ttl", resume_snapshot_ttl_days=7
+        )
         test_task.profile = stored_profile
         test_task.save(update_fields=["profile"])
         task_run = test_task.create_run()
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
-        )
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", {short_ttl_profile.key: short_ttl_profile}):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+            profile = get_task_profile(expected_profile) if expected_profile else None
 
-        profile = get_task_profile(expected_profile) if expected_profile else None
-        assert (result.profile_key, result.profile_idle_minutes, result.profile_max_wake_minutes) == (
+        assert (
+            result.profile_key,
+            result.profile_idle_minutes,
+            result.profile_max_wake_minutes,
+            result.resume_snapshot_ttl_days,
+        ) == (
             expected_profile,
             profile.idle_minutes if profile else None,
             profile.max_wake_minutes if profile else None,
+            profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         )
 
     @pytest.mark.django_db(transaction=True)
