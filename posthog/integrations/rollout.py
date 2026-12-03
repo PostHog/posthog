@@ -482,6 +482,26 @@ def cached_shadow_read_settings(team_id: int) -> ShadowReadSettings | None:
     return _shadow_read.cached(team_id)
 
 
+def fresh_shadow_read_settings(team_id: int) -> ShadowReadSettings:
+    """`shadow_read_settings` evaluated now, past the cache. A deleted team is off.
+
+    Raises `RolloutUnavailable` when the evaluation fails, so that a caller can retry instead of reading "off".
+    """
+    team = _load_teams([team_id]).get(team_id)
+    if team is None:
+        return SHADOW_READ_OFF
+    return _shadow_read.evaluate_and_cache(team, strict=True)
+
+
+def shadow_read_payload_kinds() -> frozenset[str] | None:
+    """Every kind that a payload of the shadow-read flag names, read from the loaded local flag definitions.
+
+    None when the definitions are not loaded or cannot be read. An empty set when the flag is missing, deleted or
+    disabled. `ALL_KINDS` in the set means a payload names every kind. It makes no network call and no query.
+    """
+    return _shadow_read.payload_kinds()
+
+
 def shadow_read_off_everywhere() -> bool:
     """True when the loaded local definitions show the shadow-read flag as missing, deleted or disabled.
 

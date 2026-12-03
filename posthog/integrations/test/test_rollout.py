@@ -25,10 +25,12 @@ from posthog.integrations.rollout import (
     dual_write_kinds_for_teams,
     dual_write_kinds_or_unknown_for_teams,
     fresh_dual_write_enabled,
+    fresh_shadow_read_settings,
     require_team_kinds,
     reset_caches,
     shadow_read_enabled,
     shadow_read_off_everywhere,
+    shadow_read_payload_kinds,
     shadow_read_settings,
 )
 from posthog.models import Team
@@ -568,6 +570,89 @@ class TestShadowReadRollout(BaseTest):
         with patch.object(rollout.posthoganalytics, "feature_flag_definitions", side_effect=RuntimeError("boom")):
             with self.assertLogs(level="WARNING"):
                 assert shadow_read_off_everywhere() is False
+
+    @parameterized.expand(
+        [
+            ("raised_exception", RuntimeError("flag service down"), [{"key": SHADOW_READ_FLAG, "active": True}]),
+            ("no_result_for_active_flag", None, [{"key": SHADOW_READ_FLAG, "active": True}]),
+            ("no_result_definitions_not_loaded", None, None),
+        ]
+    )
+    def test_fresh_settings_raise_on_a_failed_evaluation(
+        self, _name: str, failure: Exception | None, definitions: list[dict[str, Any]] | None
+    ) -> None:
+        self._flags(shadow_read=failure, definitions=definitions)
+
+        with self.assertRaises(RolloutUnavailable) as raised:
+            fresh_shadow_read_settings(self.team.id)
+
+        assert raised.exception.team_id == self.team.id
+        assert cached_shadow_read_settings(self.team.id) is None
+
+    def test_fresh_settings_read_past_the_cache(self) -> None:
+        evaluate = self._flags(shadow_read=[_flag_result({"kinds": ["slack"]}), _flag_result(enabled=False)])
+        assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"slack"}))
+
+        assert fresh_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert fresh_shadow_read_settings(MISSING_TEAM_ID) == SHADOW_READ_OFF
+        assert self._shadow_flag_calls(evaluate) == 2
+
+    @parameterized.expand(
+        [
+            ("definitions_not_loaded", None, None),
+            ("flag_missing", [], frozenset()),
+            ("flag_disabled", [{"key": SHADOW_READ_FLAG, "active": False}], frozenset()),
+            (
+                "flag_deleted",
+                [
+                    {
+                        "key": SHADOW_READ_FLAG,
+                        "active": True,
+                        "deleted": True,
+                        "filters": {"payloads": {"true": {"kinds": ["slack"]}}},
+                    }
+                ],
+                frozenset(),
+            ),
+            ("no_payload", [{"key": SHADOW_READ_FLAG, "active": True}], frozenset()),
+            (
+                "payloads_of_two_variants",
+                [
+                    {
+                        "key": SHADOW_READ_FLAG,
+                        "active": True,
+                        "filters": {
+                            "payloads": {
+                                "a": '{"kinds": ["slack"], "sample_percent": 5}',
+                                "b": {"kinds": ["github"]},
+                                "c": {"kinds": "malformed"},
+                            }
+                        },
+                    }
+                ],
+                frozenset({"slack", "github"}),
+            ),
+            (
+                "every_kind",
+                [{"key": SHADOW_READ_FLAG, "active": True, "filters": {"payloads": {"true": {"kinds": ["*"]}}}}],
+                frozenset({ALL_KINDS}),
+            ),
+            (
+                "only_the_dual_write_flag_names_the_kind",
+                [{"key": DUAL_WRITE_FLAG, "active": True, "filters": {"payloads": {"true": {"kinds": ["slack"]}}}}],
+                frozenset(),
+            ),
+        ]
+    )
+    def test_payload_kinds_read_the_local_definitions(
+        self, _name: str, definitions: list[dict[str, Any]] | None, expected: frozenset[str] | None
+    ) -> None:
+        evaluate = self._flags(definitions=definitions)
+
+        with self.assertNumQueries(0):
+            assert shadow_read_payload_kinds() == expected
+        evaluate.assert_not_called()
 
     @parameterized.expand(
         [

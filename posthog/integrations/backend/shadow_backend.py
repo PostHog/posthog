@@ -602,3 +602,47 @@ def _report(
         reason=str(reason),
         fields=builtins.list(fields),
     )
+
+
+def compare_one_row(
+    record: IntegrationRecord, shadow: StorageBackend, scope: RowScope, *, operation: str
+) -> ShadowOutcome:
+    """Compares one Django row with a `get` of its id on `shadow`, counts the outcome with the kind of the row, and returns it.
+
+    It skips the flag gate, the sample, the row limiter and the token bucket, so the caller must check the flags.
+    A row with a lossy number counts `excluded_lossy_number` and calls no service. An outcome other than `match` is
+    logged with names only. A failure to snapshot either side raises and counts nothing, so the caller counts it.
+    """
+    expected = _expected(record)
+    if has_lossy_number(expected):
+        metrics.count(record.kind, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
+        return ShadowOutcome.EXCLUDED_LOSSY_NUMBER
+    ids = {"team_id": record.team_id, "legacy_ids": [record.id], "kind": record.kind, "operation": operation}
+    answer: object
+    try:
+        with metrics.measure_duration():
+            answer = shadow.get(scope, team_id=record.team_id, id=record.id)
+    except Exception as error:
+        if not isinstance(error, IntegrationNotFound) or isinstance(error, IntegrationKindForbidden):
+            outcome = _service_error_outcome(error)
+            metrics.count(record.kind, outcome)
+            logger.warning(
+                "integrations_shadow_read_failed", **ids, outcome=outcome.value, error_type=type(error).__name__
+            )
+            return outcome
+        answer = NOT_FOUND
+    observed = _observed_result(answer)
+    if not isinstance(observed, Observed | NotFound):
+        raise TypeError(f"get on the shadow answered {type(answer).__name__}")
+    comparison = compare_record(expected, observed)
+    metrics.count(record.kind, comparison.outcome)
+    if comparison.outcome != ShadowOutcome.MATCH:
+        # Names only. A value or a digest of a value never goes to a log.
+        logger.warning(
+            "integrations_shadow_read_differs",
+            **ids,
+            outcome=comparison.outcome.value,
+            reason=str(comparison.reason),
+            fields=builtins.list(comparison.fields),
+        )
+    return comparison.outcome
