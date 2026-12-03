@@ -376,24 +376,43 @@ export interface notebookAppLogicMeta {
         canEdit: (canEditNotebook: boolean, isTemplate: boolean) => boolean
         editing: (preview: boolean, canEdit: boolean) => boolean
         emptyApp: (layout: NotebookAppLayoutApi) => boolean
-        builderChrome: (
-            shortId: string,
-            savedNotebook: NotebookApi | null,
-            savedNotebookLoading: boolean,
-            sourceSavingReason: string | undefined,
+        askAiDisabledReason: (
             isPhaiSandboxFlagOn: boolean,
-            dirty: boolean,
+            sourceSavingReason: string | undefined,
+            savedNotebookLoading: boolean,
+            dirty: boolean
+        ) => string | undefined
+        publishDisabledReason: (
+            sourceSavingReason: string | undefined,
             preview: boolean,
             isRunning: boolean,
             releaseReview: NotebookAppReleaseReviewApi | null,
             releaseReviewLoading: boolean,
-            error: string | null,
+            error: string | null
+        ) => string | undefined
+        builderDraftChrome: (
+            savedNotebook: NotebookApi | null,
+            savedNotebookLoading: boolean,
+            sourceSavingReason: string | undefined,
+            dirty: boolean,
+            preview: boolean
+        ) => NotebookAppBuilderDraftChrome
+        builderLayoutChrome: (
+            savedNotebook: NotebookApi | null,
+            savedNotebookLoading: boolean,
             history: {
                 current: NotebookAppLayoutApi
                 future: NotebookAppLayoutApi[]
                 past: NotebookAppLayoutApi[]
             },
             layout: NotebookAppLayoutApi
+        ) => NotebookAppBuilderLayoutChrome
+        builderChrome: (
+            shortId: string,
+            askAiDisabledReason: string | undefined,
+            publishDisabledReason: string | undefined,
+            builderDraftChrome: NotebookAppBuilderDraftChrome,
+            builderLayoutChrome: NotebookAppBuilderLayoutChrome
         ) => NotebookAppBuilderChrome
     }
 }
