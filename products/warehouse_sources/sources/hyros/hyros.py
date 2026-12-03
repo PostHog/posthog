@@ -1,12 +1,20 @@
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.hyros.settings import HYROS_ENDPOINTS, PAGE_SIZE
+from products.warehouse_sources.sources.hyros.settings import (
+    HYROS_ENDPOINTS,
+    LEAD_ID_BATCH_SIZE,
+    PAGE_SIZE,
+    HyrosEndpointConfig,
+)
 from products.warehouse_sources.sources.sdk import (
+    APIKeyAuth,
     ClientConfig,
     EndpointResource,
     JSONResponseCursorPaginator,
     RESTAPIConfig,
+    RESTClient,
     ResumableSourceManager,
     SourceResponse,
     frozen,
@@ -42,6 +50,15 @@ def _lift_ad_source_keys(item: dict[str, Any]) -> dict[str, Any]:
     return {**item, "platform": ad_source.get("platform"), "adSourceId": ad_source.get("adSourceId")}
 
 
+def _lift_journey_lead_id(item: dict[str, Any]) -> dict[str, Any]:
+    return {**item, "leadId": (item.get("lead") or {}).get("id")}
+
+
+def _quoted_list(values: list[str]) -> str:
+    # Hyros reads array query parameters as quoted, comma-separated values: `"id1","id2"`.
+    return ",".join(f'"{value}"' for value in values)
+
+
 def _resource_for(endpoint: str, should_use_incremental_field: bool) -> EndpointResource:
     config = HYROS_ENDPOINTS[endpoint]
     is_incremental = should_use_incremental_field and config.incremental_query_param is not None
@@ -75,6 +92,11 @@ def _resource_for(endpoint: str, should_use_incremental_field: bool) -> Endpoint
     return resource
 
 
+def _paginator() -> JSONResponseCursorPaginator:
+    # Every list endpoint shares the same `{result, nextPageId, request_id}` envelope.
+    return JSONResponseCursorPaginator(cursor_path="nextPageId", cursor_param="pageId")
+
+
 def _client_config(api_key: str) -> ClientConfig:
     return {
         "base_url": BASE_URL,
@@ -82,9 +104,66 @@ def _client_config(api_key: str) -> ClientConfig:
         # A validated host could 3xx to an attacker-controlled host without stripping the
         # `API-Key` header; refuse to follow redirects (SSRF/credential-leak guard).
         "allow_redirects": False,
-        # Every list endpoint shares the same `{result, nextPageId, request_id}` envelope.
-        "paginator": JSONResponseCursorPaginator(cursor_path="nextPageId", cursor_param="pageId"),
+        "paginator": _paginator(),
     }
+
+
+def _lead_batch_pages(
+    api_key: str,
+    config: HyrosEndpointConfig,
+    lead_ids_param: str,
+    resumable_source_manager: ResumableSourceManager[HyrosResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk `Leads` one page of `LEAD_ID_BATCH_SIZE` leads at a time, and request the endpoint for the
+    ids of each page. The resume cursor is the `Leads` cursor, so a page of leads maps to one batch."""
+    client = RESTClient(
+        base_url=BASE_URL,
+        auth=APIKeyAuth(api_key=api_key, name="API-Key", location="header"),
+        paginator=_paginator(),
+        # Same credential-leak guard as `_client_config`.
+        allow_redirects=False,
+    )
+
+    initial_state: Optional[dict[str, Any]] = None
+    if resumable_source_manager.can_resume():
+        resume_config = resumable_source_manager.load_state()
+        if resume_config is not None:
+            initial_state = {"cursor": resume_config.cursor}
+
+    next_leads_state: dict[str, Optional[dict[str, Any]]] = {}
+
+    def capture_next_leads_state(state: Optional[dict[str, Any]], _has_next_page: bool) -> None:
+        next_leads_state["state"] = state
+
+    for leads in client.paginate(
+        path=HYROS_ENDPOINTS["Leads"].path,
+        params={"pageSize": LEAD_ID_BATCH_SIZE},
+        data_selector="result",
+        initial_paginator_state=initial_state,
+        page_state_hook=capture_next_leads_state,
+    ):
+        lead_ids = [str(lead["id"]) for lead in leads if lead.get("id")]
+        rows: list[dict[str, Any]] = []
+        if lead_ids:
+            for page in client.paginate(
+                path=config.path,
+                params={**config.params, lead_ids_param: _quoted_list(lead_ids)},
+                data_selector="result",
+            ):
+                rows.extend(page)
+                # The staged cursor still points at this page of leads, so a resume asks for these
+                # rows again rather than skipping them.
+                resumable_source_manager.safe_point()
+
+        state = next_leads_state.get("state")
+        if state and state.get("cursor"):
+            resumable_source_manager.save_state(HyrosResumeConfig(cursor=str(state["cursor"])))
+        if rows:
+            if config.name == "LeadJourneys":
+                rows = [_lift_journey_lead_id(row) for row in rows]
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
 
 
 def hyros_source(
@@ -97,6 +176,15 @@ def hyros_source(
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     config = HYROS_ENDPOINTS[endpoint]
+
+    lead_ids_param = config.lead_ids_param
+    if lead_ids_param is not None:
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: _lead_batch_pages(api_key, config, lead_ids_param, resumable_source_manager),
+            primary_keys=config.primary_keys,
+            sort_mode=config.sort_mode,
+        )
 
     rest_config: RESTAPIConfig = {
         "client": _client_config(api_key),

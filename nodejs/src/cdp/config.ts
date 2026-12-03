@@ -292,8 +292,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose code sends may set headers and tags. Every other team's send with them answers
     // as an older pipeline would, so Django refuses the field instead of an old worker dropping it mid-deploy.
     CDP_EMAIL_CALLER_FIELDS_TEAMS: string
-    // Comma-separated team ids, or "*", whose internal events go to capture v1 instead of legacy capture.
-    CDP_CAPTURE_V1_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: number
     CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: string
 
@@ -359,6 +357,7 @@ export type CdpConfig = ClickhouseConfig & {
     WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRET: string
     // Scoped JWT keys signing the workflow engine's "Opt out of messages" calls to Django. Its own key, for the same reason.
     WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: string
+    WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET: string
     CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: number
     CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: number
     CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: number
@@ -595,7 +594,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_ATTACHMENTS_MEMORY_BUDGET_FRACTION: 0.5,
         CDP_EMAIL_ATTACHMENTS_TEAMS: '',
         CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
-        CDP_CAPTURE_V1_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: 50_000_000_000,
         CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: '',
 
@@ -654,6 +652,8 @@ export function getDefaultCdpConfig(): CdpConfig {
             isTestEnv() || isDevEnv() ? 'local-dev-workflow-add-to-static-cohort-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-message-opt-out-jwt' : '',
+        WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET:
+            isTestEnv() || isDevEnv() ? 'local-dev-workflow-slack-dm-team-member-jwt' : '',
         CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: 600,
         CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: 200,
         CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: 300,

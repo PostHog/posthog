@@ -1208,6 +1208,16 @@ def _record_agent_attribution(request: Union[HttpRequest, Request], access_token
     record_agent_intent(request)
 
 
+# A PostHog connection replays a request with the connection's own OAuth token, which can hold more scopes
+# than the caller that started the request. The forwarding server lists the caller's scopes in this header,
+# space-separated, and the request then holds only the scopes that both the token and the list cover.
+# The header can only remove scopes, so a client that sets it itself only limits its own request.
+CONNECTION_SCOPES_HEADER = "X-PostHog-Connection-Scopes"
+# Stamped on every request a PostHog connection forwards. A forwarded request always carries
+# CONNECTION_SCOPES_HEADER as well, so the target treats a missing limit as an empty one.
+CONNECTION_MARKER_HEADER = "X-PostHog-Connection"
+
+
 class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.BaseAuthentication):
     """
     OAuth 2.0 Bearer token authentication using access tokens
@@ -1216,6 +1226,8 @@ class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.Bas
     keyword = "Bearer"
     activity_credential_type = "oauth"
     access_token: OAuthAccessToken
+    # Set from CONNECTION_SCOPES_HEADER. None when the request sent no limit.
+    scope_limit: list[str] | None = None
 
     @property
     def is_user_delegated(self) -> bool:
@@ -1257,6 +1269,13 @@ class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.Bas
         self._enforce_toolbar_access(access_token)
 
         self.access_token = access_token
+        scope_limit = request.headers.get(CONNECTION_SCOPES_HEADER)
+        if scope_limit is not None:
+            self.scope_limit = scope_limit.split()
+        elif request.headers.get(CONNECTION_MARKER_HEADER):
+            self.scope_limit = []
+        else:
+            self.scope_limit = None
 
         # The delegated query rejects missing users, but the nullable relation needs a type guard.
         user = access_token.user

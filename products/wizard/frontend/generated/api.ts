@@ -18,23 +18,80 @@ import type {
     UpdateWizardRunTaskListApi,
     UpsertWizardSessionRequestApi,
     WizardDetectedWarehouseSourceApi,
+    WizardDiscoveryDetectedSourcesRetrieveParams,
     WizardInstallStartApi,
     WizardInstallStartRequestApi,
     WizardInstallStatusApi,
     WizardRegistryListParams,
     WizardRunApi,
+    WizardRunAppPickRequestApi,
     WizardRunCreateRequestApi,
     WizardRunTaskListApi,
     WizardRunsArtifactsListParams,
     WizardRunsListParams,
     WizardScanResultApi,
-    WizardScansDetectedSourcesRetrieveParams,
     WizardSessionDTOApi,
     WizardSessionsLatestRetrieveParams,
     WizardSessionsListParams,
     WizardSessionsStreamRetrieveParams,
     WizardToolCatalogApi,
 } from './api.schemas'
+
+export const getWizardDiscoveryCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/wizard/discovery/`
+}
+
+/**
+ * @summary Record the tools and apps a wizard scan found in a codebase
+ */
+export const wizardDiscoveryCreate = async (
+    projectId: string,
+    recordWizardScanRequestApi: RecordWizardScanRequestApi,
+    options?: RequestInit
+): Promise<WizardScanResultApi> => {
+    return apiMutator<WizardScanResultApi>(getWizardDiscoveryCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(recordWizardScanRequestApi),
+    })
+}
+
+export const getWizardDiscoveryDetectedSourcesRetrieveUrl = (
+    projectId: string,
+    params?: WizardDiscoveryDetectedSourcesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/wizard/discovery/detected_sources/?${stringifiedParams}`
+        : `/api/projects/${projectId}/wizard/discovery/detected_sources/`
+}
+
+/**
+ * @summary List the data warehouse sources wizard scans found in this project's codebases
+ */
+export const wizardDiscoveryDetectedSourcesRetrieve = async (
+    projectId: string,
+    params?: WizardDiscoveryDetectedSourcesRetrieveParams,
+    options?: RequestInit
+): Promise<WizardDetectedWarehouseSourceApi[]> => {
+    return apiMutator<WizardDetectedWarehouseSourceApi[]>(
+        getWizardDiscoveryDetectedSourcesRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
 
 export const getWizardInstallsCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/wizard/installs/`
@@ -195,6 +252,27 @@ export const wizardRunsPartialUpdate = async (
     })
 }
 
+export const getWizardRunsAppSelectionCreateUrl = (projectId: string, runId: string) => {
+    return `/api/projects/${projectId}/wizard/runs/${runId}/app_selection/`
+}
+
+/**
+ * Pick the app a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsAppSelectionCreate = async (
+    projectId: string,
+    runId: string,
+    wizardRunAppPickRequestApi: WizardRunAppPickRequestApi,
+    options?: RequestInit
+): Promise<WizardRunApi> => {
+    return apiMutator<WizardRunApi>(getWizardRunsAppSelectionCreateUrl(projectId, runId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(wizardRunAppPickRequestApi),
+    })
+}
+
 export const getWizardRunsArtifactsListUrl = (
     projectId: string,
     runId: string,
@@ -307,59 +385,6 @@ export const wizardRunsTasksUpdate = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(updateWizardRunTaskListApi),
-    })
-}
-
-export const getWizardScansCreateUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/wizard/scans/`
-}
-
-/**
- * @summary Record the tools a wizard scan found in a codebase
- */
-export const wizardScansCreate = async (
-    projectId: string,
-    recordWizardScanRequestApi: RecordWizardScanRequestApi,
-    options?: RequestInit
-): Promise<WizardScanResultApi> => {
-    return apiMutator<WizardScanResultApi>(getWizardScansCreateUrl(projectId), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(recordWizardScanRequestApi),
-    })
-}
-
-export const getWizardScansDetectedSourcesRetrieveUrl = (
-    projectId: string,
-    params?: WizardScansDetectedSourcesRetrieveParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/wizard/scans/detected_sources/?${stringifiedParams}`
-        : `/api/projects/${projectId}/wizard/scans/detected_sources/`
-}
-
-/**
- * @summary List the data warehouse sources wizard scans found in this project's codebases
- */
-export const wizardScansDetectedSourcesRetrieve = async (
-    projectId: string,
-    params?: WizardScansDetectedSourcesRetrieveParams,
-    options?: RequestInit
-): Promise<WizardDetectedWarehouseSourceApi[]> => {
-    return apiMutator<WizardDetectedWarehouseSourceApi[]>(getWizardScansDetectedSourcesRetrieveUrl(projectId, params), {
-        ...options,
-        method: 'GET',
     })
 }
 

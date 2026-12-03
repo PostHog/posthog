@@ -82,7 +82,7 @@ export function RealtimeCohortsWaitlistBanner(): JSX.Element | null {
             <PostHogCaptureOnViewed name="realtime-cohorts-beta-opt-in-banner-shown">
                 <LemonBanner type="info" dismissKey={BETA_DISMISS_KEY} alignItems="start">
                     <div className="flex flex-col gap-2">
-                        <span className="font-semibold">Realtime cohorts are in beta</span>
+                        <span className="font-semibold">Real-time cohorts are in beta</span>
                         <p className="m-0">
                             Group people by the actions they took, and keep the group up to date as they take them, so
                             feature flags can target that group. Joining turns on the beta for everyone in this project.
@@ -98,7 +98,7 @@ export function RealtimeCohortsWaitlistBanner(): JSX.Element | null {
                                 onClick={() => {
                                     updateEarlyAccessFeatureEnrollment(feature.flagKey, true, feature.stage)
                                     if (!window.IMPERSONATED_SESSION) {
-                                        lemonToast.success("Realtime cohorts: you've joined the beta.", {
+                                        lemonToast.success("Real-time cohorts: you've joined the beta.", {
                                             button: {
                                                 label: 'Learn more',
                                                 action: () =>
@@ -132,7 +132,7 @@ export function RealtimeCohortsWaitlistBanner(): JSX.Element | null {
             <LemonBanner type="info" dismissKey={WAITLIST_DISMISS_KEY} alignItems="start">
                 <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold">Realtime cohorts are coming soon</span>
+                        <span className="font-semibold">Real-time cohorts are coming soon</span>
                         <LemonTag type="completion">Beta</LemonTag>
                     </div>
                     <p className="m-0">
@@ -147,7 +147,7 @@ export function RealtimeCohortsWaitlistBanner(): JSX.Element | null {
                         // confirmation never shows; the toast outlives it.
                         onSignUp={() =>
                             lemonToast.success(
-                                "You're on the realtime cohorts waitlist. We'll email you when it's ready."
+                                "You're on the real-time cohorts waitlist. We'll email you when it's ready."
                             )
                         }
                     />
