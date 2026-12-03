@@ -5421,6 +5421,11 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("enable", "enable", True, 200),
             ("restore", "restore", True, 200),
             ("change_key", "change_key", True, 200),
+            # The evaluator matches only an absent, `in`, or `not_in` operator, so the stored condition matches nobody.
+            ("fix_empty_operator", "fix_empty_operator", True, 400),
+            ("clear_conditions_with_list_operator", "clear_conditions_with_list_operator", True, 200),
+            ("clear_conditions_with_list_aggregation", "clear_conditions_with_list_aggregation", True, 200),
+            ("resend_alias_operator", "resend_alias_operator", True, 200, False),
             ("viewable_create", "create", False, 201),
             ("viewable_add_group", "add_group", False, 200),
         ]
@@ -5435,9 +5440,22 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             groups=[{"properties": [{"key": "email", "value": "y@example.com", "type": "person"}]}],
             created_by=self.user,
         )
-        cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
+        cohort_condition: dict[str, Any] = {"key": "id", "type": "cohort", "value": cohort.pk}
+        stored_operator = {
+            "fix_empty_operator": "",
+            "clear_conditions_with_list_operator": ["in"],
+            "resend_alias_operator": "min",
+        }.get(save)
+        stored_cohort_condition = (
+            cohort_condition if stored_operator is None else {**cohort_condition, "operator": stored_operator}
+        )
         email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
-        cohort_group: dict[str, Any] = {"properties": [cohort_condition, email_condition], "rollout_percentage": 100}
+        cohort_group: dict[str, Any] = {
+            "properties": [stored_cohort_condition, email_condition],
+            "rollout_percentage": 100,
+        }
+        if save == "clear_conditions_with_list_aggregation":
+            cohort_group["aggregation_group_type_index"] = [0]
         if save.startswith("resend_legacy"):
             # Validation turns the "min" alias into "gte" and can drop the unknown key, so the resent group
             # differs from the stored one.
@@ -5485,6 +5503,11 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
             # The error names the cohort that the save adds.
             cohort = other_hidden
+        elif save == "fix_empty_operator":
+            filters = with_cohort_condition({**cohort_condition, "operator": "in"})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save in ("clear_conditions_with_list_operator", "clear_conditions_with_list_aggregation"):
+            response = self.client.patch(flag_url, {"filters": {"groups": []}}, format="json")
         elif save == "resend_with_explicit_in_operator":
             filters = with_cohort_condition({**cohort_condition, "operator": "in"})
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
@@ -5596,6 +5619,37 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         if expected_status == 400:
             assert response.json()["code"] == "cohort_access_denied"
             assert cohort.name not in response.json()["detail"]
+
+    def test_stale_save_that_leaves_filters_unchanged_ignores_a_removed_hidden_reference(self) -> None:
+        cohort = self._cohort_of_another_member()
+        # Stored in the shape an API save writes, so the resent filters can equal the opened ones.
+        cohort_group = {
+            "properties": [{"key": "id", "type": "cohort", "value": cohort.pk}],
+            "rollout_percentage": 100,
+            "aggregation_group_type_index": None,
+        }
+        stored_filters = {"groups": [cohort_group], "aggregation_group_type_index": None}
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="stale-flag", filters=stored_filters
+        )
+        flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
+        opened = self.client.get(flag_url).json()
+        # The version merge drops filters only when they equal `original_flag`'s. Validation strips display keys.
+        for group in opened["filters"]["groups"]:
+            for prop in group["properties"]:
+                prop.pop("cohort_name", None)
+        unrelated_filters = {"groups": [{"properties": [], "rollout_percentage": 100}]}
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters=unrelated_filters, version=opened["version"] + 1)
+
+        response = self.client.patch(
+            flag_url,
+            {"name": "Renamed", "filters": opened["filters"], "version": opened["version"], "original_flag": opened},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.json()
+        flag.refresh_from_db()
+        assert (flag.name, flag.filters) == ("Renamed", unrelated_filters)
 
     @parameterized.expand([("unchanged_group",), ("dependency",)])
     def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:

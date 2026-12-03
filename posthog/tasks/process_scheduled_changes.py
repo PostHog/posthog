@@ -92,8 +92,11 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     if any(indicator in error_message for indicator in permanent_error_indicators):
         return True
 
-    # The flag API rejects a release condition on a missing or deleted cohort with this code.
-    if isinstance(exception, DRFValidationError) and "cohort_does_not_exist" in _drf_error_codes(exception.get_codes()):
+    # The flag API rejects a release condition on a missing or deleted cohort, or on a cohort the
+    # schedule's creator can't view, with these codes.
+    if isinstance(exception, DRFValidationError) and not {"cohort_does_not_exist", "cohort_access_denied"}.isdisjoint(
+        _drf_error_codes(exception.get_codes())
+    ):
         return True
 
     return isinstance(exception, unrecoverable_types)
