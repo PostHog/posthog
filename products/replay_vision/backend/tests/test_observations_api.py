@@ -535,12 +535,15 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            (endpoint, retired, replacement)
+            (endpoint, retired, replacement, with_replacement)
             for endpoint in ("list", "retrieve", "stats", "session_list")
             for retired, replacement in (("watch_group", "highlight_group"), ("watch_category", "highlight_category"))
+            for with_replacement in (False, True)
         ]
     )
-    def test_retired_filter_names_return_400(self, endpoint: str, retired: str, replacement: str) -> None:
+    def test_retired_filter_names_return_400_unless_replaced(
+        self, endpoint: str, retired: str, replacement: str, with_replacement: bool
+    ) -> None:
         observation = self._create_observation(session_id="s1")
         session_url = f"/api/environments/{self.team.id}/vision/observations/"
         base = {
@@ -549,11 +552,20 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
             "stats": f"{self.observations_url(str(self.scanner.id))}stats/",
             "session_list": session_url,
         }[endpoint]
-        resp = self.client.get(base, {retired: str(observation.id), "session_id": "s1"})
+        params = {retired: str(observation.id), "session_id": "s1"}
+        if with_replacement:
+            params[replacement] = str(uuid.uuid4()) if replacement == "highlight_group" else "failure"
+        resp = self.client.get(base, params)
 
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(resp.json()["attr"], retired)
-        self.assertIn(replacement, resp.json()["detail"])
+        if not with_replacement:
+            self.assertEqual(resp.status_code, 400)
+            self.assertEqual(resp.json()["attr"], retired)
+            self.assertIn(replacement, resp.json()["detail"])
+            return
+        self.assertEqual(resp.status_code, 200)
+        if endpoint == "list":
+            # Nothing is ranked, so the new name filters every row out while the old one is ignored.
+            self.assertEqual(resp.json()["results"], [])
 
     def test_order_by_result_score_ignores_non_numeric_payloads(self) -> None:
         scorer = self._create_scanner(

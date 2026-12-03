@@ -708,13 +708,14 @@ class _ObservationOrderByFilter(OrderByFilter):
 
 
 # Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
-# client still sending one would get unfiltered results without this check.
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
 _RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
 
 
 def _refuse_retired_filters(request: Request) -> None:
     for retired, replacement in _RETIRED_FILTER_NAMES.items():
-        if retired in request.query_params:
+        if retired in request.query_params and replacement not in request.query_params:
             raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
 
 
