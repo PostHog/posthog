@@ -1,8 +1,9 @@
 import RE2 from 're2'
 
 import { exec, execAsync, execSync } from '../execute'
+import { newHogCallable, newHogClosure } from '../objects'
 import { Operation as op } from '../operation'
-import { BytecodeEntry } from '../types'
+import { BytecodeEntry, VMState } from '../types'
 import { HogVMException, UncaughtHogVMException } from '../utils'
 
 export function delay(ms: number): Promise<void> {
@@ -2319,6 +2320,51 @@ describe('hogvm execute', () => {
         expect(resumed.finished).toBe(true)
         expect(resumed.error).toBeUndefined()
         expect(resumed.result).toEqual('caught: Request failed: 403')
+    })
+
+    test('subsequent repl submission after top-level return inside try surfaces thrown errors', () => {
+        const firstSubmissionBytecode = JSON.parse(
+            '["_H", 1, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35]'
+        )
+        const first = exec(firstSubmissionBytecode, { repl: true })
+        expect(first.finished).toBe(true)
+        expect(first.result).toEqual('ok')
+
+        const nextIp = firstSubmissionBytecode.length
+        const nextBytecode = [
+            ...firstSubmissionBytecode,
+            op.STRING,
+            'second error',
+            op.CALL_GLOBAL,
+            'Error',
+            1,
+            op.THROW,
+        ]
+        const secondState: VMState = {
+            ...first.state!,
+            bytecodes: { root: { bytecode: nextBytecode } },
+            callStack: [
+                {
+                    ip: nextIp,
+                    chunk: 'root',
+                    stackStart: 0,
+                    argCount: 0,
+                    closure: newHogClosure(
+                        newHogCallable('local', {
+                            name: '',
+                            argCount: 0,
+                            upvalueCount: 0,
+                            ip: nextIp,
+                            chunk: 'root',
+                        })
+                    ),
+                },
+            ],
+        }
+
+        const second = exec(secondState, { repl: true })
+        expect(second.finished).toBe(false)
+        expect(second.error).toEqual(new UncaughtHogVMException('Error', 'second error', null))
     })
 
     test('implicit return at end of imported chunk unwinds stale try frames', () => {
