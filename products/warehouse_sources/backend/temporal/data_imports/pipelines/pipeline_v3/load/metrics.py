@@ -151,6 +151,49 @@ DELTALITE_WRITE_DURATION_SECONDS = Histogram(
     "Wall-clock time of a deltalite real write (DeltaLiteTable.upsert)",
 )
 
+# deltalite primary-key index, from the UpsertStats of each committed upsert. `mode` is the
+# `warehouse-deltalite-pk-index` flag variant: off | write | shadow | on.
+DELTALITE_PK_INDEX_UPSERTS_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_upserts_total",
+    "Committed deltalite upserts, by primary-key index mode",
+    labelnames=["mode"],
+)
+
+#   decision - hit (the index found a batch key in the file) | skipped (the index proved the file
+#              key-free) | unknown (the index could not decide, so the upsert read the file)
+DELTALITE_PK_INDEX_FILES_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_files_total",
+    "Candidate files of deltalite upserts, by primary-key index decision",
+    labelnames=["mode", "decision"],
+)
+
+DELTALITE_PK_INDEX_FALLBACKS_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_fallbacks_total",
+    "Files without a usable primary-key index entry, by the reason deltalite reports",
+    labelnames=["reason"],
+)
+
+DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_write_failures_total",
+    "Committed deltalite upserts whose primary-key index segment write failed",
+    labelnames=["mode"],
+)
+
+# Must stay 0: a shadow upsert found a batch key in a file that the index called key-free, so
+# `on` would have written a duplicate there. Alert on any increase. The team and schema labels are
+# set only on an increase, so the series stay few.
+DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_shadow_false_negatives_total",
+    "Files that a shadow-mode primary-key index called key-free but that held a batch key",
+    labelnames=["team_id", "schema_id"],
+)
+
+# A file the index named as holding a key that the read did not find. It costs only a read.
+DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL = Counter(
+    "warehouse_load_deltalite_pk_index_shadow_false_positives_total",
+    "Files that a shadow-mode primary-key index named as holding a batch key but that held none",
+)
+
 # deltalite memory governor (capacity planning). Sizes each upsert's knobs to a fixed per-upsert
 # slice of pod memory ((limit * safety - reserve) / max_concurrent), so all concurrent upserts fit
 # and deltalite never falls back to the MERGE for capacity. deltalite always writes.

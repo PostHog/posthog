@@ -7,6 +7,7 @@ from asgiref.sync import async_to_sync
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import DeltaMaintenance
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import upsert_primary_keys
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_steps import BatchContext
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     DELTA_COMPACT_DURING_REBUILD_TOTAL,
@@ -48,7 +49,9 @@ def rebuild_compaction_due(
 
 def compact_during_rebuild_run(batch: BatchContext) -> None:
     with batch.step("compact_during_rebuild", phase="compact_during_rebuild", lasting=True):
-        outcome = async_to_sync(DeltaMaintenance(batch.table_ref).compact_during_rebuild)(
+        primary_keys = upsert_primary_keys(batch.signal.sync_type, batch.signal.primary_keys)
+        maintenance = DeltaMaintenance(batch.table_ref, primary_keys=primary_keys)
+        outcome = async_to_sync(maintenance.compact_during_rebuild)(
             settings.DATA_WAREHOUSE_REBUILD_COMPACT_MIN_REMOVABLE_FILES,
             settings.DATA_WAREHOUSE_REBUILD_COMPACT_MAX_PARTITIONS,
         )

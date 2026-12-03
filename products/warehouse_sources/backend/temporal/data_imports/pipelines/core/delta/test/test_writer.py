@@ -28,6 +28,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
     realign_decimal_buffers,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta import pk_index
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.deltalite_handles import (
     DeltaLiteHandleCache,
 )
@@ -44,6 +45,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     DELTA_TABLE_PROPERTIES,
     ObjectStorePermissionDeniedError,
     ensure_table_properties,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import (
+    clear_pk_index_mode_cache,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.rss_sampler import RssPeakSampler
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
@@ -150,6 +154,15 @@ _DELTALITE_OPT_IN_CLASSES = {
     "TestNullabilityDriftGuardOrder",
     "TestDeltaliteHandleReuseInWriter",
 }
+
+
+@pytest.fixture(autouse=True)
+def _pk_index_flag_missing():
+    # The writer evaluates the pk-index flag once per job; keep that off the network and the database.
+    clear_pk_index_mode_cache()
+    with patch.object(pk_index, "team_flag_variant", return_value=None):
+        yield
+    clear_pk_index_mode_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -1415,9 +1428,121 @@ class TestDeltaliteWritePath:
 
     def test_write_stats_flattens_scalar_getters_only(self):
         # Enumerates scalar attributes (so future crate fields flow through) and drops methods/non-scalars.
-        stats = SimpleNamespace(version=7, rows_inserted=2, files_added=1, _private=9)
+        stats = SimpleNamespace(
+            version=7,
+            rows_inserted=2,
+            files_added=1,
+            _private=9,
+            pk_index_write_failed=False,
+            pk_index_fallbacks={"ordinal": 3, "stale": 1, "nested": {"x": 1}},
+        )
         stats.helper = lambda: None  # callable attribute must be ignored
-        assert _deltalite_write_stats(stats) == {"version": 7, "rows_inserted": 2, "files_added": 1}
+        assert _deltalite_write_stats(stats) == {
+            "version": 7,
+            "rows_inserted": 2,
+            "files_added": 1,
+            "pk_index_write_failed": False,
+            "pk_index_fallbacks_ordinal": 3,
+            "pk_index_fallbacks_stale": 1,
+        }
+
+    async def _upsert_through_fake_deltalite(
+        self, helper: DeltaTableRef, stats: SimpleNamespace, batches: int = 1
+    ) -> MagicMock:
+        fake_table = MagicMock()
+        fake_table.upsert.return_value = stats
+        fake_deltalite = MagicMock()
+        fake_deltalite.DeltaLiteTable.open.return_value = fake_table
+        with (
+            patch.dict("sys.modules", {"deltalite": fake_deltalite}),
+            patch.object(helper, "_get_delta_table_uri", AsyncMock(return_value="s3://b/t")),
+            patch.object(helper, "_get_credentials", return_value={}),
+            patch(f"{DeltaWriter.__module__}._delta_table_identity", return_value=None),
+        ):
+            for _ in range(batches):
+                assert await self._call(helper) is True
+        return fake_table
+
+    @parameterized.expand(
+        [
+            ("off", "off", 8, "off", 8),
+            ("write", "write", 8, "write", 8),
+            ("shadow", "shadow", 8, "shadow", 8),
+            ("on", "on", 8, "on", 8),
+            ("missing_flag", None, 8, "off", 8),
+            ("unknown_variant", "turbo", 8, "off", 8),
+            ("flag_error", RuntimeError("flags down"), 8, "off", 8),
+            ("partitions_set_back_to_two", "on", 2, "on", 2),
+            ("partitions_below_one", "on", 0, "on", 1),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_every_upsert_of_a_sync_takes_its_pk_index_mode_and_partitions(
+        self, _name: str, flag_result: Any, partitions: int, expected_mode: str, expected_partitions: int
+    ):
+        helper = DeltaTableRef(
+            resource_name="t", job=MagicMock(id="job-1", team_id=2, schema_id="sch-1"), logger=make_logger()
+        )
+        flag = MagicMock(side_effect=flag_result) if isinstance(flag_result, Exception) else MagicMock()
+        flag.return_value = flag_result
+        with (
+            patch.object(pk_index, "team_flag_variant", flag),
+            patch.object(pk_index, "capture_exception"),
+            override_settings(DATA_WAREHOUSE_DELTALITE_MAX_PARALLEL_PARTITIONS=partitions),
+        ):
+            fake_table = await self._upsert_through_fake_deltalite(helper, SimpleNamespace(version=5), batches=3)
+
+        flag.assert_called_once()
+        assert [call.kwargs["pk_index"] for call in fake_table.upsert.call_args_list] == [expected_mode] * 3
+        assert [call.kwargs["max_parallel_partitions"] for call in fake_table.upsert.call_args_list] == [
+            expected_partitions
+        ] * 3
+        assert "match_across_partitions" not in fake_table.upsert.call_args.kwargs
+        assert helper.logger.ainfo.call_args.kwargs["pk_index_mode"] == expected_mode
+
+    @parameterized.expand([("false_negatives", 2), ("no_false_negatives", 0)])
+    @pytest.mark.asyncio
+    async def test_forwards_pk_index_stats_to_logs_and_metrics(self, _name: str, false_negatives: int):
+        from prometheus_client import REGISTRY
+
+        def sample(name: str, labels: dict[str, str] | None = None) -> float:
+            return REGISTRY.get_sample_value(f"warehouse_load_deltalite_pk_index_{name}", labels or {}) or 0.0
+
+        schema_id = f"sch-{_name}"
+        fn_labels = {"team_id": "2", "schema_id": schema_id}
+        before = {
+            "skipped": sample("files_total", {"mode": "shadow", "decision": "skipped"}),
+            "fallback": sample("fallbacks_total", {"reason": "ordinal"}),
+            "write_failed": sample("write_failures_total", {"mode": "shadow"}),
+            "false_positives": sample("shadow_false_positives_total"),
+        }
+        stats = SimpleNamespace(
+            version=5,
+            files_index_hit=1,
+            files_index_skipped=7,
+            files_index_unknown=0,
+            pk_index_write_failed=True,
+            pk_index_shadow_false_negatives=false_negatives,
+            pk_index_shadow_false_positives=1,
+            pk_index_fallbacks={"ordinal": 3},
+        )
+        helper = DeltaTableRef(
+            resource_name="t", job=MagicMock(id=f"job-{_name}", team_id=2, schema_id=schema_id), logger=make_logger()
+        )
+        with patch.object(pk_index, "team_flag_variant", return_value="shadow"):
+            await self._upsert_through_fake_deltalite(helper, stats)
+
+        log_kwargs = helper.logger.ainfo.call_args.kwargs
+        assert log_kwargs["pk_index_shadow_false_negatives"] == false_negatives
+        assert log_kwargs["pk_index_fallbacks_ordinal"] == 3
+        assert log_kwargs["files_index_skipped"] == 7
+        assert sample("files_total", {"mode": "shadow", "decision": "skipped"}) == before["skipped"] + 7
+        assert sample("fallbacks_total", {"reason": "ordinal"}) == before["fallback"] + 3
+        assert sample("write_failures_total", {"mode": "shadow"}) == before["write_failed"] + 1
+        assert sample("shadow_false_positives_total") == before["false_positives"] + 1
+        # A series per team and schema appears only on a false negative.
+        series = REGISTRY.get_sample_value("warehouse_load_deltalite_pk_index_shadow_false_negatives_total", fn_labels)
+        assert series == (false_negatives or None)
 
     def test_unreadable_post_commit_stats_are_ignored(self):
         class UnreadableStats:

@@ -209,6 +209,11 @@ DATA_WAREHOUSE_DELTALITE_GOVERNOR_BORROW_MAX_SLICES = get_from_env(
 # size comes from the DELTALITE_PROBE_CACHE_BYTES environment variable (default 128 MiB per process). False makes every merge read each
 # candidate file again, and needs a deltalite build that has the probe cache.
 DATA_WAREHOUSE_DELTALITE_PROBE_CACHE = get_from_env("DATA_WAREHOUSE_DELTALITE_PROBE_CACHE", True, type_cast=str_to_bool)
+# Partitions one deltalite upsert merges at once, when the memory governor sets no value. deltalite's own
+# default is 2. Its process-wide ceilings still bound the total across concurrent upserts. Set 2 to go back.
+DATA_WAREHOUSE_DELTALITE_MAX_PARALLEL_PARTITIONS = get_from_env(
+    "DATA_WAREHOUSE_DELTALITE_MAX_PARALLEL_PARTITIONS", 8, type_cast=int
+)
 # The pre-write and post-load compaction passes compact at most this many partitions, the ones with the
 # most removable files. Each partition is one bin, so a table of tens of thousands of tiny partitions would
 # otherwise hold its batch past the stuck-batch timeout of the loader. The next pass compacts the rest.

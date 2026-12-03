@@ -92,6 +92,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.asy
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.batcher import Batcher
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import DeltaMaintenance
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import upsert_primary_keys
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hogql_schema import HogQLSchema
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import (
@@ -1025,9 +1026,15 @@ class PipelineV3(Generic[ResumableData]):
             # Defensive pre-write compaction so a sync that arrived at a fragmented Delta
             # target cleans up before adding more small files; see DeltaMaintenance.run_scheduled.
             if not is_fresh_sync and not await self._first_batch_restores_table(should_resume):
-                await DeltaMaintenance(self._delta_table_ref).run_scheduled(
+                maintains_companion = self._maintains_companion_table()
+                primary_keys = (
+                    None
+                    if maintains_companion
+                    else upsert_primary_keys(self._schema.sync_type, self._resource.primary_keys)
+                )
+                await DeltaMaintenance(self._delta_table_ref, primary_keys=primary_keys).run_scheduled(
                     self._schema,
-                    is_cdc_companion=self._maintains_companion_table(),
+                    is_cdc_companion=maintains_companion,
                 )
 
             if not is_fresh_sync and not should_resume:

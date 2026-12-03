@@ -327,6 +327,9 @@ async def _run_delta_maintenance(
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import (  # noqa: PLC0415 — keeps the heavy deltalake dep off this module's top-level import path
         DeltaMaintenance,
     )
+    from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import (  # noqa: PLC0415 — next to the maintenance import above
+        upsert_primary_keys,
+    )
 
     # Threshold maintenance for every sync type: most final batches leave the table with nothing
     # to compact, and an unconditional compact still lists and plans every file. Vacuum when the
@@ -335,7 +338,8 @@ async def _run_delta_maintenance(
     # (see compact_if_fragmented).
     logger.debug("Running threshold-based delta maintenance")
     with POST_LOAD_DURATION_SECONDS.labels(operation="maintenance").time():
-        await DeltaMaintenance(delta_table_ref).run_scheduled(
+        primary_keys = None if is_cdc_companion else upsert_primary_keys(schema.sync_type, schema.primary_key_columns)
+        await DeltaMaintenance(delta_table_ref, primary_keys=primary_keys).run_scheduled(
             schema,
             is_cdc_companion=is_cdc_companion,
             compact_small_files=not schema.is_cdc,
