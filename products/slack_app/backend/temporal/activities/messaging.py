@@ -12,9 +12,9 @@ from products.slack_app.backend.services.slack_messages import post_slack_thread
 from products.slack_app.backend.services.workspace_integrations import get_integration, require_workspace_integration
 from products.slack_app.backend.temporal.helpers import (
     post_personal_github_prompt,
+    react_if_enabled,
     safe_react,
     safe_unreact,
-    swap_reaction,
 )
 from products.slack_app.backend.temporal.types import (
     SLACK_APP_QUEUED_REACTION,
@@ -218,11 +218,13 @@ def mark_slack_app_message_processing_activity(input: SlackAppMessageReactionInp
     try:
         integration = require_workspace_integration(input.integration_id, input.slack_team_id)
         slack = SlackIntegration(integration)
-        working = reaction_for(integration, input.slack_user_id, SlackReactionKind.WORKING)
-        if working.enabled:
-            swap_reaction(slack.client, input.channel, input.message_ts, SLACK_APP_QUEUED_REACTION, working.emoji)
-        else:
-            safe_unreact(slack.client, input.channel, input.message_ts, SLACK_APP_QUEUED_REACTION)
+        safe_unreact(slack.client, input.channel, input.message_ts, SLACK_APP_QUEUED_REACTION)
+        react_if_enabled(
+            slack.client,
+            input.channel,
+            input.message_ts,
+            reaction_for(integration, input.slack_user_id, SlackReactionKind.WORKING),
+        )
     except Exception as e:
         logger.warning(
             "slack_app_processing_reaction_failed",

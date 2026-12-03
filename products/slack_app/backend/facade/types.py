@@ -141,6 +141,9 @@ class SlackAppSettings:
     integration_id: int
     slack_workspace_name: str | None
     can_edit_workspace: bool
+    # Whether the reaction choices apply: the settings page shows them, and the bot reads them, only while this
+    # is on. Decided for the workspace, so the page and the bot never disagree.
+    reactions_configurable: bool
     workspace: SlackWorkspaceSettings
     personal: SlackPersonalSettings
 

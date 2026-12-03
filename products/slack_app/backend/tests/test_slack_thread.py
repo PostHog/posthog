@@ -333,7 +333,7 @@ class TestSlackThreadHandler(SimpleTestCase):
             user_message_ts=user_message_ts,
         )
         handler = SlackThreadHandler(context)
-        handler.update_reaction("x")
+        handler.update_reaction()
 
         if user_message_ts is None:
             mock_client.reactions_remove.assert_not_called()

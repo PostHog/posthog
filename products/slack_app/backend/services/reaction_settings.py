@@ -117,13 +117,12 @@ def save_reactions(slack_workspace_id: str, slack_user_id: str | None, reactions
     )
 
 
-def reaction_for(
-    integration: IntegrationRecord, slack_user_id: str | None, kind: SlackReactionKind
-) -> SlackResolvedReaction:
-    """The reaction PostHog adds to a message of this Slack user. While the emoji settings flag is off, every
-    workspace gets ``DEFAULT_REACTIONS``. A failed read also gives the default, because a reaction is never worth
-    failing the reply for."""
-    default = DEFAULT_REACTIONS[kind]
+def reactions_for(
+    integration: IntegrationRecord, slack_user_id: str | None
+) -> dict[SlackReactionKind, SlackResolvedReaction]:
+    """The reactions PostHog adds to the messages of this Slack user, one query for every kind. While the emoji
+    settings flag is off, every workspace gets ``DEFAULT_REACTIONS``. A failed read also gives them, because a
+    reaction is never worth failing the reply for."""
     from products.slack_app.backend.models import SlackSettings
 
     rows = Q(slack_user_id__isnull=True)
@@ -131,7 +130,7 @@ def reaction_for(
         rows |= Q(slack_user_id=slack_user_id)
     try:
         if not is_slack_app_emojis_settings_enabled(integration):
-            return default
+            return dict(DEFAULT_REACTIONS)
         stored = dict(
             SlackSettings.objects.filter(rows, slack_workspace_id=integration.integration_id or "").values_list(
                 "slack_user_id", "reactions"
@@ -139,7 +138,13 @@ def reaction_for(
         )
     except Exception:
         logger.warning("slack_app_reaction_settings_read_failed", integration_id=integration.id, exc_info=True)
-        return default
+        return dict(DEFAULT_REACTIONS)
     workspace = parse_reactions(stored.get(None))
     personal = parse_reactions(stored.get(slack_user_id)) if slack_user_id else {}
-    return resolve_reactions(workspace, personal)[kind]
+    return resolve_reactions(workspace, personal)
+
+
+def reaction_for(
+    integration: IntegrationRecord, slack_user_id: str | None, kind: SlackReactionKind
+) -> SlackResolvedReaction:
+    return reactions_for(integration, slack_user_id)[kind]

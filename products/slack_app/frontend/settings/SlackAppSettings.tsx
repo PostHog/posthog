@@ -35,15 +35,18 @@ export function SlackAppSettings(): JSX.Element {
             rightSlot={<SlackAppInstallPicker />}
             data-attr="slack-app-settings-tabs"
             tabs={[
+                // Both tabs show the reaction picker, so staying mounted loads the workspace's emoji once.
                 {
                     key: 'personal',
                     label: 'Personal',
                     content: <SlackAppPersonalSettings />,
+                    keepMounted: true,
                 },
                 {
                     key: 'workspace',
                     label: 'Workspace',
                     content: <SlackAppWorkspaceSettings />,
+                    keepMounted: true,
                 },
                 {
                     key: 'channels',

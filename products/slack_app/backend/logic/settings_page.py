@@ -32,7 +32,7 @@ from products.slack_app.backend.facade.types import (
     SlackWorkspaceSettings,
     WorkspaceSettingsError,
 )
-from products.slack_app.backend.feature_flags import is_slack_app_byos_enabled
+from products.slack_app.backend.feature_flags import is_slack_app_byos_enabled, is_slack_app_emojis_settings_enabled
 from products.slack_app.backend.logic.feature_tips.state import parse_state, set_tips_enabled
 from products.slack_app.backend.logic.workspace_setup import is_installer_or_project_admin, is_linked_slack_admin
 from products.slack_app.backend.models import (
@@ -162,6 +162,7 @@ def _personal_settings(
     workspace_reactions: ReactionSettings,
     personal_row: dict[str, Any],
     workspace_row: dict[str, Any],
+    reactions_apply: bool,
 ) -> SlackPersonalSettings:
     """Resolves each value the way the Slack resolvers in `slack_settings` do, from rows read once."""
     personal_reactions = parse_reactions(personal_row.get("reactions"))
@@ -194,7 +195,9 @@ def _personal_settings(
     return SlackPersonalSettings(
         slack_user_id=slack_user_id,
         reactions=with_every_kind(personal_reactions),
-        effective_reactions=resolve_reactions(workspace_reactions, personal_reactions),
+        effective_reactions=(
+            resolve_reactions(workspace_reactions, personal_reactions) if reactions_apply else resolve_reactions({}, {})
+        ),
         default_integration_id=personal_row.get("default_integration_id"),
         project_options=tuple(
             ProjectOption(
@@ -238,8 +241,10 @@ def get_settings(integration: WorkspaceIntegration, user: User) -> SlackAppSetti
     workspace_row = rows.get(None, {})
     workspace_reactions = parse_reactions(workspace_row.get("reactions"))
     personal_row = rows.get(slack_user_id, {}) if slack_user_id else {}
+    reactions_apply = is_slack_app_emojis_settings_enabled(integration)
     return SlackAppSettings(
         integration_id=integration.id,
+        reactions_configurable=reactions_apply,
         slack_workspace_name=((integration.config or {}).get("team") or {}).get("name"),
         can_edit_workspace=_can_change_workspace_row(integration, user),
         workspace=SlackWorkspaceSettings(
@@ -255,9 +260,11 @@ def get_settings(integration: WorkspaceIntegration, user: User) -> SlackAppSetti
             untagged_followup_mode=workspace_row.get("untagged_followup_mode"),
             untagged_question_mode=workspace_row.get("untagged_question_mode"),
             thread_join_mode=workspace_row.get("thread_join_mode"),
-            effective_reactions=resolve_reactions(workspace_reactions, {}),
+            effective_reactions=resolve_reactions(workspace_reactions if reactions_apply else {}, {}),
         ),
-        personal=_personal_settings(integration, user, slack_user_id, workspace_reactions, personal_row, workspace_row),
+        personal=_personal_settings(
+            integration, user, slack_user_id, workspace_reactions, personal_row, workspace_row, reactions_apply
+        ),
     )
 
 

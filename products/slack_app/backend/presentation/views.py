@@ -366,6 +366,9 @@ class SlackAppSettingsSerializer(serializers.Serializer):
             "a Slack admin or owner they linked, or a project admin."
         )
     )
+    reactions_configurable = serializers.BooleanField(
+        help_text="Whether the reaction emoji choices apply in this Slack workspace. While off, the choices are kept but PostHog reacts with its defaults, and the settings page hides them."
+    )
     workspace = SlackAppWorkspaceSettingsSerializer(help_text="Settings for everyone in the Slack workspace.")
     personal = SlackAppPersonalSettingsSerializer(help_text="Settings for this person's own Slack messages.")
 

@@ -37,7 +37,7 @@ from products.slack_app.backend.logic.reply_suggestions import (
     reply_suggestions_fallback_text,
     slack_reply_attribution,
 )
-from products.slack_app.backend.services.reaction_settings import DEFAULT_REACTIONS, reaction_for
+from products.slack_app.backend.services.reaction_settings import DEFAULT_REACTIONS, reactions_for
 from products.slack_app.backend.services.slack_messages import (
     SLACK_PROGRESS_MESSAGE_TS_KEY,
     RunFooter,
@@ -313,6 +313,7 @@ class SlackThreadHandler:
         self._last_answer: _PostedAnswer | None = None
         # Safe to keep for the handler's life: each activity call builds a fresh handler.
         self._muted_cache: dict[tuple[str | None, bool], bool] = {}
+        self._reactions_by_author: dict[str | None, dict[SlackReactionKind, SlackResolvedReaction]] = {}
         self.stream_ended = False
         self.progress_message_ts = self.run_footer.progress_message_ts
 
@@ -560,26 +561,23 @@ class SlackThreadHandler:
         return None
 
     def _reaction(self, slack_user_id: str | None, kind: SlackReactionKind) -> SlackResolvedReaction:
-        try:
-            return reaction_for(self._get_integration(), slack_user_id, kind)
-        except Exception:
-            logger.warning("slack_reaction_settings_lookup_failed", kind=kind.value, exc_info=True)
-            return DEFAULT_REACTIONS[kind]
+        """One of the author's resolved reactions. Each author is resolved once for the handler's life, because a
+        method removes one kind and adds another in the same call."""
+        if slack_user_id not in self._reactions_by_author:
+            try:
+                self._reactions_by_author[slack_user_id] = reactions_for(self._get_integration(), slack_user_id)
+            except Exception:
+                logger.warning("slack_reaction_settings_lookup_failed", exc_info=True)
+                self._reactions_by_author[slack_user_id] = dict(DEFAULT_REACTIONS)
+        return self._reactions_by_author[slack_user_id][kind]
 
-    def update_reaction(self, emoji: str) -> None:
-        """Swap the working reaction on the user's mention message for the error reaction.
-
-        ``emoji`` is what the caller reacts with when the person and the workspace chose nothing. Once the emoji
-        settings flag is on, their error choice replaces it, and a choice to turn it off leaves the message
-        without one.
-        """
+    def update_reaction(self) -> None:
+        """Swap the working reaction on the user's mention message for the error reaction."""
         target_ts = self.context.user_message_ts
         if not target_ts or self._shared_channel_turned_off():
             return
         author = self.context.mentioning_slack_user_id
         error = self._reaction(author, SlackReactionKind.ERROR)
-        if error == DEFAULT_REACTIONS[SlackReactionKind.ERROR]:
-            error = SlackResolvedReaction(emoji=emoji, enabled=True)
         try:
             client = self._get_client()
             try:

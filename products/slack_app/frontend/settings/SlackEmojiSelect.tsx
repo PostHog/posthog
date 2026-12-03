@@ -43,12 +43,12 @@ export function SlackEmojiSelect({
         const shown = matches(pickerEmoji, searchTerm)
         // The trigger shows the selected option, so it stays in the list even when the search hides it.
         if (!shown.some((emoji) => emoji.name === value)) {
-            shown.unshift(emojiByName[value] ?? { name: value, character: null, imageUrl: null, custom: false })
+            shown.unshift(emojiByName[value] ?? { name: value, character: null, imageUrl: null })
         }
         return shown.map((emoji) => ({
             value: emoji.name,
             label: `:${emoji.name}:`,
-            icon: <SlackReactionEmoji name={emoji.name} emoji={emoji} />,
+            icon: <SlackReactionEmoji emoji={emoji} />,
         }))
     }, [pickerEmoji, emojiByName, searchTerm, value])
 

@@ -57,7 +57,6 @@ from products.slack_app.backend.temporal.activities.report_implementation import
     prepare_slack_report_implementation_activity,
 )
 from products.slack_app.backend.temporal.types import (
-    SLACK_APP_PROCESSING_REACTION,
     SLACK_APP_QUEUED_REACTION,
     PostHogCodeRepoCascadeOutcome,
     PostHogCodeSlackMentionCommandResult,
@@ -125,7 +124,6 @@ __all__ = [
     "SlackAppMessageReactionInput",
     "POSTHOG_CODE_SLACK_MENTION_PICKER_GUIDANCE",
     "POSTHOG_CODE_SLACK_RULES_ADD_PICKER_GUIDANCE",
-    "SLACK_APP_PROCESSING_REACTION",
     "SLACK_APP_QUEUED_REACTION",
     "PostHogCodeRepoCascadeOutcome",
     "PostHogCodeSlackMentionCommandResult",

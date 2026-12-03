@@ -40,6 +40,7 @@ from products.slack_app.backend.facade.types import (
     SlackPersonalSettingsChange,
     SlackReactionChoice,
     SlackRepositoryOptions,
+    SlackResolvedReaction,
     SlackSetupNotFound,
     SlackWorkspaceDefaultsChange,
     WorkspaceSetup,
@@ -74,6 +75,7 @@ from products.slack_app.backend.logic.slack_emoji import list_custom_emoji
 from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.slack_app.backend.services.followup_invite import build_followup_invite, build_followup_invite_text
 from products.slack_app.backend.services.public_channel_catalog import public_channel_options
+from products.slack_app.backend.services.reaction_settings import reaction_for
 from products.slack_app.backend.services.slack_auth import invalidate_auth_state
 from products.slack_app.backend.services.slack_scopes import SLACK_CANVAS_SCOPE, SLACK_FILE_SCOPE, has_scopes
 from products.slack_app.backend.services.slack_user_info import invalidate_workspace_bot_user_id
@@ -115,6 +117,7 @@ __all__ = [
     "invalidate_slack_integration_auth_state",
     "record_slack_feature_used",
     "slack_artifact_delivery_state_updates",
+    "slack_reaction_for",
     "slack_shared_channel_allows_replies",
     "slack_thread_is_mapped_to_task",
     "slack_task_notifications_muted",
@@ -360,3 +363,12 @@ def list_slack_custom_emoji(team_id: int, integration_id: int) -> SlackEmojiCata
     if not is_slack_app_emojis_settings_enabled(integration):
         raise SlackFeatureDisabled("Choosing reaction emoji is not available for this Slack workspace yet.")
     return list_custom_emoji(integration)
+
+
+def slack_reaction_for(
+    integration: IntegrationRecord, slack_user_id: str | None, kind: SlackReactionKind
+) -> SlackResolvedReaction:
+    """The reaction PostHog adds to this Slack user's messages for ``kind``, after their own and the workspace's
+    choices. A caller that reacts outside the Slack app must use this, so the handler's later swap removes the
+    same emoji."""
+    return reaction_for(integration, slack_user_id, kind)

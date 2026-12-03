@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,6 +27,7 @@ from posthog.test.authentication_checks import covers_authentication
 
 from products.cdp.backend.workflow_step_resume import RESULT_STRING_CAP
 from products.skills.backend.models.skills import LLMSkill
+from products.slack_app.backend.facade.types import SlackResolvedReaction
 from products.slack_app.backend.models import SlackChannel, SlackThreadTaskMapping
 from products.slack_app.backend.slack_thread import SlackThreadContext
 from products.tasks.backend.logic.services.workflow_tasks import (
@@ -850,21 +852,40 @@ class TestWorkflowTasksAPI(APIBaseTest):
             **overrides,
         }
 
+    @parameterized.expand(
+        [
+            ("posthog_default", None, "eyes"),
+            ("workspace_choice", SlackResolvedReaction(emoji="hog-ws", enabled=True), "hog-ws"),
+            ("turned_off", SlackResolvedReaction(emoji="eyes", enabled=False), None),
+        ]
+    )
     @patch("products.tasks.backend.logic.services.workflow_tasks.SlackIntegration")
-    def test_reacts_to_the_message_that_triggered_the_run(self, slack_integration) -> None:
+    def test_reacts_to_the_message_that_triggered_the_run(
+        self, _name: str, resolved: SlackResolvedReaction | None, expected: str | None, slack_integration
+    ) -> None:
         # A reply-triggered run carries a thread_ts pointing at the thread's parent, so
-        # reacting to that would mark a message the run has nothing to do with.
+        # reacting to that would mark a message the run has nothing to do with. The emoji is the
+        # Slack app's resolved working reaction, which its later updates remove again.
         integration = self._slack_integration()
         body = {"slack_context": self._slack_context(integration, thread_ts="1699999999.000001")}
+        choice = (
+            patch("products.tasks.backend.logic.services.workflow_tasks.slack_reaction_for", return_value=resolved)
+            if resolved
+            else nullcontext()
+        )
 
-        with self.captureOnCommitCallbacks(execute=True):
+        with choice, self.captureOnCommitCallbacks(execute=True):
             response = self._post(body)
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
-        kwargs = slack_integration.return_value.client.reactions_add.call_args.kwargs
+        reactions_add = slack_integration.return_value.client.reactions_add
+        if expected is None:
+            reactions_add.assert_not_called()
+            return
+        kwargs = reactions_add.call_args.kwargs
         assert kwargs["channel"] == "C0ALERTS"
         assert kwargs["timestamp"] == "1700000000.000100"
-        assert kwargs["name"] == "eyes"
+        assert kwargs["name"] == expected
 
     @patch("products.tasks.backend.logic.services.workflow_tasks.SlackIntegration")
     def test_holds_the_reaction_until_the_task_commits(self, slack_integration) -> None:

@@ -184,41 +184,41 @@ def is_slack_app_forking_enabled(integration: IntegrationRecord) -> bool:
     return has_scopes(integration, ASSISTANT_REQUIRED_SCOPES)
 
 
-def is_slack_app_web_settings_enabled(integration: IntegrationRecord) -> bool:
-    """Gate for the settings that people change on the web: channel settings apply only while it is on. The
-    decision is about the workspace's organization, not about one person, so no distinct ID is passed.
-
-    The Slack webhook can check it more than once for one message, and a remote evaluation can take seconds, so
-    the decision is kept for a minute."""
-    cache_key = f"slack_app_web_settings_flag:{_organization_id(integration)}:{integration.integration_id}"
+def _cached_workspace_flag(
+    flag: str, integration: IntegrationRecord, *, cache_prefix: str, failure_log_key: str, on_error: bool = False
+) -> bool:
+    """``_workspace_flag_enabled`` with the answer kept for a minute. The Slack webhook can check a gate more than
+    once for one message, and a remote evaluation can take seconds. The key holds the team rather than its
+    organization, so a hit costs no database read."""
+    cache_key = f"{cache_prefix}:{integration.team_id}:{integration.integration_id}"
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
-    enabled = _workspace_flag_enabled(
-        SLACK_APP_WEB_SETTINGS_FLAG,
-        integration,
-        failure_log_key="slack_app_web_settings_feature_flag_check_failed",
-    )
+    enabled = _workspace_flag_enabled(flag, integration, failure_log_key=failure_log_key, on_error=on_error)
     cache.set(cache_key, enabled, timeout=WEB_SETTINGS_FLAG_CACHE_SECONDS)
     return enabled
+
+
+def is_slack_app_web_settings_enabled(integration: IntegrationRecord) -> bool:
+    """Gate for the settings that people change on the web: channel settings apply only while it is on. The
+    decision is about the workspace's organization, not about one person, so no distinct ID is passed."""
+    return _cached_workspace_flag(
+        SLACK_APP_WEB_SETTINGS_FLAG,
+        integration,
+        cache_prefix="slack_app_web_settings_flag",
+        failure_log_key="slack_app_web_settings_feature_flag_check_failed",
+    )
 
 
 def is_slack_app_emojis_settings_enabled(integration: IntegrationRecord) -> bool:
     """Gate for choosing the emoji PostHog reacts with, on the settings page and when the bot reacts. The choice
-    belongs to the workspace and its people, not to one PostHog user, so no distinct ID is passed.
-
-    Every message the bot reacts to checks it, so the decision is kept for a minute."""
-    cache_key = f"slack_app_emojis_settings_flag:{_organization_id(integration)}:{integration.integration_id}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-    enabled = _workspace_flag_enabled(
+    belongs to the workspace and its people, not to one PostHog user, so no distinct ID is passed."""
+    return _cached_workspace_flag(
         SLACK_APP_EMOJIS_SETTINGS_FLAG,
         integration,
+        cache_prefix="slack_app_emojis_settings_flag",
         failure_log_key="slack_app_emojis_settings_feature_flag_check_failed",
     )
-    cache.set(cache_key, enabled, timeout=WEB_SETTINGS_FLAG_CACHE_SECONDS)
-    return enabled
 
 
 def is_slack_app_web_settings_enforced(integration: IntegrationRecord) -> bool:
@@ -226,18 +226,13 @@ def is_slack_app_web_settings_enforced(integration: IntegrationRecord) -> bool:
 
     A failed evaluation counts as on, so a flag outage cannot lift a restriction an admin turned on. The answer is
     cached apart from the other gate, because the two answer a failure differently."""
-    cache_key = f"slack_app_web_settings_enforced_flag:{_organization_id(integration)}:{integration.integration_id}"
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-    enabled = _workspace_flag_enabled(
+    return _cached_workspace_flag(
         SLACK_APP_WEB_SETTINGS_FLAG,
         integration,
+        cache_prefix="slack_app_web_settings_enforced_flag",
         failure_log_key="slack_app_web_settings_feature_flag_check_failed",
         on_error=True,
     )
-    cache.set(cache_key, enabled, timeout=WEB_SETTINGS_FLAG_CACHE_SECONDS)
-    return enabled
 
 
 def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool:

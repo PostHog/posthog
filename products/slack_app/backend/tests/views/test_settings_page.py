@@ -210,9 +210,13 @@ class TestSlackAppSettings(APIBaseTest):
             reactions={"working": {"emoji": "hog-ws"}, "done": {"emoji": "hog-done", "enabled": True}},
         )
 
-        response = self.client.patch(
-            self._url("personal/"), {"reactions": {"working": {"emoji": "rocket"}}}, format="json"
-        )
+        # The effective reactions report what the bot does, which needs the emoji settings on.
+        with patch(
+            "products.slack_app.backend.logic.settings_page.is_slack_app_emojis_settings_enabled", return_value=True
+        ):
+            response = self.client.patch(
+                self._url("personal/"), {"reactions": {"working": {"emoji": "rocket"}}}, format="json"
+            )
 
         assert response.status_code == status.HTTP_200_OK
         personal = response.json()["personal"]
@@ -622,10 +626,17 @@ class TestSlackAppSettings(APIBaseTest):
             },
         }
 
+        SlackSettings.objects.create(slack_workspace_id=SLACK_TEAM_ID, reactions={"working": {"emoji": "hog-ws"}})
+
         with patch("posthoganalytics.feature_enabled", return_value=flag_on):
+            page = self.client.get(self._url()).json()
             first = self.client.get(self._url("emoji/"))
             second = self.client.get(self._url("emoji/"))
 
+        # The page and the bot decide from the same workspace-level answer, so a person-targeted rollout cannot
+        # show choices the bot ignores.
+        assert page["reactions_configurable"] is flag_on
+        assert page["workspace"]["effective_reactions"]["working"]["emoji"] == ("hog-ws" if flag_on else "eyes")
         if expected_status is None:
             assert first.status_code == status.HTTP_404_NOT_FOUND
             emoji_list.assert_not_called()

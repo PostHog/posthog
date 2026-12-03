@@ -315,12 +315,10 @@ class SlackAppMentionWorkflowInputs:
 
 
 # The queue reaction contract: the queue workflow adds the queued reaction to
-# a message that has to wait behind another, then swaps it for the processing
-# one when the message's turn starts. A message processed immediately gets
-# only the processing reaction. Both activities must agree, so the names live
-# here rather than as literals at each call site.
+# a message that has to wait behind another, then swaps it for the working
+# reaction from `reaction_settings` when the message's turn starts. A message
+# processed immediately gets only the working reaction.
 SLACK_APP_QUEUED_REACTION = "hourglass"
-SLACK_APP_PROCESSING_REACTION = "eyes"
 
 
 class SlackAppMessageReactionInput(BaseModel):

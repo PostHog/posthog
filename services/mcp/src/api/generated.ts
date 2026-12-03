@@ -128856,6 +128856,8 @@ export namespace Schemas {
       slack_workspace_name: string | null;
       /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
       can_edit_workspace: boolean;
+      /** Whether the reaction emoji choices apply in this Slack workspace. While off, the choices are kept but PostHog reacts with its defaults, and the settings page hides them. */
+      reactions_configurable: boolean;
       /** Settings for everyone in the Slack workspace. */
       workspace: SlackAppWorkspaceSettings;
       /** Settings for this person's own Slack messages. */
