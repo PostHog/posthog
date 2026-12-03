@@ -73,15 +73,23 @@ export class GuidanceProductState {
         return this.errorTrackingIssues
     }
 
-    /** The project's app URL, and its project token when it reads within the budget. */
-    async project(): Promise<{ id: string; url: string; apiToken: string | undefined }> {
+    /**
+     * A project's app URL, and its project token when it is still the active project and reads
+     * within the budget. A call names its project because a concurrent `switch-project` can move
+     * the active one while the call runs.
+     */
+    async project(projectId?: string): Promise<{ id: string; url: string; apiToken: string | undefined }> {
         const { api, stateManager } = this.state.context
-        const projectId = await stateManager.getProjectId()
-        const apiToken = await this.withinBudget(
-            'project_token',
-            async () => (await stateManager.getCachedOrFetchProject())?.api_token
-        )
-        return { id: projectId, url: api.getProjectBaseUrl(projectId), apiToken: apiToken || undefined }
+        const activeProjectId = await stateManager.getProjectId()
+        const id = projectId ?? activeProjectId
+        const apiToken =
+            id === activeProjectId
+                ? await this.withinBudget(
+                      'project_token',
+                      async () => (await stateManager.getCachedOrFetchProject())?.api_token
+                  )
+                : undefined
+        return { id, url: api.getProjectBaseUrl(id), apiToken: apiToken || undefined }
     }
 
     private async readIngestedData(): Promise<boolean | undefined> {

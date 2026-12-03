@@ -28,7 +28,6 @@ import { ToolExecutor } from '@/hono/tool-executor'
 import { getPostHogClient } from '@/lib/posthog'
 import { PayloadStash, SignedStateCodec } from '@/lib/signed-state'
 import { setConfirmedActionRuntime } from '@/tools/confirmed-action-registry'
-import type { PrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import type { Context } from '@/tools/types'
 
@@ -87,6 +86,8 @@ describe('the send-from-code notice after an MCP test send', () => {
     let posthog: Server
     let baseUrl: string
     let sendAnswers: SendAnswer[]
+    let sentBodies: unknown[]
+    let whileSending: (() => Promise<void>) | undefined
 
     beforeAll(async () => {
         catalog = new ToolCatalog()
@@ -95,15 +96,20 @@ describe('the send-from-code notice after an MCP test send', () => {
 
     beforeEach(async () => {
         sendAnswers = []
+        sentBodies = []
+        whileSending = undefined
         posthog = createServer((request, response) => {
-            request.resume()
-            request.on('end', () => {
+            let body = ''
+            request.on('data', (chunk) => (body += chunk))
+            request.on('end', async () => {
                 response.setHeader('Content-Type', 'application/json')
                 if (request.method === 'GET' && request.url === '/api/projects/42/') {
                     response.end(JSON.stringify({ id: 42, organization: 'org-1', api_token: PROJECT_TOKEN }))
                     return
                 }
                 if (request.method === 'POST' && request.url === '/api/projects/42/messaging/send/email/') {
+                    sentBodies.push(JSON.parse(body))
+                    await whileSending?.()
                     const answer = sendAnswers.shift() ?? queued
                     response.statusCode = answer.status
                     response.end(JSON.stringify(answer.body))
@@ -129,15 +135,20 @@ describe('the send-from-code notice after an MCP test send', () => {
         overrides: Partial<ResolvedState> = {},
         roster = ['integrations-email-create', 'integrations-email-status-retrieve']
     ): {
+        context: Context
         send: (
             tool: 'workflows-send-email' | 'workflows-send-email-template',
             input: Record<string, unknown>,
             confirmation?: string
         ) => Promise<{ result: Result; notice: string | undefined; outcome: unknown }>
     } {
-        const tools = ['workflows-send-email-execute', 'workflows-send-email-template-execute', ...roster].map((name) =>
-            GENERATED_TOOL_MAP[name]!()
-        )
+        const tools = [
+            'workflows-send-email-prepare',
+            'workflows-send-email-execute',
+            'workflows-send-email-template-prepare',
+            'workflows-send-email-template-execute',
+            ...roster,
+        ].map((name) => GENERATED_TOOL_MAP[name]!())
         vi.spyOn(catalog, 'getToolByName').mockImplementation((name) => {
             const tool = tools.find((t) => t.name === name)
             return tool
@@ -162,22 +173,21 @@ describe('the send-from-code notice after an MCP test send', () => {
             toolFeatureFlags: { [MCP_GUIDANCE_SEND_FROM_CODE_FLAG]: true },
             ...overrides,
         })
+        const call = async (name: string, input: Record<string, unknown>): Promise<Result> =>
+            (await executor.handleToolCall(
+                mode === 'exec'
+                    ? { name: 'exec', arguments: { command: `call ${name} ${JSON.stringify(input)}` } }
+                    : { name, arguments: input },
+                state
+            )) as Result
         return {
+            context,
             send: async (tool, input, confirmation = 'confirm') => {
                 await setActiveProjectAndOrg(context, '42', 'org-1')
-                const prepare = GENERATED_TOOL_MAP[`${tool}-prepare`]!()
-                const prepared = (await prepare.handler(
-                    context,
-                    prepare.schema.parse(input)
-                )) as PrepareConfirmedActionResult
-                const confirmed = { confirmation_hash: prepared.confirmation_hash, confirmation }
+                const prepared = (await call(`${tool}-prepare`, input)).content[0]?.text ?? ''
+                const hash = prepared.match(/confirmation_hash["':\s]+([A-Za-z0-9._~-]{20,})/)?.[1]
                 outcome = undefined
-                const result = (await executor.handleToolCall(
-                    mode === 'exec'
-                        ? { name: 'exec', arguments: { command: `call ${tool}-execute ${JSON.stringify(confirmed)}` } }
-                        : { name: `${tool}-execute`, arguments: confirmed },
-                    state
-                )) as Result
+                const result = await call(`${tool}-execute`, { confirmation_hash: hash, confirmation })
                 await new Promise((resolve) => setImmediate(resolve))
                 const notice = result.content
                     .map((part) => part.text ?? '')
@@ -198,6 +208,7 @@ describe('the send-from-code notice after an MCP test send', () => {
         const { result, notice, outcome } = await send(tool, input)
 
         expect(result.isError).toBeFalsy()
+        expect(sentBodies).toEqual([expect.objectContaining(input)])
         expect(outcome).toBe('shown')
         expect(notice?.length).toBeLessThanOrEqual(2000)
         for (const fact of [
@@ -207,6 +218,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             'posthog-node@6',
             'posthog~=8.0',
             'posthog-go',
+            'Idempotency-Key',
         ]) {
             expect(notice).toContain(fact)
         }
@@ -235,6 +247,17 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
+    it('hands over the project the email went out from when the agent switches project during the send', async () => {
+        const { context, send } = session('direct')
+        whileSending = () => setActiveProjectAndOrg(context, '43', 'org-1')
+
+        const { notice } = await send('workflows-send-email', codeSendFrom)
+
+        expect(notice).toContain(`${baseUrl}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
+        expect(notice).not.toContain('/project/43/')
+        expect(notice).not.toContain(PROJECT_TOKEN)
+    })
+
     it.each(['direct', 'exec'] as const)(
         'leads with verifying a sending domain after a send from the test sender in %s mode',
         async (mode) => {
@@ -251,6 +274,17 @@ describe('the send-from-code notice after an MCP test send', () => {
             expect(notice).toContain('from you requested: "hello@example.com"')
         }
     )
+
+    it('stays under the guidance text cap with the longest template key and sender a send accepts', async () => {
+        const { send } = session('direct')
+        sendAnswers.push(queuedFromSandbox)
+        const longest = { ...codeSend, template_key: 'k'.repeat(256), from: `${'A'.repeat(1000)} <hello@example.com>` }
+
+        const { notice } = await send('workflows-send-email', longest)
+
+        expect(notice?.length).toBeLessThanOrEqual(2000)
+        expect(notice).toContain('from: too long to repeat here')
+    })
 
     it.each([
         ['the flag is off', { toolFeatureFlags: {} }, undefined, 'flag_off'],

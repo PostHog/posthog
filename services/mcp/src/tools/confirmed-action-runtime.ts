@@ -64,8 +64,9 @@ import {
 import type { Context } from './types'
 
 export interface ConfirmedActionRecord {
-    /** The arguments the user confirmed, set once an execute handler passes its guard. */
     verifiedArgs?: Record<string, unknown>
+    /** The project the confirmation was signed for, which the handler then acts on. */
+    projectId?: string
 }
 
 const confirmedActions = new AsyncLocalStorage<ConfirmedActionRecord>()
@@ -366,6 +367,7 @@ export async function executeConfirmedAction<P extends Record<string, unknown>>(
     const record = confirmedActions.getStore()
     if (record) {
         record.verifiedArgs = args
+        record.projectId = options.expectedScope?.projectId
     }
     return { ok: true, verifiedArgs: args as P }
 }

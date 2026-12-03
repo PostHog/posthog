@@ -645,7 +645,7 @@ export class ToolExecutor {
                 args: validation.data,
                 isError: false,
                 resultEmpty: isEmptyToolResult(handlerResult, tool.name),
-                confirmedArgs: confirmed.verifiedArgs,
+                confirmed,
                 result: rawResult,
             })
             stop({ status: 'success' })
@@ -852,7 +852,7 @@ export class ToolExecutor {
                     args: parseExecCallInnerArgs(String(toolArgs.command)),
                     isError: false,
                     resultEmpty,
-                    confirmedArgs: confirmed.verifiedArgs,
+                    confirmed,
                     result,
                 }),
             }
@@ -965,7 +965,7 @@ export class ToolExecutor {
                               : validation.data,
                           isError: innerFailure !== undefined,
                           resultEmpty: execMetrics.resultEmpty,
-                          confirmedArgs: confirmed.verifiedArgs,
+                          confirmed,
                           result: execMetrics.innerResult,
                       })
             const duration = Date.now() - startMs

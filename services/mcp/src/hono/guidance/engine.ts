@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
+import type { ConfirmedActionRecord } from '@/tools/confirmed-action-runtime'
 
 import { placementState } from 'products/workflows/mcp/messagingPlacements'
 
@@ -32,8 +33,8 @@ export interface GuidanceCall {
     args: Record<string, unknown> | undefined
     isError: boolean
     resultEmpty?: boolean | undefined
-    /** The arguments the user confirmed, on an execute call whose action ran without an error. */
-    confirmedArgs?: Record<string, unknown> | undefined
+    /** What the user confirmed, on an execute call that passed its guard. */
+    confirmed?: ConfirmedActionRecord | undefined
     /** The handler's result before formatting. */
     result?: unknown
 }

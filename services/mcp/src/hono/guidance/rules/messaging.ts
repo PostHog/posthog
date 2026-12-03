@@ -42,9 +42,12 @@ const rules: GuidanceRule[] = [
         maxPerSession: 1,
         suppressIfCalled: [],
         requiresTool: [VERIFY_SENDING_DOMAIN_TOOL, SENDING_DOMAIN_STATUS_TOOL],
-        condition: ({ call }) => queuedSend(call.confirmedArgs, call.result) !== undefined,
+        condition: ({ call }) => queuedSend(call.confirmed?.verifiedArgs, call.result) !== undefined,
         text: async (call, productState) =>
-            sendFromCodeNotice(queuedSend(call.confirmedArgs, call.result)!, await productState.project()),
+            sendFromCodeNotice(
+                queuedSend(call.confirmed?.verifiedArgs, call.result)!,
+                await productState.project(call.confirmed?.projectId)
+            ),
     },
 ]
 
