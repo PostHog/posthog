@@ -413,6 +413,8 @@ class TestLocalModalBuildContext:
             assert (root / "products/tasks/backend/sandbox/images/build_assignee_evidence.py").is_file()
             assert (root / "products/signals/scripts/score_assignees.py").is_file()
             assert (root / "packages/owners-yaml/owners_yaml/resolver.py").is_file()
+            assert (root / "products/knowledge_writer/facts_cli/build_facts_cli.py").is_file()
+            assert not (root / "products/knowledge_writer/facts_cli/tests").exists()
         finally:
             shutil.rmtree(context_dir, ignore_errors=True)
             _prepare_local_modal_build_context.cache_clear()

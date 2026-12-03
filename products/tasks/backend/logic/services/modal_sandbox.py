@@ -842,6 +842,11 @@ def _prepare_local_modal_build_context(template: SandboxTemplate) -> tuple[str, 
             context_dir / "packages/owners-yaml/owners_yaml",
             ignore=shutil.ignore_patterns("__pycache__"),
         )
+        shutil.copytree(
+            base_dir / "products/knowledge_writer/facts_cli",
+            context_dir / "products/knowledge_writer/facts_cli",
+            ignore=shutil.ignore_patterns("__pycache__", "tests"),
+        )
         filesystem_script = Path("products/tasks/backend/sandbox/images/task_filesystem.py")
         shutil.copy2(base_dir / filesystem_script, context_dir / filesystem_script)
         destination_hogli_shim_path = context_dir / LOCAL_MODAL_HOGLI_SHIM_SCRIPT
