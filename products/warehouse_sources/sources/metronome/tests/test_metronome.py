@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, Mock, patch
 import requests
 from parameterized import parameterized
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.sources.metronome.metronome import (
     EPOCH_RFC_3339,
     MetronomeCursorPaginator,
@@ -38,6 +37,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     SourceDriver,
     activate_safe_point,
     always,
+    error_message_matches,
     scripted_network,
     source_inputs,
 )
