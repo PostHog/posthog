@@ -3,7 +3,7 @@ import json
 import uuid
 import hashlib
 import datetime
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from enum import Enum
 from typing import Any, Literal, Optional, cast
 
@@ -74,6 +74,7 @@ from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.conversations.backend.models import Ticket
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
+from products.workflows.backend.facade.contracts import WorkflowWithUnusableSenders
 
 logger = structlog.get_logger(__name__)
 
@@ -1015,9 +1016,11 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     message.send()
 
 
-@shared_task(**EMAIL_TASK_KWARGS)
-@with_team_scope()
-def send_workflow_email_sender_unusable(team_id: int, workflows: list[dict[str, Any]]) -> None:
+# Keeps one email well under the size the Workflows transport accepts, however many workflows a project breaks.
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
+
+
+def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
     """
     Tell a project's admins, and each workflow's creator, about the live workflows whose email steps have no sender,
     or send from a sender that is deleted or whose domain isn't verified, so those sends fail. Each person hears
@@ -1031,35 +1034,43 @@ def send_workflow_email_sender_unusable(team_id: int, workflows: list[dict[str, 
         return
     admins = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
     creators = User.objects.filter(
-        id__in={workflow["created_by_id"] for workflow in workflows if workflow["created_by_id"]}, is_active=True
+        id__in={workflow.created_by_id for workflow in workflows if workflow.created_by_id}, is_active=True
     ).in_bulk()
-    workflows_by_reader: dict[User, list[dict[str, Any]]] = {}
+    workflows_by_reader: dict[User, list[WorkflowWithUnusableSenders]] = {}
     for workflow in workflows:
-        creator = creators.get(workflow["created_by_id"])
+        creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
         audience = (admins | {creator}) if creator else admins
-        for user in _users_who_can_view_workflow(team, workflow["id"], workflow["created_by_id"], audience):
+        for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
             workflows_by_reader.setdefault(user, []).append(workflow)
     readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
     for user, readable in workflows_by_reader.items():
-        readers_by_workflows.setdefault(tuple(workflow["id"] for workflow in readable), []).append(user)
+        readers_by_workflows.setdefault(tuple(workflow.id for workflow in readable), []).append(user)
     team_label = _without_links(single_line(str(team)))
     for readers in readers_by_workflows.values():
         _send_workflow_email_sender_unusable(team, team_label, workflows_by_reader[readers[0]], readers)
 
 
 def _send_workflow_email_sender_unusable(
-    team: Team, team_label: str, workflows: list[dict[str, Any]], readers: list[User]
+    team: Team, team_label: str, workflows: list[WorkflowWithUnusableSenders], readers: list[User]
 ) -> None:
     readable_breakage = hashlib.sha256(json.dumps(sorted(_broken_senders(workflow) for workflow in workflows)).encode())
     listed = [
         {
-            "name": _without_links(single_line(workflow["name"] or "an unnamed workflow")),
-            "path": f"/project/{team.id}/workflows/{workflow['id']}/workflow",
-            "steps": [{**step, "name": _without_links(str(step.get("name") or ""))} for step in workflow["steps"]],
+            "name": _without_links(single_line(workflow.name or "an unnamed workflow")),
+            "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
+            "steps": [
+                {
+                    "name": _without_links(step.name or ""),
+                    "no_sender": step.has_no_sender,
+                    "missing": any(not sender.unverified for sender in step.senders),
+                    "unverified": any(sender.unverified for sender in step.senders),
+                }
+                for step in workflow.steps
+            ],
         }
-        for workflow in workflows
+        for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]
     ]
-    source = f"'{listed[0]['name']}'" if len(listed) == 1 else f"{len(listed)} workflows"
+    source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
     message = EmailMessage(
         campaign_key=f"workflow_email_sender_unusable_{team.id}_{readable_breakage.hexdigest()[:32]}",
         subject=f"Emails from {source} in project '{team_label}' are failing",
@@ -1067,6 +1078,9 @@ def _send_workflow_email_sender_unusable(
         template_context={
             "team_name": team_label,
             "workflows": listed,
+            "workflow_count": len(workflows),
+            "unlisted_count": len(workflows) - len(listed),
+            "workflows_path": f"/project/{team.id}/workflows",
             "channels_path": f"/project/{team.id}/workflows/channels",
         },
     )
@@ -1075,14 +1089,19 @@ def _send_workflow_email_sender_unusable(
     message.send()
 
 
-def _broken_senders(workflow: dict[str, Any]) -> list[Any]:
+def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:
     return [
-        str(workflow["id"]),
-        sorted(str(sender_id) for sender_id in workflow["sender_ids"]),
+        workflow.id,
+        sorted(str(sender_id) for sender_id in workflow.sender_ids),
         # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
         sorted(
-            [str(step.get("id")), bool(step.get("no_sender")), bool(step.get("missing")), bool(step.get("unverified"))]
-            for step in workflow["steps"]
+            [
+                step.id,
+                step.has_no_sender,
+                any(not sender.unverified for sender in step.senders),
+                any(sender.unverified for sender in step.senders),
+            ]
+            for step in workflow.steps
         ),
     ]
 

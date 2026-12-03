@@ -26,7 +26,7 @@ from products.workflows.backend.services import workflow_email_senders
 from products.workflows.backend.services.workflow_email_senders import SENDER_UNUSABLE_NOTICE_FLAG
 from products.workflows.backend.tasks.workflow_email_health import (
     notify_unusable_workflow_email_senders,
-    send_workflow_email_sender_unusable_notice,
+    send_workflow_email_sender_unusable_project_notice,
 )
 from products.workflows.backend.test.email_domain_api_test_case import DOMAIN, EmailDomainApiTestCase
 
@@ -232,6 +232,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     @parameterized.expand(
         [
             ("another_workflow_breaks", "deleted"),
+            ("another_workflow_recovers", "deleted"),
             ("the_sender_becomes_unverified", "deleted"),
             ("a_step_without_a_sender_joins", "deleted"),
             ("a_second_step_without_a_sender_joins", "none"),
@@ -251,13 +252,22 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         refused = step_sending_as("follow_up", "Follow-up email", {"from": {"integrationId": str(self.unverified)}})
         swap = change == "two_broken_steps_swap_their_failures"
         flow = self.workflow("Onboarding", first, *([refused] if swap else []))
+        renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
+        if change != "another_workflow_recovers":
+            renewals.status = HogFlow.State.DRAFT
+            renewals.save()
         notify_unusable_workflow_email_senders()
         trigger, welcome = flow.actions[:2]
         senderless = step_sending_as("follow_up", "Follow-up email", {})
         if change == "another_workflow_breaks":
-            self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
+            renewals.status = HogFlow.State.ACTIVE
+            renewals.save()
+        elif change == "another_workflow_recovers":
+            renewals.actions = [renewals.actions[0], email_step("renew", "Renewal email", self.verified)]
+            renewals.save()
         flow.actions = {
             "another_workflow_breaks": flow.actions,
+            "another_workflow_recovers": flow.actions,
             "the_sender_becomes_unverified": [trigger, email_step("welcome", "Welcome email", self.unverified)],
             "a_step_without_a_sender_joins": [trigger, welcome, senderless],
             "a_second_step_without_a_sender_joins": [trigger, welcome, senderless],
@@ -278,6 +288,26 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         notify_unusable_workflow_email_senders()
 
         assert len(mail.outbox) == 2
+        both = change == "another_workflow_breaks"
+        assert listed_workflows(mail.outbox[1]) == [str(flow.id), *([str(renewals.id)] if both else [])]
+        assert ("2 workflows" in mail.outbox[1].subject) is both
+
+    def test_lists_at_most_25_workflows_in_one_email(self) -> None:
+        flows = [self.workflow(f"Flow {n}", email_step("welcome", "Welcome email", self.deleted)) for n in range(26)]
+
+        notify_unusable_workflow_email_senders()
+
+        [message] = mail.outbox
+        assert isinstance(message, EmailMultiAlternatives)
+        body = str(message.alternatives[0][0])
+        assert "26 workflows" in message.subject
+        assert listed_workflows(message) == [str(flow.id) for flow in flows[:25]]
+        text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
+        assert (
+            "Flow 24 Open workflow Welcome email : A sender can't be found. And 1 more workflow. Open it from Workflows ."
+            in text
+        )
+        assert f'/project/{self.team.id}/workflows"' in body
 
     @parameterized.expand(
         [
@@ -305,7 +335,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         elif change == "workflow_deleted":
             HogFlow.objects.filter(id=flow.id).delete()
 
-        send_workflow_email_sender_unusable_notice(team_id=self.team.id)
+        send_workflow_email_sender_unusable_project_notice(team_id=self.team.id)
 
         assert len(mail.outbox) == sent
 
@@ -341,7 +371,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
         self.enterContext(
             patch.object(
-                send_workflow_email_sender_unusable_notice, "delay", side_effect=ConnectionError("broker down")
+                send_workflow_email_sender_unusable_project_notice, "delay", side_effect=ConnectionError("broker down")
             )
         )
 

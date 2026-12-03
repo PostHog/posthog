@@ -46,10 +46,12 @@ def capture_workflow_first_real_sends() -> None:
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit
 def notify_unusable_workflow_email_senders() -> None:
-    notify_unusable_email_senders(lambda team_id: send_workflow_email_sender_unusable_notice.delay(team_id=team_id))
+    notify_unusable_email_senders(
+        lambda team_id: send_workflow_email_sender_unusable_project_notice.delay(team_id=team_id)
+    )
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
-def send_workflow_email_sender_unusable_notice(team_id: int) -> None:
+def send_workflow_email_sender_unusable_project_notice(team_id: int) -> None:
     send_unusable_email_sender_notice(team_id)

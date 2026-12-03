@@ -1,9 +1,9 @@
 {% extends "email/base.html" %}
-{% block heading %}Emails from {% if workflows|length == 1 %}{{ workflows.0.name }}{% else %}{{ workflows|length }} workflows{% endif %} are failing{% endblock %}
+{% block heading %}Emails from {% if workflow_count == 1 %}{{ workflows.0.name }}{% else %}{{ workflow_count }} workflows{% endif %} are failing{% endblock %}
 {% block section %}
     <!-- prettier-ignore -->
     <p>
-        {% if workflows|length == 1 %}This live workflow{% else %}These live workflows{% endif %} in project <b>{{ team_name }}</b> {% if workflows|length == 1 %}has{% else %}have{% endif %} email steps with no sender or with a sender that can't send. Every email sent without a sender, or from a sender that can't send, fails until you fix it.
+        {% if workflow_count == 1 %}This live workflow{% else %}These live workflows{% endif %} in project <b>{{ team_name }}</b> {% if workflow_count == 1 %}has{% else %}have{% endif %} email steps with no sender or with a sender that can't send. Every email sent without a sender, or from a sender that can't send, fails until you fix it.
     </p>
     {% for workflow in workflows %}
         <!-- prettier-ignore -->
@@ -14,9 +14,13 @@
             {% endfor %}
         </ul>
     {% endfor %}
+    {% if unlisted_count %}
+        <!-- prettier-ignore -->
+        <p>And {{ unlisted_count }} more {% if unlisted_count == 1 %}workflow{% else %}workflows{% endif %}. Open {% if unlisted_count == 1 %}it{% else %}them{% endif %} from <a href="{% absolute_uri workflows_path %}">Workflows</a>.</p>
+    {% endif %}
     <p><b>How to fix it</b></p>
     <ul>
-        <li>Open {% if workflows|length == 1 %}the workflow{% else %}each workflow{% endif %} and choose verified senders for the steps listed.</li>
+        <li>Open {% if workflow_count == 1 %}the workflow{% else %}each workflow{% endif %} and choose verified senders for the steps listed.</li>
         <li>Or verify the sender's domain in <a href="{% absolute_uri channels_path %}">Channels</a> in Workflows.</li>
     </ul>
 {% endblock %}

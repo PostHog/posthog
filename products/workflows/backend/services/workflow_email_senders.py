@@ -12,7 +12,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
 from posthog.tasks.email import send_workflow_email_sender_unusable
 
-from products.workflows.backend.facade.contracts import UnusableEmailSender, UnusableEmailStep
+from products.workflows.backend.facade.contracts import (
+    UnusableEmailSender,
+    UnusableEmailStep,
+    WorkflowWithUnusableSenders,
+)
 from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services.sandbox_email.provisioning import own_sender_verification
@@ -42,23 +46,6 @@ _QUEUED_ROTATION_LIMIT = 10
 _HAS_EMAIL_STEP = Q(actions__contains=[{"type": "function_email"}]) | Q(
     actions__contains=[{"config": {"template_id": "template-email"}}]
 )
-
-
-@frozen
-class WorkflowWithUnusableSenders:
-    id: str
-    name: str
-    created_by_id: int | None
-    steps: tuple[UnusableEmailStep, ...]
-
-    @property
-    def sender_ids(self) -> list[str | None]:
-        ids = {sender.sender_id for step in self.steps for sender in step.senders}
-        return sorted(ids, key=lambda sender_id: (sender_id is None, sender_id or ""))
-
-    @property
-    def has_step_without_sender(self) -> bool:
-        return any(step.has_no_sender for step in self.steps)
 
 
 def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
@@ -340,25 +327,4 @@ def send_unusable_email_sender_notice(team_id: int) -> None:
     workflows = live_workflows_with_unusable_senders(team_id)
     if not workflows:
         return
-    send_workflow_email_sender_unusable(
-        team_id=team_id,
-        workflows=[
-            {
-                "id": workflow.id,
-                "name": workflow.name,
-                "created_by_id": workflow.created_by_id,
-                "sender_ids": workflow.sender_ids,
-                "steps": [
-                    {
-                        "id": step.id,
-                        "name": step.name,
-                        "no_sender": step.has_no_sender,
-                        "missing": any(not sender.unverified for sender in step.senders),
-                        "unverified": any(sender.unverified for sender in step.senders),
-                    }
-                    for step in workflow.steps
-                ],
-            }
-            for workflow in workflows
-        ],
-    )
+    send_workflow_email_sender_unusable(team_id=team_id, workflows=workflows)
