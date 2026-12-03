@@ -34,6 +34,7 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
     SHADOW_READ_MAX_SECONDS,
     SHADOW_REQUEST_MAX_BYTES,
     SeriesValuesShadowRequest,
+    SeriesValuesShadowThreshold,
 )
 from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import (
@@ -210,6 +211,18 @@ class ShadowComparisonRequest:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
+            threshold=self._threshold,
+        )
+
+    @property
+    def _threshold(self) -> SeriesValuesShadowThreshold | None:
+        if self.alert_kind != "threshold" or self.alert.threshold is None:
+            return None
+        return SeriesValuesShadowThreshold(
+            config=self.alert.config or {},
+            condition=self.alert.condition,
+            configuration=self.alert.threshold.configuration,
+            evaluation_delay_intervals=self.alert.evaluation_delay_intervals,
         )
 
 
@@ -277,21 +290,19 @@ def _with_decision(
 ) -> ShadowComparison:
     from products.alerts.backend.evaluation.trends import threshold_breached  # noqa: PLC0415
 
+    if request.threshold is None:
+        return comparison
     try:
-        alert = AlertConfiguration.objects.select_related("threshold", "insight").get(
-            pk=request.alert_id, team_id=team.pk
-        )
-        alert.team = team
         query = TrendsQuery.model_validate(request.query)
         stored_values = [
             precomputed.values.get(datetime.fromisoformat(day), value)
             for day, value in zip(request.live_days, request.live_values)
         ]
-        live_breached = threshold_breached(alert, query, request.live_days, request.live_values)
-        stored_breached = threshold_breached(alert, query, request.live_days, stored_values)
+        live_breached = threshold_breached(team, request.threshold, query, request.live_days, request.live_values)
+        stored_breached = threshold_breached(team, request.threshold, query, request.live_days, stored_values)
     except _CANCELLATION:
         raise
-    except (AlertConfiguration.DoesNotExist, AlertExtractionError, DelayedEvaluationUnavailable):
+    except (AlertExtractionError, DelayedEvaluationUnavailable):
         return comparison
     except Exception as err:
         _capture(err, team.pk, request.alert_id)

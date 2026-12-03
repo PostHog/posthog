@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable, Sequence
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 from posthog.schema import (
@@ -18,6 +19,7 @@ from posthog.caching.calculate_results import calculate_for_query_based_insight
 from posthog.caching.insight_result import InsightResult
 from posthog.event_usage import EventSource
 from posthog.hogql_queries.utils.breakdowns import humanize_breakdown_label
+from posthog.models.team import Team
 
 # These helpers also back the anomaly detector, so they remain in the tasks module for now.
 from posthog.tasks.alerts.trends import (
@@ -43,6 +45,7 @@ from products.alerts.backend.evaluation.delay import apply_evaluation_delay
 from products.alerts.backend.evaluation.formatting import make_trends_value_formatter
 from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
 from products.alerts.backend.models.alert import AlertConfiguration
+from products.alerts.backend.platform_series_values_shadow_detail import SeriesValuesShadowThreshold
 from products.product_analytics.backend.facade.models import Insight
 
 # The alert is switched off and its owner receives this text, so each message says what to change.
@@ -301,17 +304,28 @@ class _ReplayedTrendsExtractor(TrendsExtractor):
 
 
 def threshold_breached(
-    alert: AlertConfiguration, query: TrendsQuery, days: Sequence[str], values: Sequence[float]
+    team: Team, settings: SeriesValuesShadowThreshold, query: TrendsQuery, days: Sequence[str], values: Sequence[float]
 ) -> bool:
+    alert = cast(
+        AlertConfiguration,
+        SimpleNamespace(
+            id=None,
+            team=team,
+            config=settings.config,
+            condition=settings.condition,
+            threshold=SimpleNamespace(configuration=settings.configuration),
+            evaluation_delay_intervals=settings.evaluation_delay_intervals,
+        ),
+    )
     series = {"label": "", "days": list(days), "data": list(values)}
     calculation_result = InsightResult(
         result=[series], last_refresh=None, cache_key=None, is_cached=False, timezone=None
     )
     extracted = _ReplayedTrendsExtractor(calculation_result).extract(
-        alert, alert.insight, query, ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
+        alert, cast(Insight, None), query, ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
     )
-    condition = AlertCondition.model_validate(alert.condition)
-    threshold = InsightThreshold.model_validate(alert.threshold.configuration) if alert.threshold else None
+    condition = AlertCondition.model_validate(settings.condition)
+    threshold = InsightThreshold.model_validate(settings.configuration)
     return bool(evaluate_threshold(extracted, condition, threshold).breaches)
 
 

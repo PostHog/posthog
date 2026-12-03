@@ -38,6 +38,14 @@ SHADOW_REQUEST_MAX_BYTES: Final = 256 * 1024
 
 
 @frozen
+class SeriesValuesShadowThreshold:
+    config: dict[str, Any]
+    condition: dict[str, Any]
+    configuration: dict[str, Any]
+    evaluation_delay_intervals: int
+
+
+@frozen
 class SeriesValuesShadowRequest:
     """One comparison a check asked for, with the live values the check decided on."""
 
@@ -52,6 +60,7 @@ class SeriesValuesShadowRequest:
     live_cached: bool | None
     live_duration_ms: int | None
     not_served_reason: str | None = None
+    threshold: SeriesValuesShadowThreshold | None = None
 
 
 @frozen
