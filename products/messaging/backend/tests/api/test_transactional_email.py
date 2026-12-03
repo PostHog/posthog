@@ -589,6 +589,13 @@ class TestTransactionalEmail(APIBaseTest):
             ("code_send_from_an_unverified_domain", "code", "unverified_from", "sender_not_verified", True),
             ("template_send_to_a_deleted_workflow", "template", "delete", "transactional_email_paused", False),
             (
+                "code_send_from_an_unverified_domain_under_a_key_an_earlier_code_send_registered",
+                "known_code_key",
+                "unverified_from",
+                "sender_not_verified",
+                True,
+            ),
+            (
                 "code_send_from_an_unverified_domain_under_a_new_key",
                 "new_key",
                 "unverified_from",
@@ -614,6 +621,10 @@ class TestTransactionalEmail(APIBaseTest):
             HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
         elif refusal == "unverified_from_push_key":
             MessageTemplate.objects.filter(id=self.template.id).update(type="push")
+        if form == "known_code_key":
+            TransactionalEmailKey.objects.for_team(self.team.id, canonical=True).create(
+                team=self.team, key="welcome", hog_flow_id=self.hog_flow_id
+            )
         fields = {"from": "security@example.org"} if refusal.startswith("unverified_from") else {}
         if form == "template":
             client, url, body = self.client, self.url, self.body
