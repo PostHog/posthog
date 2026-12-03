@@ -87,7 +87,7 @@ def _unresolved_owner_gate(request: "HttpRequest") -> bool:
 class Gate:
     """Who may run an operation, on top of the staff check that every console page has.
 
-    Use `Gate.owner()`, or a Django group or a reviewed rule for the rare case across teams. Not a Django model
+    Use `Gate.owner()`, or a Django group or a reviewed rule for the rare case across projects. Not a Django model
     permission: `User.is_superuser` mirrors `is_staff` in PostHog, so every staff member has every permission and
     such a gate would let everyone in.
     """
@@ -100,10 +100,12 @@ class Gate:
     from_owner: bool = False
 
     @staticmethod
-    def group(name: str) -> "Gate":
+    def group(name: str, *other_names: str) -> "Gate":
+        names = (name, *other_names)
+        name = " or ".join(names)
         return Gate(
             label=f"members of the {name} group",
-            check=lambda request: request.user.groups.filter(name=name).exists(),
+            check=lambda request: request.user.groups.filter(name__in=names).exists(),
         )
 
     @staticmethod

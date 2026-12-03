@@ -40,6 +40,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertOutcome,
+    PlatformAlertReader,
     PlatformAlertRuntime,
     PlatformAlertSnapshot,
     PlatformAlertUpsert,
@@ -73,6 +74,8 @@ from products.alerts_platform.backend.logic import (
     destination_sends,
     legacy_history_copy,
     legacy_row_switch_off,
+    managed_clients,
+    platform_alert_events,
     platform_lifecycle,
     platform_reads,
     platform_writes,
@@ -82,10 +85,19 @@ from products.alerts_platform.backend.logic import (
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every check one batch key owes, flattened as a source reads them, or only the named ones."""
-    return platform_lifecycle.due_checks(team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids)
+    return platform_lifecycle.due_checks(
+        team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids, chunk=chunk, chunks=chunks
+    )
 
 
 def due_check_ids(
@@ -213,11 +225,14 @@ def list_configurations(
     configuration_ids: Collection[UUID] | None = None,
     created_by_uuid: UUID | None = None,
     held_only: bool = False,
+    reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationPage:
     """One page of configurations a caller may read, with the total behind it. With a
     `legacy_configuration_id`, only the copy of that source row. With `configuration_ids`, only those.
     With `created_by_uuid`, only the ones that user created. With `held_only`, only the ones whose
-    settings the platform holds: those with no source row, and the copies it owns."""
+    settings the platform holds: those with no source row, and the copies it owns. With a `reader`,
+    only the ones whose watched object the reader may view, for a kind with `object_access`, and only
+    the held ones, for a `read_only` kind."""
     return platform_reads.list_configurations(
         team_id=team_id,
         source_kinds=source_kinds,
@@ -227,6 +242,7 @@ def list_configurations(
         configuration_ids=configuration_ids,
         created_by_uuid=created_by_uuid,
         held_only=held_only,
+        reader=reader,
     )
 
 
@@ -326,6 +342,12 @@ def search_held_configurations(
     return platform_reads.search_held_configurations(team_ids=team_ids, source_kind=source_kind.value, query=query)
 
 
+def check_kinds() -> tuple[str, ...]:
+    """The history `kind` values that are checks. Follow-ups and control-plane changes share the history
+    table, and a kind added later stays out of the checks until a reader opts in."""
+    return platform_alert_events.CHECK_KINDS
+
+
 def held_configuration_ids(*, team_id: int, source_kind: SourceKind) -> list[UUID]:
     """The ids of a team's alerts of a kind whose settings the platform holds: every alert with no source row,
     and every copy the platform owns."""
@@ -343,10 +365,12 @@ def enabled_native_configurations(
     firing_at: datetime | None = None,
     errored_at: datetime | None = None,
     owned_copies: bool = False,
+    subscribed_by_id: int | None = None,
 ) -> tuple[EnabledNativeConfiguration, ...]:
     """The enabled alerts of a kind with no source row in these teams, and with `owned_copies` also the
     copies the platform owns, newest first. With
-    `created_by_id`, only the ones that user created. With `source_config_key`, only the ones whose
+    `created_by_id`, only the ones that user created. With `subscribed_by_id`, only the ones whose
+    subscriber destinations name that user. With `source_config_key`, only the ones whose
     `source_config[key]` is one of `values`. With `limit`, at most that many. With `firing_at`, only
     the ones a reader sees firing then: a group fires, the last check succeeded, and no mute holds. With
     `errored_at`, only the ones a reader sees errored then: the last check failed, and no mute holds."""
@@ -360,33 +384,44 @@ def enabled_native_configurations(
         firing_at=firing_at,
         errored_at=errored_at,
         owned_copies=owned_copies,
+        subscribed_by_id=subscribed_by_id,
     )
 
 
-def native_source_config_values(
+def source_config_values(
     *, team_ids: Collection[int], source_kind: SourceKind, source_config_key: str, values: Collection[Any]
 ) -> set[Any]:
-    """Which of `values` an alert of a kind with no source row in these teams holds as
-    `source_config[key]`, enabled or not."""
-    return platform_reads.native_source_config_values(
+    """Which of `values` an alert of a kind in these teams holds as `source_config[key]`, enabled or
+    not, whether or not its source keeps a row for it."""
+    return platform_reads.source_config_values(
         team_ids=team_ids, source_kind=source_kind.value, source_config_key=source_config_key, values=values
     )
 
 
 def native_configuration_ids_by_source_config(
-    *, team_id: int, source_kind: SourceKind, source_config_key: str, values: Collection[Any]
+    *,
+    team_id: int,
+    source_kind: SourceKind,
+    source_config_key: str,
+    values: Collection[Any],
+    owned_copies_except: Collection[UUID] | None = None,
 ) -> dict[Any, list[UUID]]:
-    """The ids of a kind's alerts with no source row in the team, oldest first, by which of `values`
-    each holds as `source_config[key]`, enabled or not. A value no alert holds is left out."""
+    """The ids of a kind's alerts with no source row in the team, oldest first, by which of `values` each
+    holds as `source_config[key]`, enabled or not. With `owned_copies_except`, also the copies the platform
+    owns, apart from those of the source rows it names. A value no alert holds is left out."""
     return platform_reads.native_configuration_ids_by_source_config(
-        team_id=team_id, source_kind=source_kind.value, source_config_key=source_config_key, values=values
+        team_id=team_id,
+        source_kind=source_kind.value,
+        source_config_key=source_config_key,
+        values=values,
+        owned_copies_except=owned_copies_except,
     )
 
 
-def native_configuration_team_id(*, configuration_id: UUID, source_kind: SourceKind) -> int | None:
-    """The team of an alert of a kind with no source row, or None when there is none. The caller
-    authorizes against the team before it acts on the alert."""
-    return platform_reads.native_configuration_team_id(configuration_id=configuration_id, source_kind=source_kind.value)
+def configuration_team_id(*, public_id: UUID, source_kind: SourceKind) -> int | None:
+    """The team of the alert of a kind whose public id is `public_id`, with a source row or without, or
+    None when the platform has none. The caller authorizes against the team before it acts on the alert."""
+    return platform_reads.configuration_team_id(public_id=public_id, source_kind=source_kind.value)
 
 
 def owned_configuration_ids_without_source_rows(
@@ -444,21 +479,68 @@ def hold_cap_lock(*, team_id: int, source_kind: SourceKind) -> None:
     platform_writes.hold_cap_lock(team_id, source_kind)
 
 
-def get_configuration(
-    *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, lock: bool = False
+def held_configuration(
+    *, team_id: int, source_kinds: Sequence[str], public_id: UUID, lock: bool = False
 ) -> PlatformAlertConfigurationView | None:
-    """One configuration, or None when it does not exist or the caller may not read its kind.
+    """The alert whose settings the platform holds under the public id `public_id`: one whose source keeps
+    no row, or a copy the platform owns. None otherwise, or when the caller may not read its kind. With
+    `lock`, call it inside a transaction: the row stays locked until it ends."""
+    return platform_reads.held_configuration(team_id=team_id, source_kinds=source_kinds, public_id=public_id, lock=lock)
+
+
+def get_configuration(
+    *,
+    team_id: int,
+    source_kinds: Sequence[str],
+    configuration_id: UUID,
+    lock: bool = False,
+    reader: PlatformAlertReader | None = None,
+) -> PlatformAlertConfigurationView | None:
+    """One configuration, or None when it does not exist or the caller may not read it. With a
+    `reader`, None also when the reader may not view its watched object, for a kind with `object_access`,
+    or when the platform does not hold it, for a `read_only` kind.
 
     With `lock`, call it inside a transaction: the row stays locked until it ends, so a delete waits.
     """
     return platform_reads.get_configuration(
-        team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, lock=lock
+        team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, lock=lock, reader=reader
     )
 
 
 def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, PlatformAlertRuntime]:
     """The runtime state of each named alert the platform owns, keyed by its public id."""
     return platform_reads.runtime_by_public_id(team_id=team_id, public_ids=public_ids)
+
+
+def record_managed_request(
+    *,
+    team_id: int,
+    action: str | None,
+    status_code: int,
+    alert_id: str | None,
+    event_source: str,
+    method: str | None,
+    managed_read_header: str | None,
+    token_can_write: bool,
+) -> None:
+    """Stamps the alert that a successful single-alert request from a declarative client, such as
+    Terraform, read or changed. A source alert viewset calls it for every response it finalizes.
+
+    `alert_id` is the `id` of the response body, which is the alert's public id. `event_source` is
+    `posthog.event_usage.get_event_source` of the request, and `managed_read_header` is the value of
+    its `MANAGED_READ_HEADER`. `token_can_write` says whether the request's API token holds the
+    write scope of the alert's API. A failed stamp is captured and never fails the request.
+    """
+    managed_clients.record_managed_request(
+        team_id=team_id,
+        action=action,
+        status_code=status_code,
+        alert_id=alert_id,
+        event_source=event_source,
+        method=method,
+        managed_read_header=managed_read_header,
+        token_can_write=token_can_write,
+    )
 
 
 def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetime) -> bool:
@@ -759,8 +841,8 @@ def update_owned_copy(
 def assign_native_creator(
     *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, created_by_id: int
 ) -> bool:
-    """Makes `created_by_id` the creator of a configuration whose source keeps no row, which its checks
-    run as. False when there is no such configuration."""
+    """Makes `created_by_id` the creator of a configuration the platform holds, which its checks run as:
+    one whose source keeps no row, or a copy the platform owns. False when there is no such configuration."""
     return platform_writes.assign_native_creator(
         team_id=team_id, source_kinds=source_kinds, configuration_id=configuration_id, created_by_id=created_by_id
     )

@@ -286,6 +286,7 @@ _DATE_PART_RESULT_FUNCTIONS = frozenset(
         "tosecond",
         "tounixtimestamp",
         "tounixtimestamp64milli",
+        "tounixtimestamp64micro",
         "toyyyymm",
         "toyyyymmdd",
         "toyyyymmddhhmmss",

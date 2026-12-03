@@ -18,6 +18,7 @@ import { JobLogsViewer } from 'products/data_warehouse/frontend/shared/component
 import { destinationLookupLogic } from 'products/data_warehouse/frontend/shared/logics/destinationLookupLogic'
 
 import { sourceSettingsLogic } from './sourceSettingsLogic'
+import { syncDurationLabel } from './syncDurationLabel'
 
 const StatusTagSetting: Record<ExternalDataJob['status'], LemonTagType> = {
     Running: 'primary',
@@ -208,6 +209,11 @@ export const SyncsTab = ({ id, lockedSchema }: SyncsTabProps): JSX.Element => {
                         render: (_, job) => {
                             return <TZLabel time={job.created_at} formatDate="MMM DD, YYYY" formatTime="HH:mm" />
                         },
+                    },
+                    {
+                        title: 'Duration',
+                        tooltip: 'Time from the start of the sync to its end.',
+                        render: (_, job) => syncDurationLabel(job),
                     },
                 ]}
                 expandable={

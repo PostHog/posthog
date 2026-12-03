@@ -14,6 +14,8 @@ import * as zod from 'zod'
  */
 export const slackAppSettingsChannelsUpdateBodyDefaultRepositoryMax = 255
 
+export const slackAppSettingsChannelsUpdateBodyTaskInstructionsMax = 2000
+
 export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
     default_integration_id: zod
         .number()
@@ -27,12 +29,21 @@ export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
     untagged_question_mode: zod
         .union([
             zod
-                .enum(['ask', 'never'])
-                .describe('\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions'),
+                .enum(['auto', 'ask', 'never'])
+                .describe(
+                    '\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions'
+                ),
             zod.null(),
         ])
         .describe(
-            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.\n\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
+            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.\n\n\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
+        ),
+    task_instructions: zod
+        .string()
+        .max(slackAppSettingsChannelsUpdateBodyTaskInstructionsMax)
+        .nullish()
+        .describe(
+            "Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them."
         ),
 })
 
@@ -154,11 +165,14 @@ export const SlackAppSettingsPersonalPartialUpdateBody = /* @__PURE__ */ zod.obj
         .boolean()
         .optional()
         .describe('Whether PostHog sends this person short tips about Slack app features.'),
-    chatgpt_apps_enabled: zod
-        .boolean()
+    chatgpt_apps_mode: zod
+        .enum(['off', 'until_join', 'always'])
+        .describe(
+            '\* `off` - Apps off\n\* `until_join` - Apps on until someone else joins\n\* `always` - Apps always on'
+        )
         .optional()
         .describe(
-            "Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Applies to tasks started after the change."
+            "Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Applies to tasks started after the change.\n\n\* `off` - Apps off\n\* `until_join` - Apps on until someone else joins\n\* `always` - Apps always on"
         ),
 })
 

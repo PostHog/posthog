@@ -39,6 +39,20 @@ def get_resource(
     # rows, so the first unfiltered sync still advances it.
     apply_incremental_filter = should_use_incremental_field and db_incremental_field_last_value is not None
     resources: dict[str, EndpointResource] = {
+        # Coupon codes have no timestamp, and their status changes when a code is redeemed or archived.
+        "CouponCodes": {
+            "name": "CouponCodes",
+            "table_name": "coupon_codes",
+            "write_disposition": "replace",
+            "endpoint": {
+                "data_selector": "list[*].coupon_code",
+                "path": "/v2/coupon_codes",
+                "params": {
+                    "limit": 100,
+                },
+            },
+            "table_format": "delta",
+        },
         # A coupon's `updated_at` does not change when its `redemptions` count changes, so an
         # incremental sync would keep stale redemption counts.
         "Coupons": {
@@ -167,6 +181,20 @@ def get_resource(
             },
             "table_format": "delta",
         },
+        # Features have no server-side timestamp filter, so they only support full refresh.
+        "Features": {
+            "name": "Features",
+            "table_name": "features",
+            "write_disposition": "replace",
+            "endpoint": {
+                "data_selector": "list[*].feature",
+                "path": "/v2/features",
+                "params": {
+                    "limit": 100,
+                },
+            },
+            "table_format": "delta",
+        },
         "Invoices": {
             "name": "Invoices",
             "table_name": "invoices",
@@ -185,6 +213,25 @@ def get_resource(
                     "limit": 100,
                     # by default, API does not return deleted resources
                     "include_deleted": "true",
+                },
+            },
+            "table_format": "delta",
+        },
+        "ItemFamilies": {
+            "name": "ItemFamilies",
+            "table_name": "item_families",
+            "write_disposition": {
+                "disposition": "merge",
+                "strategy": "upsert",
+            }
+            if should_use_incremental_field
+            else "replace",
+            "endpoint": {
+                "data_selector": "list[*].item_family",
+                "path": "/v2/item_families",
+                "params": {
+                    "updated_at[after]": incremental_param("updated_at") if apply_incremental_filter else None,
+                    "limit": 100,
                 },
             },
             "table_format": "delta",
@@ -304,6 +351,47 @@ def get_resource(
             },
             "table_format": "delta",
         },
+        # A promotional credit is an immutable ledger entry, so `created_at` is a complete cursor.
+        "PromotionalCredits": {
+            "name": "PromotionalCredits",
+            "table_name": "promotional_credits",
+            "write_disposition": {
+                "disposition": "merge",
+                "strategy": "upsert",
+            }
+            if should_use_incremental_field
+            else "replace",
+            "endpoint": {
+                "data_selector": "list[*].promotional_credit",
+                "path": "/v2/promotional_credits",
+                "params": {
+                    "created_at[after]": incremental_param("created_at") if apply_incremental_filter else None,
+                    "limit": 100,
+                },
+            },
+            "table_format": "delta",
+        },
+        "Quotes": {
+            "name": "Quotes",
+            "table_name": "quotes",
+            "write_disposition": {
+                "disposition": "merge",
+                "strategy": "upsert",
+            }
+            if should_use_incremental_field
+            else "replace",
+            "endpoint": {
+                "data_selector": "list[*].quote",
+                "path": "/v2/quotes",
+                "params": {
+                    "updated_at[after]": incremental_param("updated_at") if apply_incremental_filter else None,
+                    "limit": 100,
+                    # by default, API does not return deleted resources
+                    "include_deleted": "true",
+                },
+            },
+            "table_format": "delta",
+        },
         "Subscriptions": {
             "name": "Subscriptions",
             "table_name": "subscriptions",
@@ -344,6 +432,20 @@ def get_resource(
                     "limit": 100,
                     # by default, API does not return deleted resources
                     "include_deleted": "true",
+                },
+            },
+            "table_format": "delta",
+        },
+        # Unbilled charges have no server-side timestamp filter, so they only support full refresh.
+        "UnbilledCharges": {
+            "name": "UnbilledCharges",
+            "table_name": "unbilled_charges",
+            "write_disposition": "replace",
+            "endpoint": {
+                "data_selector": "list[*].unbilled_charge",
+                "path": "/v2/unbilled_charges",
+                "params": {
+                    "limit": 100,
                 },
             },
             "table_format": "delta",

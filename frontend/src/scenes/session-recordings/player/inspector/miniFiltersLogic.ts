@@ -13,6 +13,7 @@ export type SharedListMiniFilter = {
     name: string
     tooltip?: string
     enabled?: boolean
+    hideWhenEmpty?: boolean
 }
 
 export const MiniFilters: SharedListMiniFilter[] = [
@@ -45,6 +46,13 @@ export const MiniFilters: SharedListMiniFilter[] = [
         key: 'events-exceptions',
         name: 'Exceptions',
         tooltip: 'Exception events from PostHog or its Sentry integration',
+    },
+    {
+        type: 'events',
+        key: 'events-mcp',
+        name: 'MCP',
+        tooltip: 'MCP events from the same person during the recording',
+        hideWhenEmpty: true,
     },
     {
         type: 'console',
@@ -143,6 +151,7 @@ const defaultMinifilters = [
     'events-pageview',
     'events-autocapture',
     'events-exceptions',
+    'events-mcp',
     'console-info',
     'console-warn',
     'console-error',
@@ -156,6 +165,7 @@ const defaultMinifilters = [
 export interface miniFiltersLogicValues {
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     hasEventsFiltersSelected: boolean
+    mcpMiniFilterBackfilled: boolean
     miniFilters: SharedListMiniFilter[]
     miniFiltersByKey: {
         [key: string]: SharedListMiniFilter
@@ -179,6 +189,9 @@ export interface miniFiltersLogicActions {
         enabled: boolean
         minifilterKey: string
     } // sessionRecordingEventUsageLogic
+    backfillMcpMiniFilter: () => {
+        value: true
+    }
     resetMiniFilters: () => {
         value: true
     }
@@ -244,6 +257,7 @@ export const miniFiltersLogic = kea<miniFiltersLogicType>([
         setMiniFilters: (keys: MiniFilterKey[], enabled: boolean) => ({ keys, enabled }),
         setSearchQuery: (search: string) => ({ search }),
         resetMiniFilters: true,
+        backfillMcpMiniFilter: true,
     }),
     connect(() => ({
         values: [teamLogic, ['currentTeam']],
@@ -288,6 +302,18 @@ export const miniFiltersLogic = kea<miniFiltersLogicType>([
                     return stateWithoutKeys
                 },
                 resetMiniFilters: () => defaultMinifilters,
+                backfillMcpMiniFilter: (state) =>
+                    state.includes('events-posthog') && !state.includes('events-mcp')
+                        ? state.concat('events-mcp')
+                        : state,
+            },
+        ],
+
+        mcpMiniFilterBackfilled: [
+            false,
+            { persist: true },
+            {
+                backfillMcpMiniFilter: () => true,
             },
         ],
 
@@ -366,6 +392,9 @@ export const miniFiltersLogic = kea<miniFiltersLogicType>([
             // we removed the `all` filters, if someone has them persisted we need to reset to default
             if (values.selectedMiniFilters.some((filter) => filter.includes('all'))) {
                 actions.resetMiniFilters()
+            }
+            if (!values.mcpMiniFilterBackfilled) {
+                actions.backfillMcpMiniFilter()
             }
         },
     })),

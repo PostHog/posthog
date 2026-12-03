@@ -57,7 +57,6 @@ INTERNAL_API_SCOPE_OBJECTS: frozenset[catalog.APIScopeObject] = frozenset(
 OAUTH_HIDDEN_SCOPE_OBJECTS: frozenset[catalog.APIScopeObject] = frozenset(
     {
         "wizard_session",
-        "wizard_run",
         "query_performance",
         # Staff-only managed-migrations (batch import) support diagnostics, also gated by
         # `is_staff`. Distinct from the public `batch_import` object on purpose: that one is
@@ -120,11 +119,11 @@ ALL_SCOPES: frozenset[str] = frozenset(
 # admin, the Stripe seed list or a data migration). Self-registration (DCR, CIMD) drops them.
 PRIVILEGED_SCOPES: frozenset[str] = frozenset({"llm_gateway:read", "llm_gateway:write"})
 
-# `OAUTH_HIDDEN_SCOPE_OBJECTS` as `obj:action` strings.
+# The setup agent needs an explicit grant to update runs. Other clients can request read access.
 OAUTH_SCOPES_HIDDEN: frozenset[str] = (
     frozenset(f"{obj}:{action}" for obj in OAUTH_HIDDEN_SCOPE_OBJECTS for action in catalog.API_SCOPE_ACTIONS)
-    & ALL_SCOPES
-)
+    | {"wizard_run:write"}
+) & ALL_SCOPES
 
 # Resource: the scopes any OAuth client may hold. This is the ceiling of an app with no `scopes`,
 # and the most a self-registered app can declare. Identity scopes are separate

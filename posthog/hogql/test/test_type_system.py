@@ -492,6 +492,7 @@ class TestHogQLTypeSystem:
                 ],
                 ast.ArrayType(nullable=True, item_type=ast.IntegerType(nullable=True)),
             ),
+            ("toUnixTimestamp64Micro", [ast.DateTimeType(nullable=False)], ast.IntegerType(nullable=False)),
         ],
     )
     def test_resolver_infers_array_helper_function_types(

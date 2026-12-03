@@ -101,7 +101,6 @@ NO_DOMAINS_MESSAGE = (
     "Mailgun has no domains for this key in the {regions} region. Everything PostHog imports belongs to a domain, so "
     "nothing would come across. Check which region your domains are in on Mailgun's domains page and choose it."
 )
-CONTACTS_FLAG = "workflows-mailgun-contacts-import"
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_CONTACT_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
@@ -122,6 +121,9 @@ IMPORT_TAG = "imported-from-mailgun"
 COMPLAINT_REASON_PREFIX = "Imported from Mailgun (spam complaint on "
 REGION_SETTING = "region"
 VERSIONS_SETTING = "template_versions"
+LISTS_SETTING = "mailing_lists"
+LISTS_WITH_MEMBERS = "with_members"
+ALL_LISTS = "all"
 ALL_REGIONS = "both"
 ALL_VERSIONS = "all"
 ACTIVE_VERSION = "active"
@@ -169,7 +171,6 @@ class MailgunImportProvider(ImportProvider):
     label = ImportProviderKey.MAILGUN.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-mailgun-import"
     api_key_label = "Mailgun API key"
     api_key_help = (
         "Use an account API key. A domain sending key can't read your data. If your plan has key roles, choose "
@@ -223,6 +224,16 @@ class MailgunImportProvider(ImportProvider):
             ),
             default=ACTIVE_VERSION,
         ),
+        ImportSettingSpec(
+            key=LISTS_SETTING,
+            label="Mailing lists",
+            help="Each list you import becomes a category your recipients see on their preferences page.",
+            choices=(
+                ImportSettingChoice(value=LISTS_WITH_MEMBERS, label="Only lists with members"),
+                ImportSettingChoice(value=ALL_LISTS, label="Every list, including empty ones"),
+            ),
+            default=LISTS_WITH_MEMBERS,
+        ),
     )
     steps = (
         ImportStepSpec(
@@ -242,9 +253,12 @@ class MailgunImportProvider(ImportProvider):
         ImportStepSpec(
             key="complaints",
             label="Spam complaints",
-            description="Adds every address that complained, from every domain, to your PostHog suppression list.",
+            description=(
+                "Adds every address that complained, from every domain, to your PostHog suppression list. These "
+                "block marketing email only, while Mailgun blocks all email to them."
+            ),
             count_labels=(
-                ("complained", "Spam complaints, which block marketing email only. Mailgun blocks all email to them."),
+                ("complained", "Spam complaints, which block marketing email only"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
                 ("missing_domains", "Domains Mailgun couldn't find, skipped"),
@@ -255,7 +269,7 @@ class MailgunImportProvider(ImportProvider):
             label="Unsubscribes",
             description=(
                 "Opts people who unsubscribed from a domain out of all marketing email. People who unsubscribed from "
-                "a tag are opted out of a new message category named after it."
+                "a tag are opted out of a message category named after it."
             ),
             count_labels=(
                 ("opted_out", "People with a new opt-out"),
@@ -288,7 +302,9 @@ class MailgunImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
+                ("empty_lists", "Empty lists, not imported"),
                 ("opted_out", "People with a new list opt-out"),
                 ("already_opted_out", "People already opted out in PostHog, left as they are"),
                 ("members", "List members in Mailgun"),
@@ -311,9 +327,8 @@ class MailgunImportProvider(ImportProvider):
             requires_fresh=True,
             needs=CONTACT_OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
         ),
-        new_people_step("Mailgun", CONTACTS_FLAG),
+        new_people_step("Mailgun"),
         ImportStepSpec(
             key="templates",
             label="Templates",
@@ -458,8 +473,10 @@ def _read_targets(
     on_missing: Callable[[_Target], SavedPage],
     *,
     complete: bool = False,
+    count_targets: bool = False,
 ) -> Iterator[ImportPage]:
-    """With `complete`, a target's read that was cut short raises instead of counting as the end."""
+    """With `complete`, a target's read that was cut short raises instead of counting as the end. `count_targets` counts
+    each target as one record read, not each item on it."""
     remaining, first_after = _remaining_targets(targets, checkpoint)
     if not remaining:
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
@@ -480,7 +497,7 @@ def _read_targets(
                 raise ImportProviderUnavailable(LIST_CUT_SHORT_MESSAGE.format(name=target.name))
             items = read_items(client, target, page.items) if read_items else page.items
             yield ImportPage(
-                processed=len(page.items),
+                processed=int(is_first_page) if count_targets else len(page.items),
                 save=partial(save, target, items, is_first_page),
                 checkpoint=_position(target, page.next_after) if page.next_after else after_target,
             )
@@ -619,10 +636,15 @@ def _save_complaints(context: ImportContext, target: _Target, items: list[dict[s
     )
 
 
+def _readable_name(slug: str) -> str:
+    words = " ".join(slug.replace("-", " ").replace("_", " ").split())
+    return words[:1].upper() + words[1:]
+
+
 def _tag_category(tag: str) -> ImportedCategory:
     return ImportedCategory(
         key=_category_key("mailgun_tag_", tag),
-        name=tag[:128] or ALL_TAGS,
+        name=_readable_name(tag)[:128] or tag[:128] or ALL_TAGS,
         description=f"Imported from Mailgun. People unsubscribed from email tagged {tag}.",
         public_description="",
     )
@@ -651,7 +673,7 @@ def _save_unsubscribes(
             tags_by_email.setdefault(email, set()).update(tags)
 
     categories = {tag: _tag_category(tag) for tags in tags_by_email.values() for tag in tags}
-    result = import_categories(context.team_id, categories.values(), context.created_by_id)
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
     opt_outs: dict[str, list[str]] = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in everything}
     for email, tags in tags_by_email.items():
         if email not in everything:
@@ -663,6 +685,7 @@ def _save_unsubscribes(
     changed = import_opt_outs(context.team_id, opt_outs, context.created_by_id)
     return SavedPage(
         imported=changed,
+        category_matches=result.matches,
         counts={
             "opted_out": changed,
             "already_opted_out": sum(1 for categories in opt_outs.values() if categories) - changed,
@@ -741,8 +764,30 @@ def _fetch_mailing_lists(
 ) -> Iterator[ImportPage]:
     contacts = "contacts" in context.steps
     targets = list(_list_targets(clients, {"subscribed": "false"}, complete=contacts))
+    empty: list[_Target] = []
+    if context.settings.get(LISTS_SETTING, LISTS_WITH_MEMBERS) == LISTS_WITH_MEMBERS:
+        with_members: list[_Target] = []
+        for target in targets:
+            (with_members if int(target.details.get("members_count") or 0) else empty).append(target)
+        targets = with_members
+    if empty and not checkpoint:
+        first = min(targets, key=lambda target: target.position, default=None)
+        yield ImportPage(
+            processed=len(empty),
+            save=lambda: SavedPage(imported=0, counts={"empty_lists": len(empty)}),
+            checkpoint=_position(first) if first else None,
+        )
+        if first is None:
+            return
     yield from _read_targets(
-        clients, targets, checkpoint, None, partial(_save_list_members, context), _missing_list, complete=contacts
+        clients,
+        targets,
+        checkpoint,
+        None,
+        partial(_save_list_members, context),
+        _missing_list,
+        complete=contacts,
+        count_targets=True,
     )
 
 
@@ -904,14 +949,15 @@ def _save_contacts(
 ) -> SavedPage:
     # Someone can leave a list after the mailing list step read it, so their opt-out is stored with their person.
     categories = {target.position: _list_category(target.details, target.name) for target, left in left_by_list if left}
-    ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
     opt_outs: dict[str, set[str]] = {}
     for target, left in left_by_list:
-        category_id = ids_by_key.get(categories[target.position].key) if left else None
+        category_id = result.ids_by_key.get(categories[target.position].key) if left else None
         if category_id:
             for email in left:
                 opt_outs.setdefault(email, set()).add(category_id)
-    return save_contact_lists(context, everyone, lists, other_spellings, opt_outs)
+    saved = save_contact_lists(context, everyone, lists, other_spellings, opt_outs)
+    return replace(saved, category_matches={**saved.category_matches, **result.matches})
 
 
 def _missing_list(target: _Target) -> SavedPage:
@@ -926,8 +972,8 @@ def _list_category(mailing_list: Mapping[str, Any], address: str) -> ImportedCat
     description = _clean(mailing_list.get("description"))
     return ImportedCategory(
         key=_category_key("mailgun_list_", address),
-        name=(_clean(mailing_list.get("name")) or address)[:128],
-        description=f"Imported from the Mailgun list {address}. {description}".strip(),
+        name=(_clean(mailing_list.get("name")) or address.split("@", 1)[0] or address)[:128],
+        description=f"Imported from a Mailgun mailing list. {description}".strip(),
         # A list's description is the sender's own note, so recipients don't see it.
         public_description="",
     )
@@ -935,7 +981,7 @@ def _list_category(mailing_list: Mapping[str, Any], address: str) -> ImportedCat
 
 def _save_list_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     category = _list_category(target.details, target.name)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     left = {
         email: [result.ids_by_key[category.key]] if category.key in result.ids_by_key else []
         for item in items
@@ -949,7 +995,12 @@ def _save_list_members(context: ImportContext, target: _Target, items: list[dict
     }
     items_out: tuple[ImportItem, ...] = ()
     if first:
-        counts |= {"created": result.created, "already_present": result.already_present, "members": members}
+        counts |= {
+            "created": result.created,
+            "matched": result.matched,
+            "already_present": result.already_present,
+            "members": members,
+        }
         unread = (
             ""
             if "contacts" in context.steps
@@ -964,10 +1015,11 @@ def _save_list_members(context: ImportContext, target: _Target, items: list[dict
                 notes=(
                     f"Members on this list in Mailgun: {members}.{unread}",
                     "Sending to the list address, who can post to it, and where replies go don't carry over.",
+                    *(("Uses a category you already had in PostHog.",) if result.matched else ()),
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _template_owner_targets(clients: Mapping[MailgunRegion, MailgunClient], all_versions: bool) -> list[_Target]:

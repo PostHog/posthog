@@ -75,6 +75,9 @@ class CheckFrequency(LabeledStrEnum):
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
+# A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
+# carry this much of each answer, stored when the check is written.
+ANSWER_SNIPPET_CHARS = 300
 PROMPT_LIMIT_ERROR_CODE = "prompt_limit_reached"
 
 OUT_OF_AI_CREDITS_MESSAGE = (
@@ -178,7 +181,11 @@ class PromptCheck:
     target_best_position: int | None
     top_cited_domains: tuple[str, ...]
     search_queries: tuple[str, ...]
+    # The whole answer, only on a single check's read. Lists carry the snippet alone.
     answer_text: str | None
+    # The first ANSWER_SNIPPET_CHARS characters of the answer, and whether the answer goes on past them.
+    answer_snippet: str | None
+    answer_truncated: bool
     prompt_version: int | None
     # Sentiment of the sentences that name the brand. None until scored, and when the brand is not named.
     brand_sentiment: str | None = None
@@ -394,6 +401,128 @@ class PromptSetSearchDetail:
     top_prompts: tuple[PromptSetSearchPrompt, ...]
 
 
+# The length of each list in a brand detail.
+MAX_BRAND_PROMPTS = 100
+MAX_BRAND_SITES = 20
+MAX_BRAND_SITE_PAGES = 10
+MAX_BRAND_SEARCHES = 20
+# Example sentences per sentiment label.
+MAX_BRAND_SENTIMENT_EXAMPLES = 2
+
+
+class CitedSiteRelation(LabeledStrEnum):
+    """Whose site a domain cited next to a brand is, from the brand's side."""
+
+    OWNED = "owned", "Owned"
+    COMPETITOR = "competitor", "Competitor"
+    OTHER = "other", "Other"
+
+
+@frozen
+class BrandRates:
+    """How the answers in one stretch of days treated a brand. A rate is None when it has no base."""
+
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    citation_rate: float | None
+    # Mean of the brand's best place among the sources of the answers that cite it, from 1.
+    average_position: float | None
+    positive_share: float | None
+
+
+@frozen
+class BrandPrompt:
+    """A prompt whose answers name or cite the brand."""
+
+    id: str
+    text: str
+    topic: str | None
+    answers: int
+    answers_mentioning: int
+    mention_rate: float
+    engines: tuple[str, ...]
+
+
+@frozen
+class BrandCitedPage:
+    """A page the answers naming a brand cited, without its tracking parameters."""
+
+    url: str
+    answers: int
+    share_of_answers: float
+
+
+@frozen
+class BrandCitedSite:
+    """A registrable domain the answers naming a brand cited, with its pages cited most."""
+
+    domain: str
+    answers: int
+    share_of_answers: float
+    relation: CitedSiteRelation
+    pages: tuple[BrandCitedPage, ...]
+
+
+@frozen
+class BrandSentimentExample:
+    """One sentence of an answer that names the brand, with the sentiment it was scored."""
+
+    sentence: str
+    sentiment: str
+    engine: str
+    prompt_id: str
+
+
+@frozen
+class BrandSentiment:
+    """How the scored answers naming a brand speak about it. Shares are None while no answer is scored."""
+
+    scored: int
+    positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
+    examples: tuple[BrandSentimentExample, ...]
+
+
+@frozen
+class BrandSearch:
+    """A web search the engines ran in answers that name the brand."""
+
+    query: str
+    answers: int
+    share_of_answers: float
+    prompts: int
+    engines: tuple[str, ...]
+
+
+@frozen
+class BrandDetail:
+    """What the answers from `window_from` to `window_to` say about one brand of the catalog.
+
+    The project's own brands count as one, as on the rankings, so `domains` lists every own domain."""
+
+    brand: Brand
+    domains: tuple[str, ...]
+    window_from: dt.date
+    window_to: dt.date
+    days: int
+    branded: BrandedSegment
+    engine: str | None
+    topic: str | None
+    current: BrandRates
+    # The `days` days before, or None when they have too few answers to compare with.
+    previous: BrandRates | None
+    # The last day of the window with answers, and its rates.
+    latest_date: dt.date | None
+    latest: BrandRates | None
+    days_with_answers: int
+    prompts: tuple[BrandPrompt, ...]
+    cited_sites: tuple[BrandCitedSite, ...]
+    sentiment: BrandSentiment
+    searches: tuple[BrandSearch, ...]
+
+
 @frozen
 class PromptSetOverview:
     """How the whole prompt set did from `window_from` to `window_to`, against the `days` days before."""
@@ -472,6 +601,10 @@ class PromptVersion:
 
 
 class PromptNotFoundError(Exception):
+    pass
+
+
+class PromptCheckNotFoundError(Exception):
     pass
 
 
@@ -635,6 +768,13 @@ class EngineSetting:
 
 
 @frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
+
+
+@frozen
 class EngineSettingUpdate:
     """A partial edit of one engine's setting. None leaves the field as it is."""
 
@@ -752,6 +892,8 @@ class RankedBrand:
     domain: str
     name: str
     is_target: bool
+    # The catalog brand the row stands for: for the target, the first own brand. Opens its brand detail.
+    brand_id: str | None
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
@@ -791,6 +933,51 @@ class RankedPage:
 
 
 @frozen
+class RankedTopicBrand:
+    """One brand's visibility and mention order in the answers to one topic's prompts."""
+
+    topic: str
+    domain: str
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    # Answers whose text names the brand: the base of `average_place`. An answer that only cites it has no place.
+    answers_placed: int
+    average_place: float | None
+
+
+@frozen
+class TopicBrandPrompt:
+    """One prompt of a topic, with the project's visibility and mention order next to one brand's."""
+
+    prompt_id: str
+    prompt: str
+    answers: int
+    target_answers_mentioning: int
+    target_visibility: float | None
+    target_average_place: float | None
+    brand_answers_mentioning: int
+    brand_visibility: float | None
+    brand_average_place: float | None
+
+
+@frozen
+class PromptSetTopicBrandPrompts:
+    """The prompts of one topic, comparing the project with one ranked brand, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    is_target: bool
+    prompts: tuple[TopicBrandPrompt, ...]
+
+
+@frozen
 class PromptSetRankings:
     """Brand visibility against competitors, and the domains and pages the engines cite, from
     `window_from` to `window_to`."""
@@ -807,6 +994,7 @@ class PromptSetRankings:
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
     top_pages: tuple[RankedPage, ...]
+    topic_brands: tuple[RankedTopicBrand, ...]
 
 
 @frozen

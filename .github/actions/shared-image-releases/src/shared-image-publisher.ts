@@ -1,7 +1,9 @@
 import {mkdirSync, writeFileSync} from 'fs'
 import * as path from 'path'
 import {SourceHistory, HistoryBudgets} from './shared-image-history'
-import {ReleaseRegistry, RegistryBudgets, Outcome, Publication} from './shared-image-registry'
+import {
+  copyAttemptSeconds, Outcome, Publication, publishTimeoutMs, readTimeoutMs, RegistryBudgets, ReleaseRegistry
+} from './shared-image-registry'
 import {
   bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel,
   Filter, ImageBinding, Policy, policyDigest, ORDERED_ALIAS, DIGEST, REVISION
@@ -224,6 +226,20 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
 interface ChannelBound {
   deadline: number
   reached: string
+}
+
+// Budget for advanceChannel assuming one inventory page (at most 1,000 tags).
+// Channels that paginate further remain bounded by channelBound.
+const ADVANCE_INVENTORY_PAGES = 1
+const ADVANCE_FRONTIER_READS = 1
+const ADVANCE_IDENTITY_READS = 2
+
+export function channelRegistryBudgetMs(budgets: Pick<RegistryBudgets, 'registryMs' | 'copySeconds' | 'readbackSeconds'>): number {
+  const publishMs = copyAttemptSeconds(budgets.copySeconds)
+    .reduce((sum, seconds) => sum + publishTimeoutMs(seconds, budgets.readbackSeconds), 0)
+  return (ADVANCE_INVENTORY_PAGES + ADVANCE_IDENTITY_READS) * budgets.registryMs
+    + ADVANCE_FRONTIER_READS * readTimeoutMs(budgets)
+    + publishMs
 }
 
 function channelBound(actionDeadline: number, channelMs: number): ChannelBound {

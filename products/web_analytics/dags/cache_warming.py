@@ -5,12 +5,13 @@ import json
 import time
 import zlib
 import random
+import logging
 import threading
 import statistics
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
@@ -29,7 +30,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_log_archive import QUERY_LOG_ARCHIVE_DATA_TABLE
 from posthog.clickhouse.query_tagging import Feature, Product, reset_query_tags, tag_queries, tags_context
-from posthog.dags.common import JobOwners
+from posthog.dags.common import JobOwners, LogContext, ProcessLogContext, run_in_processes
 from posthog.event_usage import EventSource
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
@@ -1240,7 +1241,7 @@ PRESET_LANE_MAX_RAW_SHAPES_PER_TEAM = PRESET_LANE_MAX_SHAPES_PER_PRESET
 # the next run starts. This is the fallback when the setting is unset.
 WARMING_SHARD_THREADS = 6
 
-# Fallback shard count for the sharded warm pass (see split_warmable_queries_op);
+# Fallback shard count for the sharded warm pass (see split_warmable_queries);
 # overridable live via WEB_ANALYTICS_WARMING_SHARDS. Total ClickHouse-side
 # concurrency is shards x per-shard threads.
 WARMING_SHARDS = 8
@@ -1380,18 +1381,18 @@ def _scope_queries(config: WarmQueriesConfig, queries: list[dict]) -> tuple[str,
 @dagster.op(retry_policy=cache_warming_retry_policy)
 def warm_queries_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]) -> None:
     mode, queries = _scope_queries(config, queries)
-    _warm_queries(context, mode, queries, release_window=timedelta(seconds=config.release_window_seconds))
+    context.add_output_metadata(
+        _warm_queries(context, mode, queries, release_window=timedelta(seconds=config.release_window_seconds))
+    )
 
 
-@dagster.op(out=dagster.DynamicOut(dict), retry_policy=cache_warming_retry_policy)
-def split_warmable_queries_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]):
-    """Scope the selection and fan it out into team-disjoint shards.
+def split_warmable_queries(config: WarmQueriesConfig, queries: list[dict]) -> list[dict]:
+    """Scope the selection and split it into team-disjoint shards.
 
-    Each shard becomes its own mapped op — a separate subprocess under the
-    multiprocess executor, with its own GIL. HogQL compilation is CPU-bound
-    Python, so threads inside one process serialize on the interpreter; real
-    parallelism needs processes. Sharding by team keeps every potential
-    duplicate cache key inside one shard (the dedupe set is keyed on
+    Each shard runs in its own process with its own GIL. HogQL compilation is
+    CPU-bound Python, so threads inside one process serialize on the
+    interpreter; real parallelism needs processes. Sharding by team keeps every
+    potential duplicate cache key inside one shard (the dedupe set is keyed on
     (team_id, cache_key)), so no cross-process coordination is needed.
     """
     mode, queries = _scope_queries(config, queries)
@@ -1402,28 +1403,44 @@ def split_warmable_queries_op(context: dagster.OpExecutionContext, config: WarmQ
     buckets: dict[int, list[dict]] = {}
     for query_info in queries:
         buckets.setdefault(query_info["team_id"] % shards, []).append(query_info)
-    context.log.info(f"Split {len(queries)} shapes into {len(buckets)} shards (mode={mode})")
-    for shard_index in sorted(buckets):
-        yield dagster.DynamicOutput(
-            {
-                "mode": mode,
-                "queries": buckets[shard_index],
-                "release_window_seconds": config.release_window_seconds,
-            },
-            mapping_key=f"shard_{shard_index}",
-        )
+    return [
+        {"mode": mode, "queries": buckets[shard_index], "release_window_seconds": config.release_window_seconds}
+        for shard_index in sorted(buckets)
+    ]
 
 
-@dagster.op(retry_policy=cache_warming_retry_policy)
-def warm_queries_shard_op(context: dagster.OpExecutionContext, shard: dict) -> None:
-    _warm_queries(
+def _warm_shard(shard: dict) -> dict[str, Any]:
+    context = ProcessLogContext(log=logging.getLogger(__name__))
+    return _warm_queries(
         context, shard["mode"], shard["queries"], release_window=timedelta(seconds=shard["release_window_seconds"])
     )
 
 
+def _merge_shard_metadata(results: list[dict[str, Any]]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for result in results:
+        for key, value in result.items():
+            merged[key] = merged.get(key, 0) + value if isinstance(value, int) else value
+    return merged
+
+
+@dagster.op(retry_policy=cache_warming_retry_policy)
+def warm_query_shards_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]) -> None:
+    """Warm the selection with one process per team-disjoint shard, all inside this one op.
+
+    Dagster+ bills each op execution, so the shards run as processes here rather than as one mapped op
+    per shard. A failed shard fails the op only after every other shard finishes, and a retry warms the
+    whole selection again, where shapes already warm come back as skipped.
+    """
+    shards = split_warmable_queries(config, queries)
+    shape_count = sum(len(shard["queries"]) for shard in shards)
+    context.log.info(f"Split {shape_count} shapes into {len(shards)} shards (mode={config.mode})")
+    context.add_output_metadata(_merge_shard_metadata(run_in_processes(_warm_shard, shards)))
+
+
 def _warm_queries(
-    context: dagster.OpExecutionContext, mode: str, queries: list[dict], release_window: timedelta = timedelta(0)
-) -> None:
+    context: LogContext, mode: str, queries: list[dict], release_window: timedelta = timedelta(0)
+) -> dict[str, Any]:
     team_ids = {q["team_id"] for q in queries}
     teams: dict[int, Team] = {t.pk: t for t in Team.objects.filter(pk__in=team_ids)}
     missing_teams = team_ids - teams.keys()
@@ -1779,21 +1796,19 @@ def _warm_queries(
         f"Warmed {queries_warmed} queries in {(time.monotonic() - started_at) / 60:.1f}m "
         f"(mode={mode}: {final_breakdown})"
     )
-    context.add_output_metadata(
-        {
-            "queries_warmed": queries_warmed,
-            "queries_skipped": queries_skipped,
-            "queries_skipped_duplicate": outcomes.get("skipped_duplicate", 0),
-            "queries_skipped_raw_low_demand": outcomes.get("skipped_raw_low_demand", 0),
-            "queries_skipped_cold": outcomes.get("skipped_cold", 0),
-            "queries_skipped_already_warmed": outcomes.get("skipped_already_warmed", 0),
-            "teams_missing": outcomes.get("team_missing", 0),
-            "queries_failed": queries_failed,
-            "queries_unsupported": queries_unsupported,
-            "concurrency": concurrency,
-            "mode": mode,
-        }
-    )
+    return {
+        "queries_warmed": queries_warmed,
+        "queries_skipped": queries_skipped,
+        "queries_skipped_duplicate": outcomes.get("skipped_duplicate", 0),
+        "queries_skipped_raw_low_demand": outcomes.get("skipped_raw_low_demand", 0),
+        "queries_skipped_cold": outcomes.get("skipped_cold", 0),
+        "queries_skipped_already_warmed": outcomes.get("skipped_already_warmed", 0),
+        "teams_missing": outcomes.get("team_missing", 0),
+        "queries_failed": queries_failed,
+        "queries_unsupported": queries_unsupported,
+        "concurrency": concurrency,
+        "mode": mode,
+    }
 
 
 @dagster.op
@@ -1855,11 +1870,13 @@ def report_warming_plan_op(context: dagster.OpExecutionContext, queries: list[di
         # own core, so the run pod needs CPU for the shards and memory for that
         # many Django interpreters. Capped at 6 CPUs: the dagster nodepool runs
         # 8-core nodes with ~7.9 allocatable, so an 8-CPU request never schedules.
+        # Memory is temporarily 16Gi (was 12Gi) because runs were still OOM-killed
+        # at 12Gi; lower it again once peak run memory is back under 12Gi.
         "dagster-k8s/config": {
             "container_config": {
                 "resources": {
-                    "requests": {"cpu": "6000m", "memory": "12Gi"},
-                    "limits": {"memory": "12Gi"},
+                    "requests": {"cpu": "6000m", "memory": "16Gi"},
+                    "limits": {"memory": "16Gi"},
                 }
             }
         },
@@ -1868,10 +1885,10 @@ def report_warming_plan_op(context: dagster.OpExecutionContext, queries: list[di
 def web_analytics_cache_warming_job():
     floor_published = publish_volume_floor_op()
     queries = get_warmable_queries_op(floor_published)
-    # Aliased so the config path stays ops.warm_queries_op.config — the split op
+    # Aliased so the config path stays ops.warm_queries_op.config — the shard op
     # takes the same WarmQueriesConfig, so saved Launchpad configs written for
     # the pre-sharding single op keep binding unchanged.
-    split_warmable_queries_op.alias("warm_queries_op")(queries).map(warm_queries_shard_op)
+    warm_query_shards_op.alias("warm_queries_op")(queries)
 
 
 @dagster.job(

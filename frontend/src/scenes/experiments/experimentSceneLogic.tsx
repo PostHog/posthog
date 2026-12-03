@@ -28,8 +28,10 @@ import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigati
 import { ActivityScope, Breadcrumb, Experiment, ProjectTreeRef, type UserType } from '~/types'
 import type { ExperimentIdType } from '~/types'
 
+import { EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import {
     type ExperimentLogicProps,
@@ -38,10 +40,8 @@ import {
     type FormModes,
     experimentLogic,
 } from './experimentLogic'
-import { EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS } from './ExperimentView/experimentRecordingsDeepLink'
 import { stepStorageKey } from './ExperimentWizard/experimentWizardLogic'
 import { modalsLogic } from './modalsLogic'
-import { isLegacyExperiment } from './utils'
 
 function reportExperimentTabViewed(experimentId: ExperimentIdType, tab: string): void {
     posthog.capture('experiment tab viewed', {

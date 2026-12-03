@@ -7,6 +7,7 @@ from products.slack_app.backend.facade.enums import SlackReactionKind, SlackRepl
 
 # Slack rate limits conversations.join, and a long list in one request would hold the request open.
 MAX_CHANNELS_TO_JOIN = 20
+MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH = 2000
 
 
 class SlackSetupNotFound(Exception):
@@ -87,7 +88,7 @@ class SlackPersonalSettings:
     auto_model_choice: bool
     feature_tips_enabled: bool
     # None when the setting does not apply: the person has no ChatGPT plan that Slack runs can use.
-    chatgpt_apps_enabled: bool | None
+    chatgpt_apps_mode: str | None
 
 
 class Unset(Enum):
@@ -121,7 +122,7 @@ class SlackPersonalSettingsChange:
     thread_join_mode: str | None | Unset = UNSET
     auto_model_choice: bool | Unset = UNSET
     feature_tips_enabled: bool | Unset = UNSET
-    chatgpt_apps_enabled: bool | Unset = UNSET
+    chatgpt_apps_mode: str | Unset = UNSET
 
 
 @frozen
@@ -139,8 +140,11 @@ class SlackChannelSettings:
     default_integration_id: int | None
     default_repository: str | None
     untagged_question_mode: str | None
+    task_instructions: str | None
     updated_by_name: str | None
     updated_at: datetime | None
+    approved_at: datetime | None
+    approved_by_name: str | None
 
 
 @frozen

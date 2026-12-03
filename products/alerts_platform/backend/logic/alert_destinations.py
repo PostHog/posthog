@@ -123,7 +123,7 @@ def create_alert_destinations(
         configuration = (
             PlatformAlertConfiguration.objects.for_team(team_id).select_for_update().get(id=configuration_id)
         )
-        _refuse_incidents_the_source_never_sends(configuration.source_kind, destinations)
+        _refuse_incidents_the_source_never_sends(configuration.source_kind, configuration.alert_kind, destinations)
         _refuse_duplicates(team_id, configuration.id, destinations, hog_function_groups)
         rows = [
             AlertDestination.objects.for_team(team_id).create(
@@ -350,6 +350,27 @@ def subscriber_user_ids_by_public_id(*, team_id: int, public_ids: Collection[UUI
     }
 
 
+def enabled_configuration_ids_subscribed_by(*, team_ids: Collection[int], source_kind: str, user_id: int) -> list[UUID]:
+    """The enabled configurations of a kind in these teams whose subscriber destinations name the user.
+
+    Every enabled subscriber row of the teams' enabled configurations is read, because the config is
+    encrypted and the database cannot filter on the users it names."""
+    return [
+        row.configuration_id
+        for team_id in team_ids
+        for row in AlertDestination.objects.for_team(team_id)
+        .filter(
+            configuration__source_kind=source_kind,
+            configuration__enabled=True,
+            type=DestinationType.EMAIL,
+            enabled=True,
+        )
+        .only("configuration_id", "type", "config")
+        .iterator(chunk_size=500)
+        if user_id in row.config.get("email_user_ids", ())
+    ]
+
+
 def remove_subscriber(*, team_ids: Collection[int], user_id: int) -> int:
     """Takes a user out of every subscriber destination of these teams' alerts, and returns how many
     alerts named them. A destination left naming nobody is deleted.
@@ -403,10 +424,12 @@ def _names_subscribers(row: AlertDestination) -> bool:
     return row.type == DestinationType.IN_APP or (row.type == DestinationType.EMAIL and "email_user_ids" in row.config)
 
 
-def _refuse_incidents_the_source_never_sends(source_kind: str, destinations: Sequence[NewAlertDestination]) -> None:
+def _refuse_incidents_the_source_never_sends(
+    source_kind: str, alert_kind: str, destinations: Sequence[NewAlertDestination]
+) -> None:
     # A source with no incident events never opens or resolves an incident, so an incident manager on
     # its alert would be saved and never hear anything.
-    spec = source_configs.spec(SourceKind(source_kind))
+    spec = source_configs.spec(SourceKind(source_kind), alert_kind)
     if spec is None or spec.incident_event_ids is not None:
         return
     for destination in destinations:

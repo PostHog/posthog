@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from posthog.dataclasses import frozen
 
-from products.slack_app.backend.models import ChannelWelcomeMode, ThreadJoinMode, UntaggedFollowupMode
+from products.slack_app.backend.models import ChannelWelcomeMode, ChatGPTAppsMode, ThreadJoinMode, UntaggedFollowupMode
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
 _Mode = TypeVar("_Mode", bound=models.TextChoices)
@@ -61,6 +61,25 @@ def resolve_untagged_question_mode(slack_workspace_id: str, slack_user_id: str |
     resolves to `NEVER`.
     """
     return _resolve_untagged_mode(slack_workspace_id, slack_user_id, "untagged_question_mode")
+
+
+def own_untagged_question_mode(slack_workspace_id: str, slack_user_id: str | None) -> UntaggedFollowupMode | None:
+    """The author's own pick for untagged channel questions, without the workspace default. None when they never
+    picked. An unknown value resolves to `NEVER`."""
+    from products.slack_app.backend.models import SlackSettings
+
+    if not slack_user_id:
+        return None
+    stored = (
+        SlackSettings.objects.filter(slack_workspace_id=slack_workspace_id, slack_user_id=slack_user_id)
+        .values_list("untagged_question_mode", flat=True)
+        .first()
+    )
+    if stored is None:
+        return None
+    return mode_from_stored(
+        stored, UntaggedFollowupMode, unset=UntaggedFollowupMode.ASK, unknown=UntaggedFollowupMode.NEVER
+    )
 
 
 def _resolve_untagged_mode(slack_workspace_id: str, slack_user_id: str | None, column: str) -> UntaggedFollowupMode:
@@ -212,31 +231,33 @@ def set_auto_model_choice(slack_workspace_id: str, slack_user_id: str, enabled: 
     )
 
 
-def resolve_chatgpt_apps_enabled(slack_workspace_id: str, slack_user_id: str | None) -> bool:
+def resolve_chatgpt_apps_mode(slack_workspace_id: str, slack_user_id: str | None) -> ChatGPTAppsMode:
     """Whether Slack runs on this user's ChatGPT plan may use the apps connected to that plan.
 
-    Off until the user turns it on. People who join the user's threads talk to the same run,
+    Off until the user picks otherwise. People who join the user's threads talk to the same run,
     so the apps would answer them with the plan owner's data.
     """
     if not slack_user_id:
-        return False
+        return ChatGPTAppsMode.OFF
 
     from products.slack_app.backend.models import SlackSettings
 
-    return bool(
+    # Only the plan owner decides, so a workspace default never applies, unlike the reply settings.
+    stored = (
         SlackSettings.objects.filter(slack_workspace_id=slack_workspace_id, slack_user_id=slack_user_id)
-        .values_list("chatgpt_apps_enabled", flat=True)
+        .values_list("chatgpt_apps_mode", flat=True)
         .first()
     )
+    return mode_from_stored(stored, ChatGPTAppsMode, unset=ChatGPTAppsMode.OFF, unknown=ChatGPTAppsMode.OFF)
 
 
-def set_chatgpt_apps_enabled(slack_workspace_id: str, slack_user_id: str, enabled: bool) -> None:
+def set_chatgpt_apps_mode(slack_workspace_id: str, slack_user_id: str, mode: ChatGPTAppsMode) -> None:
     from products.slack_app.backend.models import SlackSettings
 
     SlackSettings.objects.update_or_create(
         slack_workspace_id=slack_workspace_id,
         slack_user_id=slack_user_id,
-        defaults={"chatgpt_apps_enabled": enabled},
+        defaults={"chatgpt_apps_mode": mode.value},
     )
 
 
@@ -264,6 +285,7 @@ class OnboardingState:
     reminded_at: str | None
     work_focus_at: str | None
     completed_reason: OnboardingCompletedReason | None
+    work_focus_outcome: str | None = None
 
     @property
     def completed(self) -> bool:
@@ -292,6 +314,7 @@ def parse_onboarding(stored: object) -> OnboardingState | None:
         reminded_at=stored.get("reminded_at") or None,
         work_focus_at=stored.get("work_focus_at") or None,
         completed_reason=reason if reason in ("finished", "nothing_to_set_up") else None,
+        work_focus_outcome=stored.get("work_focus_outcome") or None,
     )
 
 
@@ -497,11 +520,11 @@ __all__ = [
     "update_onboarding",
     "AIPreferences",
     "resolve_auto_model_choice",
-    "resolve_chatgpt_apps_enabled",
+    "resolve_chatgpt_apps_mode",
     "resolve_channel_welcome_mode",
     "resolve_untagged_question_mode",
     "set_auto_model_choice",
-    "set_chatgpt_apps_enabled",
+    "set_chatgpt_apps_mode",
     "set_untagged_followup_mode",
     "set_untagged_question_mode",
     "set_channel_welcome_mode",

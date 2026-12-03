@@ -151,6 +151,19 @@ export const SlackReplyDefaultEnumApi = {
     ThreadJoinMode: 'thread_join_mode',
 } as const
 
+/**
+ * * `off` - Apps off
+ * * `until_join` - Apps on until someone else joins
+ * * `always` - Apps always on
+ */
+export type SlackChatGPTAppsModeEnumApi = (typeof SlackChatGPTAppsModeEnumApi)[keyof typeof SlackChatGPTAppsModeEnumApi]
+
+export const SlackChatGPTAppsModeEnumApi = {
+    Off: 'off',
+    UntilJoin: 'until_join',
+    Always: 'always',
+} as const
+
 export interface SlackAppPersonalSettingsApi {
     /**
      * The Slack user this person linked in this workspace. Null when they have not linked one.
@@ -193,11 +206,12 @@ export interface SlackAppPersonalSettingsApi {
     auto_model_choice: boolean
     /** Whether PostHog sends this person short tips about Slack app features. */
     feature_tips_enabled: boolean
-    /**
-     * Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Null when this person has no ChatGPT plan that Slack tasks can use.
-     * @nullable
-     */
-    chatgpt_apps_enabled: boolean | null
+    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Null when this person has no ChatGPT plan that Slack tasks can use.
+     *
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on */
+    chatgpt_apps_mode: SlackChatGPTAppsModeEnumApi | null
 }
 
 export interface SlackAppSettingsApi {
@@ -208,7 +222,7 @@ export interface SlackAppSettingsApi {
      * @nullable
      */
     slack_workspace_name: string | null
-    /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+    /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
     can_edit_workspace: boolean
     /** Settings for everyone in the Slack workspace. */
     workspace: SlackAppWorkspaceSettingsApi
@@ -217,6 +231,7 @@ export interface SlackAppSettingsApi {
 }
 
 /**
+ * * `auto` - Answers automatically
  * * `ask` - Asks before answering
  * * `never` - Only answers @-mentions
  */
@@ -224,6 +239,7 @@ export type SlackChannelQuestionModeEnumApi =
     (typeof SlackChannelQuestionModeEnumApi)[keyof typeof SlackChannelQuestionModeEnumApi]
 
 export const SlackChannelQuestionModeEnumApi = {
+    Auto: 'auto',
     Ask: 'ask',
     Never: 'never',
 } as const
@@ -241,11 +257,17 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
+    /**
+     * Instructions that the agent gets with every task started in this channel. Null when none are set.
+     * @nullable
+     */
+    task_instructions: string | null
     /**
      * First name of the person who last changed this channel's settings. Null when unknown.
      * @nullable
@@ -256,6 +278,16 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     updated_at: string | null
+    /**
+     * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+     * @nullable
+     */
+    approved_at: string | null
+    /**
+     * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+     * @nullable
+     */
+    approved_by_name: string | null
 }
 
 export interface SlackAppChannelSettingsListApi {
@@ -275,11 +307,18 @@ export interface SlackAppChannelSettingsUpdateApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
+    /**
+     * Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.
+     * @maxLength 2000
+     * @nullable
+     */
+    task_instructions?: string | null
 }
 
 export interface PatchedSlackAppPersonalSettingsUpdateApi {
@@ -313,8 +352,12 @@ export interface PatchedSlackAppPersonalSettingsUpdateApi {
     auto_model_choice?: boolean
     /** Whether PostHog sends this person short tips about Slack app features. */
     feature_tips_enabled?: boolean
-    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Applies to tasks started after the change. */
-    chatgpt_apps_enabled?: boolean
+    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Applies to tasks started after the change.
+     *
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on */
+    chatgpt_apps_mode?: SlackChatGPTAppsModeEnumApi
 }
 
 export interface SlackAppRepositoryOptionsApi {

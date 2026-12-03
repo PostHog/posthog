@@ -4,7 +4,6 @@ import { LemonTable, LemonTag } from '@posthog/lemon-ui'
 
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { MetricTypeTag } from 'scenes/experiments/MetricsView/shared/MetricTypeTag'
-import { getDefaultMetricTitle } from 'scenes/experiments/MetricsView/shared/utils'
 
 import {
     ExperimentFunnelsQuery,
@@ -13,6 +12,8 @@ import {
     NodeKind,
 } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
+
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 type ListedMetric = ExperimentMetric | ExperimentTrendsQuery | ExperimentFunnelsQuery
 

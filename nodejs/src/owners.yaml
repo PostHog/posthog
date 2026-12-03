@@ -63,6 +63,7 @@ rules:
           - '/session-replay/recording-api/*.test.*'
       owners: team-replay
     - match:
+          - '/common/services/internal-capture*.test.*'
           - '/common/utils/connection-rate-limiter.test.*'
           - '/common/utils/seal-intrinsics.test.*'
           - '/messaging/push-subscriptions/*.test.*'

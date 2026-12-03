@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -80,7 +81,6 @@ USAGE_LIMITED = "products.commands.backend.logic.handlers.tasks_usage.task_run_u
 REQUEST_PR_REVIEW = "products.commands.backend.logic.handlers.review_hog_facade.request_pr_review"
 OWNING_TEAM_ID = "products.commands.backend.logic.handlers.review_hog_github.owning_team_id"
 RECREATE_FORK_PR = "products.commands.backend.logic.handlers.review_hog_fork_recreation.recreate_fork_pull_request"
-POSTHOG_APP_SLUG = "products.commands.backend.channels.github.comments.get_instance_setting"
 CLAIM_CACHE = "products.commands.backend.logic.admission.cache"
 CONSUME_BUDGET = "products.commands.backend.logic.admission.consume"
 RUN_COMMENT_COMMAND = "products.commands.backend.tasks.tasks.run_comment_command.delay"
@@ -268,7 +268,7 @@ class TestDispatchCommentCommand(BaseTest):
         github = FakeGitHub()
 
         with (
-            patch(POSTHOG_APP_SLUG, return_value=posthog_app_slug),
+            self.settings(GITHUB_APP_SLUG=posthog_app_slug),
             patch(REQUEST_STAMPHOG_REVIEW, return_value=MagicMock(created=True, broadcast_request=None)) as request,
             patch(CREATE_TASK) as create_task,
             patch(RECREATE_FORK_PR) as recreate,
@@ -296,8 +296,7 @@ class TestDispatchCommentCommand(BaseTest):
         github = FakeGitHub()
 
         with (
-            self.settings(STAMPHOG_GITHUB_APP_SLUG="posthog-stamphog"),
-            patch(POSTHOG_APP_SLUG, return_value="PostHog"),
+            self.settings(STAMPHOG_GITHUB_APP_SLUG="posthog-stamphog", GITHUB_APP_SLUG="PostHog"),
             patch(REQUEST_STAMPHOG_REVIEW) as request_review,
         ):
             outcome = dispatch_comment_command(self._request(verb="help", app_slug=app_slug), github=github)
@@ -1186,8 +1185,8 @@ class TestDispatchCommentCommand(BaseTest):
         assert issue.status == expected_status
         assert (issue.assignee.type if issue.assignee else None) == expected_assignee
 
-    @patch("posthog.credentials_service.instance_settings.get_instance_setting", return_value="test-webhook-secret")
-    def test_a_signed_comment_with_a_command_is_queued(self, _secret: MagicMock) -> None:
+    @override_settings(GITHUB_WEBHOOK_SECRET="test-webhook-secret")
+    def test_a_signed_comment_with_a_command_is_queued(self) -> None:
         reset_consumer_registry()
         self.addCleanup(reset_consumer_registry)
         payload = {

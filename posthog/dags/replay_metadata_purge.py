@@ -496,8 +496,7 @@ def replay_metadata_purge_job():
     job=replay_metadata_purge_job,
     cron_schedule="0 3 * * *",
     execution_timezone="UTC",
-    # The job's ClickHouse user needs ALTER DELETE on sharded_session_replay_events before this can run.
-    default_status=dagster.DefaultScheduleStatus.STOPPED,
+    default_status=dagster.DefaultScheduleStatus.RUNNING,
 )
 @skip_if_already_running
 def replay_metadata_purge_schedule(
@@ -553,8 +552,7 @@ def apply_replay_deleted_mask_job():
     # The 2nd of the month at noon, after that night's purge has finished.
     cron_schedule="0 12 2 * *",
     execution_timezone="UTC",
-    # The job's ClickHouse user needs ALTER DELETE on sharded_session_replay_events before this can run.
-    default_status=dagster.DefaultScheduleStatus.STOPPED,
+    default_status=dagster.DefaultScheduleStatus.RUNNING,
 )
 @skip_if_already_running
 def apply_replay_deleted_mask_schedule(context: dagster.ScheduleEvaluationContext) -> dagster.RunRequest:

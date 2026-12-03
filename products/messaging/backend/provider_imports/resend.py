@@ -6,8 +6,9 @@ email; the other contact steps read only who opted out.
 """
 
 import re
+import threading
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -16,11 +17,31 @@ from functools import partial
 from typing import Any
 from urllib.parse import quote
 
+from django.conf import settings
+from django.db import connection, transaction
 from django.utils.dateparse import parse_datetime
+
+import structlog
+from botocore.exceptions import BotoCoreError, ClientError
+from rest_framework.exceptions import ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models import Team, User
+from posthog.models.integration.email import (
+    MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION,
+    EmailIntegration,
+    UnverifiedEmailDomainLimitReached,
+    disposable_email_domains_list,
+    free_email_domains_list,
+    lock_sender_domain,
+    organization_email_domains,
+)
+from posthog.rate_limit import EmailSenderCreateThrottle
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.models.message_preferences import (
     ALL_MESSAGE_PREFERENCE_CATEGORY_ID,
     MessageRecipientPreference,
@@ -30,6 +51,8 @@ from products.messaging.backend.models.message_suppression import SuppressionSou
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.provider_imports.base import (
+    DomainSetupCheck,
+    ImportAccessLost,
     ImportContext,
     ImportCredentials,
     ImportCredentialsInvalid,
@@ -54,6 +77,7 @@ from products.messaging.backend.provider_imports.contacts import (
     save_contact_properties,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
+from products.messaging.backend.provider_imports.images import TemplateImages
 from products.messaging.backend.provider_imports.liquid_text import literal_liquid
 from products.messaging.backend.provider_imports.resend_templates import (
     ConvertedTemplate,
@@ -68,24 +92,35 @@ from products.messaging.backend.services.imported_data import (
     import_categories,
     import_opt_outs,
     import_suppressions,
+    taken_template_keys,
 )
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.messaging.backend.services.resend_client import (
     ResendAPIError,
     ResendClient,
+    ResendClientStopped,
     ResendKeyCannotRead,
     ResendKeyRejected,
     ResendPage,
     ResendRateLimited,
     read_ahead,
 )
-from products.workflows.backend.facade.contracts import ImportedEmail, ImportedStepEmail
+from products.workflows.backend.facade.contracts import EmailImageSource, ImportedEmail, ImportedStepEmail
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH, resend_segment_description
-from products.workflows.backend.facade.workflow_imports import import_resend_automation, reuse_import_access
+from products.workflows.backend.facade.workflow_imports import (
+    import_resend_automation,
+    imported_resend_automation_ids,
+    reuse_import_access,
+)
 from products.workflows.backend.facade.writes import defer_hog_flow_reloads
+
+logger = structlog.get_logger(__name__)
 
 # The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
+# Resend can ask for a wait between pages, so the domain check stops reading once this much time has passed.
+DOMAIN_CHECK_BUDGET_SECONDS = 15
+EMAIL_SENDERS_PER_HOUR = EmailSenderCreateThrottle().num_requests
 MISSING_KEY_MESSAGE = "Enter your Resend API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Resend API key when this import ended. Start a new import."
 INVALID_KEY_MESSAGE = (
@@ -108,6 +143,11 @@ TEMPLATE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,256}")
 IMPORT_TAG = "imported-from-resend"
 # The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
+# Tried in order when Resend already has a record on the default label.
+MAIL_FROM_ALTERNATIVES = ("bounce", "posthog-bounce", "ph-feedback")
+# The address the add-domain flow suggests. A sender sends from any address on its domain.
+SENDER_LOCAL_PART = "hello"
+DOMAIN_SETUP_STEP = "domain_setup"
 
 _SUPPRESSION_ORIGINS: dict[str, tuple[SuppressionSource, str]] = {
     "bounce": (SuppressionSource.BOUNCE, "Imported from Resend (bounced)"),
@@ -121,7 +161,11 @@ class ResendImportProvider(ImportProvider):
     label = ImportProviderKey.RESEND.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-resend-import"
+    image_source = EmailImageSource(
+        key="resend",
+        label="Resend",
+        hosts=("resend-attachments.s3.amazonaws.com", "resend-attachments.s3.us-east-1.amazonaws.com"),
+    )
     api_key_label = "Resend API key"
     api_key_help = (
         "Resend has no read-only keys, so this needs a key with full access. PostHog only reads from your account, "
@@ -131,8 +175,8 @@ class ResendImportProvider(ImportProvider):
     api_key_url = "https://resend.com/api-keys"
     not_imported = "API keys, webhooks, send history and stats stay in Resend, so rebuild what you need."
     next_steps = (
-        "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so "
-        "this needs new records. Leave your Resend records in place, because both tools can sign mail for one domain "
+        "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
+        "mail with its own keys, so this needs new records. Leave your Resend records in place, because both tools can sign mail for one domain "
         "while you move.",
         "Open each template with notes and fix what they mention, then send yourself a test.",
         "Make a template transactional and change your app to send it through PostHog. Start with a low-risk email "
@@ -148,6 +192,7 @@ class ResendImportProvider(ImportProvider):
             description="Creates a marketing message category for each Resend topic.",
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("private", "Private topics, left in Resend"),
             ),
@@ -176,6 +221,25 @@ class ResendImportProvider(ImportProvider):
                 ("already_present", "Already in PostHog, left as they are"),
                 ("subscribed", "Still subscribed, not imported"),
             ),
+        ),
+        ImportStepSpec(
+            key=DOMAIN_SETUP_STEP,
+            label="Add sending domains",
+            description=(
+                "Adds each domain Resend verified to PostHog, so you get the DNS records to publish. Templates and "
+                "draft workflows from this import use it, and can send once PostHog verifies it."
+            ),
+            count_labels=(
+                ("created", "Added to PostHog"),
+                ("ready", "Already in PostHog and ready to send"),
+                ("pending", "Already in PostHog, waiting for DNS records"),
+                ("not_verified", "Not verified in Resend, left out"),
+                ("over_limit", "Add later, once a domain verifies"),
+                ("rate_limited", "Add later, the hourly limit was reached"),
+                ("failed", "Couldn't be added"),
+            ),
+            opt_in=True,
+            replaces="domains",
         ),
         ImportStepSpec(
             key="templates",
@@ -270,6 +334,58 @@ class ResendImportProvider(ImportProvider):
             client.check_access()
         return ImportCredentials(api_key=api_key)
 
+    def check_domain_setup(self, team_id: int, organization_id: str, api_key: str | None) -> DomainSetupCheck:
+        if not api_key:
+            raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
+        if not api_key.isascii():
+            raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+        client = ResendClient(
+            api_key,
+            timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS,
+            max_rate_limit_waits=0,
+            max_transient_retries=0,
+        )
+        team_domains = set(_senders_by_domain(team_id))
+        names: list[str] = []
+        checked_all = True
+        deadline = threading.Timer(DOMAIN_CHECK_BUDGET_SECONDS, client.stop)
+        deadline.start()
+        try:
+            with _translated_errors():
+                for page in client.pages("/domains"):
+                    names.extend(
+                        name
+                        for domain in page.data
+                        if (name := str(domain.get("name") or "").strip().lower())
+                        and domain.get("status") == "verified"
+                        and name not in team_domains
+                        and name not in free_email_domains_list
+                        and name not in disposable_email_domains_list
+                    )
+        except ResendClientStopped:
+            checked_all = False
+        finally:
+            deadline.cancel()
+        organization_domains = organization_email_domains(organization_id)
+        slots_left = organization_domains.unverified_slots_left
+        fits: list[str] = []
+        wont_fit: list[str] = []
+        for name in dict.fromkeys(names):
+            if not organization_domains.takes_unverified_slot(name):
+                fits.append(name)
+            elif slots_left > 0:
+                slots_left -= 1
+                fits.append(name)
+            else:
+                wont_fit.append(name)
+        return DomainSetupCheck(
+            fits=tuple(fits),
+            wont_fit=tuple(wont_fit),
+            unverified_slots_left=organization_domains.unverified_slots_left,
+            unverified_limit=MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION,
+            checked_all=checked_all,
+        )
+
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
         if not context.api_key:
             raise ImportCredentialsMissing(EXPIRED_KEY_MESSAGE)
@@ -295,7 +411,9 @@ class ResendImportProvider(ImportProvider):
                 case "automations":
                     yield from _fetch_automations(client, context, checkpoint)
                 case "domains":
-                    yield from _fetch_domains(client, context, checkpoint)
+                    yield from _fetch_domains(client, context, checkpoint, _save_domains)
+                case "domain_setup":
+                    yield from _fetch_domains(client, context, checkpoint, _save_domain_setup)
                 case _:
                     raise UnknownImportStep(f"Resend has no import step named {step}.")
 
@@ -354,10 +472,16 @@ def _save_topics(context: ImportContext, topics: list[dict[str, Any]]) -> SavedP
     private = [topic for topic in topics if topic.get("visibility") == "private"]
     public = [topic for topic in topics if topic.get("visibility") != "private"]
     categories = [category for category in map(_to_category, public) if category]
-    result = import_categories(context.team_id, categories, context.created_by_id)
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
-        counts={"created": result.created, "already_present": result.already_present, "private": len(private)},
+        category_matches=result.matches,
+        counts={
+            "created": result.created,
+            "matched": result.matched,
+            "already_present": result.already_present,
+            "private": len(private),
+        },
         warnings=tuple(
             warning
             for warning in (
@@ -672,13 +796,16 @@ def _save_topic_opt_outs(
         for category in map(_to_category, topics)
         if category
     }
-    ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
+    ids_by_key = result.ids_by_key
     opt_outs = {
         email: [ids_by_key[key] for topic in topics if (key := _topic_key(str(topic.get("id")))) in ids_by_key]
         for email, topics in topics_by_email.items()
     }
     changed = import_opt_outs(context.team_id, opt_outs, context.created_by_id)
-    return SavedPage(imported=changed, counts={"opted_out": changed, "contacts": contacts})
+    return SavedPage(
+        imported=changed, counts={"opted_out": changed, "contacts": contacts}, category_matches=result.matches
+    )
 
 
 def _fetch_templates(
@@ -689,6 +816,9 @@ def _fetch_templates(
         templates = [
             client.get(f"/templates/{_path_part(template['id'])}") for template in page.data if template.get("id")
         ]
+        if context.images.enabled:
+            taken = taken_template_keys(context.team_id, [_template_key(template) for template in templates])
+            context.images.copy(_html(template) for template in templates if _template_key(template) not in taken)
         yield ImportPage(
             processed=len(page.data),
             save=partial(_save_templates, context, templates),
@@ -703,14 +833,23 @@ def _template_key(template: dict[str, Any]) -> str:
     return f"resend-{template.get('id')}"[:256]
 
 
+def _html(template: dict[str, Any]) -> str:
+    return str(template.get("html") or "")
+
+
+def _converted(template: dict[str, Any], images: TemplateImages) -> ConvertedTemplate:
+    converted = convert_template(template)
+    placed = images.place(converted.html)
+    return replace(converted, html=placed.html, notes=(*converted.notes, *placed.notes))
+
+
 def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> SavedPage:
     senders = _senders(context.team_id)
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     keys = [_template_key(t) for t in templates]
+    code_keys = code_email_keys(context.team_id, keys)
     template_keys = set(
         MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
     )
-    code_keys = code_email_keys(context.team_id, keys)
     taken = template_keys | code_keys
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
@@ -732,7 +871,7 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
             )
             continue
         taken.add(key)
-        converted = convert_template(template)
+        converted = _converted(template, context.images)
         content = _email_content(template, converted, senders)
         email = content.email
         notes = (*converted.notes, *converted.send_notes, *content.subject_notes, *content.sender_notes)
@@ -843,6 +982,17 @@ def _fetch_automations(
         for segment_id in segment_ids:
             if segment_id not in segments:
                 segments[segment_id] = _read_segment_name(client, segment_id)
+        if context.images.enabled:
+            imported = imported_resend_automation_ids(
+                context.team_id, [str(automation.get("id")) for automation in automations]
+            )
+            new_references = {
+                reference
+                for automation in automations
+                if str(automation.get("id")) not in imported
+                for reference in _template_references(automation)
+            }
+            context.images.copy(_html(template) for reference in new_references if (template := templates[reference]))
         yield ImportPage(
             processed=len(page.data),
             save=partial(
@@ -911,7 +1061,8 @@ def _save_automations(
 ) -> SavedPage:
     senders = _senders(context.team_id)
     emails = {
-        reference: _imported_email(template, senders) if template else None for reference, template in templates.items()
+        reference: _imported_email(template, senders, context.images) if template else None
+        for reference, template in templates.items()
     }
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
@@ -939,8 +1090,10 @@ def _save_automations(
     return SavedPage(imported=counts["created"], counts=dict(counts), items=tuple(items))
 
 
-def _imported_email(template: dict[str, Any], senders: Mapping[str, IntegrationRecord]) -> ImportedEmail:
-    converted = convert_template(template)
+def _imported_email(
+    template: dict[str, Any], senders: Mapping[str, IntegrationRecord], images: TemplateImages | None = None
+) -> ImportedEmail:
+    converted = _converted(template, images or TemplateImages())
     content = _email_content(template, converted, senders, target="step")
     return ImportedEmail(
         subject=converted.subject,
@@ -1000,21 +1153,33 @@ def _step_email(config: dict[str, Any], senders: Mapping[str, IntegrationRecord]
 
 
 def _fetch_domains(
-    client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
+    client: ResendClient,
+    context: ImportContext,
+    checkpoint: StepCheckpoint | None,
+    save: Callable[[ImportContext, list[dict[str, Any]]], SavedPage],
 ) -> Iterator[ImportPage]:
     for page in client.pages("/domains", _after(checkpoint)):
         details = [client.get(f"/domains/{_path_part(domain['id'])}") for domain in page.data if domain.get("id")]
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_domains, context, details),
+            save=partial(save, context, details),
             checkpoint=_next_checkpoint(page.next_after),
         )
 
 
-def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
+def _senders_by_domain(team_id: int) -> dict[str, list[IntegrationRecord]]:
     senders_by_domain: dict[str, list[IntegrationRecord]] = {}
-    for sender in IntegrationManager.email.credentials.list(context.team_id):
+    for sender in IntegrationManager.email.credentials.list(team_id):
         senders_by_domain.setdefault(str(sender.config.get("domain", "")).lower(), []).append(sender)
+    return senders_by_domain
+
+
+def _sender_url(senders: list[IntegrationRecord]) -> str:
+    return f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels"
+
+
+def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
+    senders_by_domain = _senders_by_domain(context.team_id)
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
     for domain in domains:
@@ -1038,11 +1203,174 @@ def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> Save
             ImportItem(
                 label=name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
+                url=_sender_url(senders),
                 notes=tuple(notes),
             )
         )
     return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
+
+
+def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
+    """Add each domain Resend verified through the same path as adding one by hand, so its limits and checks apply.
+
+    Templates and automations run after this step, so they find the new sender by the domain they send from.
+    """
+    # The page keeps the organization lock from its first sender, so taking a later domain's lock after it could
+    # deadlock with someone adding that domain by hand, who takes the domain lock first.
+    with connection.cursor() as cursor:
+        for name in sorted({str(domain.get("name") or "").strip().lower() for domain in domains} - {""}):
+            lock_sender_domain(cursor, name)
+    senders_by_domain = _senders_by_domain(context.team_id)
+    team = (
+        Team.objects.select_related("organization")
+        .only("organization__id", "organization__name")
+        .get(id=context.team_id)
+    )
+    created_by = User.objects.filter(id=context.created_by_id).first() if context.created_by_id else None
+    # Starting the step needed project admin and integration edit access, and the run checks only workflow access.
+    subject = Subject(user_id=created_by.pk) if created_by else None
+    if subject is None or not all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(context.team_id), action=Action.EDIT, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.INTEGRATION, project_id=context.team_id),
+                    action=Action.EDIT,
+                    subject=subject,
+                ),
+            ]
+        )
+    ):
+        raise ImportAccessLost(
+            "The person who started this import can't add sending domains in this project anymore, so it stopped."
+        )
+    items: list[ImportItem] = []
+    counts: Counter[str] = Counter()
+    for domain in domains:
+        name = str(domain.get("name") or "").strip().lower()
+        if not name:
+            continue
+        senders = senders_by_domain.get(name, [])
+        if senders:
+            ready = any(sender.config.get("verified") for sender in senders)
+            counts["ready" if ready else "pending"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="skipped",
+                    url=_sender_url(senders),
+                    notes=() if ready else ("Already in PostHog. Publish its DNS records so PostHog can verify it.",),
+                )
+            )
+            continue
+        if domain.get("status") != "verified":
+            counts["not_verified"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="listed",
+                    url=_sender_url([]),
+                    notes=(
+                        "Resend hasn't verified this domain, so it wasn't added. Add it yourself if you send from it.",
+                    ),
+                )
+            )
+            continue
+        if not EmailSenderCreateThrottle().allow_for_organization(str(team.organization_id)):
+            counts["rate_limited"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="listed",
+                    url=_sender_url([]),
+                    notes=(
+                        f"PostHog adds up to {EMAIL_SENDERS_PER_HOUR} sending domains an hour for each organization. "
+                        "Import again later to add this one.",
+                    ),
+                )
+            )
+            continue
+        mail_from = _free_mail_from_label(domain)
+        try:
+            # One domain's failure must not roll back the senders, and SES identities, added before it on this page.
+            with transaction.atomic():
+                sender = EmailIntegration.create_native_integration(
+                    {
+                        "email": f"{SENDER_LOCAL_PART}@{name}",
+                        "name": team.organization.name,
+                        # A local stack has no SES, so it adds domains on Maildev like the add-domain flow does there.
+                        "provider": "maildev" if settings.DEBUG else "ses",
+                        "mail_from_subdomain": mail_from,
+                    },
+                    team_id=context.team_id,
+                    organization_id=str(team.organization_id),
+                    created_by=created_by,
+                )
+        except UnverifiedEmailDomainLimitReached:
+            counts["over_limit"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="listed",
+                    url=_sender_url([]),
+                    notes=(
+                        f"Your organization can have {MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION} domains waiting "
+                        "for verification. Add this one once one of them verifies.",
+                    ),
+                )
+            )
+            continue
+        except ValidationError as e:
+            counts["failed"] += 1
+            items.append(ImportItem(label=name, status="failed", url=_sender_url([]), notes=(_error_text(e),)))
+            continue
+        except (ClientError, BotoCoreError):
+            logger.exception("resend_import_domain_setup_failed", team_id=context.team_id, domain=name)
+            counts["failed"] += 1
+            items.append(
+                ImportItem(
+                    label=name,
+                    status="failed",
+                    url=_sender_url([]),
+                    notes=("PostHog couldn't add this domain. Import again later, or add it under Channels.",),
+                )
+            )
+            continue
+        senders_by_domain[name] = [sender]
+        notes = ["Publish the DNS records below so PostHog can verify this domain."]
+        # Another project in the organization may already have the domain, and then its label wins.
+        mail_from = str(sender.config.get("mail_from_subdomain") or mail_from)
+        if mail_from != MAIL_FROM_DEFAULT and _uses_mail_from_label(domain, MAIL_FROM_DEFAULT):
+            notes.append(
+                f"Resend already uses the {MAIL_FROM_DEFAULT} subdomain here, so PostHog uses {mail_from} for "
+                "bounces instead."
+            )
+        counts["created"] += 1
+        items.append(ImportItem(label=name, status="created", url=_sender_url([sender]), notes=tuple(notes)))
+    return SavedPage(imported=counts["created"], counts=dict(counts), items=tuple(items))
+
+
+def _free_mail_from_label(domain: dict[str, Any]) -> str:
+    taken = {
+        str(record.get("name", "")).split(".")[0].lower()
+        for record in domain.get("records") or []
+        if isinstance(record, dict)
+    }
+    return next(
+        (label for label in (MAIL_FROM_DEFAULT, *MAIL_FROM_ALTERNATIVES) if label not in taken),
+        MAIL_FROM_ALTERNATIVES[-1],
+    )
+
+
+def _error_text(error: ValidationError) -> str:
+    detail = error.detail
+    if isinstance(detail, dict):
+        return " ".join(
+            " ".join(map(str, messages)) if isinstance(messages, list) else str(messages)
+            for messages in detail.values()
+        )
+    else:
+        return " ".join(map(str, detail))
 
 
 def _uses_mail_from_label(domain: dict[str, Any], label: str) -> bool:

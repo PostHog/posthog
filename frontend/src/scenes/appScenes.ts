@@ -115,6 +115,7 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.IdentityProviderConfig]: () =>
         import('./settings/organization/IdentityProviderConfig/IdentityProviderConfigScene'),
     [Scene.OAuthApplication]: () => import('./settings/organization/OAuthApplication/OAuthApplicationScene'),
+    [Scene.ServiceAccount]: () => import('./settings/organization/serviceAccounts/ServiceAccountScene'),
     [Scene.Signup]: () => import('./authentication/auth/Auth'),
     [Scene.Site]: () => import('./sites/Site'),
     [Scene.StartupProgram]: () => import('./startups/StartupProgram'),
@@ -122,8 +123,6 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.SurveyWizard]: () => import('./surveys/wizard/SurveyWizard'),
     [Scene.SurveyFormBuilder]: () => import('./surveys/forms/SurveyFormBuilder'),
     [Scene.Surveys]: () => import('./surveys/Surveys'),
-    [Scene.ProductTours]: () => import('./product-tours/ProductTours'),
-    [Scene.ProductTour]: () => import('./product-tours/ProductTour'),
     [Scene.SystemStatus]: () => import('./instance/SystemStatus'),
     [Scene.ToolbarLaunch]: () => import('./toolbar-launch/ToolbarLaunch'),
     [Scene.Transformations]: () => import('./data-pipelines/TransformationsScene'),

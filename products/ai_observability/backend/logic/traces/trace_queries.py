@@ -42,6 +42,7 @@ from .trace_expression_queries import (
     trace_latency,
     trace_person_id,
     trace_session_id,
+    trace_slow,
 )
 
 _HEAVY_COLUMNS = ("input", "output", "output_choices", "input_state", "output_state", "tools")
@@ -88,6 +89,7 @@ class TraceEventRow:
     tools_called: tuple[str, ...]
     is_support: bool
     trace_latency_s: float | None
+    trace_is_slow: bool
     trace_cost_usd: float | None
     trace_distinct_id: str | None
     trace_session_id: str | None
@@ -99,6 +101,15 @@ class GitStampRow:
     timestamp: datetime
     git_branch: str | None
     git_repo: str | None
+
+
+@frozen
+class DistributedIdRow:
+    uuid: str
+    event: str
+    timestamp: datetime
+    otel_trace_id: str | None
+    otel_span_id: str | None
 
 
 @frozen
@@ -185,6 +196,15 @@ _SELECTED: dict[str, ast.Expr] = {
 }
 
 
+_DISTRIBUTED_ID_COLUMNS: dict[str, ast.Expr] = {
+    "uuid": ast.Field(chain=["uuid"]),
+    "event": ast.Field(chain=["event"]),
+    "timestamp": ast.Field(chain=["timestamp"]),
+    "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
+    "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
+}
+
+
 def _select(selected: dict[str, ast.Expr] = _SELECTED) -> list[ast.Expr]:
     return [
         expr if isinstance(expr, ast.Field) and expr.chain == [alias] else ast.Alias(alias=alias, expr=expr)
@@ -214,9 +234,11 @@ def filter_conditions() -> ast.Placeholder:
     return ast.Placeholder(expr=ast.Field(chain=["filter_conditions"]))
 
 
-def _trace_rows_query(columns: Sequence[str] = tuple(_SELECTED)) -> ast.SelectQuery:
+def _trace_rows_query(
+    columns: Sequence[str] = tuple(_SELECTED), selected: dict[str, ast.Expr] = _SELECTED
+) -> ast.SelectQuery:
     return ast.SelectQuery(
-        select=_select({column: _SELECTED[column] for column in columns}),
+        select=_select({column: selected[column] for column in columns}),
         select_from=ai_events(),
         where=ast.And(exprs=[event_in(TRACE_EVENT_NAMES), filter_conditions()]),
         order_by=[
@@ -237,6 +259,7 @@ def _column_name(expr: ast.Expr) -> str:
 
 _TRACE_TOTALS = {
     "trace_latency_s": trace_latency,
+    "trace_is_slow": trace_slow,
     "trace_cost_usd": trace_cost,
     "trace_distinct_id": trace_person_id,
     "trace_session_id": trace_session_id,
@@ -330,6 +353,12 @@ def _git_stamps_query() -> ast.SelectQuery:
     )
 
 
+def _distributed_ids_query() -> ast.SelectQuery:
+    # Reads the same first events load_trace reads, so a link is only offered for events the trace view shows. Events
+    # without an id are kept: an empty result would send the read to the shared events table.
+    return _trace_rows_query(tuple(_DISTRIBUTED_ID_COLUMNS), _DISTRIBUTED_ID_COLUMNS)
+
+
 def _node_query(selection: ast.Expr) -> ast.SelectQuery:
     return ast.SelectQuery(
         select=[ast.Field(chain=[column]) for column in NODE_COLUMNS],
@@ -352,8 +381,12 @@ def _trace_exists_query() -> ast.SelectQuery:
     )
 
 
-def _display_name(team: Team) -> ast.Expr:
-    property_keys = team.person_display_name_properties or PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES
+def person_display_name_properties(team: Team) -> list[str]:
+    return team.person_display_name_properties or PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES
+
+
+def person_display_name(team: Team) -> ast.Expr:
+    property_keys = person_display_name_properties(team)
     # An empty string becomes null, so the coalesce falls through to the next property as core's display name does.
     return ast.Call(
         name="coalesce",
@@ -561,6 +594,7 @@ def _trace_event_row(values: Sequence[Any]) -> TraceEventRow:
         tools_called=called_tool_names(raw["event"], raw["tools_called"]),
         is_support=read_flag(raw["is_support"]),
         trace_latency_s=read_number(raw["trace_latency_s"]),
+        trace_is_slow=read_flag(raw["trace_is_slow"]),
         trace_cost_usd=read_number(raw["trace_cost_usd"]),
         trace_distinct_id=str(raw["trace_distinct_id"]) if raw["trace_distinct_id"] else None,
         trace_session_id=read_text(raw["trace_session_id"]),
@@ -585,7 +619,7 @@ def load_people(
     with tags_context(product=Product.LLM_ANALYTICS):
         tag_queries(name=name)
         response = execute_hogql_query(
-            query=_people_query(requested, _display_name(team)),
+            query=_people_query(requested, person_display_name(team)),
             team=team,
             user=user,
             query_type=name,
@@ -1174,4 +1208,28 @@ def load_trace_git_rows(
         for uuid, timestamp, branch, repo in read_trace(
             "ai_trace_git", _git_stamps_query, team, user, trace_id, timestamp_hint, widen_unhinted=False
         )
+    )
+
+
+def load_trace_distributed_id_rows(
+    team: Team, user: User | None, trace_id: str, timestamp_hint: datetime | None
+) -> tuple[DistributedIdRow, ...]:
+    return tuple(
+        DistributedIdRow(
+            uuid=str(uuid),
+            event=event,
+            timestamp=timestamp,
+            otel_trace_id=read_text(otel_trace_id),
+            otel_span_id=read_text(otel_span_id),
+        )
+        for uuid, event, timestamp, otel_trace_id, otel_span_id in read_trace(
+            "ai_trace_distributed_ids",
+            _distributed_ids_query,
+            team,
+            user,
+            trace_id,
+            timestamp_hint,
+            widen_unhinted=False,
+        )
+        if read_text(otel_trace_id)
     )

@@ -687,7 +687,10 @@ class ExperimentBaseSerializer(UserAccessControlSerializerMixin, serializers.Ser
     feature_flag = serializers.SerializerMethodField(read_only=True)
     holdout = serializers.SerializerMethodField(read_only=True)
     exposure_cohort = serializers.IntegerField(source="exposure_cohort_id", read_only=True, allow_null=True)
-    deleted = serializers.BooleanField(required=False, allow_null=True)
+    deleted = serializers.BooleanField(
+        required=False,
+        help_text="Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it.",
+    )
     created_at = serializers.DateTimeField(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
     name = serializers.CharField(

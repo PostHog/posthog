@@ -111,8 +111,13 @@ function shouldIgnoreRowClick(target: EventTarget | null, row: HTMLTableRowEleme
 export interface DataTableProps<TData, TValue> {
     columns: ColumnDef<TData, TValue>[]
     data: TData[]
-    /** Opens or selects a record when the user clicks a non-interactive part of its row. */
-    onRowClick?: (row: TData) => void
+    /**
+     * Opens or selects a record when the user clicks a non-interactive part of its row, or presses Enter or Space on it.
+     * The event carries the modifier keys, so a caller can open the record in a new tab on cmd- or ctrl-click.
+     */
+    onRowClick?: (row: TData, event: React.MouseEvent | React.KeyboardEvent) => void
+    /** Called on a middle-click on a non-interactive part of a row, for example to open the record in a new tab. */
+    onRowAuxClick?: (row: TData, event: React.MouseEvent) => void
     /** Optional class name for a row, for example to highlight a selected record. */
     rowClassName?: (row: TData) => string | undefined
     /** Called when the user moves between pages. Page numbers are one-based. */
@@ -383,6 +388,7 @@ function DataTableBodyInner<TData, TValue>({
     columns,
     filler,
     onRowClick,
+    onRowAuxClick,
     rowClassName,
     empty,
 }: {
@@ -391,7 +397,8 @@ function DataTableBodyInner<TData, TValue>({
     rowSelectionDisabledReason: DataTableProps<TData, TValue>['rowSelectionDisabledReason']
     columns: ColumnDef<TData, TValue>[]
     filler: boolean
-    onRowClick?: (row: TData) => void
+    onRowClick?: DataTableProps<TData, TValue>['onRowClick']
+    onRowAuxClick?: DataTableProps<TData, TValue>['onRowAuxClick']
     rowClassName?: (row: TData) => string | undefined
     empty: React.ReactNode
 }): React.ReactElement {
@@ -412,7 +419,19 @@ function DataTableBodyInner<TData, TValue>({
                             onRowClick
                                 ? (event) => {
                                       if (!shouldIgnoreRowClick(event.target, event.currentTarget)) {
-                                          onRowClick(row.original)
+                                          onRowClick(row.original, event)
+                                      }
+                                  }
+                                : undefined
+                        }
+                        onAuxClick={
+                            onRowAuxClick
+                                ? (event) => {
+                                      if (
+                                          event.button === 1 &&
+                                          !shouldIgnoreRowClick(event.target, event.currentTarget)
+                                      ) {
+                                          onRowAuxClick(row.original, event)
                                       }
                                   }
                                 : undefined
@@ -425,7 +444,7 @@ function DataTableBodyInner<TData, TValue>({
                                           (event.key === 'Enter' || event.key === ' ')
                                       ) {
                                           event.preventDefault()
-                                          onRowClick(row.original)
+                                          onRowClick(row.original, event)
                                       }
                                   }
                                 : undefined
@@ -564,6 +583,7 @@ function DataTable<TData, TValue>({
     columns,
     data,
     onRowClick,
+    onRowAuxClick,
     rowClassName,
     className,
     stickyHeader,
@@ -682,6 +702,7 @@ function DataTable<TData, TValue>({
                 columns={tableColumns}
                 filler={hasFiller}
                 onRowClick={onRowClick}
+                onRowAuxClick={onRowAuxClick}
                 rowClassName={rowClassName}
                 empty={empty}
             />

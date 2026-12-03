@@ -16,12 +16,17 @@ from products.workflows.backend.services.customerio_import.translator import (
     translate_campaign,
     translate_transactional_email,
 )
-from products.workflows.backend.services.resend_import.drafts import import_resend_automation, reuse_import_access
+from products.workflows.backend.services.resend_import.drafts import (
+    import_resend_automation,
+    imported_resend_automation_ids,
+    reuse_import_access,
+)
 
 __all__ = [
     "SEGMENT_TRIGGER_TYPES",
     "STATIC_SEGMENT_TYPES",
     "import_resend_automation",
+    "imported_resend_automation_ids",
     "reuse_import_access",
     "import_content",
     "import_for_workflow",

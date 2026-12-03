@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,6 +27,8 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
+    DEFAULT_TRUSTED_DOMAINS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
@@ -47,7 +50,10 @@ from products.tasks.backend.exceptions import (
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.profiles import get_task_profile
-from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressEnrollmentConfig
+from products.tasks.backend.logic.services.agent_egress_enrollment import (
+    AgentEgressEnrollmentConfig,
+    AgentEgressScoutCohort,
+)
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
 from products.tasks.backend.models import (
@@ -363,6 +369,52 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
 
 
 @pytest.mark.parametrize(
+    "targets,repositories,selected",
+    [
+        ([{"repository": "example/one"}], ("example/one",), True),
+        ([{"repository": "example/one"}], ("example/one", "example/two"), False),
+        ([{"repositories": ["example/one", "example/two"]}], ("example/one", "example/two"), True),
+        ([{"repositories": ["Example/TWO", "example/ONE"]}], ("example/one", "EXAMPLE/two"), True),
+        ([{"repositories": ["example/one", "example/two"]}], ("example/one",), False),
+        ([{"repositories": ["example/one"]}], ("example/one", "example/two"), False),
+        ([{"repository": "example/one"}, {"repository": "example/two"}], ("example/one", "example/two"), False),
+        ([{"team_id": 2, "repositories": ["example/one", "example/two"]}], ("example/one", "example/two"), False),
+        (
+            [{"skill_name": "other-scout", "repositories": ["example/one", "example/two"]}],
+            ("example/one", "example/two"),
+            False,
+        ),
+        ([{"repository": "example/one", "repositories": ["example/one"]}], ("example/one",), False),
+        ([{"repositories": []}], ("example/one",), False),
+        ([{"repositories": "example/one"}], ("example/one",), False),
+        ([{"repositories": ["example/one", "EXAMPLE/ONE"]}], ("example/one", "EXAMPLE/ONE"), False),
+        ([{"repositories": ["example/one", "../two"]}], ("example/one", "../two"), False),
+        (
+            [{"repositories": [f"example/repo-{index}" for index in range(11)]}],
+            tuple(f"example/repo-{index}" for index in range(11)),
+            False,
+        ),
+        ([{"repositories": ["example/one"]}], ("example/one", "EXAMPLE/ONE"), False),
+        ([{"repositories": ["example/one"]}], (), False),
+    ],
+)
+def test_scout_cohort_matches_one_complete_repository_set(
+    targets: list[dict[str, object]], repositories: tuple[str, ...], selected: bool
+) -> None:
+    payload = {"scouts": [{"team_id": 1, "skill_name": "example-scout", **target} for target in targets]}
+    assert (
+        AgentEgressScoutCohort.selects(payload, team_id=1, skill_name="example-scout", repositories=repositories)
+        is selected
+    )
+    assert (
+        AgentEgressScoutCohort.selects(
+            json.dumps(payload), team_id=1, skill_name="example-scout", repositories=repositories
+        )
+        is selected
+    )
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "eligible",
@@ -371,6 +423,13 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         "write",
         "public",
         "multiple",
+        "extra_access",
+        "access_only",
+        "duplicate_checkout",
+        "invalid_checkout",
+        "public_access",
+        "different_access",
+        "empty_access",
         "gitlab",
         "interactive",
         "custom",
@@ -378,7 +437,26 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         "resumed",
     ],
 )
-def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tmp_path: Path) -> None:
+def test_git_route_requires_fresh_readonly_authorized_repositories(case: str, tmp_path: Path) -> None:
+    state_overrides: dict[str, dict[str, object]] = {
+        "multiple": {"repositories": ["example/one", "example/two"]},
+        "extra_access": {"github_access_repositories": ["example/private", "example/other"]},
+        "access_only": {"repositories": [], "github_access_repositories": ["example/one", "example/two"]},
+        "duplicate_checkout": {
+            "repositories": ["example/private", "EXAMPLE/private"],
+            "github_access_repositories": ["example/private"],
+        },
+        "invalid_checkout": {
+            "repositories": "example/private",
+            "github_access_repositories": ["example/private"],
+        },
+        "public_access": {"github_access_repositories": ["example/private", "posthog/hedgebox"]},
+        "different_access": {"github_access_repositories": ["example/other"]},
+        "empty_access": {"github_access_repositories": []},
+        "interactive": {"mode": "interactive"},
+        "snapshot": {"resume_from_run_id": "old", "snapshot_external_id": "im-old"},
+    }
+    state = {"github_read_access": case != "write"} | state_overrides.get(case, {})
     context = TaskProcessingContext(
         task_id="task",
         run_id="run",
@@ -386,23 +464,12 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
         team_uuid="team",
         organization_id="org",
         github_integration_id=None,
-        repository="example/private",
+        repository="posthog/hedgebox" if case == "public" else "example/private",
+        repository_integration_id=1 if case == "gitlab" else None,
+        custom_image_name="custom" if case == "custom" else None,
         distinct_id="test",
-        state={"github_read_access": case != "write"},
+        state=state,
     )
-    assert context.state is not None
-    if case == "public":
-        context.repository = "posthog/hedgebox"
-    elif case == "multiple":
-        context.state["repositories"] = ["example/one", "example/two"]
-    elif case == "gitlab":
-        context.repository_integration_id = 1
-    elif case == "interactive":
-        context.state["mode"] = "interactive"
-    elif case == "custom":
-        context.custom_image_name = "custom"
-    elif case == "snapshot":
-        context.state.update({"resume_from_run_id": "old", "snapshot_external_id": "im-old"})
     config = AgentEgressEnrollmentConfig(
         endpoint_domain="egress.example.com",
         region="test",
@@ -413,7 +480,7 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
         route_git_reads=case != "disabled",
     )
     assert _agent_egress_git_enabled(context, None if case == "unselected" else config, resumed=case == "resumed") is (
-        case == "eligible"
+        case in {"eligible", "multiple", "extra_access", "access_only"}
     )
 
 
@@ -422,6 +489,9 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
     "case,expected_image,enrolled,git_reads",
     [
         ("selected", None, True, True),
+        ("selected_multiple", None, True, True),
+        ("selected_access_only", None, True, True),
+        ("unselected_second_repository", DEV_STACK_IMAGE_NAME, False, False),
         ("other_scout", DEV_STACK_IMAGE_NAME, False, False),
         ("other_team", DEV_STACK_IMAGE_NAME, False, False),
         ("other_repository", DEV_STACK_IMAGE_NAME, False, False),
@@ -454,6 +524,10 @@ def test_git_scout_selection_replaces_only_the_organization_default_image(
         "repositories": ["example/private"],
         "ai_agent_name": "example-scout",
     }
+    if case in {"selected_multiple", "unselected_second_repository"}:
+        state["repositories"] = ["example/private", "example/other"]
+    elif case == "selected_access_only":
+        state.update(repositories=[], github_access_repositories=["example/private", "example/other"])
     if case in {"run_image", "environment_image", "unavailable_environment_image"}:
         image = SandboxCustomImage.objects.for_team(test_task.team_id).create(
             team_id=test_task.team_id,
@@ -505,7 +579,11 @@ def test_git_scout_selection_replaces_only_the_organization_default_image(
                     {
                         "team_id": test_task.team_id + (case == "other_team"),
                         "skill_name": "other-scout" if case == "other_scout" else "example-scout",
-                        "repository": "example/other" if case == "other_repository" else "example/private",
+                        **(
+                            {"repositories": ["example/other", "example/private"]}
+                            if case in {"selected_multiple", "selected_access_only"}
+                            else {"repository": "example/other" if case == "other_repository" else "example/private"}
+                        ),
                     }
                 ]
             },
@@ -752,6 +830,34 @@ class TestGetTaskProcessingContextActivity:
         assert "Use pnpm." in run.state["agent_instructions"]
         assert "Check the product intent." in run.state["agent_instructions"]
         assert "Open draft PRs." not in run.state["agent_instructions"]
+
+    @pytest.mark.parametrize(
+        "access_repositories,expects_paragraph",
+        [
+            (["posthog/posthog-js", "posthog/pr-assets"], True),
+            (["posthog/posthog-js"], False),
+            (None, False),
+        ],
+    )
+    @pytest.mark.django_db(transaction=True)
+    def test_client_started_run_is_told_about_its_extra_repositories(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        access_repositories: list[str] | None,
+        expects_paragraph: bool,
+    ) -> None:
+        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
+        test_task.save(update_fields=["origin_product"])
+        extra_state: dict[str, Any] = {"pending_user_message": "Fix the bug the report describes."}
+        if access_repositories is not None:
+            extra_state["github_access_repositories"] = access_repositories
+        run = test_task.create_run(extra_state=extra_state)
+        async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        run.refresh_from_db()
+        instructions = run.state.get("agent_instructions") or ""
+        assert ("Your GitHub credentials also cover `posthog/pr-assets`" in instructions) is expects_paragraph
+        assert "`posthog/posthog-js`, " not in instructions
 
     def _create_task_with_repo(self, team, user, github_integration, repo_config):
         return Task.objects.create(
@@ -1028,24 +1134,35 @@ class TestGetTaskProcessingContextActivity:
             (None, None),
             ("business_knowledge", "business_knowledge"),
             ("test.unregistered", None),
+            ("test.short_snapshot_ttl", "test.short_snapshot_ttl"),
         ],
     )
     def test_get_task_processing_context_carries_the_stored_profile_timeouts(
         self, activity_environment, test_task, stored_profile, expected_profile
     ):
+        short_ttl_profile = replace(
+            get_task_profile("business_knowledge"), key="test.short_snapshot_ttl", resume_snapshot_ttl_days=7
+        )
         test_task.profile = stored_profile
         test_task.save(update_fields=["profile"])
         task_run = test_task.create_run()
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
-        )
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", {short_ttl_profile.key: short_ttl_profile}):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+            profile = get_task_profile(expected_profile) if expected_profile else None
 
-        profile = get_task_profile(expected_profile) if expected_profile else None
-        assert (result.profile_key, result.profile_idle_minutes, result.profile_max_wake_minutes) == (
+        assert (
+            result.profile_key,
+            result.profile_idle_minutes,
+            result.profile_max_wake_minutes,
+            result.resume_snapshot_ttl_days,
+        ) == (
             expected_profile,
             profile.idle_minutes if profile else None,
             profile.max_wake_minutes if profile else None,
+            profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         )
 
     @pytest.mark.django_db(transaction=True)
@@ -1392,17 +1509,23 @@ class TestGetTaskProcessingContextActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
-        "environment,expected",
+        "profile,environment,expected",
         [
-            ("internal", []),
-            ("picked_by_a_person", None),
-            (None, []),
+            ("business_knowledge", "internal", []),
+            ("business_knowledge", None, []),
+            ("user", "picked_by_a_person", None),
+            ("image_builder", "picked_by_a_person", None),
+            ("business_knowledge", "picked_by_a_person", TaskInvalidStateError),
+            ("mcp_analytics", "picked_by_a_person", TaskInvalidStateError),
+            ("wizard", "picked_by_a_person", TaskInvalidStateError),
+            ("workflow", None, DEFAULT_TRUSTED_DOMAINS),
+            ("workflow", "picked_by_a_person", None),
         ],
     )
-    def test_a_profiled_task_takes_its_network_from_the_profile_unless_a_person_picked_the_environment(
-        self, activity_environment, test_task, environment, expected
+    def test_a_profiled_task_takes_its_network_from_the_profile_and_refuses_a_picked_environment_that_widens_it(
+        self, activity_environment, test_task, profile, environment, expected
     ):
-        test_task.profile = "business_knowledge"
+        test_task.profile = profile
         test_task.save(update_fields=["profile"])
         extra_state = {}
         if environment is not None:
@@ -1412,16 +1535,67 @@ class TestGetTaskProcessingContextActivity:
                 name="Full access env",
                 network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
                 allowed_domains=[],
+                private=False,
                 internal=environment == "internal",
             )
             extra_state["sandbox_environment_id"] = str(sandbox_environment.id)
         task_run = test_task.create_run(extra_state=extra_state)
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+        if expected is TaskInvalidStateError:
+            with pytest.raises(TaskInvalidStateError, match="does not accept sandbox environment"):
+                async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        else:
+            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+            assert result.allowed_domains == expected
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        "profile,with_image,environment_fields,expected_image",
+        [
+            ("user", True, {}, "custom:latest"),
+            ("workflow", False, {}, None),
+            ("workflow", True, {}, TaskInvalidStateError),
+            ("workflow", False, {"environment_variables": {"API_TOKEN": "secret"}}, TaskInvalidStateError),
+            ("workflow", False, {"private": True}, TaskInvalidStateError),
+        ],
+    )
+    def test_a_workflow_run_takes_only_the_network_access_of_a_shared_environment(
+        self, activity_environment, test_task, profile, with_image, environment_fields, expected_image
+    ):
+        test_task.profile = profile
+        test_task.save(update_fields=["profile"])
+        image = (
+            SandboxCustomImage.objects.for_team(test_task.team_id).create(
+                team=test_task.team,
+                created_by=test_task.created_by,
+                name="custom",
+                status=SandboxCustomImage.Status.READY,
+                modal_image_name="custom:latest",
+            )
+            if with_image
+            else None
         )
+        sandbox_environment = SandboxEnvironment.objects.create(
+            team=test_task.team,
+            created_by=test_task.created_by,
+            name="Full access env",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            custom_image=image,
+            **{"private": False, **environment_fields},
+        )
+        task_run = test_task.create_run(extra_state={"sandbox_environment_id": str(sandbox_environment.id)})
+        payloads = {MODAL_VM_SANDBOX_FEATURE_FLAG: '{"origin_products": ["user_created"]}'}
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id), launches_agent=True)
 
-        assert result.allowed_domains == expected
+        with patch(ALL_FLAGS_TARGET, return_value=_flags(payloads=payloads)):
+            if expected_image is TaskInvalidStateError:
+                with pytest.raises(TaskInvalidStateError, match="Cloud environment not found"):
+                    async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+                return
+            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        assert (result.allowed_domains, result.custom_image_name) == (None, expected_image)
 
     @pytest.mark.django_db(transaction=True)
     def test_get_task_processing_context_rejects_other_users_private_sandbox_environment(

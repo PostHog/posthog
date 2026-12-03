@@ -263,7 +263,7 @@ class _Builder:
             NoteLevel.NEEDS_INPUT,
             f"Customer.io starts this automation when a person matches: {what}. "
             + (
-                "Create a realtime cohort with these conditions and start the workflow when a person joins it."
+                "Create a real-time cohort with these conditions and start the workflow when a person joins it."
                 if self.options.cohort_triggers_available
                 else "Starting a workflow when a person joins a cohort isn't available here yet, so pick an event that "
                 "starts it."
@@ -445,7 +445,7 @@ class _Builder:
             self.note(
                 NoteLevel.NEEDS_INPUT,
                 f"Customer.io segment {self._segment_label(segment_id)} is a static list. Workflows cannot check a "
-                "static cohort, so rebuild it as person property conditions or a realtime cohort.",
+                "static cohort, so rebuild it as person property conditions or a real-time cohort.",
             )
 
     def _action(self, source: dict[str, Any]) -> dict[str, Any] | None:

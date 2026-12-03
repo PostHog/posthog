@@ -272,15 +272,21 @@ class TestSnobBackendTestSelectionShadow(unittest.TestCase):
 
             self.assertEqual("signal_handler_api_tests" in result.groups, expect_expansion, result.groups)
 
-    def test_middleware_change_expands_to_api_tests(self) -> None:
+    @parameterized.expand(
+        [
+            ("middleware", "posthog/gzip_middleware.py", "middleware_api_tests"),
+            ("drf_permissions", "posthog/permissions.py", "drf_request_pipeline_api_tests"),
+        ]
+    )
+    def test_request_path_change_expands_to_api_tests(self, _name: str, changed_file: str, group: str) -> None:
         selection = _load_selection_module()
 
         result = selection.ast_select_tests(
-            ["posthog/gzip_middleware.py"],
+            [changed_file],
             {
-                "posthog/api/test/test_capture.py": selection.TestFeatures(
-                    path="posthog/api/test/test_capture.py",
-                    imports_api_client=True,
+                "ee/api/test/test_organization.py": selection.TestFeatures(
+                    path="ee/api/test/test_organization.py",
+                    calls_http_client=True,
                 ),
                 "posthog/models/test/test_utils.py": selection.TestFeatures(
                     path="posthog/models/test/test_utils.py",
@@ -288,10 +294,8 @@ class TestSnobBackendTestSelectionShadow(unittest.TestCase):
             },
         )
 
-        self.assertIn("middleware_api_tests", result.groups)
-        self.assertIn("posthog/api/test/test_capture.py", result.tests)
-        # Non-API tests are NOT included by middleware expansion
-        self.assertNotIn("posthog/models/test/test_utils.py", result.groups.get("middleware_api_tests", []))
+        self.assertEqual(["ee/api/test/test_organization.py"], result.groups[group])
+        self.assertNotIn("posthog/models/test/test_utils.py", result.tests)
 
     def test_db_router_change_expands_to_api_tests(self) -> None:
         selection = _load_selection_module()

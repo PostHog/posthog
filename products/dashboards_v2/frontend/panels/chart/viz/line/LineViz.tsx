@@ -7,7 +7,7 @@ import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { NoOptions } from '../../vizTypes'
 
 export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
-    const { labels, series, multiTarget, baseConfig } = useTimeSeriesChart(frames)
+    const { labels, series, multiTarget, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames)
     const severalTargets = useMemo(() => new Set(frames.map((frame) => frame.refId)).size > 1, [frames])
     const config = useMemo(
         (): TimeSeriesLineChartConfig => ({
@@ -19,5 +19,9 @@ export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions })
         }),
         [baseConfig, multiTarget, severalTargets]
     )
-    return <TimeSeriesLineChart series={series} labels={labels} config={config} />
+    return (
+        <div className={zoomClassName}>
+            <TimeSeriesLineChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
+        </div>
+    )
 }
