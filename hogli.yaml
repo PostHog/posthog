@@ -290,6 +290,9 @@ tasks:
     tasks:funnel:
         click: hogli_commands.tasks.funnel:tasks_funnel
         description: Expose dev stack to sandboxes
+    tasks:doctor:
+        click: hogli_commands.tasks.doctor:tasks_doctor
+        description: Check local setup
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
