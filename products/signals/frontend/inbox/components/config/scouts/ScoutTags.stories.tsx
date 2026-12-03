@@ -18,6 +18,7 @@ const config: SignalScoutConfigApi = {
     description: 'Watches revenue changes.',
     scout_origin: 'custom',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',

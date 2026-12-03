@@ -695,7 +695,8 @@ Hoglint's `reverse-accessor` rule enforces this: `hoglint.ledger` holds every ex
 # 9. Turbo Tasks & Contract-Based Testing
 
 Each product is a Turborepo package with tasks defined in its `package.json`.
-`backend:test` runs the product's own suite; Turbo's affected query decides which products changed.
+Turbo's affected query decides which products a change reaches.
+CI then runs each of those products as one pytest over its folder, from `products/<name>/`.
 
 ## Watched files vs. implementation files
 
@@ -740,11 +741,8 @@ visual_review impl           (logic.py, ...)
 ## CI commands
 
 ```bash
-# Run all product tests
-pnpm turbo run backend:test
-
-# Run specific product tests
-pnpm turbo run backend:test --filter=@posthog/products-visual_review
+# Run one product's tests with the command CI runs
+hogli test products/visual_review
 
 # Print each product's Isolated verdict and watched files
 hoglint watched --level isolated

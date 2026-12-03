@@ -151,6 +151,7 @@ from products.signals.backend.facade.tasks import (
     refresh_signal_scout_background_bands,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
+    sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
     sweep_stuck_research_reports,
@@ -444,6 +445,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         sweep_stuck_research_reports.s(),
         name="recover signals reports stuck in research",
         expires_seconds=15 * 60,
+    )
+
+    # Close signals inbox reports with no activity for two weeks, and their pull requests - hourly at minute 35
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="35"),
+        sweep_inactive_reports.s(),
+        name="close inactive signals reports",
+        expires_seconds=60 * 60,
     )
 
     # Recompute the activity bands the background scout lane samples from - daily at 5:50 AM

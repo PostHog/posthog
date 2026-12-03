@@ -17,6 +17,8 @@ import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
@@ -25,7 +27,6 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
-import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
 import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -41,6 +42,7 @@ import {
     savedDashboardLogicProps,
     dashboardSceneLogic,
 } from './dashboardSceneLogic'
+import { DashboardSceneMenuBar } from './DashboardSceneMenuBar'
 
 // TODO(2026-11-27): Remove with the kitchen sink fixture. It shows a host coloring a tile from the chart's data.
 const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => {
@@ -176,12 +178,7 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
-    // The batch carries property filters only, so a breakdown there would split nothing.
-    const filterKinds = useMemo(() => {
-        const kinds = analyticsFilterKinds({ timezone })
-        return runsRealQueries ? kinds.filter((kind) => kind.type !== BREAKDOWN_FILTER_TYPE) : kinds
-    }, [runsRealQueries, timezone])
+    const filterKinds = useMemo(() => analyticsFilterKinds({ timezone }), [timezone])
     const filters = useMemo<FiltersController>(
         () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue }),
         [filterKinds, filterValues, setFilterValue]
@@ -197,7 +194,7 @@ function DashboardV2(): JSX.Element {
                     ? disabledReasonFor('addTab')
                     : 'Importing needs live queries, which are not on for you yet',
                 onSelect: () => setImporting(true),
-                group: 'dashboard',
+                group: 'import',
             },
             ...actions,
         ],
@@ -268,27 +265,32 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
         useValues(dashboardSceneLogic)
     const { saveAsBoard } = useActions(dashboardSceneLogic)
     return (
-        <header className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-col gap-1 min-w-0">
-                <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
-                {dashboard.description && <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                {isUnsavedBoard && (
-                    <Button
-                        variant="primary"
-                        size="sm"
-                        data-attr="dashboard-v2-save-as-board"
-                        loading={isCreatingBoard}
-                        disabledReason={saveAsBoardDisabledReason}
-                        onClick={saveAsBoard}
-                    >
-                        Save as board
-                    </Button>
-                )}
-                <SaveStatus />
-                <DashboardActions />
-            </div>
+        // DashboardV2 pads itself inside the padded scene, so the header pulls back out to sit where other scenes' headers do.
+        <div className="-mx-4 -mt-4">
+            <DashboardSceneMenuBar />
+            <SceneTitleSection
+                name={dashboard.title}
+                description={dashboard.description}
+                resourceType={{ type: 'dashboard' }}
+                actions={
+                    <>
+                        {isUnsavedBoard && (
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                data-attr="dashboard-v2-save-as-board"
+                                loading={isCreatingBoard}
+                                disabledReason={saveAsBoardDisabledReason}
+                                onClick={saveAsBoard}
+                            >
+                                Save as board
+                            </Button>
+                        )}
+                        <SaveStatus />
+                        <DashboardActions />
+                    </>
+                }
+            />
             {boardCreationStatus === 'failed' && (
                 <p
                     role="alert"
@@ -298,6 +300,6 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
                     Could not save this board. Your edits are still here. Try saving again.
                 </p>
             )}
-        </header>
+        </div>
     )
 }

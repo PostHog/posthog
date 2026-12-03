@@ -9,17 +9,28 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    AddPlaceItemsApi,
+    CreatePlaceApi,
     ExcerptChoiceApi,
     ExcerptChoiceRequestApi,
     FigureMarksApi,
     HiddenPulseNumbersApi,
     HighlightsApi,
+    MovePlaceItemApi,
+    PatchedUpdatePlaceApi,
+    PatchedUpdatePlaceItemApi,
+    PlaceApi,
+    PlaceIconsApi,
+    PlacesApi,
     PulsePinsApi,
+    RailDisplayApi,
+    ReplacePlacesApi,
     ReportKeyClausesApi,
     ReportPageApi,
     SeasonalChecklistApi,
     SeasonalProgressApi,
     SetHiddenPulseNumbersApi,
+    SetPlaceIconApi,
     TodayHighlightsRetrieveParams,
     TodayReportsKeyClausesRetrieveParams,
 } from './api.schemas'
@@ -90,6 +101,265 @@ export const todayHighlightsRetrieve = async (
     return apiMutator<HighlightsApi>(getTodayHighlightsRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getTodayPlacesRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/`
+}
+
+/**
+ * The person's own navigation rail in this project, top to bottom. Each place is a tile that opens a sidebar of links and section headings, or a link tile that opens one page. Use the ids from here to change places and items. places is null until the person opens the new navigation once. 404 when the person does not have the new navigation.
+ * @summary List the places on the rail
+ */
+export const todayPlacesRetrieve = async (projectId: string, options?: RequestInit): Promise<PlacesApi> => {
+    return apiMutator<PlacesApi>(getTodayPlacesRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTodayPlacesUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/`
+}
+
+/**
+ * Saves the whole rail at once, as the app does after each edit. base_version must be the version the change starts from.
+ * @summary Replace the whole rail
+ */
+export const todayPlacesUpdate = async (
+    projectId: string,
+    replacePlacesApi: ReplacePlacesApi,
+    options?: RequestInit
+): Promise<PlacesApi> => {
+    return apiMutator<PlacesApi>(getTodayPlacesUpdateUrl(projectId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(replacePlacesApi),
+    })
+}
+
+export const getTodayPlacesPartialUpdateUrl = (projectId: string, placeId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/`
+}
+
+/**
+ * PATCH renames a place, changes its icon or automatic sections, or moves it on the rail. DELETE removes it from the rail.
+ * @summary Change or remove a place
+ */
+export const todayPlacesPartialUpdate = async (
+    projectId: string,
+    placeId: string,
+    patchedUpdatePlaceApi?: PatchedUpdatePlaceApi,
+    options?: RequestInit
+): Promise<PlaceApi | void> => {
+    return apiMutator<PlaceApi | void>(getTodayPlacesPartialUpdateUrl(projectId, placeId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedUpdatePlaceApi),
+    })
+}
+
+export const getTodayPlacesDestroyUrl = (projectId: string, placeId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/`
+}
+
+/**
+ * PATCH renames a place, changes its icon or automatic sections, or moves it on the rail. DELETE removes it from the rail.
+ * @summary Change or remove a place
+ */
+export const todayPlacesDestroy = async (
+    projectId: string,
+    placeId: string,
+    options?: RequestInit
+): Promise<PlaceApi | void> => {
+    return apiMutator<PlaceApi | void>(getTodayPlacesDestroyUrl(projectId, placeId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getTodayPlacesIconUpdateUrl = (projectId: string, placeId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/icon/`
+}
+
+/**
+ * Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.
+ * @summary Change the icon of a place or a link
+ */
+export const todayPlacesIconUpdate = async (
+    projectId: string,
+    placeId: string,
+    setPlaceIconApi?: SetPlaceIconApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesIconUpdateUrl(projectId, placeId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(setPlaceIconApi),
+    })
+}
+
+export const getTodayPlacesItemsCreateUrl = (projectId: string, placeId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/items/`
+}
+
+/**
+ * Adds links and section headings to a place's sidebar. A section heading groups the links after it, up to the next heading, so add a heading and then its links in one call.
+ * @summary Add links and sections to a place
+ */
+export const todayPlacesItemsCreate = async (
+    projectId: string,
+    placeId: string,
+    addPlaceItemsApi: AddPlaceItemsApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesItemsCreateUrl(projectId, placeId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(addPlaceItemsApi),
+    })
+}
+
+export const getTodayPlacesItemsPartialUpdateUrl = (projectId: string, placeId: string, itemId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/items/${itemId}/`
+}
+
+/**
+ * PATCH renames a link or a section heading, or changes a link's icon. DELETE removes it from the place. Removing a heading keeps its links.
+ * @summary Change or remove a link or section
+ */
+export const todayPlacesItemsPartialUpdate = async (
+    projectId: string,
+    placeId: string,
+    itemId: string,
+    patchedUpdatePlaceItemApi?: PatchedUpdatePlaceItemApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesItemsPartialUpdateUrl(projectId, placeId, itemId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedUpdatePlaceItemApi),
+    })
+}
+
+export const getTodayPlacesItemsDestroyUrl = (projectId: string, placeId: string, itemId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/items/${itemId}/`
+}
+
+/**
+ * PATCH renames a link or a section heading, or changes a link's icon. DELETE removes it from the place. Removing a heading keeps its links.
+ * @summary Change or remove a link or section
+ */
+export const todayPlacesItemsDestroy = async (
+    projectId: string,
+    placeId: string,
+    itemId: string,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesItemsDestroyUrl(projectId, placeId, itemId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getTodayPlacesItemsMoveCreateUrl = (projectId: string, placeId: string, itemId: string) => {
+    return `/api/projects/${projectId}/today/places/${placeId}/items/${itemId}/move/`
+}
+
+/**
+ * Reorders an item inside its place, or moves or copies it to another place. Returns the place it lands in.
+ * @summary Move or copy a link or section
+ */
+export const todayPlacesItemsMoveCreate = async (
+    projectId: string,
+    placeId: string,
+    itemId: string,
+    movePlaceItemApi?: MovePlaceItemApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesItemsMoveCreateUrl(projectId, placeId, itemId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(movePlaceItemApi),
+    })
+}
+
+export const getTodayPlacesCreateCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/create/`
+}
+
+/**
+ * Adds a tile to the rail. Give items to fill its sidebar with links and section headings in one call. Give link instead to make a link tile, which opens one page with no sidebar.
+ * @summary Create a place on the rail
+ */
+export const todayPlacesCreateCreate = async (
+    projectId: string,
+    createPlaceApi: CreatePlaceApi,
+    options?: RequestInit
+): Promise<PlaceApi> => {
+    return apiMutator<PlaceApi>(getTodayPlacesCreateCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(createPlaceApi),
+    })
+}
+
+export const getTodayPlacesDisplayUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/display/`
+}
+
+/**
+ * Sets whether the rail shows icons with labels, or only icons in a narrower rail.
+ * @summary Show the rail with or without labels
+ */
+export const todayPlacesDisplayUpdate = async (
+    projectId: string,
+    railDisplayApi: RailDisplayApi,
+    options?: RequestInit
+): Promise<PlacesApi> => {
+    return apiMutator<PlacesApi>(getTodayPlacesDisplayUpdateUrl(projectId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(railDisplayApi),
+    })
+}
+
+export const getTodayPlacesIconsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/icons/`
+}
+
+/**
+ * Every icon key with what it shows. Pick a key from here before you set an icon.
+ * @summary List the icons a place or link can show
+ */
+export const todayPlacesIconsRetrieve = async (projectId: string, options?: RequestInit): Promise<PlaceIconsApi> => {
+    return apiMutator<PlaceIconsApi>(getTodayPlacesIconsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getTodayPlacesResetCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/places/reset/`
+}
+
+/**
+ * Removes every custom place and change. The person gets the default places the next time PostHog loads.
+ * @summary Reset the rail to the default places
+ */
+export const todayPlacesResetCreate = async (projectId: string, options?: RequestInit): Promise<PlacesApi> => {
+    return apiMutator<PlacesApi>(getTodayPlacesResetCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
     })
 }
 
