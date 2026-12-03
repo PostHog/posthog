@@ -390,6 +390,24 @@
     "fields": [
         [
             {
+                "token": "phc_fakePublicKey123",
+                "api_token": "phc_fakePublicKey456",
+                "personal_api_key": "phx_...ab12",
+                "secret": null,
+                "api_key": false,
+                "password": "phc_fakePublicKey789"
+            },
+            {
+                "token": "phc_fakePublicKey123",
+                "api_token": "phc_fakePublicKey456",
+                "personal_api_key": "[REDACTED]",
+                "secret": null,
+                "api_key": false,
+                "password": "[REDACTED]"
+            }
+        ],
+        [
+            {
                 "cookie": "fake-session-1",
                 "sessionid": "fake-session-2",
                 "private_key": { "pem": "fake" },
