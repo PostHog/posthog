@@ -114,7 +114,7 @@ WHOLE_DOCUMENT_GROUPING_ERROR = (
 )
 
 
-class _AliasExpressions(TraversingVisitor):
+class AliasExpressions(TraversingVisitor):
     """The expression behind each alias, keyed by the alias type the resolver shares between the alias and every field
     that refers to it, so an alias of the same name in a lambda stays apart."""
 
@@ -137,7 +137,7 @@ class _AliasExpressions(TraversingVisitor):
         type rather than through its aliases."""
 
 
-def _aliased_expression(expr: ast.Expr, aliases: dict[int, ast.Expr]) -> ast.Expr:
+def aliased_expression(expr: ast.Expr, aliases: dict[int, ast.Expr]) -> ast.Expr:
     """The expression behind an alias, or behind a reference to one, which is what ClickHouse groups by.
 
     Every alias followed on the way is pointed at the result, so a chain of aliases that each name the previous one
@@ -190,7 +190,7 @@ class _AggregateFinder(TraversingVisitor):
             super().visit_call(node)
 
     def visit_field(self, node: ast.Field) -> None:
-        aliased = _aliased_expression(node, self.aliases)
+        aliased = aliased_expression(node, self.aliases)
         if aliased is not node:
             self.visit(aliased)
 
@@ -216,7 +216,7 @@ class _ImplicitGroupingKeys(TraversingVisitor):
 
     def visit(self, node: AST | None) -> None:
         if isinstance(node, ast.Expr):
-            node = _aliased_expression(node, self.aliases)
+            node = aliased_expression(node, self.aliases)
             # An alias expression reached through a second reference has given its keys already.
             if id(node) in self.visited:
                 return
@@ -235,7 +235,7 @@ def _key_parts(key: ast.Expr, aliases: dict[int, ast.Expr], seen: set[int]) -> I
     An alias expression reached through a second reference is the same key, so it is skipped: a chain of aliases that
     each name the previous one twice would otherwise double the parts at every link.
     """
-    key = _aliased_expression(key, aliases)
+    key = aliased_expression(key, aliases)
     if id(key) in seen:
         return
     seen.add(id(key))
@@ -250,7 +250,7 @@ def _key_parts(key: ast.Expr, aliases: dict[int, ast.Expr], seen: set[int]) -> I
         yield from _key_parts(element, aliases, seen)
 
 
-def _reads_events_json_document(field_type: ast.Type | None, context: "HogQLContext") -> bool:
+def reads_events_json_document(field_type: ast.Type | None, context: "HogQLContext") -> bool:
     """Whether a field reads a JSON document of the events table, through any alias, subquery, CTE, view or union."""
     while isinstance(field_type, ast.FieldAliasType):
         field_type = field_type.type
@@ -264,7 +264,7 @@ def _reads_events_json_document(field_type: ast.Type | None, context: "HogQLCont
     while isinstance(table_type, ast.SelectSetQueryType):
         table_type = table_type.types[0]
     if isinstance(table_type, ast.SelectQueryType):
-        return _reads_events_json_document(table_type.columns.get(field_type.name), context)
+        return reads_events_json_document(table_type.columns.get(field_type.name), context)
     if not isinstance(table_type, ast.BaseTableType):
         return False
     database_field = field_type.resolve_database_field(context)
@@ -276,10 +276,10 @@ def _reads_events_json_document(field_type: ast.Type | None, context: "HogQLCont
     )
 
 
-def _grouping_keys(node: ast.SelectQuery) -> list[ast.Expr]:
+def grouping_keys(node: ast.SelectQuery) -> list[ast.Expr]:
     """The keys ClickHouse groups by: an ordinal names a select column, and GROUP BY ALL takes the largest
     aggregate-free parts of every select column."""
-    aliases = _AliasExpressions(node).by_type
+    aliases = AliasExpressions(node).by_type
     keys: list[ast.Expr] = []
     if node.group_by_mode == "all":
         implicit = _ImplicitGroupingKeys(aliases)
@@ -289,7 +289,7 @@ def _grouping_keys(node: ast.SelectQuery) -> list[ast.Expr]:
     else:
         for group in node.group_by or []:
             for key in group.exprs if isinstance(group, ast.GroupingSet) else [group]:
-                key = _aliased_expression(key, aliases)
+                key = aliased_expression(key, aliases)
                 if isinstance(key, ast.Constant) and type(key.value) is int and 1 <= key.value <= len(node.select):
                     key = node.select[key.value - 1]
                 keys.append(key)
@@ -307,6 +307,6 @@ def raise_on_whole_document_grouping(node: ast.SelectQuery, context: "HogQLConte
     """
     if not is_grouped(node):
         return
-    for key in _grouping_keys(node):
-        if isinstance(key, ast.Field) and _reads_events_json_document(key.type, context):
+    for key in grouping_keys(node):
+        if isinstance(key, ast.Field) and reads_events_json_document(key.type, context):
             raise QueryError(WHOLE_DOCUMENT_GROUPING_ERROR, node=key)
