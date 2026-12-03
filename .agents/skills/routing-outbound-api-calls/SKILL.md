@@ -72,14 +72,18 @@ Copy the closest reference domain for the file layout:
 | Async (aiohttp)                      | `posthog/egress/harmonic/`       |
 | Vendor SDK                           | `posthog/egress/slack/client.py` |
 
+The reference domains shipped before the shared `egress_api_*` metric family, so each declares its own metrics.
+Copy their layout, not their `EgressMetrics(...)`.
+
 - **Copy the layout, not the numbers.** Redo the four decisions above for the new API. A copy keeps the reference's settings defaults, lane defaults, and header names.
-- **Let the base client record.** The client sets `observability = <domain>_egress`. Do not add `record_<domain>_response` wrappers.
+- **Let the base client record.** The client sets `observability = <domain>_egress`, built from `shared_egress_metrics("<domain>")` with the directory name. Do not add `record_<domain>_response` wrappers.
 - **Add a mechanism to the base, never to one domain.** Tracing, request timing, retries and recording go into the base clients in `transport/transport.py`, so every domain gets them. A reference domain is the next domain's template, so a mechanism added there spreads under new names. A true one-off stays in the domain with a `# One-off:` comment that says why, then a `# nosemgrep: shared-mechanisms-stay-out-of-egress-and-ingress-domains` line. See "Shared mechanisms" in the egress README.
-- **Keep metric names explicit and stable.** Dashboards and alerts query them by name.
+- **Record a new domain on the shared family, and keep shipped metric names stable.** A new domain declares no counter or gauge, so its series sit under `domain="<domain>"` on `egress_api_*`. Dashboards and alerts query a shipped domain's own metrics by name, so those never move.
 - **Keep `posthog.models` imports out of the domain package.**
 - **Keep the domain at the wire.** A domain holds admission, recording, the SDK hook if any, and typed calls for the endpoints its callers use. Credential storage and refresh, authorization checks, and turning a response into product data stay with their owner. For example, rendering a Notion page as Markdown stays in the product, and `LinearIntegration` keeps its workspace permission checks.
 - **The limiter never blocks.** The caller catches `<Domain>EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
 - **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` instead of getting denied.
+- **Ship a semgrep rule pair for the host.** Copy the Slack rules, name the domain helper in the message, and exclude `posthog/egress/**`, tests and the warehouse sources. Use `WARNING` while raw calls to the host still exist.
 
 ## Change an existing domain
 

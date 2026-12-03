@@ -124,18 +124,19 @@ All library and Redis specifics live in the backend module, so the facade and co
 
 ## Egress observability
 
-Each domain constructs one `EgressObservability`, and the domain's transport records every request through it.
-Request volume and the API's rate-limit headers land on one metric set, whichever subsystem made the call.
+Every domain records each request through one `EgressObservability`, so request volume and the API's rate-limit headers land on one metric set, whichever subsystem made the call.
+A new domain records on the shared family through `shared_egress_metrics("<domain>")` and declares no counter or gauge of its own:
 
-- **Counter** (for example `github_integration_api_requests_total`): request volume, always recorded, including errors, rate-limited responses, and transport exceptions that raise before a response. Labeled `<scope>, method, endpoint, status_code, source`.
-- **Gauges** (for example `github_integration_api_rate_limit_remaining`): last-observed budget headroom parsed from the API's response headers. Labeled `<scope>, resource`, with no `source`, because the budget is shared across sources. The gauges are optional: a domain declares only the ones its API reports, and parses only headers the API documents.
+- **Counter** `egress_api_requests_total`: request volume, always recorded, including errors, rate-limited responses, and transport exceptions that raise before a response. Labeled `domain, scope, method, endpoint, status_code, source`.
+- **Gauges** `egress_api_rate_limit_remaining`, `egress_api_rate_limit_limit` and `egress_api_rate_limit_reset_timestamp_seconds`: last-observed budget headroom parsed from the API's response headers. Labeled `domain, scope, resource`, with no `source`, because the budget is shared across sources. They use `multiprocess_mode="mostrecent"`, so the last response any worker process saw wins. Only a domain that declares a header parser sets them, and it parses only headers the API documents.
 - **Decisions** (`outbound_rate_limit_decisions_total`): one sample per limiter admission, labeled `domain, scope, source, priority, granted`. `scope` is the id segment of the limiter key, the same value the domain's request counter records, so a denial joins to the budget owner it hit. A policy opts in with `scope_in_metrics=True`, as the GitHub policies do; any other domain records an empty `scope`, so a key scoped per PostHog team adds no series per team.
 
+The domains that shipped before the shared family keep their own metric names (for example `github_integration_api_requests_total`, labeled `<scope>, method, endpoint, status_code, source`), so existing dashboards stay valid.
 The recorder fills labels by position, so `EgressMetrics` refuses a counter or gauge that declares them in another order, or a gauge whose scope label differs from the counter's.
 
-Each domain keeps its own metric names, so existing dashboards stay valid.
+A scope is a label value, so a record-only domain that sends a customer's token passes no scope and records an empty one, which keeps one series per endpoint instead of one per customer.
 The `source` label (e.g. `integration`, `visual_review`, `warehouse`) carries per-subsystem attribution.
-Endpoint labels are normalized to bound cardinality: numeric ids are templated out by default, and a domain with structured paths passes its own normalizer, so raw-URL callers don't mint one label per id.
+Endpoint labels are normalized to bound cardinality: `default_normalize_endpoint` templates out numeric ids, and a domain with other ids in its paths passes its own normalizer, so raw-URL callers don't mint one label per id.
 
 The base transports also emit an experimental OpenTelemetry client span for every outbound request.
 The span uses the shared `egress.*` attributes and the domain adds only API-specific attributes.
@@ -163,7 +164,9 @@ Response handling, such as what to do on a 403 or 429, stays with the caller.
 
 Two semgrep rules in `.semgrep/rules/devex/` fail CI on a raw call that bypasses a domain: `github-api-calls-go-through-egress` (a `requests` call that names `api.github.com`) and `slack-api-calls-go-through-egress` (a `requests` call that names `slack.com/api`, or a bare `WebClient`).
 A `-wide` twin of each rule catches the other shapes: a URL bound to a variable or constant, `requests.Session`, `httpx`, `aiohttp`, `urllib.request`, and an aliased Slack SDK client.
-No rule covers the other domains, another language, or a caller under `tools/`.
+A new domain ships the same pair for its host in `.semgrep/rules/devex/<domain>-api-calls-go-through-egress.yaml`, with `posthog/egress/**`, tests and `products/warehouse_sources/**` excluded, because warehouse sources keep their own clients.
+When raw calls to the host already exist, the rule starts at `WARNING`, which blocks only new findings, and moves to `ERROR` once those calls go through the domain.
+No rule covers a domain shipped without one, another language, or a caller under `tools/`.
 
 ## The one identity rule
 
@@ -198,9 +201,10 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 1. **Choose the base.** `EgressClient` when the API publishes a limit or bills per call, `RecordedEgressClient` when only telemetry is useful, `AsyncEgressClient` for an aiohttp client.
 2. **Pick the identity** in the external API's id space (see [The one identity rule](#the-one-identity-rule)).
 3. **For a gated domain, add `limiter.py`.** Register a policy (usually `per_minute_and_hourly_policy`) and a thin gate that builds the `{domain}:{scope}:{id}` key. Keep the default reserve unless no higher lane exists; a flat policy needs a docstring reason and an entry in `test/test_domains.py`.
-4. **Add `observability.py`** with one `EgressObservability` and the domain's metric names. Declare a gauge and parse a header only when the API documents it.
+4. **Add `observability.py`** with one `EgressObservability` built from `shared_egress_metrics("<domain>")`, so the domain records on the shared `egress_api_*` family under its own `domain` label and declares no counter or gauge. The name must match the directory, and `test/test_domains.py` fails one that does not. Always pass `endpoint_normalizer=`: `default_normalize_endpoint` when the paths carry only numeric ids, the domain's own otherwise. `test/test_domains.py` fails a shared-family domain that leaves it out. Pass a header parser only when the API documents its rate-limit headers. On the shared family, an endpoint label that carries a customer id (a slug, a sending domain, a hex id) mints series that every domain's queries pay for, so the domain's transport test asserts that two different customer URLs give the same endpoint label. A shipped domain keeps its own metric names.
 5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
+8. **Add the semgrep rule pair for the host**, copied from the Slack rules, so a raw call to the vendor fails CI and its message names the domain helper (see [Transport](#transport)).
 
 Keep the subpackage free of `posthog.models` imports, and remember the limiter is non-blocking: the caller owns the back-off.
