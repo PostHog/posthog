@@ -502,7 +502,7 @@ async fn sleep_until(wakeup: Option<Instant>) {
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroUsize;
     use std::time::Duration;
 
     use rstest::rstest;
@@ -776,7 +776,6 @@ mod tests {
             4,
             Some(RequestBudget {
                 soft_budget: budget,
-                attempts: NonZeroU32::new(3).expect("nonzero attempts"),
             }),
         );
         h.submit(vec![run("a", &[1])]);
@@ -797,10 +796,6 @@ mod tests {
         assert_eq!(resend.len(), 1, "the resend waits for no retry delay");
         assert!(resend[0].replay);
         assert_eq!(resend[0].offsets, vec![1]);
-        assert_eq!(
-            resend[0].soft_budget, None,
-            "a request that finished nothing resends without a budget"
-        );
 
         let resend = resend.into_iter().next().unwrap();
         resend.reply.send(Ok(SendOutcome::Accepted(1))).unwrap();

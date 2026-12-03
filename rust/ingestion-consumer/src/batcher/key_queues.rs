@@ -2,8 +2,7 @@
 //! out, and its later messages wait until that run settles.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::num::{NonZeroU32, NonZeroUsize};
-use std::str::FromStr;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -113,13 +112,6 @@ pub enum Settlement {
     Done,
     Unfinished {
         messages: Vec<SerializedKafkaMessage>,
-        /// The key's run finished at least one message.
-        progressed: bool,
-    },
-    Bounced {
-        messages: Vec<SerializedKafkaMessage>,
-        retry_at: Instant,
-        escalate_now: bool,
     },
     Failed {
         messages: Vec<SerializedKafkaMessage>,
@@ -127,54 +119,9 @@ pub enum Settlement {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EscalationRule {
-    #[default]
-    Legacy,
-    StalledKey,
-}
-
-impl FromStr for EscalationRule {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_lowercase().as_str() {
-            "legacy" => Ok(EscalationRule::Legacy),
-            "stalled_key" => Ok(EscalationRule::StalledKey),
-            other => Err(format!(
-                "unknown budget escalation rule '{other}' (expected 'legacy' or 'stalled_key')"
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EscalationReason {
-    Attempts,
-    Bounce,
-}
-
-impl EscalationReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EscalationReason::Attempts => "attempts",
-            EscalationReason::Bounce => "bounce",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Escalation {
-    pub reason: EscalationReason,
-    pub progressed: bool,
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Settled {
     pub evicted: bool,
-    /// The key's run went out with a budget and its resend goes without one.
-    /// Set on one settle per escalation, so a counter of it counts keys.
-    pub escalation: Option<Escalation>,
 }
 
 struct Segment {
@@ -195,7 +142,6 @@ impl Segment {
 
 struct Claim {
     assignment_epoch: u64,
-    unbudgeted: bool,
     /// Requeued messages of these partitions drop; the new owner replays them.
     revoked: Vec<(String, i32)>,
 }
@@ -205,11 +151,6 @@ struct KeyState {
     segments: VecDeque<Segment>,
     claim: Option<Claim>,
     retry_at: Option<Instant>,
-    /// Settles that count under the [`EscalationRule`]. A failure leaves it,
-    /// because a failed request says nothing about the budget.
-    unfinished_attempts: u32,
-    /// The key finished a message since it last finished a run.
-    progressed: bool,
 }
 
 impl KeyState {
@@ -265,7 +206,6 @@ impl KeyState {
         let segment = self.segments.pop_front().expect("a ready key has messages");
         self.claim = Some(Claim {
             assignment_epoch: segment.class.assignment_epoch,
-            unbudgeted: segment.class.unbudgeted,
             revoked: Vec::new(),
         });
         segment
@@ -328,14 +268,8 @@ impl ReadySizes {
     }
 }
 
-fn attempts_used_up(budget_attempts: Option<NonZeroU32>, unfinished_attempts: u32) -> bool {
-    budget_attempts.is_some_and(|attempts| unfinished_attempts >= attempts.get())
-}
-
-/// An unbudgeted replay goes ahead of a budgeted one of its epoch, because
-/// it is the request that surely finishes its messages.
-fn send_order(class: &RequestClass) -> (bool, u64, bool) {
-    (!class.replay, class.assignment_epoch, !class.unbudgeted)
+fn send_order(class: &RequestClass) -> (bool, u64) {
+    (!class.replay, class.assignment_epoch)
 }
 
 #[derive(Default)]
@@ -347,8 +281,6 @@ pub struct KeyQueues {
     waiting_keys: BTreeSet<(Instant, Arc<str>)>,
     ready_sizes: ReadySizes,
     run_cap: RunCap,
-    budget_attempts: Option<NonZeroU32>,
-    escalation_rule: EscalationRule,
     queued_messages: usize,
     queued_bytes: usize,
     claimed_keys: usize,
@@ -359,20 +291,6 @@ impl KeyQueues {
         Self {
             run_cap,
             ..Self::default()
-        }
-    }
-
-    pub fn with_budget_attempts(self, budget_attempts: Option<NonZeroU32>) -> Self {
-        Self {
-            budget_attempts,
-            ..self
-        }
-    }
-
-    pub fn with_escalation_rule(self, escalation_rule: EscalationRule) -> Self {
-        Self {
-            escalation_rule,
-            ..self
         }
     }
 
@@ -424,7 +342,6 @@ impl KeyQueues {
         let class = RequestClass {
             assignment_epoch,
             replay: false,
-            unbudgeted: false,
         };
         let state = match self.keys.get_mut(&*routing_key) {
             Some(state) => state,
@@ -531,62 +448,11 @@ impl KeyQueues {
         };
         self.claimed_keys = self.claimed_keys.saturating_sub(1);
 
-        let reason = match settlement {
-            Settlement::Bounced { .. } => EscalationReason::Bounce,
-            _ => EscalationReason::Attempts,
+        let (mut requeued, retry_at) = match settlement {
+            Settlement::Done => (Vec::new(), None),
+            Settlement::Unfinished { messages } => (messages, None),
+            Settlement::Failed { messages, retry_at } => (messages, Some(retry_at)),
         };
-        let (mut requeued, retry_at) = match (settlement, self.escalation_rule) {
-            (Settlement::Done, _) => {
-                state.unfinished_attempts = 0;
-                state.progressed = false;
-                (Vec::new(), None)
-            }
-            (
-                Settlement::Unfinished {
-                    messages,
-                    progressed: true,
-                },
-                EscalationRule::StalledKey,
-            ) => {
-                state.unfinished_attempts = 0;
-                state.progressed = true;
-                (messages, None)
-            }
-            (
-                Settlement::Unfinished {
-                    messages,
-                    progressed,
-                },
-                _,
-            ) => {
-                state.unfinished_attempts = state.unfinished_attempts.saturating_add(1);
-                state.progressed |= progressed;
-                (messages, None)
-            }
-            (Settlement::Bounced { messages, .. }, EscalationRule::Legacy) => {
-                if let Some(attempts) = self.budget_attempts {
-                    state.unfinished_attempts = state.unfinished_attempts.max(attempts.get());
-                }
-                (messages, None)
-            }
-            (
-                Settlement::Bounced {
-                    messages,
-                    retry_at,
-                    escalate_now,
-                },
-                EscalationRule::StalledKey,
-            ) => {
-                state.unfinished_attempts = match self.budget_attempts {
-                    Some(attempts) if escalate_now => state.unfinished_attempts.max(attempts.get()),
-                    _ => state.unfinished_attempts.saturating_add(1),
-                };
-                let escalates = attempts_used_up(self.budget_attempts, state.unfinished_attempts);
-                (messages, (!escalates).then_some(retry_at))
-            }
-            (Settlement::Failed { messages, retry_at }, _) => (messages, Some(retry_at)),
-        };
-        let unbudgeted = attempts_used_up(self.budget_attempts, state.unfinished_attempts);
         let mut settled = Settled::default();
 
         if !claim.revoked.is_empty() {
@@ -597,12 +463,6 @@ impl KeyQueues {
             });
         }
         if !requeued.is_empty() {
-            if unbudgeted && !claim.unbudgeted {
-                settled.escalation = Some(Escalation {
-                    reason,
-                    progressed: state.progressed,
-                });
-            }
             let bytes = payload_bytes(&requeued);
             self.queued_messages += requeued.len();
             self.queued_bytes += bytes;
@@ -612,7 +472,6 @@ impl KeyQueues {
                 class: RequestClass {
                     assignment_epoch: claim.assignment_epoch,
                     replay: true,
-                    unbudgeted,
                 },
                 queued_at: now,
                 bytes,
@@ -728,8 +587,6 @@ mod tests {
 
     use common_kafka_consumer::{GroupMessage, Partition};
 
-    use rstest::rstest;
-
     use super::*;
     use crate::batcher::test_support::{message, offsets};
 
@@ -740,13 +597,9 @@ mod tests {
     const FRESH: RequestClass = RequestClass {
         assignment_epoch: 0,
         replay: false,
-        unbudgeted: false,
     };
 
-    const EVICTED: Settled = Settled {
-        evicted: true,
-        escalation: None,
-    };
+    const EVICTED: Settled = Settled { evicted: true };
 
     fn failure(messages: Vec<SerializedKafkaMessage>, retry_at: Instant) -> Settlement {
         Settlement::Failed { messages, retry_at }
@@ -1049,119 +902,6 @@ mod tests {
         assert_eq!(queues.queued_bytes(), 0);
     }
 
-    #[derive(Clone, Copy)]
-    enum SettleKind {
-        Done,
-        Unfinished,
-        Progressed,
-        Bounced,
-        Failed,
-    }
-
-    fn escalation(reason: EscalationReason, progressed: bool) -> Option<Escalation> {
-        Some(Escalation { reason, progressed })
-    }
-
-    #[rstest]
-    #[case::attempts_used_up(
-        EscalationRule::Legacy,
-        &[
-            SettleKind::Unfinished,
-            SettleKind::Failed,
-            SettleKind::Unfinished,
-            SettleKind::Failed,
-            SettleKind::Unfinished,
-        ],
-        &[None, None, escalation(EscalationReason::Attempts, false), None, None],
-        "a failure neither counts as an attempt nor resets the count"
-    )]
-    #[case::bounced(
-        EscalationRule::Legacy,
-        &[SettleKind::Bounced, SettleKind::Failed, SettleKind::Unfinished],
-        &[escalation(EscalationReason::Bounce, false), None, None],
-        "a bounce uses up the attempts at once, and a failure keeps the escalation"
-    )]
-    #[case::progressed_in_an_earlier_attempt(
-        EscalationRule::Legacy,
-        &[SettleKind::Progressed, SettleKind::Unfinished],
-        &[None, escalation(EscalationReason::Attempts, true)],
-        "progress in any budgeted attempt marks the escalation"
-    )]
-    #[case::progressed_before_a_finished_run(
-        EscalationRule::Legacy,
-        &[
-            SettleKind::Progressed,
-            SettleKind::Done,
-            SettleKind::Unfinished,
-            SettleKind::Unfinished,
-        ],
-        &[None, None, None, escalation(EscalationReason::Attempts, false)],
-        "a finished run clears the progress of the attempts before it"
-    )]
-    #[case::stalled_key_progress_resets_the_count(
-        EscalationRule::StalledKey,
-        &[
-            SettleKind::Unfinished,
-            SettleKind::Progressed,
-            SettleKind::Unfinished,
-            SettleKind::Unfinished,
-        ],
-        &[None, None, None, escalation(EscalationReason::Attempts, true)],
-        "only settles without progress since the last progress count"
-    )]
-    #[case::stalled_key_bounces_count_one_each(
-        EscalationRule::StalledKey,
-        &[SettleKind::Bounced, SettleKind::Failed, SettleKind::Bounced],
-        &[None, None, escalation(EscalationReason::Bounce, false)],
-        "a bounce counts as one attempt, and a failure neither counts nor resets"
-    )]
-    fn a_key_reports_its_escalation_once(
-        #[case] rule: EscalationRule,
-        #[case] settles: &[SettleKind],
-        #[case] expected: &[Option<Escalation>],
-        #[case] reason: &str,
-    ) {
-        let now = Instant::now();
-        let mut queues = KeyQueues::default()
-            .with_budget_attempts(NonZeroU32::new(2))
-            .with_escalation_rule(rule);
-        queues.push(key("a"), 0, vec![message("a", 0, 1)], now);
-
-        let escalations: Vec<Option<Escalation>> = settles
-            .iter()
-            .map(|kind| {
-                take_all(&mut queues, now);
-                let messages = vec![message("a", 0, 1)];
-                let settlement = match kind {
-                    // A settle removes a key with nothing queued, and then no state is left to reset.
-                    SettleKind::Done => {
-                        queues.push(key("a"), 0, vec![message("a", 0, 2)], now);
-                        Settlement::Done
-                    }
-                    SettleKind::Unfinished => Settlement::Unfinished {
-                        messages,
-                        progressed: false,
-                    },
-                    SettleKind::Progressed => Settlement::Unfinished {
-                        messages,
-                        progressed: true,
-                    },
-                    SettleKind::Bounced => Settlement::Bounced {
-                        messages,
-                        retry_at: now,
-                        escalate_now: false,
-                    },
-                    SettleKind::Failed => failure(messages, now),
-                };
-                queues
-                    .settle(&key("a"), settlement, now)
-                    .expect("claimed")
-                    .escalation
-            })
-            .collect();
-        assert_eq!(escalations, expected, "{reason}");
-    }
-
     #[test]
     fn a_key_evicted_by_a_purge_and_pushed_again_is_claimed_once() {
         let now = Instant::now();
@@ -1229,7 +969,6 @@ mod tests {
         let epoch = |assignment_epoch| RequestClass {
             assignment_epoch,
             replay: false,
-            unbudgeted: false,
         };
         let mut queues = KeyQueues::default();
         queues.push(key("a"), 1, vec![message("a", 0, 1)], now);
@@ -1261,7 +1000,6 @@ mod tests {
         let older_epoch = RequestClass {
             assignment_epoch: 1,
             replay: false,
-            unbudgeted: false,
         };
         assert_eq!(
             claimed(&queues.take_runs(older_epoch, |_| false)),

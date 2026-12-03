@@ -3,7 +3,7 @@
 mod common;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -52,7 +52,6 @@ use ingestion_worker_proto::ingestion::worker::v1::{
 
 const UNBOUNDED_BYTES: u64 = 1 << 40;
 const KAFKA_BROKERS: &str = "localhost:9092";
-const BUDGET_ATTEMPTS: NonZeroU32 = NonZeroU32::new(3).expect("nonzero attempts");
 
 async fn create_topic(name: &str, partitions: i32) {
     let admin: AdminClient<DefaultClientContext> = ClientConfig::new()
@@ -222,8 +221,9 @@ async fn produce_raw(
 struct FakeWorker {
     pub url: String,
     pub received: Arc<Mutex<Vec<(String, usize)>>>,
-    /// Message count of each recorded sub-batch, in arrival order.
-    pub batch_sizes: Arc<Mutex<Vec<usize>>>,
+    /// Message count of each recorded sub-batch and whether it carried a soft
+    /// budget, in arrival order.
+    pub batch_sizes: Arc<Mutex<Vec<(usize, bool)>>>,
     /// When false, /_ready fails and every send nacks.
     pub healthy: Arc<AtomicBool>,
     /// When false, the worker stays ready but nacks every send.
@@ -264,7 +264,7 @@ impl FakeWorker {
 
     async fn start_inner(delivery_log: Option<DeliveryLog>) -> Self {
         let received: Arc<Mutex<Vec<(String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
-        let batch_sizes: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let batch_sizes: Arc<Mutex<Vec<(usize, bool)>>> = Arc::new(Mutex::new(Vec::new()));
         let healthy = Arc::new(AtomicBool::new(true));
         let ingest_ok = Arc::new(AtomicBool::new(true));
         let ack_lost_once = Arc::new(AtomicBool::new(false));
@@ -363,6 +363,13 @@ impl FakeWorker {
     }
 
     fn batch_sizes(&self) -> Vec<usize> {
+        self.budgeted_batch_sizes()
+            .into_iter()
+            .map(|(size, _)| size)
+            .collect()
+    }
+
+    fn budgeted_batch_sizes(&self) -> Vec<(usize, bool)> {
         self.batch_sizes.lock().unwrap().clone()
     }
 
@@ -396,7 +403,7 @@ impl FakeWorker {
 // A nack ends the stream, as the protocol requires.
 struct FakeWorkerGrpc {
     received: Arc<Mutex<Vec<(String, usize)>>>,
-    batch_sizes: Arc<Mutex<Vec<usize>>>,
+    batch_sizes: Arc<Mutex<Vec<(usize, bool)>>>,
     healthy: Arc<AtomicBool>,
     ingest_ok: Arc<AtomicBool>,
     ack_lost_once: Arc<AtomicBool>,
@@ -518,7 +525,10 @@ impl WorkerIngestService for FakeWorkerGrpc {
                     replayed.lock().unwrap().extend(done.iter().cloned());
                 }
                 received.lock().unwrap().extend(done.iter().cloned());
-                batch_sizes.lock().unwrap().push(sub_batch.messages.len());
+                batch_sizes
+                    .lock()
+                    .unwrap()
+                    .push((sub_batch.messages.len(), sub_batch.soft_budget_ms > 0));
                 if let Some(log) = &delivery_log {
                     log.lock().unwrap().extend(done.iter().cloned());
                 }
@@ -747,7 +757,6 @@ impl Harness {
             },
             Some(RequestBudget {
                 soft_budget: Duration::from_millis(500),
-                attempts: BUDGET_ATTEMPTS,
             }),
             COMMIT_INTERVAL,
             BudgetLimits::unset(),
@@ -1736,11 +1745,10 @@ async fn a_partial_ack_during_a_drain_commits_only_what_was_processed() {
 }
 
 #[tokio::test]
-async fn a_message_that_never_fits_the_budget_lands_without_one() {
-    let topic = format!("e2e-partial-escalate-{}", Uuid::new_v4());
+async fn a_message_that_misses_the_budget_finishes_with_budgeted_resends() {
+    let topic = format!("e2e-partial-resend-{}", Uuid::new_v4());
     let harness = Harness::start_budgeted(&topic, 1).await;
-    *harness.workers[0].leave_unfinished.lock().unwrap() =
-        Some(("visitor-a".to_string(), usize::MAX));
+    *harness.workers[0].leave_unfinished.lock().unwrap() = Some(("visitor-a".to_string(), 2));
 
     produce_keyed_in_one_transaction(
         &topic,
@@ -1759,9 +1767,9 @@ async fn a_message_that_never_fits_the_budget_lands_without_one() {
     assert_eq!(worker.seqs_for("visitor-a"), vec![0, 2]);
     assert_eq!(worker.seqs_for("visitor-b"), vec![1, 3]);
     assert_eq!(
-        worker.batch_sizes(),
-        vec![4, 2, 2],
-        "visitor A goes out once more with a budget, then once without"
+        worker.budgeted_batch_sizes(),
+        vec![(4, true), (2, true), (2, true)],
+        "every request carries the budget"
     );
 
     harness.stop().await;
