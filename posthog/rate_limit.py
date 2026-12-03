@@ -1381,6 +1381,17 @@ class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     rate = "500/day"
 
 
+class AIBlobBurstThrottle(PersonalApiKeyOrUserRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
+
+
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
     # Rate limit for LLM-powered summarization endpoint
     # Conservative limits to control OpenAI API costs
