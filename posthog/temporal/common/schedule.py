@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import structlog
 from asgiref.sync import async_to_sync
 from temporalio.client import (
     Client,
@@ -15,6 +16,8 @@ from temporalio.service import RPCError, RPCStatusCode
 
 if TYPE_CHECKING:
     from temporalio.common import TypedSearchAttributes
+
+logger = structlog.get_logger(__name__)
 
 
 @async_to_sync
@@ -189,6 +192,9 @@ async def a_set_schedule_paused(temporal: Client, schedule_id: str, paused: bool
     applies the patches it has received, so the next patch from this caller cannot replace this one. A patch
     from another client can still arrive in the same task and replace it, so the patch is sent again when the
     describe shows the old state.
+
+    A describe that fails does not fail the call. Temporal already accepted the patch, and a caller that
+    aborted on the error could leave a schedule paused with nothing recorded to resume it.
     """
     handle = temporal.get_schedule_handle(schedule_id)
     for _ in range(_SET_PAUSED_ATTEMPTS):
@@ -196,7 +202,12 @@ async def a_set_schedule_paused(temporal: Client, schedule_id: str, paused: bool
             await handle.pause(note=note)
         else:
             await handle.unpause(note=note)
-        if (await handle.describe()).schedule.state.paused == paused:
+        try:
+            description = await handle.describe()
+        except RPCError:
+            logger.warning("schedule_pause_not_confirmed", schedule_id=schedule_id, paused=paused, exc_info=True)
+            return
+        if description.schedule.state.paused == paused:
             return
     raise SchedulePauseNotAppliedError(f"Schedule {schedule_id} is still {'unpaused' if paused else 'paused'}")
 

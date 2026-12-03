@@ -1,12 +1,15 @@
 import pytest
 from unittest.mock import MagicMock
 
+from temporalio.service import RPCError, RPCStatusCode
+
 from posthog.temporal.common.schedule import SchedulePauseNotAppliedError, a_set_schedule_paused
 
 
 class _FakeScheduleHandle:
-    def __init__(self, reported_paused: list[bool]) -> None:
+    def __init__(self, reported_paused: list[bool], describe_error: Exception | None = None) -> None:
         self.reported_paused = reported_paused
+        self.describe_error = describe_error
         self.patches: list[str] = []
 
     async def pause(self, note=None) -> None:
@@ -16,6 +19,8 @@ class _FakeScheduleHandle:
         self.patches.append("unpause")
 
     async def describe(self) -> MagicMock:
+        if self.describe_error is not None:
+            raise self.describe_error
         description = MagicMock()
         description.schedule.state.paused = self.reported_paused.pop(0)
         return description
@@ -54,3 +59,15 @@ async def test_set_schedule_paused_raises_when_the_state_never_applies(paused):
         await a_set_schedule_paused(_client(handle), "some-schedule-id", paused)
 
     assert len(handle.patches) == 3
+
+
+@pytest.mark.parametrize("paused", [True, False], ids=["pause", "unpause"])
+@pytest.mark.asyncio
+async def test_set_schedule_paused_keeps_an_accepted_patch_when_the_describe_fails(paused):
+    # Temporal already accepted the patch, so a caller that aborted here would leave the schedule paused with
+    # nothing recorded to resume it.
+    handle = _FakeScheduleHandle([], describe_error=RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b""))
+
+    await a_set_schedule_paused(_client(handle), "some-schedule-id", paused)
+
+    assert handle.patches == ["pause" if paused else "unpause"]
