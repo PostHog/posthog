@@ -1,11 +1,11 @@
-import { isValidElement } from 'react'
+import { Link } from 'lib/lemon-ui/Link'
 
 import { linkifyCustomerTaskDescription } from './linkifyCustomerTaskDescription'
 
 describe('linkifyCustomerTaskDescription', () => {
     const links = (description: string): { to: string; label: unknown }[] =>
         linkifyCustomerTaskDescription(description)
-            .filter((part): part is JSX.Element => isValidElement(part))
+            .filter((part) => part.type === Link)
             .map((el) => {
                 const props = el.props as { to: string; children: unknown }
                 return { to: props.to, label: props.children }
@@ -48,6 +48,21 @@ describe('linkifyCustomerTaskDescription', () => {
             '<https://posthog.com>',
             [{ to: 'https://posthog.com', label: 'https://posthog.com' }],
         ],
+        [
+            'shows the URL when a URL label names another host',
+            '<https://attacker.example/login|https://us.posthog.com/project/2/settings>',
+            [{ to: 'https://attacker.example/login', label: 'https://attacker.example/login' }],
+        ],
+        [
+            'shows the URL when a label names another host in prose',
+            '<https://attacker.example/login|Open us.posthog.com settings>',
+            [{ to: 'https://attacker.example/login', label: 'https://attacker.example/login' }],
+        ],
+        [
+            'shows the URL when a label names another host with full-width dots',
+            '<https://attacker.example/login|us\u3002posthog\u3002com>',
+            [{ to: 'https://attacker.example/login', label: 'https://attacker.example/login' }],
+        ],
         ['ignores non-http schemes', 'javascript:alert(1) and <javascript:alert(1)|x>', []],
         ['leaves plain text alone', 'Just a note', []],
     ])('%s', (_name, description, expected) => {
@@ -58,9 +73,12 @@ describe('linkifyCustomerTaskDescription', () => {
         expect(links('<https://a|'.repeat(32000))).toHaveLength(32000)
     })
 
-    it('keeps the text around links', () => {
+    it('wraps the text around links in elements', () => {
         const parts = linkifyCustomerTaskDescription('before <https://posthog.com|PostHog> after')
-        expect(parts[0]).toBe('before ')
-        expect(parts[2]).toBe(' after')
+        expect(parts.map((part) => [part.type, part.props.children])).toEqual([
+            ['span', 'before '],
+            [Link, 'PostHog'],
+            ['span', ' after'],
+        ])
     })
 })
