@@ -1,3 +1,4 @@
+import gc
 from dataclasses import replace
 
 from posthog.test.base import APIBaseTest
@@ -25,6 +26,26 @@ class TestAIBlobRouting(SimpleTestCase):
         with patch("posthog.rate_limit.is_rate_limit_enabled", return_value=False):
             response = self.client.get(f"/api/projects/1/ai_blob/v1/sha256/{hash}")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestAIBlobStreamSlots(SimpleTestCase):
+    @parameterized.expand([("lock_free", False), ("lock_held", True)])
+    @override_settings(AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS=1)
+    def test_garbage_collected_slot_frees_its_reservation(self, _name: str, lock_held: bool) -> None:
+        slots = _StreamSlots()
+        slot = slots.try_reserve()
+        assert slot is not None
+        assert slots.try_reserve() is None
+
+        if lock_held:
+            with slots.lock:
+                del slot
+                gc.collect()
+        else:
+            del slot
+            gc.collect()
+
+        assert slots.try_reserve() is not None
 
 
 def _stream(
@@ -220,17 +241,24 @@ class TestAIBlobEndpoint(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("suffix", "bytes=-5", "bytes=-5"),
-            ("open_ended", "bytes=5-", "bytes=5-"),
-            ("multi_range", "bytes=0-1,4-5", None),
-            ("malformed", "bytes=abc", None),
-            ("other_unit", "items=0-1", None),
+            ("suffix", "bytes=-5", None, "bytes=-5"),
+            ("open_ended", "bytes=5-", None, "bytes=5-"),
+            ("multi_range", "bytes=0-1,4-5", None, None),
+            ("malformed", "bytes=abc", None, None),
+            ("other_unit", "items=0-1", None, None),
+            ("if_range_matches", "bytes=5-", f'"{HASH}"', "bytes=5-"),
+            ("if_range_other_etag", "bytes=5-", '"other"', None),
+            ("if_range_weak_etag", "bytes=5-", f'W/"{HASH}"', None),
+            ("if_range_date", "bytes=5-", "Wed, 21 Oct 2015 07:28:00 GMT", None),
         ]
     )
     @patch_open_object
-    def test_range_header_handling(self, _name: str, header: str, forwarded: str | None, mock_open) -> None:
+    def test_range_header_handling(
+        self, _name: str, header: str, if_range: str | None, forwarded: str | None, mock_open
+    ) -> None:
         mock_open.return_value = _stream("video/mp4", content_range="bytes 5-9/10" if forwarded else None)
-        response = self.client.get(self._url(), HTTP_RANGE=header)
+        headers = {"Range": header, **({"If-Range": if_range} if if_range else {})}
+        response = self.client.get(self._url(), headers=headers)
         assert mock_open.call_args.kwargs["byte_range"] == forwarded
         assert response.status_code == (status.HTTP_206_PARTIAL_CONTENT if forwarded else status.HTTP_200_OK)
 
@@ -270,10 +298,19 @@ class TestAIBlobEndpoint(APIBaseTest):
         _assert_bodiless_headers(response)
         mock_open.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("if_none_match_other", "If-None-Match", '"other"'),
+            ("if_unmodified_since_past", "If-Unmodified-Since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            ("if_unmodified_since_future", "If-Unmodified-Since", "Fri, 01 Jan 2100 00:00:00 GMT"),
+        ]
+    )
     @patch_open_object
-    def test_non_matching_if_none_match_serves_the_blob(self, mock_open) -> None:
+    def test_precondition_that_does_not_apply_serves_the_blob(
+        self, _name: str, header: str, value: str, mock_open
+    ) -> None:
         mock_open.return_value = _stream("image/png")
-        response = self.client.get(self._url(), HTTP_IF_NONE_MATCH='"other"')
+        response = self.client.get(self._url(), headers={header: value})
         assert response.status_code == status.HTTP_200_OK
 
     @patch_open_object

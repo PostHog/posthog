@@ -7,10 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
+import boto3
 import requests
 from boto3 import resource
 from botocore.client import Config
 from botocore.exceptions import ClientError
+from botocore.stub import Stubber
 from parameterized import parameterized
 
 import posthog.storage.object_storage as object_storage_module
@@ -450,7 +452,7 @@ class TestObjectStorageOpenObject(SimpleTestCase):
 
     def test_missing_key_is_none(self) -> None:
         mock_client = MagicMock()
-        mock_client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")  # type: ignore[arg-type]
+        mock_client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
 
         assert ObjectStorage(mock_client).open_object("test-bucket", "gone") is None
 
@@ -458,7 +460,7 @@ class TestObjectStorageOpenObject(SimpleTestCase):
         [
             (
                 "access_denied",
-                ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject"),  # type: ignore[arg-type]
+                ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject"),
                 ObjectStorageError,
             ),
             ("connection_failure", ConnectionError("connection reset"), ObjectStorageError),
@@ -474,18 +476,18 @@ class TestObjectStorageOpenObject(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("size_reported", {"Code": "InvalidRange", "ActualObjectSize": "10"}, 10),
-            ("size_missing", {"Code": "InvalidRange"}, None),
+            ("size_reported", {"ActualObjectSize": "10"}, 10),
+            ("size_missing", None, None),
         ]
     )
     def test_invalid_range_carries_the_object_size(
-        self, _name: str, error: dict[str, str], expected_size: int | None
+        self, _name: str, error_meta: dict[str, str] | None, expected_size: int | None
     ) -> None:
-        mock_client = MagicMock()
-        mock_client.get_object.side_effect = ClientError({"Error": error}, "GetObject")  # type: ignore[arg-type]
+        s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
 
-        with self.assertRaises(ObjectStorageRangeNotSatisfiable) as raised:
-            ObjectStorage(mock_client).open_object("test-bucket", "test-key", byte_range="bytes=99-")
+        with Stubber(s3) as stubber, self.assertRaises(ObjectStorageRangeNotSatisfiable) as raised:
+            stubber.add_client_error("get_object", "InvalidRange", http_status_code=416, service_error_meta=error_meta)
+            ObjectStorage(s3).open_object("test-bucket", "test-key", byte_range="bytes=99-")
         assert raised.exception.object_size == expected_size
 
     def test_unavailable_storage_has_nothing_to_open(self) -> None:

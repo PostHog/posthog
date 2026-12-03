@@ -428,7 +428,9 @@ class TestClosableAsyncStream:
         response = StreamingHttpResponse(ClosableAsyncStream(iter([b"a", b"b"]), close=close))
 
         async def collect() -> list[bytes]:
-            return [chunk async for chunk in response.streaming_content]
+            content = response.streaming_content
+            assert isinstance(content, AsyncIterator)
+            return [chunk async for chunk in content]
 
         if iterate:
             assert async_to_sync(collect)() == [b"a", b"b"]
