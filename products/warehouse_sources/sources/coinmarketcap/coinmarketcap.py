@@ -9,13 +9,16 @@ from products.warehouse_sources.sources.coinmarketcap.settings import (
     CMC_AI_PAGE_SIZE,
     COINMARKETCAP_BATCH_ENDPOINTS,
     COINMARKETCAP_ENDPOINTS,
+    COINMARKETCAP_FAN_OUT_ENDPOINTS,
     COINMARKETCAP_SNAPSHOT_ENDPOINTS,
     HISTORICAL_BACKFILL_DAYS,
     HISTORICAL_COIN_LIMIT,
     HISTORICAL_EXCHANGE_LIMIT,
     PAGE_SIZE,
     CoinMarketCapBatchEndpointConfig,
+    CoinMarketCapFanOutEndpointConfig,
     CoinUniverse,
+    FanOutParent,
     RowShape,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -26,6 +29,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     frozen,
     make_tracked_session,
+    parse_datetime_or_epoch,
     rest_api_resource,
 )
 
@@ -48,6 +52,10 @@ class CoinMarketCapResumeConfig:
     last_coin_id: int = 0
     # Last UTC day (ISO date) already yielded by a day-walking snapshot endpoint.
     last_snapshot_date: str = ""
+    # Highest parent id (string order) whose rows a fan-out endpoint has yielded in full.
+    last_parent_id: str = ""
+    # Parent a fan-out endpoint is part way through; `start` is then its next page.
+    parent_id: str = ""
 
 
 class CoinMarketCapPaginator(OffsetPaginator):
@@ -80,9 +88,15 @@ class CoinMarketCapPaginator(OffsetPaginator):
             self._has_next_page = True
 
 
+def _read_datetime(value: Any) -> Any:
+    epoch = int(value) if isinstance(value, str) and value.isdigit() else value
+    parsed = parse_datetime_or_epoch(epoch)
+    return parsed if parsed is not None else value
+
+
 def get_resource(endpoint: str) -> EndpointResource:
     config = COINMARKETCAP_ENDPOINTS[endpoint]
-    return {
+    resource: EndpointResource = {
         "name": config.name,
         "table_name": config.name,
         "write_disposition": "replace",
@@ -93,6 +107,13 @@ def get_resource(endpoint: str) -> EndpointResource:
         },
         "table_format": "delta",
     }
+    if config.datetime_fields:
+        fields = config.datetime_fields
+        resource["data_map"] = lambda row: {
+            **row,
+            **{name: _read_datetime(row[name]) for name in fields if row.get(name) is not None},
+        }
+    return resource
 
 
 def _api_session(api_key: str) -> requests.Session:
@@ -155,6 +176,26 @@ def _universe_ids(session: requests.Session, universe: CoinUniverse) -> list[int
     if universe == "top_by_market_cap":
         return _top_ids_by_rank(session, "/v1/cryptocurrency/listings/latest", "market_cap", HISTORICAL_COIN_LIMIT)
     return _top_ids_by_rank(session, "/v1/exchange/listings/latest", "volume_24h", HISTORICAL_EXCHANGE_LIMIT)
+
+
+def _category_ids(session: requests.Session) -> list[str]:
+    ids: list[str] = []
+    start = 1
+    while True:
+        rows = _get(session, "/v1/cryptocurrency/categories", {"start": start, "limit": PAGE_SIZE}).get("data") or []
+        ids.extend(str(row["id"]) for row in rows if isinstance(row, dict) and row.get("id") is not None)
+        if len(rows) < PAGE_SIZE:
+            return ids
+        start += PAGE_SIZE
+
+
+def _fan_out_parent_ids(session: requests.Session, parent: FanOutParent) -> list[str]:
+    if parent == "categories":
+        ids = _category_ids(session)
+    else:
+        ids = [str(parent_id) for parent_id in _universe_ids(session, parent)]
+    # Sorted as strings, because resume compares parent ids as strings.
+    return sorted(set(ids))
 
 
 def _coin_entries(data: Any) -> Iterator[dict[str, Any]]:
@@ -278,6 +319,81 @@ def _batch_source(
     )
 
 
+def get_fan_out_rows(
+    api_key: str,
+    endpoint: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[CoinMarketCapResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    config = COINMARKETCAP_FAN_OUT_ENDPOINTS[endpoint]
+    session = _api_session(api_key)
+
+    parent_ids = _fan_out_parent_ids(session, config.parent)
+    resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    last_parent_id = resume_config.last_parent_id if resume_config is not None else ""
+    if last_parent_id:
+        logger.debug(f"CoinMarketCap: resuming {endpoint} after parent {last_parent_id}")
+        parent_ids = [parent_id for parent_id in parent_ids if parent_id > last_parent_id]
+
+    for parent_id in parent_ids:
+        start = resume_config.start if resume_config is not None and resume_config.parent_id == parent_id else 1
+        while True:
+            body = _get(
+                session,
+                config.path,
+                {**config.extra_params, "id": parent_id, "start": start, "limit": config.page_size},
+            )
+            rows, page_length = _fan_out_rows(config, body.get("data"))
+            has_more = not config.single_page and page_length >= config.page_size
+            if has_more:
+                state = CoinMarketCapResumeConfig(
+                    last_parent_id=last_parent_id, parent_id=parent_id, start=start + config.page_size
+                )
+            else:
+                state = CoinMarketCapResumeConfig(last_parent_id=parent_id)
+            resumable_source_manager.save_state(state)
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+            if not has_more:
+                break
+            start += config.page_size
+        last_parent_id = parent_id
+
+
+def _fan_out_rows(config: CoinMarketCapFanOutEndpointConfig, data: Any) -> tuple[list[dict[str, Any]], int]:
+    """Rows of one fan-out page, each carrying its parent's fields, and the raw length of the page."""
+    if not isinstance(data, dict):
+        return [], 0
+    items = data.get(config.list_key)
+    items = items if isinstance(items, list) else []
+    parent = {column: data.get(name) for name, column in config.parent_fields.items()}
+    return [{**item, **parent} for item in items if isinstance(item, dict)], len(items)
+
+
+def _fan_out_source(
+    api_key: str,
+    endpoint: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[CoinMarketCapResumeConfig],
+) -> SourceResponse:
+    config = COINMARKETCAP_FAN_OUT_ENDPOINTS[endpoint]
+
+    return SourceResponse(
+        name=endpoint,
+        items=lambda: get_fan_out_rows(
+            api_key=api_key,
+            endpoint=endpoint,
+            logger=logger,
+            resumable_source_manager=resumable_source_manager,
+        ),
+        primary_keys=list(config.primary_keys),
+        partition_count=1,
+        partition_size=1,
+    )
+
+
 def _last_published_snapshot_date(now: datetime.datetime) -> datetime.date:
     """Most recent UTC day whose ranked snapshot CoinMarketCap has published.
 
@@ -385,6 +501,14 @@ def coinmarketcap_source(
             logger=logger,
             resumable_source_manager=resumable_source_manager,
             db_incremental_field_last_value=db_incremental_field_last_value,
+        )
+
+    if endpoint in COINMARKETCAP_FAN_OUT_ENDPOINTS:
+        return _fan_out_source(
+            api_key=api_key,
+            endpoint=endpoint,
+            logger=logger,
+            resumable_source_manager=resumable_source_manager,
         )
 
     if endpoint in COINMARKETCAP_BATCH_ENDPOINTS:

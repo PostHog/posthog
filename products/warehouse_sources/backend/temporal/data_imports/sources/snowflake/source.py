@@ -359,6 +359,11 @@ class SnowflakeSource(SQLSource[SnowflakeSourceConfig], ResumableSource[Snowflak
             # Snowflake error 250001 (08001): the user's password has expired. Snowflake requires it
             # to be changed via the web console before any login can succeed, so retrying never works.
             "Specified password has expired": "Your Snowflake password has expired. Please change it in the Snowflake web console (or switch to key-pair authentication), then resync.",
+            # Snowflake error 394401 (08001): the credential in the password field is a Programmatic
+            # Access Token, which Snowflake issues with a fixed expiration date. Once it passes, every
+            # connection attempt is rejected the same way until the customer issues a new one, so
+            # retrying can never succeed.
+            "Programmatic access token is expired": "Your Snowflake programmatic access token has expired. Please generate a new one in the Snowflake web console (or switch to key-pair authentication), then resync.",
             "MFA authentication is required": _MFA_ENFORCED_MESSAGE.format(action="resync."),
             # The account enforces Duo Security multi-factor auth for this user, so the
             # connector's login is rejected (250001 / 08001). An unattended sync can't answer a

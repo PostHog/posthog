@@ -3,7 +3,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 
-const { buildProperties } = require('./trunk-lane-telemetry')
+const { allKnownTargets } = require('./trunk-impacted-targets')
+const { buildProperties, describeClaims } = require('./trunk-lane-telemetry')
 
 // Stands in for the enumerated set a widening decision now uploads.
 const UNIVERSE = ['fe:core', 'fe:product:alpha', 'prose', 'py:core', 'py:product:alpha']
@@ -90,4 +91,59 @@ test('the cross-lane verdict and its files ride along, or report unknown', () =>
     assert.equal(wide.cross_lane_heavy_file_count, 150)
 
     assert.equal(buildProperties(['nodejs/src/y.ts'], ['node:ingestion'], UNIVERSE).cross_lane, null)
+})
+
+// Enough of a lane context for a product backend file, a workflow and prose. alpha is isolated
+// and has no watched set, so any backend file of it cascades to its importer beta.
+const CLAIMS_CONTEXT = {
+    products: ['alpha', 'beta', 'gamma'],
+    services: [],
+    isolatedProducts: new Set(['alpha']),
+    rustInventory: { crateNames: new Set(), byDir: [] },
+    importGraph: {
+        graph: new Map(),
+        importDependents: (changed) => (changed.includes('alpha') ? ['beta'] : []),
+    },
+    deletedFiles: new Set(),
+}
+const HOGLINT_READ = { watched_status: 'ok', watched_digest: 'abc123' }
+
+// Later narrowing needs the full claim and the files behind each lane: the event keeps 20
+// targets and no per-file attribution, so a widened PR cannot be traced to the file that widened it.
+test('the claims keep every target and name the files behind each claim', () => {
+    const everything = allKnownTargets(CLAIMS_CONTEXT)
+    const files = ['products/alpha/backend/api.py', '.github/workflows/ci.yml', 'docs/readme.md']
+    const claims = describeClaims(files, everything, CLAIMS_CONTEXT, HOGLINT_READ)
+
+    assert.deepEqual(claims.targets, everything)
+    assert.equal(claims.is_all, true)
+    assert.deepEqual(claims.hoglint, HOGLINT_READ)
+    assert.match(claims.policy, /^[0-9a-f]{16}$/)
+    assert.deepEqual(claims.by_file, [
+        { targets: ['py:product:alpha', 'py:product:beta'], files: ['products/alpha/backend/api.py'] },
+        { targets: everything, files: ['.github/workflows/ci.yml'] },
+        { targets: ['prose'], files: ['docs/readme.md'] },
+    ])
+})
+
+// The upload waits for the compute job, so attribution must not start the Hoglint run that the
+// target computation skipped. A product file then claims what it claims without Hoglint's answer.
+test('without a Hoglint answer a product file is attributed every backend lane', () => {
+    const claims = describeClaims(['products/alpha/backend/api.py'], ['py:product:alpha'], CLAIMS_CONTEXT, {
+        watched_status: '',
+        watched_digest: null,
+    })
+    assert.deepEqual(claims.by_file, [
+        {
+            targets: ['py:core', 'py:product:alpha', 'py:product:beta', 'py:product:gamma'],
+            files: ['products/alpha/backend/api.py'],
+        },
+    ])
+})
+
+test('the claims of a run without a file list hold the sentinel and no attribution', () => {
+    const claims = describeClaims([], 'ALL', null, { watched_status: '', watched_digest: null })
+    assert.equal(claims.targets, 'ALL')
+    assert.equal(claims.is_all, true)
+    assert.equal(claims.by_file, null)
 })

@@ -4,6 +4,7 @@ from products.warehouse_sources.sources.coingecko._config import CoinGeckoSource
 from products.warehouse_sources.sources.coingecko.coingecko import (
     NO_COINS_ERROR,
     NO_EXCHANGES_ERROR,
+    NO_SUPPLY_BREAKDOWN_ERROR,
     PLAN_DEMO,
     PLAN_PRO,
     CoinGeckoResumeConfig,
@@ -75,9 +76,9 @@ Create a key in your [CoinGecko developer dashboard](https://www.coingecko.com/e
 
 CoinGecko enforces tight per-minute rate limits and monthly credit caps, especially on the Demo plan, so large tables may take a while to sync.
 
-The market pairs, historical chart and OHLC tables are per coin, so they only sync once you list the coins you want. The exchange pairs and exchange volume chart tables are per exchange, so they only sync once you list the exchanges you want.
+The market pairs, historical chart, OHLC and supply breakdown tables are per coin, so they only sync once you list the coins you want. The exchange pairs and exchange volume chart tables are per exchange, so they only sync once you list the exchanges you want.
 
-The global market cap chart, exchange volume chart and NFT market tables need a Pro key on the Analyst plan or above.""",
+The global market cap chart, exchange volume chart, supply breakdown and NFT market tables need a Pro key on the Analyst plan or above.""",
             iconPath="/static/services/coingecko.png",
             docsUrl="https://posthog.com/docs/cdp/sources/coingecko",
             fields=cast(
@@ -109,7 +110,7 @@ The global market cap chart, exchange volume chart and NFT market tables need a 
                         required=False,
                         placeholder="bitcoin, ethereum, solana",
                         secret=False,
-                        caption=f"Comma-separated list of CoinGecko coin IDs, as they appear in the `coins_list` table. Up to {MAX_COINS} coins. The market pairs, historical chart and OHLC tables need this. The market-wide tables sync without it.",
+                        caption=f"Comma-separated list of CoinGecko coin IDs, as they appear in the `coins_list` table. Up to {MAX_COINS} coins. The market pairs, historical chart, OHLC and supply breakdown tables need this. The market-wide tables sync without it.",
                     ),
                     SourceFieldInputConfig(
                         name="exchange_ids",
@@ -149,6 +150,7 @@ The global market cap chart, exchange volume chart and NFT market tables need a 
             "401 Client Error: Unauthorized for url: https://pro-api.coingecko.com": "Your CoinGecko Pro API key is invalid or has been revoked. Create a new Pro key in your CoinGecko dashboard, then reconnect.",
             NO_COINS_ERROR: "Add at least one coin ID in the source settings to sync this table.",
             NO_EXCHANGES_ERROR: "Add at least one exchange ID in the source settings to sync this table.",
+            NO_SUPPLY_BREAKDOWN_ERROR: "CoinGecko has no supply breakdown for any of the configured coins. Add a coin that has one to sync this table.",
         }
 
     def get_schemas(

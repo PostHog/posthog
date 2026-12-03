@@ -2460,7 +2460,7 @@ class BatchQueue:
         ``spare_runs_with_progress=False`` drops the sparing rule. Pass it when the
         incoming run overwrites the table regardless, which is a fresh non-resume
         ``full_refresh``: its batch 0 writes with ``mode="overwrite"`` (``should_overwrite_table``
-        in ``load/processor.py``, applied in the full_refresh branch of ``core/delta/writer.py``),
+        in ``load/batch_write.py``, applied in the full_refresh branch of ``core/delta/writer.py``),
         so every row an older attempt loaded is discarded the moment this run starts. Sparing
         those runs protects nothing, and leaves their batches to drain through the serial
         per-(team, schema) gate — holding the queue head for hours to write data that has

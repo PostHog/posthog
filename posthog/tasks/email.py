@@ -3,7 +3,8 @@ import json
 import uuid
 import hashlib
 import datetime
-from collections.abc import Collection
+import dataclasses
+from collections.abc import Collection, Sequence
 from enum import Enum
 from typing import Any, Literal, Optional, cast
 
@@ -71,6 +72,7 @@ from products.conversations.backend.models import Ticket
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
 from products.workflows.backend.facade import api as workflows_api
+from products.workflows.backend.facade.contracts import WorkflowWithUnusableSenders
 
 logger = structlog.get_logger(__name__)
 
@@ -1012,19 +1014,18 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     message.send()
 
 
-@shared_task(**EMAIL_TASK_KWARGS)
-@with_team_scope()
-def send_workflow_email_sender_unusable(
-    team_id: int,
-    hog_flow_id: str,
-    hog_flow_name: str,
-    steps: list[dict[str, Any]],
-    sender_ids: list[str | None],
-    created_by_id: int | None = None,
-) -> None:
+# These bound one email however many workflows or steps break. Names are cut after sanitizing, which can grow them.
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
+WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX = 400
+WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX = 200
+
+
+def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
     """
-    Tell a project's admins and the workflow's creator that a live workflow's email steps have no sender,
-    or send from a sender that is deleted or whose domain isn't verified, so those sends fail.
+    Tell a project's admins, and each workflow's creator, about the live workflows whose email steps have no sender,
+    or send from a sender that is deleted or whose domain isn't verified, so those sends fail. Each person hears
+    only about the workflows they can view.
     """
     if not is_email_available(with_absolute_urls=True):
         return
@@ -1032,41 +1033,115 @@ def send_workflow_email_sender_unusable(
     # The workflow detail route refuses every request to such an organization, so nobody can open the workflow.
     if team.organization.is_pending_deletion or team.organization.is_active is False:
         return
-    recipients = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
-    creator = User.objects.filter(id=created_by_id, is_active=True).first() if created_by_id else None
-    if creator:
-        recipients.add(creator)
-    viewers = workflows_api.users_who_can_view_workflow(
-        team=team, workflow_id=hog_flow_id, created_by_id=created_by_id, users=recipients
-    )
-    if not viewers:
-        return
-    broken = [
-        sorted(str(sender_id) for sender_id in sender_ids),
-        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
-        sorted(
-            [str(step.get("id")), bool(step.get("no_sender")), bool(step.get("missing")), bool(step.get("unverified"))]
-            for step in steps
-        ),
-    ]
-    senders_digest = hashlib.sha256(json.dumps(broken).encode()).hexdigest()
-    workflow_label = _without_links(single_line(hog_flow_name or "an unnamed workflow"))
+    admins = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
+    creators = User.objects.filter(
+        id__in={workflow.created_by_id for workflow in workflows if workflow.created_by_id}, is_active=True
+    ).in_bulk()
+    workflows_by_reader: dict[User, list[WorkflowWithUnusableSenders]] = {}
+    for workflow in workflows:
+        creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
+        audience = (admins | {creator}) if creator else admins
+        for user in workflows_api.users_who_can_view_workflow(
+            team=team, workflow_id=workflow.id, created_by_id=workflow.created_by_id, users=audience
+        ):
+            workflows_by_reader.setdefault(user, []).append(workflow)
+    readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
+    for user, readable in workflows_by_reader.items():
+        readers_by_workflows.setdefault(tuple(workflow.id for workflow in readable), []).append(user)
     team_label = _without_links(single_line(str(team)))
+    for readers in readers_by_workflows.values():
+        _send_workflow_email_sender_unusable(team, team_label, workflows_by_reader[readers[0]], readers)
+
+
+def _send_workflow_email_sender_unusable(
+    team: Team, team_label: str, workflows: list[WorkflowWithUnusableSenders], readers: list[User]
+) -> None:
+    shown = _shown_workflows(workflows)
+    unlisted = workflows[len(shown) :]
+    hidden_steps = [
+        len(workflow.steps) - len(shown_workflow.steps) for workflow, shown_workflow in zip(workflows, shown)
+    ]
+    # A change to a workflow or step the email doesn't list, that leaves the email the same, sends nothing.
+    readable_breakage = hashlib.sha256(
+        json.dumps(
+            [
+                sorted([*_broken_senders(workflow), hidden] for workflow, hidden in zip(shown, hidden_steps)),
+                len(unlisted),
+            ]
+        ).encode()
+    )
+    listed = [
+        {
+            "name": _shortened(
+                _without_links(single_line(workflow.name or "an unnamed workflow")),
+                WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX,
+            ),
+            "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
+            "steps": [
+                {
+                    "name": _shortened(_without_links(step.name or ""), WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX),
+                    "no_sender": step.has_no_sender,
+                    "missing": any(not sender.unverified for sender in step.senders),
+                    "unverified": any(sender.unverified for sender in step.senders),
+                }
+                for step in workflow.steps
+            ],
+            "hidden_steps": hidden,
+        }
+        for workflow, hidden in zip(shown, hidden_steps)
+    ]
+    source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
     message = EmailMessage(
-        campaign_key=f"workflow_email_sender_unusable_{hog_flow_id}_{senders_digest[:32]}",
-        subject=f"Emails from '{workflow_label}' in project '{team_label}' are failing",
+        campaign_key=f"workflow_email_sender_unusable_{team.id}_{readable_breakage.hexdigest()[:32]}",
+        subject=f"Emails from {source} in project '{team_label}' are failing",
         template_name="workflow_email_sender_unusable",
         template_context={
             "team_name": team_label,
-            "hog_flow_name": workflow_label,
-            "steps": [{**step, "name": _without_links(str(step.get("name") or ""))} for step in steps],
-            "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
+            "workflows": listed,
+            "workflow_count": len(workflows),
+            "unlisted_count": len(workflows) - len(listed),
+            "workflows_path": f"/project/{team.id}/workflows",
+            "broadcasts_path": f"/project/{team.id}/broadcasts",
+            "transactional_path": f"/project/{team.id}/transactional",
             "channels_path": f"/project/{team.id}/workflows/channels",
         },
     )
-    for user in viewers:
+    for user in readers:
         message.add_user_recipient(user)
     message.send()
+
+
+def _shown_workflows(workflows: list[WorkflowWithUnusableSenders]) -> list[WorkflowWithUnusableSenders]:
+    """The workflows one email lists, each with only the steps it lists."""
+    shown: list[WorkflowWithUnusableSenders] = []
+    steps_left = WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
+    for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]:
+        if steps_left <= 0:
+            break
+        shown.append(dataclasses.replace(workflow, steps=workflow.steps[:steps_left]))
+        steps_left -= len(workflow.steps)
+    return shown
+
+
+def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:
+    return [
+        workflow.id,
+        sorted(str(sender_id) for sender_id in workflow.sender_ids),
+        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
+        sorted(
+            [
+                step.id,
+                step.has_no_sender,
+                any(not sender.unverified for sender in step.senders),
+                any(sender.unverified for sender in step.senders),
+            ]
+            for step in workflow.steps
+        ),
+    ]
+
+
+def _shortened(value: str, max_length: int) -> str:
+    return value if len(value) <= max_length else f"{value[: max_length - 1]}…"
 
 
 def _without_links(value: str) -> str:
