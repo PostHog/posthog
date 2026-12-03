@@ -36,7 +36,7 @@ function sendExample(templateKey: string | undefined): typeof WELCOME_EXAMPLE {
               templateKey,
               subject: 'Your subject',
               html: '<p>Your content</p>',
-              idempotencyKey: `${templateKey}-jane-distinct-id`,
+              idempotencyKey: 'unique-send-id-123',
           }
         : WELCOME_EXAMPLE
 }

@@ -100,14 +100,17 @@ describe('sendFromCodeSnippet', () => {
         )
     })
 
-    test.each<SendFromCodeSdk>(['node', 'python', 'curl'])('sends the given template key from %s', (sdk) => {
-        const code = sendFromCodeSnippet(sdk, { ...input(null), templateKey: 'password-reset' }).code
+    test.each<SendFromCodeSdk>(['node', 'python', 'curl'])(
+        'sends the longest template key the API takes from %s, with an idempotency key it accepts',
+        (sdk) => {
+            const templateKey = 'k'.repeat(256)
 
-        expect(sentParams(sdk, code)).toMatchObject({
-            templateKey: 'password-reset',
-            idempotencyKey: 'password-reset-jane-distinct-id',
-        })
-    })
+            const sent = sentParams(sdk, sendFromCodeSnippet(sdk, { ...input(null), templateKey }).code)
+
+            expect(sent.templateKey).toEqual(templateKey)
+            expect(String(sent.idempotencyKey).length).toBeLessThanOrEqual(255)
+        }
+    )
 
     test.each<SendFromCodeSdk>(['node', 'python', 'curl'])('sends no sender from %s without one', (sdk) => {
         expect(sentParams(sdk, sendFromCodeSnippet(sdk, input(null)).code)).not.toHaveProperty('from')
