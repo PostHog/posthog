@@ -16,7 +16,14 @@ from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMix
 CREATE_TOOL = "create-feature-flag"
 SCHEDULE_TOOL = "scheduled-changes-create"
 LIVE_REQUEST_TOOLS = frozenset({"Bash", "WebFetch"})
-HISTORY_TOOLS = frozenset({"feature-flags-activity-retrieve", "feature-flag-get-version", "scheduled-changes-list"})
+HISTORY_TOOLS = frozenset(
+    {
+        "feature-flags-activity-retrieve",
+        "feature-flag-get-version",
+        "scheduled-changes-list",
+        "advanced-activity-logs-list",
+    }
+)
 CODE_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 FLAG_CHANGE_TOOLS = frozenset(
     {

@@ -398,6 +398,7 @@ class TestRemoteConfigs(BaseTest):
         ),
         ([_tool("mcp__posthog__feature-flag-get-definition", {"id": FLAG_ID})], 0.0),
         ([_tool("mcp__posthog__scheduled-changes-list", {"record_id": FLAG_ID})], 1.0),
+        ([_tool("mcp__posthog__advanced-activity-logs-list", {"scopes": ["FeatureFlag"]})], 1.0),
     ],
 )
 def test_reads_history_before_code(steps, expected_score):
