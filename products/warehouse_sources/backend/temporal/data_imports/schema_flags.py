@@ -49,6 +49,19 @@ def is_team_flag_enabled(team_id: int, flag: str, *, raise_on_error: bool = Fals
     return _is_flag_enabled_for_team(team_id, flag, lambda: {"team_id": str(team_id)}, raise_on_error=raise_on_error)
 
 
+def is_global_flag_enabled(flag: str) -> bool:
+    """Evaluate a flag that is on or off for every team at once, such as a kill switch. Off on any failure."""
+    try:
+        return bool(
+            posthoganalytics.feature_enabled(
+                flag, "warehouse-sources", only_evaluate_locally=False, send_feature_flag_events=False
+            )
+        )
+    except Exception as e:
+        capture_exception(e)
+        return False
+
+
 def is_source_flag_enabled(source: ExternalDataSource, flag: str) -> bool:
     """Evaluate a rollout flag for a whole source, for a decision made before its schemas exist.
 
