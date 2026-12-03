@@ -287,6 +287,9 @@ tasks:
     tasks:setup:
         click: hogli_commands.tasks.setup:tasks_setup
         description: Set up env for local Modal runs
+    tasks:funnel:
+        click: hogli_commands.tasks.funnel:tasks_funnel
+        description: Expose dev stack to sandboxes
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup

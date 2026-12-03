@@ -139,6 +139,8 @@ run() {
   # shellcheck disable=SC1090
   . "$ENV_FILE"
   export DEVBOX_SECRETS_LENT=1
+  DEVBOX_SECRETS_NAMES=$(sed -E 's/^export ([^=]+)=.*/\1/' "$ENV_FILE" | paste -sd ' ' -)
+  export DEVBOX_SECRETS_NAMES
   exec "$@"
 }
 

@@ -17,7 +17,7 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder
-from hogli_commands.tasks import _shared
+from hogli_commands.tasks import _shared, funnel
 from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
@@ -25,6 +25,7 @@ from hogli_commands.tasks._shared import (
     GATEWAY_PRODUCT,
     GATEWAY_URL,
     LEGACY_KEYS,
+    LENT_RESTART_COMMAND,
     MODAL_KEYS,
     PROVIDER,
     RESTART_COMMAND,
@@ -50,6 +51,9 @@ ENV_EXAMPLE = ".env.example"
 JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
+LENT_MARKER = "DEVBOX_SECRETS_LENT"
+LENT_NAMES = "DEVBOX_SECRETS_NAMES"
+LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
 OP_MARKER = "op://"
@@ -67,12 +71,13 @@ REASON_INDENT = " " * 11
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
-Action = Literal["add", "update", "disable", "keep", "manual"]
+Action = Literal["add", "update", "disable", "remove", "keep", "manual"]
 NO_CHANGE_ACTIONS: tuple[Action, ...] = ("keep", "manual")
 ACTION_STYLES: dict[Action, dict[str, Any]] = {
     "add": {"fg": "green"},
     "update": {"fg": "yellow"},
     "disable": {"fg": "red"},
+    "remove": {"fg": "red"},
     "manual": {"fg": "magenta"},
     "keep": {"dim": True},
 }
@@ -80,6 +85,7 @@ SUMMARY_LABELS: dict[Action, str] = {
     "add": "to add",
     "update": "to update",
     "disable": "to disable",
+    "remove": "to remove",
     "manual": "manual",
     "keep": "unchanged",
 }
@@ -107,12 +113,20 @@ class Row:
     notable: bool = False
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Edits:
+    assign: dict[str, dict[str, str]]
+    disable: dict[str, set[str]]
+    remove: dict[str, set[str]]
+
+
 @dataclass(frozen=True)
 class Plan:
     rows: tuple[Row, ...]
     remaining: Mapping[str, str]
     funnel_dns: str | None
     verified_token: str | None
+    lent: Mapping[str, str]
 
     @property
     def changes(self) -> tuple[Row, ...]:
@@ -222,23 +236,51 @@ def tasks_setup(
     writes: tuple[Write, ...] = ()
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
-        assign, disable = _edits(plan.changes)
-        mint_files = [row.file for row in plan.changes if row.key == TOKEN_KEY and row.new is None]
+        edits = _edits(plan.changes)
+        mint_files = [
+            row.file
+            for row in plan.changes
+            if row.key == TOKEN_KEY and row.action in ("add", "update") and row.new is None
+        ]
         if mint_files:
             token = mint_token(remaining)
             if token is not None:
                 for file in mint_files:
-                    assign[file][TOKEN_KEY] = token
-        writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
+                    edits.assign[file][TOKEN_KEY] = token
+        writes = write_env(
+            root,
+            texts,
+            edits.assign,
+            edits.disable,
+            remove=edits.remove,
+            on_write=_ignore_write if as_json else print_write,
+        )
 
     final = parsed_env(read_env(root))
-    checks = _checks(final, plan.funnel_dns, plan.verified_token)
+    checks = _checks(final, plan.funnel_dns, plan.verified_token, plan.lent)
     for check in checks:
         if check.step is not None:
             remaining.setdefault(check.topic, check.step)
     _render(plan, Outcome(remaining, checks, writes, dry_run=False), as_json=as_json)
+    if plan.funnel_dns and not unattended and not yes and _terminal() and not os.environ.get("CODER_WORKSPACE_NAME"):
+        _offer_funnel()
     if non_interactive and remaining:
         raise SystemExit(1)
+
+
+def _offer_funnel() -> None:
+    try:
+        if funnel.is_up():
+            return
+    except click.ClickException:
+        return
+    echo()
+    if click.confirm("Start the funnel now?", default=True):
+        _start_funnel()
+
+
+def _start_funnel() -> None:
+    click.get_current_context().invoke(funnel.up, devbox_target=None, dry_run=False, non_interactive=False)
 
 
 def _terminal() -> bool:
@@ -258,12 +300,14 @@ def build_plan(
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
+    lent = _lent(environ)
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
-    desired.update(_modal_desired(current, remaining, op_ready))
+    if not all(key in lent for key in MODAL_KEYS):
+        desired.update(_modal_desired(current, remaining, op_ready))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"], products)
-    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
+    token = None if TOKEN_KEY in lent else _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
     if token is not None:
         desired[TOKEN_KEY] = token
 
@@ -286,10 +330,17 @@ def build_plan(
     for row in unsafe:
         remaining[f"unsafe:{row.key}"] = f"Set {row.key} in {row.file} by hand"
     rows = [row for row in rows if row not in unsafe]
-    rows.extend(_disable_rows(parsed, set(desired)))
+    rows.extend(_disable_rows(parsed, lent, set(desired)))
     remaining.update(_shell_overrides(parsed, environ, desired))
     verified_token = token.value if token is not None and "token" not in remaining else None
-    return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token)
+    return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token, lent=lent)
+
+
+def _lent(environ: Mapping[str, str]) -> dict[str, str]:
+    if environ.get(LENT_MARKER) != "1":
+        return {}
+    names = set(environ.get(LENT_NAMES, "").split())
+    return {key: environ[key] for key in SECRET_KEYS & names if environ.get(key)}
 
 
 def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
@@ -336,11 +387,17 @@ def _shell_overrides(
     return {f"shell:{key}": (f"{key} is set only in your shell: re-activate flox or unset it") for key in stale}
 
 
-def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]], managed: set[str]) -> list[Row]:
+def _disable_rows(
+    parsed: Mapping[str, Mapping[str, list[str]]], lent: Mapping[str, str], managed: set[str]
+) -> list[Row]:
     rows: list[Row] = []
     for file in (ENV, ENV_LOCAL):
+        for key in sorted(lent):
+            values = [value for value in parsed[file].get(key, []) if value]
+            if values:
+                rows.append(Row(key, file, values[-1], None, "remove", LENT_REASON))
         for key, values in parsed[file].items():
-            reason = _stale_reason(key, values, managed)
+            reason = _stale_reason(key, values, managed | set(lent))
             if reason is not None:
                 rows.append(Row(key, file, _origin(values[-1]), None, "disable", reason))
     return rows
@@ -446,15 +503,18 @@ def _new_jwt_key() -> str:
 
 
 def _token_desired(
-    current: str | None, refresh_token: bool, non_interactive: bool, remaining: dict[str, str]
+    current: str | None,
+    refresh_token: bool,
+    non_interactive: bool,
+    remaining: dict[str, str],
 ) -> Desired | None:
+    replaceable = not current or current.startswith("phe_")
     problem = token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "live")
     if non_interactive:
         remaining["token"] = token_step(problem)
         return Desired(current, f"needs refresh: {problem}") if current is not None else None
-    replaceable = not current or current.startswith("phe_")
     return Desired(None, f"mint in browser: {problem}", overwrite_ok=replaceable)
 
 
@@ -511,6 +571,8 @@ def _summary(rows: tuple[Row, ...]) -> str:
 def _placeholder(row: Row) -> str:
     if row.action == "disable":
         return "commented out"
+    if row.action == "remove":
+        return "removed"
     return "new token"
 
 
@@ -547,25 +609,33 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         raise click.ClickException("Aborted, nothing changed")
 
 
-def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
-    assign: dict[str, dict[str, str]] = {ENV: {}, ENV_LOCAL: {}}
-    disable: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
+def _edits(changes: tuple[Row, ...]) -> Edits:
+    edits = Edits(
+        assign={ENV: {}, ENV_LOCAL: {}},
+        disable={ENV: set(), ENV_LOCAL: set()},
+        remove={ENV: set(), ENV_LOCAL: set()},
+    )
     for row in changes:
         if row.action == "disable":
-            disable[row.file].add(row.key)
+            edits.disable[row.file].add(row.key)
+        elif row.action == "remove":
+            edits.remove[row.file].add(row.key)
         elif row.new is not None:
-            assign[row.file][row.key] = row.new
-    return assign, disable
+            edits.assign[row.file][row.key] = row.new
+    return edits
 
 
 def _checks(
-    final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
+    final: Mapping[str, Mapping[str, list[str]]],
+    funnel_dns: str | None,
+    verified_token: str | None,
+    lent: Mapping[str, str],
 ) -> tuple[Check, ...]:
-    modal_ok = all(effective(final, key) for key in MODAL_KEYS) or (
+    modal_ok = all(lent.get(key) or effective(final, key) for key in MODAL_KEYS) or (
         not any(effective(final, key) for key in MODAL_KEYS)
         and _shared.modal_toml_token(_shared.MODAL_TOML_PATH) is not None
     )
-    token = effective(final, TOKEN_KEY)
+    token = lent.get(TOKEN_KEY) or effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"
     funnel_label = f"Funnel host {funnel_dns}" if funnel_dns else "Tailscale connected"
@@ -580,14 +650,18 @@ def _render(plan: Plan, outcome: Outcome, *, as_json: bool) -> None:
     if as_json:
         echo(json.dumps(_json_report(plan, outcome), indent=2))
         return
-    _print_outcome(outcome)
+    _print_outcome(outcome, _restart_command(plan))
 
 
 def _ignore_write(_write: Write) -> None:
     return None
 
 
-def _print_outcome(outcome: Outcome) -> None:
+def _restart_command(plan: Plan) -> str:
+    return LENT_RESTART_COMMAND if plan.lent else RESTART_COMMAND
+
+
+def _print_outcome(outcome: Outcome, restart: str) -> None:
     if outcome.checks:
         echo()
         echo(click.style("Checks", bold=True))
@@ -597,7 +671,7 @@ def _print_outcome(outcome: Outcome) -> None:
     if outcome.writes:
         echo()
         echo(RESTART_TEXT)
-        echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+        echo(click.style(f"  {restart}", fg="cyan"))
     if outcome.dry_run:
         echo()
         echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
@@ -622,5 +696,5 @@ def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
         "writes": [{"file": write.file, "backup": write.backup} for write in outcome.writes],
         "checks": [{"label": check.label, "ok": check.ok} for check in outcome.checks],
         "remaining": [{"topic": topic, "step": step} for topic, step in outcome.remaining.items()],
-        "restart": RESTART_COMMAND if outcome.writes else None,
+        "restart": _restart_command(plan) if outcome.writes else None,
     }

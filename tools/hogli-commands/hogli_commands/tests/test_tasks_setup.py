@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import json
 import subprocess
 from dataclasses import dataclass, field
@@ -45,6 +46,8 @@ class Sandbox:
     token_expires_in: timedelta = timedelta(hours=12)
     token_remaining_usd: float | None = None
     terminal: bool = False
+    funnel_up: bool = False
+    funnel_starts: list[bool] = field(default_factory=list)
     minted: list[tuple[float | None, int | None]] = field(default_factory=list)
 
     def write(self, name: str, text: str) -> None:
@@ -86,11 +89,14 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
     monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
+    monkeypatch.setattr(setup.funnel, "is_up", lambda: box.funnel_up)
+    monkeypatch.setattr(setup, "_start_funnel", lambda: box.funnel_starts.append(True))
     monkeypatch.setattr(_shared, "_today", lambda: "20261127")
     monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     monkeypatch.setattr(setup, "_new_jwt_key", lambda: _NEW_JWT)
-    for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
-        monkeypatch.delenv(key, raising=False)
+    for key in list(os.environ):
+        if key.startswith(("SANDBOX_", "MODAL_")):
+            monkeypatch.delenv(key, raising=False)
     return box
 
 
@@ -367,6 +373,40 @@ def test_modal_keys_become_a_remaining_step_without_op_or_with_half_a_token(
     assert result.exit_code == exit_code, result.output
     assert setup.MODAL_STEP in _flat(result.stdout)
     assert "MODAL_TOKEN_SECRET" not in env_file.values(sandbox.read(".env.local"))
+
+
+@pytest.mark.parametrize(
+    "names,removed",
+    [
+        ("SANDBOX_AI_GATEWAY_DEV_TOKEN MODAL_TOKEN_ID MODAL_TOKEN_SECRET", (_OLD_TOKEN, _MODAL_ID, _MODAL_SECRET)),
+        ("SANDBOX_AI_GATEWAY_DEV_TOKEN", (_OLD_TOKEN,)),
+    ],
+)
+def test_lent_secrets_leave_disk_and_backups_without_a_mint(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, names: str, removed: tuple[str, ...]
+) -> None:
+    sandbox.write(".env", _CONFIGURED)
+    sandbox.write(".env.bak-tasks-setup-20261101", _CONFIGURED)
+    lent = {
+        "DEVBOX_SECRETS_LENT": "1",
+        "DEVBOX_SECRETS_NAMES": names,
+        "SANDBOX_AI_GATEWAY_DEV_TOKEN": _NEW_TOKEN,
+        "MODAL_TOKEN_ID": _MODAL_ID,
+        "MODAL_TOKEN_SECRET": _MODAL_SECRET,
+    }
+    for key, value in lent.items():
+        monkeypatch.setenv(key, value)
+
+    result = sandbox.run("--json", "--yes")
+
+    report = json.loads(result.stdout)
+    on_disk = "".join(sandbox.snapshot().values())
+    assert result.exit_code == 0, result.output
+    assert sandbox.minted == []
+    assert [secret for secret in removed if secret in on_disk] == []
+    assert [secret for secret in (_MODAL_ID, _MODAL_SECRET) if secret not in removed and secret not in on_disk] == []
+    assert not {"modal", "token"} & {item["topic"] for item in report["remaining"]}
+    assert report["restart"] == _shared.LENT_RESTART_COMMAND
 
 
 @pytest.mark.parametrize(
@@ -647,3 +687,27 @@ def test_dry_run_never_runs_op(sandbox: Sandbox) -> None:
 
     assert result.exit_code == 0, result.output
     assert sandbox.op_calls == []
+
+
+@pytest.mark.parametrize(
+    "terminal,funnel_up,args,answer,started",
+    [
+        (True, False, (), "y\n", True),
+        (True, False, (), "n\n", False),
+        (True, True, (), "y\n", False),
+        (False, False, (), "y\n", False),
+        (True, False, ("--json",), "y\n", False),
+        (True, False, ("--non-interactive",), "y\n", False),
+        (True, False, ("--yes",), "y\n", False),
+    ],
+)
+def test_setup_offers_to_start_the_funnel_only_when_it_can(
+    sandbox: Sandbox, terminal: bool, funnel_up: bool, args: tuple[str, ...], answer: str, started: bool
+) -> None:
+    sandbox.write(".env", _CONFIGURED)
+    sandbox.terminal = terminal
+    sandbox.funnel_up = funnel_up
+
+    sandbox.run(*args, answer=answer)
+
+    assert bool(sandbox.funnel_starts) is started
