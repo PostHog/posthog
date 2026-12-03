@@ -1541,7 +1541,8 @@ def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: li
         parts = [entry["filters"] for entry in compiled["events"]]
         if compiled.get("filters"):
             parts.append({"properties": compiled["filters"]})
-        if any(_always_true(compile_filters_expr(part, team)) for part in parts):
+        # The experiment metric drops the test-account filter, so it can't make a match-all goal look specific.
+        if any(_always_true(compile_filters_expr({**part, "filter_test_accounts": False}, team)) for part in parts):
             raise serializers.ValidationError(
                 {
                     "actions": cast(
@@ -4206,14 +4207,18 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
     ):
         return
     request = context.get("request")
+    # Canvas enables a workflow with no request, so it can't show the caller's key may start experiments.
+    if request is None:
+        raise serializers.ValidationError(
+            {"actions": "Publish this workflow from the editor or the API to start its A/B test."}
+        )
     scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:write"]):
         raise serializers.ValidationError(
             {"actions": "Publishing an A/B test needs a key with the experiment:write scope."}
         )
-    user = getattr(request, "user", None)
-    # Canvas enables a workflow with no request, as the user it names.
-    user_id = user.pk if user is not None and user.is_authenticated else context.get("user_id")
+    user = request.user
+    user_id = user.pk if user is not None and user.is_authenticated else None
     if user_id is None or isinstance(user, SyntheticUser):
         return
     if not authorization.check(

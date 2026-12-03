@@ -1,3 +1,4 @@
+import sys
 from copy import deepcopy
 from typing import Any
 
@@ -195,8 +196,12 @@ class TestABTestSteps(APIBaseTest):
         else:
             assert "set when the workflow is published" in str(response.json())
 
-    @parameterized.expand([("unchanged", False, 200), ("changed", True, 400)])
-    def test_with_the_flag_off_only_a_stored_step_saves_unchanged(self, _name: str, change: bool, expected: int):
+    @parameterized.expand(
+        [("unchanged", False, "draft", 200), ("changed", True, "draft", 400), ("published", False, "active", 400)]
+    )
+    def test_with_the_flag_off_only_a_stored_step_saves_unchanged(
+        self, _name: str, change: bool, status: str, expected: int
+    ):
         flow = HogFlow.objects.create(team=self.team, name="A/B flow", status="draft", **_graph())
         graph = deepcopy(_graph())
         if change:
@@ -205,12 +210,15 @@ class TestABTestSteps(APIBaseTest):
 
         with _flag(False):
             response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"name": "Renamed", **graph}, format="json"
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+                {"name": "Renamed", "status": status, **graph},
+                format="json",
             )
 
         assert response.status_code == expected, response.json()
-        if change:
+        if expected == 400:
             assert "A/B test steps aren't available" in str(response.json())
+        assert not Experiment.objects.filter(team=self.team).exists()
 
     def _publish(self, graph: dict[str, Any]):
         with _flag(True):
@@ -235,7 +243,7 @@ class TestABTestSteps(APIBaseTest):
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
         assert config == {
             "experiment_id": experiment.id,
-            "metrics_hash": ab_test_metrics_hash(experiment.metrics, experiment.metrics_secondary),
+            "metrics_hash": ab_test_metrics_hash(experiment.metrics or [], experiment.metrics_secondary or []),
         }
         assert (
             experiment.feature_flag.key.startswith(f"workflow-ab-{flow_id}-{STEP_ID}-") and len(experiment.name) == 400
@@ -243,12 +251,27 @@ class TestABTestSteps(APIBaseTest):
         assert experiment.start_date is not None and experiment.feature_flag.active
         assert [(v["key"], v["rollout_percentage"]) for v in variants] == [("control", 50), ("test", 50)]
         assert experiment.feature_flag.ensure_experience_continuity and experiment.only_count_matured_users
-        assert (experiment.exposure_criteria or {})["exposure_config"]["event"] == "$workflows_ab_test_assigned"
+        exposure = (experiment.exposure_criteria or {})["exposure_config"]
+        assert exposure["event"] == "$workflows_ab_test_assigned"
+        assert {(p["key"], p["value"]) for p in exposure["properties"]} == {
+            ("$workflow_id", str(flow_id)),
+            ("$workflow_action_id", STEP_ID),
+        }
         primary = (experiment.metrics or [{}])[0]
         # The longer arm waits 3 days, and a click counts for a day after the email.
         assert (primary["conversion_window"], primary["conversion_window_unit"]) == (4, "day")
         guardrails = [(metric["name"], metric.get("goal")) for metric in experiment.metrics_secondary or []]
         assert guardrails == [("Bounces", "decrease"), ("Spam complaints", "decrease")]
+
+        published = HogFlow.objects.get(id=flow_id)
+        with _flag(True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                {"actions": published.actions, "edges": published.edges},
+                format="json",
+            )
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow_id).actions[1]["config"] == config
 
     @parameterized.expand(
         [
@@ -279,11 +302,20 @@ class TestABTestSteps(APIBaseTest):
                 {"events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP]}}]},
                 "matches every event",
             ),
+            (
+                "all_events_behind_the_test_account_filter",
+                {"events": [{"filters": {"events": [{"id": None, "type": "events"}], "filter_test_accounts": True}}]},
+                "matches every event",
+            ),
         ]
     )
     def test_publishing_refuses_a_goal_that_is_malformed_or_matches_every_event(
         self, _name: str, goal: dict, error: str | None
     ):
+        self.team.test_account_filters = [
+            {"key": "email", "value": "@example.com", "operator": "not_icontains", "type": "person"}
+        ]
+        self.team.save()
         flow_id, response = self._publish(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
 
         if error is None:
@@ -339,7 +371,7 @@ class TestABTestSteps(APIBaseTest):
         [
             ("a key without experiment:write", "key"),
             ("no edit access to experiments", "access"),
-            ("no edit access to experiments, enabling through Canvas", "canvas"),
+            ("enabling through Canvas, which can't show the key's scopes", "canvas"),
         ]
     )
     def test_publishing_refuses_a_caller_who_cannot_start_experiments(self, _name: str, missing: str):
@@ -350,7 +382,7 @@ class TestABTestSteps(APIBaseTest):
                 label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
             )
             headers = {"authorization": f"Bearer {key}"}
-        else:
+        elif missing == "access":
             self.organization.available_product_features = [
                 {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
             ]
@@ -360,7 +392,7 @@ class TestABTestSteps(APIBaseTest):
         with _flag(True):
             flow_id = self._create(_graph()).json()["id"]
             if missing == "canvas":
-                with self.assertRaisesMessage(ValidationError, "edit access to experiments"):
+                with self.assertRaisesMessage(ValidationError, "from the editor or the API"):
                     set_workflow_enabled(team_id=self.team.id, user_id=self.user.id, workflow_id=flow_id, enabled=True)
             else:
                 response = self.client.patch(
@@ -591,3 +623,24 @@ class TestABTestExperimentShape(SimpleTestCase):
         step = {"id": STEP_ID, "config": {"metric": "conversion", "goal": {"window": "48h"}}}
 
         assert ab_test_judging_days([step], [], step) == 2
+
+    def test_judging_days_walk_an_arm_longer_than_the_recursion_limit(self):
+        step = {"id": STEP_ID, "config": {"metric": "clicks"}}
+        delays = [
+            {"id": f"wait_{i}", "type": "delay", "config": {"delay_duration": "1m"}}
+            for i in range(sys.getrecursionlimit() + 100)
+        ]
+        edges = [{"from": STEP_ID, "to": "wait_0", "type": "branch", "index": 0}] + [
+            {"from": f"wait_{i}", "to": f"wait_{i + 1}", "type": "continue"} for i in range(len(delays) - 1)
+        ]
+
+        assert ab_test_judging_days([step, *delays], edges, step) == 2
+
+    def test_metrics_hash_ignores_what_experiments_regenerates(self):
+        action = {"kind": "ActionsNode", "id": 7, "name": "Signed up"}
+        metric = {"uuid": "a", "fingerprint": "f", "name": "Goal", "series": [action]}
+        relabelled = {**metric, "uuid": "b", "fingerprint": "g", "series": [{**action, "name": "Renamed action"}]}
+        edited = {**metric, "series": [{**action, "id": 8}]}
+
+        assert ab_test_metrics_hash([metric], []) == ab_test_metrics_hash([relabelled], [])
+        assert ab_test_metrics_hash([metric], []) != ab_test_metrics_hash([edited], [])

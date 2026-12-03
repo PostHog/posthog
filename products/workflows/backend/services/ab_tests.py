@@ -92,7 +92,7 @@ def validate_ab_test_step(
             raise serializers.ValidationError(
                 {"config": {"experiment_id": "The experiment is set when the workflow is published."}}
             )
-        data["config"] = {"experiment_id": published_config.validated_data["experiment_id"]}
+        data["config"] = dict(published_config.validated_data)
         return
     if published:
         raise serializers.ValidationError(
@@ -177,16 +177,28 @@ def _step_wait_seconds(action: dict[str, Any]) -> float:
 def ab_test_judging_days(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> int:
     """Days after entry that each person is judged: the longer arm's waits plus the goal window, as the editor shows."""
     by_id = {action.get("id"): action for action in actions}
+    next_ids: dict[Any, list] = {}
+    for edge in edges:
+        next_ids.setdefault(edge.get("from"), []).append(edge.get("to"))
     longest: dict[Any, float] = {}
 
-    def wait_from(action_id: Any, seen: frozenset) -> float:
-        if action_id in longest:
-            return longest[action_id]
-        if action_id in seen or action_id not in by_id:
-            return 0
-        after = [wait_from(edge.get("to"), seen | {action_id}) for edge in edges if edge.get("from") == action_id]
-        longest[action_id] = _step_wait_seconds(by_id[action_id]) + max(after, default=0)
-        return longest[action_id]
+    def wait_from(start: Any, seen: frozenset) -> float:
+        # A loop rather than recursion, so an arm of any length can't hit the recursion limit.
+        stack = [(start, seen)]
+        while stack:
+            action_id, path = stack[-1]
+            if action_id in longest or action_id in path or action_id not in by_id:
+                stack.pop()
+                continue
+            after = next_ids.get(action_id, [])
+            pending = [to for to in after if to not in longest and to not in path and to in by_id]
+            if pending:
+                stack.extend((to, path | {action_id}) for to in pending)
+                continue
+            stack.pop()
+            waits = [longest.get(to, 0) for to in after]
+            longest[action_id] = _step_wait_seconds(by_id[action_id]) + max(waits, default=0)
+        return longest.get(start, 0)
 
     arms = [
         wait_from(edge.get("to"), frozenset({step.get("id")}))
@@ -255,13 +267,20 @@ def _funnel(name: str, series: dict[str, Any], days: int, **extra: Any) -> dict[
     }
 
 
+def _judged(value: Any) -> Any:
+    # Experiments generates the ids and keys, and refreshes the names each time it reads the metrics.
+    if isinstance(value, dict):
+        return {key: _judged(item) for key, item in value.items() if key not in ("uuid", "fingerprint", "name")}
+    if isinstance(value, list):
+        return [_judged(item) for item in value]
+    return value
+
+
 def ab_test_metrics_hash(metrics: list[dict[str, Any]], metrics_secondary: list[dict[str, Any]]) -> str:
-    """A hash of the metrics an A/B test is judged on, without the ids and keys Experiments generates."""
-    judged = [
-        [{key: value for key, value in metric.items() if key not in ("uuid", "fingerprint")} for metric in section]
-        for section in (metrics, metrics_secondary)
-    ]
-    return hashlib.sha256(json.dumps(judged, sort_keys=True, default=str).encode()).hexdigest()
+    """A hash of the metrics an A/B test is judged on, without the ids, keys and names Experiments sets."""
+    return hashlib.sha256(
+        json.dumps(_judged([metrics, metrics_secondary]), sort_keys=True, default=str).encode()
+    ).hexdigest()
 
 
 def published_ab_test_configs(actions: list) -> dict[str, dict]:
@@ -311,6 +330,9 @@ def launch_ab_tests(
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
 
     team = Team.objects.get(id=team_id)
+    # A step saved while the flag was on still launches nothing once it's off.
+    if not ab_tests_enabled(team):
+        raise serializers.ValidationError({"actions": "A/B test steps aren't available for this project."})
     user = User.objects.get(id=user_id)
     for step in drafts:
         config = step["config"]
@@ -351,7 +373,8 @@ def launch_ab_tests(
                         "kind": "ExperimentEventExposureConfig",
                         "event": AB_TEST_ASSIGNED_EVENT,
                         "properties": [
-                            {"key": "$workflow_action_id", "value": step["id"], "operator": "exact", "type": "event"}
+                            {"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"},
+                            {"key": "$workflow_action_id", "value": step["id"], "operator": "exact", "type": "event"},
                         ],
                     }
                 },
