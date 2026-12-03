@@ -28,7 +28,7 @@ jobs:
         # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
         # runs the paths-filter action out of the checkout. See "Runners" in
         # /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
         if: (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (github.repository_owner == 'PostHog')
@@ -939,7 +939,7 @@ jobs:
         # Fork pull requests keep GitHub-hosted: the fork author controls the workflow's
         # step script, and Depot injects cache credentials ambiently, so a step added on a
         # fork could use them. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
