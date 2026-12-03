@@ -3,10 +3,12 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.coingecko._config import CoinGeckoSourceConfig
 from products.warehouse_sources.sources.coingecko.coingecko import (
     NO_COINS_ERROR,
+    NO_EXCHANGES_ERROR,
     PLAN_DEMO,
     PLAN_PRO,
     CoinGeckoResumeConfig,
     _parse_coin_ids,
+    _parse_exchange_ids,
     coingecko_source,
     start_date_error,
     validate_credentials as validate_coingecko_credentials,
@@ -15,8 +17,10 @@ from products.warehouse_sources.sources.coingecko.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     MAX_COINS,
+    MAX_EXCHANGES,
     MERGE_ONLY_ENDPOINTS,
     PER_COIN_ENDPOINTS,
+    PER_EXCHANGE_ENDPOINTS,
     PRO_ONLY_ENDPOINTS,
     SHOULD_SYNC_DEFAULT,
 )
@@ -71,9 +75,9 @@ Create a key in your [CoinGecko developer dashboard](https://www.coingecko.com/e
 
 CoinGecko enforces tight per-minute rate limits and monthly credit caps, especially on the Demo plan, so large tables may take a while to sync.
 
-The market pairs, historical chart and OHLC tables are per coin, so they only sync once you list the coins you want.
+The market pairs, historical chart and OHLC tables are per coin, so they only sync once you list the coins you want. The exchange pairs and exchange volume chart tables are per exchange, so they only sync once you list the exchanges you want.
 
-The global market cap chart and NFT market tables need a Pro key on the Analyst plan or above.""",
+The global market cap chart, exchange volume chart and NFT market tables need a Pro key on the Analyst plan or above.""",
             iconPath="/static/services/coingecko.png",
             docsUrl="https://posthog.com/docs/cdp/sources/coingecko",
             fields=cast(
@@ -108,6 +112,16 @@ The global market cap chart and NFT market tables need a Pro key on the Analyst 
                         caption=f"Comma-separated list of CoinGecko coin IDs, as they appear in the `coins_list` table. Up to {MAX_COINS} coins. The market pairs, historical chart and OHLC tables need this. The market-wide tables sync without it.",
                     ),
                     SourceFieldInputConfig(
+                        name="exchange_ids",
+                        sync_setting=True,
+                        label="Exchange IDs",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="binance, gdax, kraken",
+                        secret=False,
+                        caption=f"Comma-separated list of CoinGecko exchange IDs, as they appear in the `exchanges_list` table. Up to {MAX_EXCHANGES} exchanges. The exchange pairs and exchange volume chart tables need this.",
+                    ),
+                    SourceFieldInputConfig(
                         name="start_date",
                         sync_setting=True,
                         label="Start date",
@@ -134,6 +148,7 @@ The global market cap chart and NFT market tables need a Pro key on the Analyst 
             "401 Client Error: Unauthorized for url: https://api.coingecko.com": "Your CoinGecko API key is invalid or has been revoked. Create a new Demo key in your CoinGecko dashboard, then reconnect.",
             "401 Client Error: Unauthorized for url: https://pro-api.coingecko.com": "Your CoinGecko Pro API key is invalid or has been revoked. Create a new Pro key in your CoinGecko dashboard, then reconnect.",
             NO_COINS_ERROR: "Add at least one coin ID in the source settings to sync this table.",
+            NO_EXCHANGES_ERROR: "Add at least one exchange ID in the source settings to sync this table.",
         }
 
     def get_schemas(
@@ -170,17 +185,25 @@ The global market cap chart and NFT market tables need a Pro key on the Analyst 
         if len(coins) > MAX_COINS:
             return False, f"Too many coin IDs. List at most {MAX_COINS}."
 
+        exchanges = _parse_exchange_ids(config.exchange_ids)
+        if len(exchanges) > MAX_EXCHANGES:
+            return False, f"Too many exchange IDs. List at most {MAX_EXCHANGES}."
+
         error = start_date_error(config.start_date)
         if error is not None:
             return False, error
 
-        # Coin IDs are only checked per schema: the market-wide tables sync without them, so a
-        # source that syncs only those must still connect.
+        # Checked before the IDs: a Demo key can't sync these tables whatever IDs are listed.
+        if config.plan != PLAN_PRO and schema_name in PRO_ONLY_ENDPOINTS:
+            return False, "This table needs a CoinGecko Pro key on the Analyst plan or above."
+
+        # Coin and exchange IDs are only checked per schema: the market-wide tables sync without
+        # them, so a source that syncs only those must still connect.
         if not coins and schema_name in PER_COIN_ENDPOINTS:
             return False, "Add at least one coin ID to sync this table."
 
-        if config.plan != PLAN_PRO and schema_name in PRO_ONLY_ENDPOINTS:
-            return False, "This table needs a CoinGecko Pro key on the Analyst plan or above."
+        if not exchanges and schema_name in PER_EXCHANGE_ENDPOINTS:
+            return False, "Add at least one exchange ID to sync this table."
 
         if validate_coingecko_credentials(config.plan, config.api_key):
             return True, None
@@ -210,6 +233,7 @@ The global market cap chart and NFT market tables need a Pro key on the Analyst 
             logger=inputs.logger,
             resumable_source_manager=resumable_source_manager,
             coin_ids=config.coin_ids,
+            exchange_ids=config.exchange_ids,
             start_date=config.start_date,
             should_use_incremental_field=inputs.should_use_incremental_field,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
