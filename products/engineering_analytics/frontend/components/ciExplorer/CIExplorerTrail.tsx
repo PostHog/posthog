@@ -51,7 +51,7 @@ export function CIExplorerTrail(): JSX.Element {
                     <strong>{root}</strong>
                     <Elapsed
                         seconds={pushDurationSeconds}
-                        title="First workflow start to last workflow finish on this commit"
+                        title="From the start of the first run that did CI work to the end of the last one on this commit"
                     />
                 </>
             )}

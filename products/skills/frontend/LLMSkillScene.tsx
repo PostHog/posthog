@@ -17,7 +17,6 @@ import { LemonBanner, LemonButton, LemonSelect, LemonTag, LemonTextArea, Link } 
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { AccessDenied } from 'lib/components/AccessDenied'
-import { CodeSnippet, Language } from 'lib/components/CodeSnippet/CodeSnippet'
 import { NotFound } from 'lib/components/NotFound'
 import { openPublishToCommunityDialog } from 'lib/components/openPublishToCommunityDialog'
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -56,6 +55,7 @@ import {
     SKILL_NAME_MAX_LENGTH,
     SKILL_DESCRIPTION_MAX_LENGTH,
 } from './skillConstants'
+import { SkillFileContent } from './SkillFileContent'
 import { skillFileLogic } from './skillFileLogic'
 import { collectFilesFromDrop } from './skillFileUpload'
 import { SkillOwners } from './SkillOwners'
@@ -660,84 +660,6 @@ function SkillDiffView(): JSX.Element {
     )
 }
 
-const LANGUAGE_BY_EXTENSION: Record<string, Language> = {
-    py: Language.Python,
-    js: Language.JavaScript,
-    jsx: Language.JavaScript,
-    mjs: Language.JavaScript,
-    ts: Language.TypeScript,
-    tsx: Language.TypeScript,
-    sh: Language.Bash,
-    bash: Language.Bash,
-    zsh: Language.Bash,
-    json: Language.JSON,
-    yaml: Language.YAML,
-    yml: Language.YAML,
-    html: Language.HTML,
-    xml: Language.XML,
-    sql: Language.SQL,
-    rb: Language.Ruby,
-    go: Language.Go,
-    java: Language.Java,
-    kt: Language.Kotlin,
-    swift: Language.Swift,
-    php: Language.PHP,
-    dart: Language.Dart,
-    cs: Language.CSharp,
-    m: Language.ObjectiveC,
-    ex: Language.Elixir,
-    exs: Language.Elixir,
-    hcl: Language.HCL,
-    tf: Language.HCL,
-    groovy: Language.Groovy,
-}
-
-function getFileLanguage(path: string, contentType?: string): Language | null {
-    const templateStripped = path.replace(/\.(template|tmpl|j2)$/i, '')
-    const ext = templateStripped.toLowerCase().split('.').pop() ?? ''
-    if (ext in LANGUAGE_BY_EXTENSION) {
-        return LANGUAGE_BY_EXTENSION[ext]
-    }
-    if (contentType?.startsWith('application/json')) {
-        return Language.JSON
-    }
-    if (contentType === 'text/x-python') {
-        return Language.Python
-    }
-    if (contentType === 'text/x-shellscript') {
-        return Language.Bash
-    }
-    return null
-}
-
-// Bundled markdown files can carry their own YAML frontmatter; mirror the backend regex so it
-// renders as a tidy block rather than a run-on paragraph the markdown renderer makes of it.
-const BUNDLED_FRONTMATTER_RE = /^---[^\n]*\n([\s\S]*?)\n---[^\n]*\n?([\s\S]*)$/
-
-function splitBundledFrontmatter(text: string): { frontmatter: string; body: string } {
-    const match = text.match(BUNDLED_FRONTMATTER_RE)
-    if (!match) {
-        return { frontmatter: '', body: text }
-    }
-    return { frontmatter: match[1].replace(/\s+$/, ''), body: match[2] }
-}
-
-function BundledMarkdown({ content }: { content: string }): JSX.Element {
-    const { frontmatter, body } = splitBundledFrontmatter(content)
-    return (
-        <>
-            {frontmatter && (
-                <pre className="mb-2 overflow-auto whitespace-pre-wrap rounded bg-fill-secondary px-2 py-1 font-mono text-xs text-muted">
-                    {frontmatter}
-                </pre>
-            )}
-            <LemonMarkdownWithMermaid className="text-sm" generateHeadingIds>
-                {body}
-            </LemonMarkdownWithMermaid>
-        </>
-    )
-}
-
 function SkillFileViewer({
     skillName,
     file,
@@ -764,9 +686,6 @@ function SkillFileViewer({
         })
         return () => cancelAnimationFrame(id)
     }, [autoOpen, triggerAutoOpen])
-
-    const isMarkdown = file.content_type === 'text/markdown' || file.path.endsWith('.md')
-    const codeLanguage = isMarkdown ? null : getFileLanguage(file.path, file.content_type)
 
     const copyFileLink = (): void => {
         const path = urls.skill(skillName, { file: file.path, version })
@@ -806,14 +725,8 @@ function SkillFileViewer({
                             <LemonSkeleton active className="h-3 w-3/4" />
                             <LemonSkeleton active className="h-3 w-1/2" />
                         </div>
-                    ) : content === null ? null : isMarkdown ? (
-                        <BundledMarkdown content={content} />
-                    ) : codeLanguage !== null ? (
-                        <CodeSnippet language={codeLanguage} compact thing={file.path} maxLinesWithoutExpansion={20}>
-                            {content}
-                        </CodeSnippet>
-                    ) : (
-                        <pre className="max-h-80 overflow-auto text-xs whitespace-pre-wrap">{content}</pre>
+                    ) : content === null ? null : (
+                        <SkillFileContent file={file} content={content} />
                     )}
                 </div>
             )}

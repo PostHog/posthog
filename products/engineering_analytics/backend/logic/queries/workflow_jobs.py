@@ -194,6 +194,7 @@ def _to_job(row: tuple[Any, ...]) -> WorkflowJob:
     labels = _parse_labels(labels_raw)
     duration_seconds = int(duration) if duration is not None else None
     provider, runner_label = runner_descriptor(labels)
+    engine = CIEngine(ci_engine)
     return WorkflowJob(
         id=int(job_id),
         run_id=int(job_run_id) if job_run_id is not None else 0,
@@ -205,7 +206,7 @@ def _to_job(row: tuple[Any, ...]) -> WorkflowJob:
         duration_seconds=duration_seconds,
         runner_provider=provider,
         runner_label=runner_label or (runner_name or ""),
-        ci_engine=CIEngine(ci_engine),
+        ci_engine=engine,
         native_run_id=native_run_id,
         native_workflow_run_id=native_workflow_run_id,
         native_job_id=native_job_id,
@@ -216,6 +217,7 @@ def _to_job(row: tuple[Any, ...]) -> WorkflowJob:
         estimated_cost_usd=estimate_job_cost_usd(
             labels,
             billed_elapsed_seconds(duration_seconds, provisioning),
+            ci_engine=engine,
             is_rerun_copy=bool(is_rerun_copy),
         ),
     )

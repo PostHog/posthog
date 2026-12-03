@@ -20,6 +20,7 @@ const MOCK_USER = {
     email: 'matt@posthog.com',
     first_name: 'Matt',
     last_name: 'P',
+    type: 'human',
     hedgehog_config: null,
 } as const
 

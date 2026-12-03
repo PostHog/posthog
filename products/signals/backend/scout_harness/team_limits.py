@@ -117,6 +117,14 @@ TEAM_CONFIG_GITHUB_READ_ACCESS = "github_read_access"
 # the seed + dispatch layer — a withheld scout can't be self-enabled into running.
 TEAM_CONFIG_WITHHELD_SKILLS = "withheld_skills"
 
+# Key inside `default_team_config` only: a `{skill_name: percent}` map that releases a fleet-withheld
+# scout to a stable share of projects (see `withheld_release_bucket`). It applies only when the
+# team's list came from `default_team_config.withheld_skills`, so a team's own `withheld_skills`
+# list still decides for that team. A skill absent from the map, or a value that is not an integer
+# from 0 to 100, reads as 0, so a typo cannot release a scout, and setting the percent back to 0
+# withholds it again.
+TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT = "withheld_release_rollout"
+
 # Canonical scouts Inbox quick setup enables, as an ordered list of skill names. Resolves like
 # `withheld_skills` (`_resolve_setup_default_skills`): the team's `team_configs` entry, then
 # `default_team_config`, then general only. It shapes the setup draft and nothing else, so it never
@@ -673,11 +681,19 @@ def max_enabled_scouts_for_team(canonical_team_id: int) -> int:
     child-environment override still resolves, and an explicit parent-keyed entry wins over one
     keyed on a child. A missing or unreadable payload yields `MAX_ENABLED_SCOUTS_PER_TEAM`.
     """
+    return _resolve_enabled_scout_limit(canonical_team_id, team_config_layers_for_team(canonical_team_id))
+
+
+def team_config_layers_for_team(canonical_team_id: int) -> list[dict]:
+    """One flag-payload read → this project's config layers, most specific first: its `team_configs`
+    entry, then the fleet `default_team_config`. A missing or unreadable payload yields `[{}, {}]`.
+
+    For request-context resolvers that read a key the coordinator does not, such as the message cap
+    (`message_routes.resolve_scout_message_cap`). `canonical_team_id` must be the parent/project id.
+    """
     payload = _read_flag_payload()
     team_configs = _canonicalize_team_config_keys(_team_configs(payload))
-    return _resolve_enabled_scout_limit(
-        canonical_team_id, [team_configs.get(canonical_team_id) or {}, _default_team_config(payload)]
-    )
+    return [team_configs.get(canonical_team_id) or {}, _default_team_config(payload)]
 
 
 # Flag payload key overriding the GLOBAL per-tick dispatch ceiling (the coordinator's
@@ -781,12 +797,49 @@ def _resolve_withheld_skills(team_id: int, team_configs: dict[int, dict], defaul
     own list — or with `[]` to release the full fleet (withhold nothing). A malformed value at a
     layer (not a list of strings) falls through to the next, so a typo can't silently un-withhold a
     scout. Absent at both layers → empty set (nothing withheld, unchanged behaviour).
+
+    A skill withheld by the fleet default is released for this team when its bucket falls inside
+    `default_team_config.withheld_release_rollout`. `team_id` must be the canonical id, because
+    the bucket hashes it.
     """
-    for source in ((team_configs.get(team_id) or {}), default_team_config):
-        raw = source.get(TEAM_CONFIG_WITHHELD_SKILLS)
-        if isinstance(raw, list) and all(isinstance(name, str) for name in raw):
-            return {name for name in raw if isinstance(name, str)}
-    return set()
+    team_withheld = _parse_skill_names((team_configs.get(team_id) or {}).get(TEAM_CONFIG_WITHHELD_SKILLS))
+    if team_withheld is not None:
+        return team_withheld
+    fleet_withheld = _parse_skill_names(default_team_config.get(TEAM_CONFIG_WITHHELD_SKILLS))
+    if fleet_withheld is None:
+        return set()
+    rollout = _parse_withheld_release_rollout(default_team_config)
+    return {name for name in fleet_withheld if withheld_release_bucket(team_id, name) >= rollout.get(name, 0)}
+
+
+def _parse_skill_names(raw: object) -> set[str] | None:
+    if isinstance(raw, list) and all(isinstance(name, str) for name in raw):
+        return set(raw)
+    return None
+
+
+def _parse_withheld_release_rollout(default_team_config: dict) -> dict[str, int]:
+    raw = default_team_config.get(TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT)
+    if not isinstance(raw, dict):
+        return {}
+    # An out-of-range percent is dropped rather than clamped, because clamping a typo such as 500
+    # to 100 would release the withheld scout to every project.
+    return {
+        name: percent
+        for name, percent in raw.items()
+        if isinstance(name, str) and isinstance(percent, int) and not isinstance(percent, bool) and 0 <= percent <= 100
+    }
+
+
+def withheld_release_bucket(team_id: int, skill_name: str) -> int:
+    """The stable 0-99 bucket of a project for releasing one fleet-withheld scout.
+
+    A project is released when its bucket is below the skill's rollout percent, so a wider percent
+    keeps every project a narrower one released. The skill name is in the hash, so each scout
+    releases to its own cohort.
+    """
+    digest = hashlib.sha256(f"signals-scout-withheld-release:{skill_name}:{team_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") % 100
 
 
 def withheld_skills_for_team(canonical_team_id: int) -> set[str]:

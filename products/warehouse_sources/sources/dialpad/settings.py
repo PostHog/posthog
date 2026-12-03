@@ -31,6 +31,8 @@ class DialpadEndpointConfig:
     access_requirement: Optional[str] = None
     # False when the endpoint returns the whole collection in one response, with no `cursor`.
     paginated: bool = True
+    # True when the response is one `{users, rooms}` operator collection, not an `items` list.
+    operators: bool = False
     # Set for an endpoint that runs once per row of a parent endpoint.
     fanout: Optional[DependentEndpointConfig] = None
     # The path that `validate_credentials` and `get_endpoint_permissions` read, when `path` needs a parent id.
@@ -99,6 +101,26 @@ SCORECARD_TARGETS: tuple[tuple[str, str], ...] = (
 )
 SCORECARD_STATES = ("active", "archived", "draft")
 
+# Dispositions are listed by target too. The `coachinggroup` target type has no list endpoint to read targets from.
+DISPOSITIONS_PATH = "/api/v2/dispositions"
+DISPOSITION_TARGETS: tuple[tuple[str, str], ...] = (
+    ("office", "offices"),
+    ("callcenter", "call_centers"),
+    ("coachingteam", "coaching_teams"),
+)
+
+# The digital sessions list takes a required date range that must be shorter than 7 days. It
+# returns the sessions that started or ended in that range.
+DIGITAL_SESSIONS_PATH = "/api/v2/digital/sessionsdata"
+DIGITAL_SESSIONS_WINDOW = timedelta(days=6)
+# How far back a full refresh, or the first incremental sync, reads.
+DIGITAL_SESSIONS_DEFAULT_HISTORY = timedelta(days=365)
+# Wrap-up, dispositions and CSAT scores are set after a session ends, and a range returns a session
+# only when it started or ended there. So each incremental read starts this far before the watermark,
+# to read again the sessions that ended in that time. Merge on `session_id` drops the repeats.
+DIGITAL_SESSIONS_LOOKBACK = timedelta(days=3)
+DIGITAL_SESSION_TIMESTAMP_FIELDS = ("created_at", "ended_at")
+
 
 def _fanout(parent_name: str, parent_id_column: str) -> DependentEndpointConfig:
     return DependentEndpointConfig(
@@ -122,6 +144,7 @@ DIALPAD_ENDPOINTS.update(
             path="/api/v2/callcenters/{id}/operators",
             primary_keys=["call_center_id", "operator_type", "id"],
             paginated=False,
+            operators=True,
             fanout=_fanout("call_centers", "call_center_id"),
             probe_path="/api/v2/callcenters",
         ),
@@ -132,11 +155,30 @@ DIALPAD_ENDPOINTS.update(
             fanout=_fanout("channels", "channel_id"),
             probe_path="/api/v2/channels",
         ),
+        "department_operators": DialpadEndpointConfig(
+            name="department_operators",
+            path="/api/v2/departments/{id}/operators",
+            primary_keys=["department_id", "operator_type", "id"],
+            paginated=False,
+            operators=True,
+            fanout=_fanout("departments", "department_id"),
+            probe_path="/api/v2/departments",
+        ),
+        # The members list documents no `cursor` param, so one response holds all members of a team.
+        "coaching_team_members": DialpadEndpointConfig(
+            name="coaching_team_members",
+            path="/api/v2/coachingteams/{id}/members",
+            primary_keys=["coaching_team_id", "id"],
+            paginated=False,
+            fanout=_fanout("coaching_teams", "coaching_team_id"),
+            probe_path="/api/v2/coachingteams",
+        ),
         "office_operators": DialpadEndpointConfig(
             name="office_operators",
             path="/api/v2/offices/{id}/operators",
             primary_keys=["parent_office_id", "operator_type", "id"],
             paginated=False,
+            operators=True,
             fanout=_fanout("offices", "parent_office_id"),
             probe_path="/api/v2/offices",
         ),
@@ -146,6 +188,29 @@ DIALPAD_ENDPOINTS.update(
             primary_keys=["target_type", "target_id", "id"],
             partition_key="date_created",
             probe_path="/api/v2/offices",
+        ),
+        "dispositions": DialpadEndpointConfig(
+            name="dispositions",
+            path=DISPOSITIONS_PATH,
+            primary_keys=["target_type", "target_id", "id"],
+            probe_path="/api/v2/offices",
+        ),
+        "digital_sessions": DialpadEndpointConfig(
+            name="digital_sessions",
+            path=DIGITAL_SESSIONS_PATH,
+            primary_keys=["session_id"],
+            incremental_fields=[
+                {
+                    "label": "created_at",
+                    "type": IncrementalFieldType.DateTime,
+                    "field": "created_at",
+                    "field_type": IncrementalFieldType.DateTime,
+                }
+            ],
+            partition_key="created_at",
+            access_requirement="a company API key with the `digital_sessions` scope",
+            # The list rejects a request with no date range, so the probe asks for one past day.
+            probe_path=f"{DIGITAL_SESSIONS_PATH}?start_date=2024-01-01T00:00:00Z&end_date=2024-01-02T00:00:00Z",
         ),
     }
 )

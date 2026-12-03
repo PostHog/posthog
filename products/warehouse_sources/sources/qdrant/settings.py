@@ -65,6 +65,7 @@ class QdrantEndpoint:
     primary_keys: tuple[str, ...] = ("id",)
     partition_key: str | None = "createdAt"
     parent: QdrantParent | None = None
+    data_selector: str = "items"
 
 
 ENDPOINTS: dict[str, QdrantEndpoint] = {
@@ -127,6 +128,15 @@ ENDPOINTS: dict[str, QdrantEndpoint] = {
         primary_keys=("cluster_id", "inference_model_id", "timestamp"),
         partition_key="timestamp",
         parent=CLUSTERS_PARENT,
+    ),
+    "cluster_alerts": QdrantEndpoint(
+        path="/api/monitoring/v1/accounts/{account_id}/cluster/{clusterId}/alerts",
+        paginated=False,
+        primary_keys=("cluster_id", "id"),
+        # The only timestamp, lastFiringAt, moves each time an alert fires again.
+        partition_key=None,
+        parent=CLUSTERS_PARENT,
+        data_selector="alerts",
     ),
 }
 

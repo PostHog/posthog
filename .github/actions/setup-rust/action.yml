@@ -3,6 +3,9 @@ description: |
     Installs a pinned Rust toolchain with rustup and retries the download.
     Runs the same rustup commands as dtolnay/rust-toolchain. That action does not retry,
     so one network error on static.rust-lang.org fails the job before any test runs.
+    With `cargo-binstall: 'true'` it also installs a pinned, checksum-verified cargo-binstall.
+    The upstream cargo-bins/cargo-binstall action pipes its install script from upstream main
+    and downloads the latest release with no retry and no checksum.
 
 inputs:
     toolchain:
@@ -12,6 +15,10 @@ inputs:
         description: 'Comma-separated list of components to install in addition to the minimal profile'
         required: false
         default: ''
+    cargo-binstall:
+        description: "Install cargo-binstall (pinned, checksum-verified) when 'true'"
+        required: false
+        default: 'false'
 
 runs:
     using: composite
@@ -39,7 +46,7 @@ runs:
                     ;;
                 esac
                 installer="$RUNNER_TEMP/rustup-init"
-                curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --retry-max-time 60 --connect-timeout 10 \
+                curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 10 --max-time 60 \
                   "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${target}/rustup-init" -o "$installer"
                 echo "${expected_sha256}  $installer" | sha256sum -c -
                 chmod +x "$installer"
@@ -82,3 +89,29 @@ runs:
               if [ -z "${CARGO_TERM_COLOR+set}" ]; then
                 echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
               fi
+
+        - name: Install cargo-binstall
+          if: inputs.cargo-binstall == 'true'
+          shell: bash
+          env:
+              BINSTALL_VERSION: 1.26.2
+          run: |
+              set -euo pipefail
+              case "$(uname -m)" in
+                x86_64)
+                  target=x86_64-unknown-linux-musl
+                  expected_sha256=9e0e064f189a9abb9f8df5fb93c3c810ef5cc19e7212d998c7a64c9e4d3527d5
+                  ;;
+                *)
+                  echo "::error::No pinned cargo-binstall checksum for $(uname -m)"
+                  exit 1
+                  ;;
+              esac
+              cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+              archive="$RUNNER_TEMP/cargo-binstall-${BINSTALL_VERSION}.tgz"
+              curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 10 --max-time 60 \
+                "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-${target}.tgz" -o "$archive"
+              echo "${expected_sha256}  $archive" | sha256sum -c -
+              mkdir -p "$cargo_bin"
+              tar -xzf "$archive" -C "$cargo_bin" cargo-binstall
+              "$cargo_bin/cargo-binstall" -V

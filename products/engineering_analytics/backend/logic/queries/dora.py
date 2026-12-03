@@ -32,6 +32,7 @@ from products.engineering_analytics.backend.logic.queries._curated import Curate
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     UNPAGED_SCAN_LIMIT,
     date_to_filter_clause,
+    default_branch_predicate,
     run_started_floor_constant,
     window_pair_predicates,
 )
@@ -135,7 +136,7 @@ _FREQUENCY_SERIES_SELECT = """
 # because a cherry-pick keeps a release-branch PR's subject. It must merge before the deployment
 # was created, because GitHub fixes the deployed SHA at creation.
 # Bot merges stay in as heads, because a bot's merge commit still names what a deploy contains.
-_DEPLOY_HEADS_CTE = """
+_DEPLOY_HEADS_CTE = f"""
     merge_heads AS (
         SELECT
             d.id AS id,
@@ -146,7 +147,7 @@ _DEPLOY_HEADS_CTE = """
         WHERE d.first_success_at IS NOT NULL
             AND d.sha != ''
             AND hp.merged_at IS NOT NULL
-            AND hp.merged_at >= {merge_scan_floor}
+            AND hp.merged_at >= {{merge_scan_floor}}
         GROUP BY d.id
     ),
     workflow_heads AS (
@@ -161,14 +162,14 @@ _DEPLOY_HEADS_CTE = """
             AND d.sha != ''
             AND d.id NOT IN (SELECT id FROM merge_heads)
             AND hp.merge_commit_sha = ''
-            AND r.run_started_at >= {merge_scan_floor}
+            AND r.run_started_at >= {{merge_scan_floor}}
             AND NOT r.is_merge_queue
             AND hp.default_branch != ''
-            AND r.head_branch = hp.default_branch
+            AND {default_branch_predicate("hp.default_branch")}
             AND hp.base_branch = r.head_branch
             AND r.repo_owner = hp.repo_owner AND r.repo_name = hp.repo_name
             AND hp.merged_at IS NOT NULL
-            AND hp.merged_at >= {merge_scan_floor}
+            AND hp.merged_at >= {{merge_scan_floor}}
             AND hp.merged_at <= r.created_at
             AND hp.merged_at <= d.created_at
         GROUP BY d.id

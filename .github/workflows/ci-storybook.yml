@@ -42,12 +42,16 @@ env:
     #
     # Chromium shards are sized from the timing manifest, not from a target wall. Each shard
     # pays about a minute of fixed setup (checkout, pnpm restore and install, artifact
-    # download), then divides the story time left over by its shard count and two Jest workers.
+    # download), then divides the story time left over by its shard count and its Jest workers.
     # At 28 shards the median shard spent 5.9 of its 7.8 minutes in the test runner (with slowest
     # shard around 9 minutes); at 40 the same story time spread over 40 shards puts the median
     # shard wall near 6.4 minutes (test runner ~4.2 minutes, slowest shard 8.1 minutes). The shards run
     # on GitHub-hosted runners, which are free for this public repository, so the extra shards
     # cost queue slots rather than money.
+    #
+    # Worker count follows the runner: STORYBOOK_MAX_WORKERS is 3 on the chromium shards, which
+    # get the 4-vCPU public-repo runner, and 2 on the WebKit and Firefox shards, which get a
+    # 2-vCPU Depot runner that two workers already saturate.
     #
     # WEBKIT_SHARDS and FIREFOX_SHARDS stay at 8: those shards run on 2-CPU Depot runners that
     # bill per minute, once a night.
@@ -85,7 +89,11 @@ jobs:
         permissions:
             contents: read
             pull-requests: read
-        runs-on: ubuntu-24.04
+        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
+        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
+        # runs the paths-filter action out of the checkout. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
@@ -498,6 +506,9 @@ jobs:
 
     vr-setup:
         name: Create Visual Review run
+        # GitHub-hosted, not Depot: this job restores the VR CLI build from cache and runs it
+        # with VR_API_TOKEN. Depot Cache has no branch isolation, so a fork PR could plant
+        # that entry. GitHub's cache only lets a master run restore what master saved.
         runs-on: ubuntu-24.04
         # The VR CLI build dominates this job whenever the cache misses, and it then
         # downloads the whole dependency tree. vr-complete allows the same budget for the
@@ -788,6 +799,9 @@ jobs:
             NODE_OPTIONS: --max-old-space-size=16384
             OPT_OUT_CAPTURE: 1
             JEST_JUNIT_SUITE_NAME: '{filepath}'
+            # Chromium shards get the 4-vCPU GitHub-hosted runner, so a third worker has a core
+            # to run on; the WebKit and Firefox shards keep two on their 2-vCPU Depot runner.
+            STORYBOOK_MAX_WORKERS: ${{ matrix.browser == 'chromium' && '3' || '2' }}
         steps:
             - name: Sparse source checkout
               uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -1308,7 +1322,8 @@ jobs:
                 check-baseline-removals,
             ]
         name: Visual regression tests pass
-        runs-on: ubuntu-24.04
+        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
@@ -1367,6 +1382,8 @@ jobs:
 
     vr-complete:
         name: Complete Visual Review run
+        # GitHub-hosted for the same reason as vr-setup: it runs the cached VR CLI build
+        # with VR_API_TOKEN.
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         needs: [changes, visual-regression, vr-setup]
@@ -1476,7 +1493,8 @@ jobs:
     calculate-running-time:
         name: Calculate running time
         needs: [visual-regression, visual_regression_tests, changes]
-        runs-on: ubuntu-24.04
+        # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
             ${{ !cancelled() && github.actor != 'dependabot[bot]' &&
@@ -1506,6 +1524,7 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Visual regression tests pass'
+                  runner: 'depot'
             - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
@@ -1517,6 +1536,7 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Visual regression tests pass'
+                  runner: 'depot'
 
     capture-story-selection:
         name: Capture story selection
@@ -1547,6 +1567,8 @@ jobs:
                         "affected_story_count": ${{ needs.select-stories.outputs.affected_story_count || 'null' }},
                         "suggested_shards": ${{ needs.select-stories.outputs.suggested_shards || 'null' }},
                         "estimated_minutes_saved": ${{ needs.select-stories.outputs.estimated_minutes_saved || 'null' }},
+                        "pr_draft": ${{ toJSON(github.event.pull_request.draft) }},
+                        "merge_queue": ${{ startsWith(github.head_ref, 'trunk-merge/') }},
                         "event_type": ${{ toJSON(github.event_name) }},
                         "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
                         "sha": ${{ toJSON(github.sha) }},
@@ -1560,7 +1582,9 @@ jobs:
     # uncertainty also falls back to the full matrix.
     select-stories:
         name: Story selection
-        runs-on: ubuntu-24.04
+        # Depot: every VR job waits on this selector. Forks get GitHub-hosted, because this
+        # job checks out the fork head and Depot runners inject shared cache credentials.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         needs: [changes, build-storybook]
         if: |
@@ -1753,10 +1777,12 @@ jobs:
                       FULL_MINUTES=$(( (CURRENT_SHARDS * SHARD_OVERHEAD_MINUTES) + (TOTAL_DUR / 60) ))
                       SELECTIVE_MINUTES=$(( (SHARDS * SHARD_OVERHEAD_MINUTES) + (AFFECTED_DUR / 60) ))
                       SAVED_MINUTES=$((FULL_MINUTES - SELECTIVE_MINUTES))
-                      # A shard runs two workers, so its test wall is its share of the story
-                      # time over two. This is the number a person waits for.
-                      FULL_WALL_MINUTES=$(( TOTAL_DUR / (2 * CURRENT_SHARDS) / 60 ))
-                      SELECTIVE_WALL_MINUTES=$(( AFFECTED_DUR / (2 * SHARDS) / 60 ))
+                      # A chromium shard runs three workers (STORYBOOK_MAX_WORKERS), so its test
+                      # wall is its share of the story time over three. This is the number a
+                      # person waits for.
+                      SHARD_WORKERS=3
+                      FULL_WALL_MINUTES=$(( TOTAL_DUR / (SHARD_WORKERS * CURRENT_SHARDS) / 60 ))
+                      SELECTIVE_WALL_MINUTES=$(( AFFECTED_DUR / (SHARD_WORKERS * SHARDS) / 60 ))
 
                       cat >> "$GITHUB_STEP_SUMMARY" << EOF
                   ## Story selection
