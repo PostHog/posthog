@@ -5279,7 +5279,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         )
 
     @parameterized.expand(
-        [(mode, mode, "deleted") for mode in (*TURN_ON_MODES, "restore_disabled", "unarchive")]
+        [(mode, mode, "deleted") for mode in (*TURN_ON_MODES, "restore_disabled", "unarchive", "form_encoded_enable")]
         + [
             ("patch_missing_cohort", "patch", "missing"),
             ("patch_malformed_cohort", "patch", "malformed"),
@@ -5306,6 +5306,11 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(url, {"deleted": False}, format="json")
         elif mode == "unarchive":
             response = self.client.post(f"{url}unarchive/", {}, format="json")
+        elif mode == "form_encoded_enable":
+            # A form-encoded `filters` value parses as empty, so the request's filters carry no cohort check.
+            response = self.client.patch(
+                url, data="active=true&filters=ignored", content_type="application/x-www-form-urlencoded"
+            )
         else:
             response = turn_flag_on(self.client, url, mode)
 
@@ -5553,12 +5558,18 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     @parameterized.expand(
         [
             ("reference_removed_concurrently", True, {"groups": []}, 400),
+            ("reference_removed_concurrently_under_empty_filters", True, {"groups": []}, 400, True),
             ("unrelated_concurrent_edit", True, None, 200),
             ("viewable_reference_removed_concurrently", False, {"groups": []}, 200),
         ]
     )
     def test_cohort_reference_check_decides_on_the_locked_flag(
-        self, _name: str, hidden: bool, concurrent_filters: dict[str, Any] | None, expected_status: int
+        self,
+        _name: str,
+        hidden: bool,
+        concurrent_filters: dict[str, Any] | None,
+        expected_status: int,
+        send_empty_filters: bool = False,
     ) -> None:
         cohort = self._cohort_of_another_member(hidden=hidden)
         cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
@@ -5566,7 +5577,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             team=self.team, created_by=self.user, key="raced-flag", filters={"groups": [cohort_group]}
         )
         flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
-        resent_filters = self.client.get(flag_url).json()["filters"]
+        # Empty filters keep the stored targeting, so the write carries the filters loaded before the lock.
+        resent_filters = {} if send_empty_filters else self.client.get(flag_url).json()["filters"]
         concurrent_change = {"filters": concurrent_filters} if concurrent_filters is not None else {"name": "Other"}
         validate = FeatureFlagSerializer.validate
 
@@ -5667,7 +5679,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         flag = FeatureFlag.objects.create(
             team=self.team, created_by=self.user, key="cohort-flag", filters=filters, **stored_state
         )
-        payload = {"filters": filters, "name": "Renamed"}
+        payload: dict[str, Any] = {"filters": filters, "name": "Renamed"}
         if save == "restore":
             payload = {"deleted": False}
         elif save == "enable":

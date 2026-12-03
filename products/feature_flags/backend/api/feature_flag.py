@@ -1338,20 +1338,20 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-def _hidden_cohort_references(filters: Mapping[str, Any], hidden_ids: Iterable[int]) -> collections.Counter:
-    """Count the cohort conditions in `filters` that target a cohort in `hidden_ids`.
+def _cohort_references(filters: Mapping[str, Any], cohort_ids: Iterable[int] | None = None) -> collections.Counter:
+    """Count the cohort conditions in `filters`, or only those that target a cohort in `cohort_ids`.
 
     Two conditions count as one reference when they target the same cohort with the same operator,
     negation, and aggregation. The evaluator reads an absent operator as `in`.
     """
-    hidden_ids = set(hidden_ids)
+    wanted = None if cohort_ids is None else set(cohort_ids)
     groups = filters.get("groups") or []
     flag_aggregation = filters.get("aggregation_group_type_index")
     references: collections.Counter = collections.Counter()
     for located in _iter_flag_filter_properties(groups):
         prop = located.prop
         cohort_id = _condition_cohort_id(prop.get("value"))
-        if prop.get("type") != "cohort" or cohort_id not in hidden_ids:
+        if prop.get("type") != "cohort" or cohort_id is None or (wanted is not None and cohort_id not in wanted):
             continue
         aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
         references[(cohort_id, prop.get("operator") or "in", bool(prop.get("negation")), aggregation)] += 1
@@ -1362,7 +1362,7 @@ def _added_hidden_cohort(
     filters: Mapping[str, Any], stored_filters: Mapping[str, Any], hidden_ids: Iterable[int]
 ) -> int | None:
     """Return a cohort in `hidden_ids` that `filters` references more often than `stored_filters` does."""
-    added = _hidden_cohort_references(filters, hidden_ids) - _hidden_cohort_references(stored_filters, hidden_ids)
+    added = _cohort_references(filters, hidden_ids) - _cohort_references(stored_filters, hidden_ids)
     return next(iter(added))[0] if added else None
 
 
@@ -1864,7 +1864,7 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self.initial_data.get("filters") or self._v2_write:
+        if self.instance is None or self._checked_filter_cohorts or self._v2_write:
             return
 
         enabling = attrs.get("active") is True and not self.instance.active
@@ -2163,9 +2163,9 @@ class FeatureFlagSerializer(
                 code="unsupported_config_version",
             )
 
-    # The cohorts this write references that the user can't view. update() checks them again against the
-    # locked row, because another writer can remove a stored reference after validation.
-    _hidden_cohort_ids: frozenset[int] = frozenset()
+    # Whether _validate_filters_inner checked the cohorts of the request's filters. A form-encoded `filters`
+    # value parses as empty and keeps the stored filters unchecked.
+    _checked_filter_cohorts = False
 
     @functools.cached_property
     def _v2_write(self) -> bool:
@@ -2450,6 +2450,7 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
+        self._checked_filter_cohorts = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
         # on the merged state.
@@ -2726,11 +2727,20 @@ class FeatureFlagSerializer(
 
         return merged
 
-    def _recheck_hidden_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
-        """Raise if the written filters add a reference to a hidden cohort that the locked row lacks."""
-        if not self._hidden_cohort_ids or "filters" not in write:
+    def _recheck_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
+        """Raise if the written filters add a reference that the locked row lacks to a cohort the user can't view.
+
+        Validation compares with the flag loaded before the lock. Another writer can remove a reference
+        in between, and a write that resends it, or that keeps the stored filters, then adds it back.
+        """
+        if "filters" not in write:
             return
-        cohort_id = _added_hidden_cohort(write["filters"] or {}, locked.filters or {}, self._hidden_cohort_ids)
+        added = _cohort_references(write["filters"] or {}) - _cohort_references(locked.filters or {})
+        if not added:
+            return
+        cohorts_by_id = _load_condition_cohort_objects({key[0] for key in added}, self.context["project_id"])
+        hidden_ids = cohorts_by_id.keys() - _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
+        cohort_id = next((key[0] for key in added if key[0] in hidden_ids), None)
         if cohort_id is not None:
             raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
 
@@ -2756,7 +2766,6 @@ class FeatureFlagSerializer(
             added = _added_hidden_cohort(merged, stored_filters, hidden_ids)
             if added is not None:
                 raise _cohort_access_denied(added)
-            self._hidden_cohort_ids = hidden_ids
         return [
             _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids)
             for located in cohort_conditions
@@ -3150,7 +3159,7 @@ class FeatureFlagSerializer(
 
                 if not self._v2_write:
                     # Runs after the version check, which drops the stale fields this write leaves unchanged.
-                    self._recheck_hidden_cohort_references(locked_instance, validated_data)
+                    self._recheck_cohort_references(locked_instance, validated_data)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:
