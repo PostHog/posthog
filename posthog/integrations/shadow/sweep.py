@@ -167,10 +167,8 @@ def run_page(
     enrollments = _enrollments(kind, list(dict.fromkeys(row_team_id for _, row_team_id in page)))
     if team_id is not None and enrollments[team_id] == _Enrollment.NOT_ENROLLED:
         return PageResult(stop=StopReason.TEAM_NOT_ENROLLED, outcomes={}, not_enrolled=len(page))
-
-    scope = RowScope(kinds=(KindScope(kind=kind),), source_rows=SourceRows.INCLUDE)
+    comparer = _RowComparer(kind, shadow_factory or shadow_service_backend)
     pacer = Pacer(rows_per_second, clock=clock or time.monotonic, sleep=sleep or time.sleep)
-    shadow: StorageBackend | None = None
     outcomes: Counter[str] = Counter()
     not_enrolled = gone = 0
     for legacy_id, row_team_id in page:
@@ -183,27 +181,11 @@ def run_page(
             outcomes[ShadowOutcome.DUAL_WRITE_OFF.value] += 1
             continue
         pacer.wait()
-        # Read each row just before its compare, so a write during the page does not show as a difference.
-        record = Integration._base_manager.using(DEFAULT_DB_ALIAS).filter(id=legacy_id, kind=kind).first()
-        if record is None:
+        outcome = comparer.compare(legacy_id)
+        if outcome is None:
             gone += 1
-            continue
-        try:
-            if shadow is None:
-                shadow = (shadow_factory or shadow_service_backend)()
-            outcome = compare_one_row(record, shadow, scope, operation=OPERATION)
-        except Exception as error:
-            # The error message can hold credential values, so the log names the error type only.
-            logger.warning(
-                "integrations_shadow_sweep_row_failed",
-                team_id=row_team_id,
-                legacy_id=legacy_id,
-                kind=kind,
-                error_type=type(error).__name__,
-            )
-            outcome = ShadowOutcome.ERROR
-            metrics.count(kind, outcome)
-        outcomes[outcome.value] += 1
+        else:
+            outcomes[outcome.value] += 1
     return PageResult(
         stop=None,
         last_id=page[-1][0],
@@ -212,6 +194,38 @@ def run_page(
         gone=gone,
         next_page_delay=pacer.next_page_delay(),
     )
+
+
+class _RowComparer:
+    """Compares the rows of one page. It builds the shadow backend at the first compare."""
+
+    def __init__(self, kind: str, shadow_factory: Callable[[], StorageBackend]) -> None:
+        self._kind = kind
+        self._scope = RowScope(kinds=(KindScope(kind=kind),), source_rows=SourceRows.INCLUDE)
+        self._shadow_factory = shadow_factory
+        self._shadow: StorageBackend | None = None
+
+    def compare(self, legacy_id: int) -> ShadowOutcome | None:
+        """The counted outcome, or None when the row is gone."""
+        # Read each row just before its compare, so a write during the page does not show as a difference.
+        record = Integration._base_manager.using(DEFAULT_DB_ALIAS).filter(id=legacy_id, kind=self._kind).first()
+        if record is None:
+            return None
+        try:
+            if self._shadow is None:
+                self._shadow = self._shadow_factory()
+            return compare_one_row(record, self._shadow, self._scope, operation=OPERATION)
+        except Exception as error:
+            # The error message can hold credential values, so the log names the error type only.
+            logger.warning(
+                "integrations_shadow_sweep_row_failed",
+                team_id=record.team_id,
+                legacy_id=legacy_id,
+                kind=self._kind,
+                error_type=type(error).__name__,
+            )
+            metrics.count(self._kind, ShadowOutcome.ERROR)
+            return ShadowOutcome.ERROR
 
 
 def start_sweep(*, kind: str, team_id: int | None, rows_per_second: float) -> AsyncResult:

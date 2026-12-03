@@ -407,16 +407,7 @@ class ShadowReadBackend:
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 return NOT_FOUND
-            outcome = _service_error_outcome(error)
-            _count_each(enrolled, outcome)
-            logger.warning(
-                "integrations_shadow_read_failed",
-                team_id=sample.team_id,
-                kinds=sorted(enrolled),
-                operation=sample.operation,
-                outcome=outcome.value,
-                error_type=type(error).__name__,
-            )
+            _count_read_failure(sample, enrolled, error)
             return None
         return _observed_result(answer)
 
@@ -625,36 +616,45 @@ def compare_one_row(
     A row with a lossy number counts `excluded_lossy_number` and calls no service. An outcome other than `match` is
     logged with names only. A failure to snapshot either side raises and counts nothing, so the caller counts it.
     """
+    kinds = frozenset({record.kind})
     expected = _expected(record)
-    if has_lossy_number(expected):
-        metrics.count(record.kind, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
+    sample = _Sample(
+        operation=operation,
+        team_id=record.team_id,
+        kinds=kinds,
+        every_kind_required=True,
+        expected=expected,
+        ordered=True,
+        repeat=lambda backend: backend.get(scope, team_id=record.team_id, id=record.id),
+    )
+    if _lossy_kinds(expected, kinds):
+        _count_each(kinds, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
         return ShadowOutcome.EXCLUDED_LOSSY_NUMBER
-    ids = {"team_id": record.team_id, "legacy_ids": [record.id], "kind": record.kind, "operation": operation}
-    answer: object
     try:
         with metrics.measure_duration():
-            answer = shadow.get(scope, team_id=record.team_id, id=record.id)
+            answer = sample.repeat(shadow)
     except Exception as error:
-        if not isinstance(error, IntegrationNotFound) or isinstance(error, IntegrationKindForbidden):
-            outcome = _service_error_outcome(error)
-            metrics.count(record.kind, outcome)
-            logger.warning(
-                "integrations_shadow_read_failed", **ids, outcome=outcome.value, error_type=type(error).__name__
-            )
-            return outcome
-        answer = NOT_FOUND
+        if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
+            answer = NOT_FOUND
+        else:
+            return _count_read_failure(sample, kinds, error)
     observed = _observed_result(answer)
     if not isinstance(observed, Observed | NotFound):
         raise TypeError(f"get on the shadow answered {type(answer).__name__}")
     comparison = compare_record(expected, observed)
-    metrics.count(record.kind, comparison.outcome)
-    if comparison.outcome != ShadowOutcome.MATCH:
-        # Names only. A value or a digest of a value never goes to a log.
-        logger.warning(
-            "integrations_shadow_read_differs",
-            **ids,
-            outcome=comparison.outcome.value,
-            reason=str(comparison.reason),
-            fields=builtins.list(comparison.fields),
-        )
+    _report(sample, record.kind, comparison.outcome, comparison.reason, comparison.fields, [record.id])
     return comparison.outcome
+
+
+def _count_read_failure(sample: _Sample, kinds: frozenset[str], error: Exception) -> ShadowOutcome:
+    outcome = _service_error_outcome(error)
+    _count_each(kinds, outcome)
+    logger.warning(
+        "integrations_shadow_read_failed",
+        team_id=sample.team_id,
+        kinds=sorted(kinds),
+        operation=sample.operation,
+        outcome=outcome.value,
+        error_type=type(error).__name__,
+    )
+    return outcome

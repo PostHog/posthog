@@ -3,6 +3,7 @@ import math
 from collections.abc import Callable, MutableMapping
 from dataclasses import replace
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 from posthog.test.base import BaseTest
@@ -94,10 +95,9 @@ class TestShadowReadSweep(BaseTest):
         }
         self.team_payloads: dict[tuple[str, int], Any] = {}
         self.definitions: list[dict[str, Any]] | None = None
-        self.evaluate = MagicMock(side_effect=self._evaluate)
         for name, value in (
             ("setup", MagicMock(return_value=MagicMock(disabled=False))),
-            ("get_feature_flag_result", self.evaluate),
+            ("get_feature_flag_result", self._evaluate),
             ("feature_flag_definitions", MagicMock(side_effect=lambda: self.definitions)),
         ):
             self.enterContext(patch.object(rollout.posthoganalytics, name, value))
@@ -363,10 +363,16 @@ class TestShadowReadSweep(BaseTest):
         before = _samples("slack")
         task = sweep.shadow_read_sweep_page
 
-        with patch.object(task, "retry", side_effect=Retry()) as retry, self.assertRaises(Retry):
+        retry_delays: list[float] = []
+
+        def retry(*, countdown: float) -> Retry:
+            retry_delays.append(countdown)
+            return Retry()
+
+        with patch.object(task, "retry", retry), self.assertRaises(Retry):
             self._run_chain(kind="slack")
 
-        assert (retry.call_count, self.shadow.calls, _samples("slack")) == (1, [], before)
+        assert (len(retry_delays), self.shadow.calls, _samples("slack")) == (1, [], before)
 
         enqueued, logs = self._run_chain(kind="slack", retries=MAX_RETRIES)
 
@@ -434,14 +440,21 @@ class _NoResult:
 
 
 class TestShadowReadSweepCommand(SimpleTestCase):
-    def _call(self, *arguments: str) -> tuple[MagicMock, str]:
+    def _call(self, *arguments: str) -> tuple[list[dict[str, Any]], str]:
         stdout = io.StringIO()
+        # The kwargs of each task message that the command sends to the broker.
+        sent: list[dict[str, Any]] = []
+
+        def apply_async(*, kwargs: dict[str, Any]) -> SimpleNamespace:
+            sent.append(kwargs)
+            return SimpleNamespace(id="task-1")
+
         with (
             override_settings(CREDENTIALS_SERVICE_URL=URL),
-            patch.object(sweep.shadow_read_sweep_page, "apply_async", return_value=MagicMock(id="task-1")) as enqueue,
+            patch.object(sweep.shadow_read_sweep_page, "apply_async", apply_async),
         ):
             call_command("shadow_read_integrations", *arguments, stdout=stdout)
-        return enqueue, stdout.getvalue()
+        return sent, stdout.getvalue()
 
     @parameterized.expand(
         [
@@ -479,9 +492,9 @@ class TestShadowReadSweepCommand(SimpleTestCase):
     def test_enqueues_the_first_page_and_prints_the_task_id(
         self, _name: str, arguments: list[str], kwargs: dict[str, Any]
     ) -> None:
-        enqueue, output = self._call("--kind", "slack", *arguments)
+        sent, output = self._call("--kind", "slack", *arguments)
 
-        enqueue.assert_called_once_with(kwargs=kwargs)
+        assert sent == [kwargs]
         assert "task-1" in output
 
 

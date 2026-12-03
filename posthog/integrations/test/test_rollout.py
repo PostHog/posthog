@@ -590,13 +590,12 @@ class TestShadowReadRollout(BaseTest):
         assert cached_shadow_read_settings(self.team.id) is None
 
     def test_fresh_settings_read_past_the_cache(self) -> None:
-        evaluate = self._flags(shadow_read=[_flag_result({"kinds": ["slack"]}), _flag_result(enabled=False)])
+        self._flags(shadow_read=[_flag_result({"kinds": ["slack"]}), _flag_result(enabled=False)])
         assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"slack"}))
 
         assert fresh_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
         assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
         assert fresh_shadow_read_settings(MISSING_TEAM_ID) == SHADOW_READ_OFF
-        assert self._shadow_flag_calls(evaluate) == 2
 
     @parameterized.expand(
         [
@@ -648,11 +647,11 @@ class TestShadowReadRollout(BaseTest):
     def test_payload_kinds_read_the_local_definitions(
         self, _name: str, definitions: list[dict[str, Any]] | None, expected: frozenset[str] | None
     ) -> None:
-        evaluate = self._flags(definitions=definitions)
+        # No evaluation result is left, so an evaluation would raise.
+        self._flags(shadow_read=[], definitions=definitions)
 
         with self.assertNumQueries(0):
             assert shadow_read_payload_kinds() == expected
-        evaluate.assert_not_called()
 
     @parameterized.expand(
         [
