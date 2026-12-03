@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import click
 from hogli.manifest import REPO_ROOT
@@ -56,7 +57,7 @@ MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 
 MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal Development Token' (General)"
 FUNNEL_STEP = "Funnel URLs: connect Tailscale and re-run, or pass --funnel-host <host>"
-NGROK_MARKER = "ngrok"
+TUNNEL_DOMAINS = (".ngrok.app", ".ngrok-free.app", ".ngrok.io", ".ngrok.dev", ".ngrok-free.dev")
 RESTART_TEXT = "Restart: re-activate flox, then restart"
 VALUES_WIDTH = 60
 KEY_WIDTH_MIN = 29
@@ -338,7 +339,7 @@ def _disable_rows(parsed: Mapping[str, Mapping[str, list[str]]], managed: set[st
         for key, values in parsed[file].items():
             reason = _stale_reason(key, values, managed)
             if reason is not None:
-                rows.append(Row(key, file, values[-1], None, "disable", reason))
+                rows.append(Row(key, file, _origin(values[-1]), None, "disable", reason))
     return rows
 
 
@@ -347,9 +348,32 @@ def _stale_reason(key: str, values: list[str], managed: set[str]) -> str | None:
         return next((reason for value in values if (reason := disable_reason(key, value)) is not None), None)
     if key in managed:
         return None
-    if any(NGROK_MARKER in value for value in values):
+    if any(_is_tunnel_url(value) for value in values):
         return "dead tunnel URL"
     return None
+
+
+def _is_tunnel_url(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or host is None:
+        return False
+    return host.endswith(TUNNEL_DOMAINS)
+
+
+def _origin(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "…"
+    if not parts.scheme or host is None:
+        return "…"
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
 
 
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str], op_ready: bool) -> dict[str, Desired]:
