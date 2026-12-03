@@ -1,3 +1,4 @@
+import copy
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional, cast
@@ -5428,6 +5429,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("resend_alias_operator", "resend_alias_operator", True, 200, False),
             # The evaluator rejects a boolean index, so `false` and 0 differ even though Python hashes them alike.
             ("fix_boolean_aggregation", "fix_boolean_aggregation", True, 400, False),
+            ("fix_boolean_group_type_index", "fix_boolean_group_type_index", True, 400, False),
+            ("resend_with_explicit_false_negation", "resend_with_explicit_false_negation", True, 200),
             ("viewable_create", "create", False, 201),
             ("viewable_add_group", "add_group", False, 200),
         ]
@@ -5451,6 +5454,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         stored_cohort_condition = (
             cohort_condition if stored_operator is None else {**cohort_condition, "operator": stored_operator}
         )
+        if save == "fix_boolean_group_type_index":
+            stored_cohort_condition = {**stored_cohort_condition, "group_type_index": True}
         email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
         cohort_group: dict[str, Any] = {
             "properties": [stored_cohort_condition, email_condition],
@@ -5511,6 +5516,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters = {"groups": [{**cohort_group, "aggregation_group_type_index": 0}, other_group]}
             with override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set()):
                 response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "fix_boolean_group_type_index":
+            with override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set()):
+                response = self.client.patch(
+                    flag_url, {"filters": with_cohort_condition(cohort_condition)}, format="json"
+                )
+        elif save == "resend_with_explicit_false_negation":
+            filters = with_cohort_condition({**cohort_condition, "negation": False})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "fix_empty_operator":
             filters = with_cohort_condition({**cohort_condition, "operator": "in"})
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
@@ -5628,7 +5641,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             assert response.json()["code"] == "cohort_access_denied"
             assert cohort.name not in response.json()["detail"]
 
-    def test_stale_save_that_leaves_filters_unchanged_ignores_a_removed_hidden_reference(self) -> None:
+    @parameterized.expand([("unchanged_filters", False, 200), ("changed_filters_on_a_deleted_cohort", True, 400)])
+    def test_stale_save_ignores_a_removed_hidden_reference_only_when_filters_are_unchanged(
+        self, _name: str, change_filters: bool, expected_status: int
+    ) -> None:
         cohort = self._cohort_of_another_member()
         # Stored in the shape an API save writes, so the resent filters can equal the opened ones.
         cohort_group = {
@@ -5648,18 +5664,28 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 prop.pop("cohort_name", None)
         unrelated_filters = {"groups": [{"properties": [], "rollout_percentage": 100}]}
         FeatureFlag.objects.filter(pk=flag.pk).update(filters=unrelated_filters, version=opened["version"] + 1)
+        filters = copy.deepcopy(opened["filters"])
+        if change_filters:
+            Cohort.objects.filter(pk=cohort.pk).update(deleted=True)
+            filters["groups"][0]["rollout_percentage"] = 50
 
         response = self.client.patch(
             flag_url,
-            {"name": "Renamed", "filters": opened["filters"], "version": opened["version"], "original_flag": opened},
+            {"name": "Renamed", "filters": filters, "version": opened["version"], "original_flag": opened},
             format="json",
         )
 
-        assert response.status_code == 200, response.json()
+        assert response.status_code == expected_status, response.json()
         flag.refresh_from_db()
-        assert (flag.name, flag.filters) == ("Renamed", unrelated_filters)
+        if change_filters:
+            assert response.json()["code"] == "cohort_access_denied"
+        else:
+            assert (flag.name, flag.filters) == ("Renamed", unrelated_filters)
 
-    def test_unversioned_save_cannot_borrow_a_reference_from_its_original_flag(self) -> None:
+    @parameterized.expand([("no_version", {}, 1), ("version_zero_on_a_null_version", {"version": 0}, None)])
+    def test_current_save_cannot_borrow_a_reference_from_its_original_flag(
+        self, _name: str, sent_version: dict[str, Any], stored_version: int | None
+    ) -> None:
         hidden = self._cohort_of_another_member()
         # An event-based cohort fails a later validation step, so that step's error would answer first.
         hidden.filters = {
@@ -5684,11 +5710,13 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             key="unversioned-flag",
             filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
         )
+        # update() reads a null version as 0, so version 0 is current.
+        FeatureFlag.objects.filter(pk=flag.pk).update(version=stored_version)
         hidden_filters = {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": hidden.pk}]}]}
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
-            {"filters": hidden_filters, "original_flag": {"filters": hidden_filters}},
+            {"filters": hidden_filters, "original_flag": {"filters": hidden_filters}, **sent_version},
             format="json",
         )
 

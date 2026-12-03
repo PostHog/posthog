@@ -1338,27 +1338,36 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-def _cohort_operator_effect(operator: Any) -> str:
-    # The evaluator reads an absent operator as `in`. A condition with any other operator except `not_in`
-    # matches nobody.
-    if operator is None or operator == "in":
-        return "in"
-    return "not_in" if operator == "not_in" else "matches_nobody"
+def _cohort_condition_effect(prop: Mapping[str, Any]) -> tuple[str, bool]:
+    """Return how the evaluator applies a cohort condition: its operator effect and its negation.
+
+    The evaluator rejects a property whose key, negation, or group_type_index has the wrong type, and an
+    ORM write can store one. It reads an absent operator as `in`, and any operator except `in` or `not_in`
+    matches nobody.
+    """
+    key, negation, group_type_index = prop.get("key"), prop.get("negation"), prop.get("group_type_index")
+    parses = (
+        (isinstance(key, str) or (isinstance(key, int | float) and not isinstance(key, bool)))
+        and (negation is None or isinstance(negation, bool))
+        and (group_type_index is None or (isinstance(group_type_index, int) and not isinstance(group_type_index, bool)))
+    )
+    operator = prop.get("operator")
+    if not parses or operator not in (None, "in", "not_in"):
+        return "matches_nobody", False
+    return operator or "in", bool(negation)
 
 
-def _key_part(value: Any, expected: type) -> Any:
-    # An ORM write can store a value of another type, which the evaluator rejects. Python hashes False like 0
-    # and can't hash a list. Such a value becomes a string that equals no valid value.
-    if value is None or type(value) is expected:
-        return value
-    return f"invalid:{json.dumps(value, sort_keys=True, default=str)}"
+def _aggregation_key(aggregation: Any) -> Any:
+    # Python hashes False like 0 and can't hash a list, but the evaluator accepts only an int or null.
+    if aggregation is None or (isinstance(aggregation, int) and not isinstance(aggregation, bool)):
+        return aggregation
+    return f"invalid:{json.dumps(aggregation, sort_keys=True, default=str)}"
 
 
 def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
     """Count the cohort conditions in `filters`.
 
-    Two conditions count as one reference when they target the same cohort with the same operator effect,
-    negation, and aggregation.
+    Two conditions count as one reference when the evaluator applies them to the same cohort the same way.
     """
     groups = filters.get("groups") or []
     flag_aggregation = filters.get("aggregation_group_type_index")
@@ -1369,8 +1378,7 @@ def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
         if prop.get("type") != "cohort" or cohort_id is None:
             continue
         aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
-        operator = _cohort_operator_effect(prop.get("operator"))
-        references[(cohort_id, operator, _key_part(prop.get("negation"), bool), _key_part(aggregation, int))] += 1
+        references[(cohort_id, *_cohort_condition_effect(prop), _aggregation_key(aggregation))] += 1
     return references
 
 
@@ -2741,16 +2749,13 @@ class FeatureFlagSerializer(
         """Whether the user can view each cohort that this write has looked up."""
         return {}
 
-    def _added_hidden_cohort(self, filters: Mapping[str, Any], *baselines: Mapping[str, Any]) -> int | None:
-        """Return a cohort the user can't view that `filters` references more often than every baseline does.
+    def _added_hidden_cohort(self, filters: Mapping[str, Any], baseline: Mapping[str, Any]) -> int | None:
+        """Return a cohort the user can't view that `filters` references more often than `baseline` does.
 
         A write may keep the references to such a cohort, but it may not add one. Changing the operator,
         the negation, or the aggregation of a reference counts as adding one.
         """
-        kept: collections.Counter = collections.Counter()
-        for baseline in baselines:
-            kept |= _cohort_references(baseline)
-        added = _cohort_references(filters) - kept
+        added = _cohort_references(filters) - _cohort_references(baseline)
         unknown = {key[0] for key in added} - self._cohort_viewable.keys()
         if unknown:
             cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
@@ -2784,14 +2789,17 @@ class FeatureFlagSerializer(
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
         self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
-        # A stale save does not write filters that equal its `original_flag`. The references there count as kept.
-        # update() checks the filters it writes against the locked row.
-        version = self.initial_data.get("version")
-        stale = self.instance is not None and version not in (None, -1, self.instance.version)
-        original_flag = self.initial_data.get("original_flag") if stale else None
-        original_filters = original_flag.get("filters") if isinstance(original_flag, dict) else None
-        baselines = [stored_filters, *([original_filters] if isinstance(original_filters, dict) else [])]
-        added = self._added_hidden_cohort(merged, *baselines)
+        # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
+        # nothing. It reads a null stored version as 0. It also checks the filters it writes against the locked row.
+        version = self.initial_data.get("version", -1)
+        original_flag = self.initial_data.get("original_flag")
+        unwritten = (
+            self.instance is not None
+            and version not in (-1, self.instance.version or 0)
+            and isinstance(original_flag, dict)
+            and original_flag.get("filters") == merged
+        )
+        added = None if unwritten else self._added_hidden_cohort(merged, stored_filters)
         if added is not None:
             raise _cohort_access_denied(added)
         return [
