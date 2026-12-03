@@ -24,7 +24,14 @@ CREDENTIAL_NAMES = frozenset(name for name, *_ in _CREDENTIALS["name"])
 CREDENTIAL_NAME_SUFFIX = re.compile(
     rf"[_.-](?:{'|'.join(re.escape(suffix) for suffix, *_ in _CREDENTIALS['suffix'])})\Z"
 )
-_AMBIGUOUS_NAMES = "|".join(re.escape(param) for param, *_ in _CREDENTIALS["param"])
+
+
+def _encodable_name(name: str) -> str:
+    # A URL may percent-encode any letter of a parameter name, in either case, so each letter also matches its escapes.
+    return "".join(f"(?:{re.escape(char)}|%{ord(char.lower()):02x}|%{ord(char.upper()):02x})" for char in name)
+
+
+_AMBIGUOUS_NAMES = "|".join(_encodable_name(param) for param, *_ in _CREDENTIALS["param"])
 _KEY_LENGTHS = {prefix: int(length) for prefix, length in _CREDENTIALS["prefix"]}
 
 _MAX_DEPTH = 6
