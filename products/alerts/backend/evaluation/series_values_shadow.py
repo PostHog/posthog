@@ -2,6 +2,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -23,6 +24,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
+from products.alerts.backend.evaluation.contract import AlertExtractionError
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.alerts.backend.platform_series_values_shadow_detail import (
@@ -67,6 +69,8 @@ class ShadowComparison:
     newest_difference_hours_back: int | None = None
     freshly_built: bool = False
     features: tuple[str, ...] = ()
+    decision_changed: bool | None = None
+    live_breached: bool | None = None
 
 
 def effective_trends_runner(
@@ -257,7 +261,40 @@ def _compare_in(
             precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
-    return compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    if request.alert_kind != "threshold" or not isinstance(precomputed, PrecomputedSeriesValues):
+        return comparison
+    if comparison.outcome in ("match", "partial"):
+        return replace(comparison, decision_changed=False)
+    if comparison.outcome != "mismatch":
+        return comparison
+    return _with_decision(team, request, precomputed, comparison)
+
+
+def _with_decision(
+    team: Team, request: SeriesValuesShadowRequest, precomputed: PrecomputedSeriesValues, comparison: ShadowComparison
+) -> ShadowComparison:
+    from products.alerts.backend.evaluation.trends import threshold_breached  # noqa: PLC0415
+
+    try:
+        alert = AlertConfiguration.objects.select_related("threshold", "insight", "team").get(
+            pk=request.alert_id, team_id=team.pk
+        )
+        query = TrendsQuery.model_validate(request.query)
+        stored_values = [
+            precomputed.values.get(datetime.fromisoformat(day), value)
+            for day, value in zip(request.live_days, request.live_values)
+        ]
+        live_breached = threshold_breached(alert, query, request.live_days, request.live_values)
+        stored_breached = threshold_breached(alert, query, request.live_days, stored_values)
+    except _CANCELLATION:
+        raise
+    except (AlertConfiguration.DoesNotExist, AlertExtractionError):
+        return comparison
+    except Exception as err:
+        _capture(err, team.pk, request.alert_id)
+        return comparison
+    return replace(comparison, decision_changed=live_breached != stored_breached, live_breached=live_breached)
 
 
 def _capture(err: Exception, team_id: int, alert_id: str) -> None:
@@ -372,6 +409,8 @@ def _record(
                 "live_cached": live_cached,
                 "live_duration_ms": live_duration_ms,
                 "not_served_reason": not_served_reason,
+                "decision_changed": comparison.decision_changed,
+                "live_breached": comparison.live_breached,
             },
             groups=groups(team.organization, team),
         )

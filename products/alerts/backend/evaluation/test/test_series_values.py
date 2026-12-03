@@ -250,6 +250,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert jobs_after_build > 0
         assert self._jobs() == jobs_after_build
         assert (cold_properties["outcome"], cold_properties["freshly_built"]) == ("match", True)
+        assert cold_properties["decision_changed"] is (None if detector else False)
         assert (warm_properties["outcome"], warm_properties["freshly_built"]) == ("match", False)
         assert cold_properties["buckets_compared"] > 0
         assert cold_properties["live_duration_ms"] == warm_properties["live_duration_ms"] == _LIVE_DURATION_MS
@@ -259,17 +260,31 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert limits and all(1 <= int(limit) <= SHADOW_BUILD_BUDGET_SECONDS for limit in limits)
         assert self._stored_read_execution_limits() == {str(SHADOW_READ_MAX_SECONDS)}
 
-    @parameterized.expand([("threshold", None), ("detector", _THRESHOLD_DETECTOR)])
-    def test_a_mismatch_never_changes_the_check(self, _name: str, detector: dict[str, Any] | None) -> None:
+    @parameterized.expand(
+        [
+            ("threshold_with_stored_values_inside_the_limit", None, 1, False, False),
+            ("threshold_with_stored_values_past_the_limit", None, 200, True, False),
+            ("detector", _THRESHOLD_DETECTOR, 1, None, None),
+        ]
+    )
+    def test_a_mismatch_never_changes_the_check_and_records_whether_stored_values_would(
+        self,
+        _name: str,
+        detector: dict[str, Any] | None,
+        added_to_stored_day: int,
+        decision_changed: bool | None,
+        live_breached: bool | None,
+    ) -> None:
         alert = self._alert(detector=detector)
         live = check_alert_for_insight(alert)
         self._shadowed_check(alert)
-        self._add_to_stored_day(1)
+        self._add_to_stored_day(added_to_stored_day)
 
         shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
-        assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", 1.0)
+        assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", float(added_to_stored_day))
+        assert (properties["decision_changed"], properties["live_breached"]) == (decision_changed, live_breached)
 
     @parameterized.expand(
         [

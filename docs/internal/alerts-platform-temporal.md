@@ -652,6 +652,9 @@ A check that was not served although serving is on records the reason in `not_se
 A check answered from the serving cache records the outcome of the check that filled the cache.
 When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
+When a comparison of a threshold alert finds a difference, it also runs the alert's own decision on the stored values.
+It records `decision_changed`, and `live_breached` for the decision the check made.
+The stored values stand in for every bucket they cover, as if `settled_hours` were 0, so this is the worst case for serving.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.

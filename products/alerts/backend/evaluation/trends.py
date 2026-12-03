@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, cast
 
@@ -28,6 +28,7 @@ from posthog.tasks.alerts.trends import (
     query_excludes_incomplete_periods,
 )
 
+from products.alerts.backend.evaluation.comparator import evaluate_threshold
 from products.alerts.backend.evaluation.contract import (
     INSIGHT_TYPE_CHANGED_MESSAGE,
     ONGOING_PERIOD_EXCLUDED_MESSAGE,
@@ -281,6 +282,37 @@ class TrendsExtractor:
                 )
             )
         return series
+
+
+class _ReplayedTrendsExtractor(TrendsExtractor):
+    def __init__(self, calculation_result: InsightResult) -> None:
+        self._calculation_result = calculation_result
+
+    def _calculate(
+        self,
+        alert: AlertConfiguration,
+        insight: Insight,
+        query: TrendsQuery,
+        execution_mode: ExecutionMode,
+        cache_age_seconds: int | None,
+        filters_override: dict | None,
+    ) -> InsightResult:
+        return self._calculation_result
+
+
+def threshold_breached(
+    alert: AlertConfiguration, query: TrendsQuery, days: Sequence[str], values: Sequence[float]
+) -> bool:
+    series = {"label": "", "days": list(days), "data": list(values)}
+    calculation_result = InsightResult(
+        result=[series], last_refresh=None, cache_key=None, is_cached=False, timezone=None
+    )
+    extracted = _ReplayedTrendsExtractor(calculation_result).extract(
+        alert, alert.insight, query, ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
+    )
+    condition = AlertCondition.model_validate(alert.condition)
+    threshold = InsightThreshold.model_validate(alert.threshold.configuration) if alert.threshold else None
+    return bool(evaluate_threshold(extracted, condition, threshold).breaches)
 
 
 def _breakdown_identity(result: dict[str, Any]) -> str:
