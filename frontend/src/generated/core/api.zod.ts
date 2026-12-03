@@ -702,6 +702,83 @@ export const OrganizationsProjectsResetTokenPartialUpdateBody = /* @__PURE__ */ 
     .record(zod.string(), zod.unknown())
     .describe('Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)')
 
+export const serviceAccountsCreateBodyNameMax = 150
+
+export const ServiceAccountsCreateBody = /* @__PURE__ */ zod.object({
+    name: zod.string().max(serviceAccountsCreateBodyNameMax).describe('Display name of the service account.'),
+})
+
+export const serviceAccountsPartialUpdateBodyNameMax = 150
+
+export const ServiceAccountsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(serviceAccountsPartialUpdateBodyNameMax)
+        .optional()
+        .describe('Display name of the service account.'),
+})
+
+export const serviceAccountsApiKeysCreateBodyLabelMax = 40
+
+export const serviceAccountsApiKeysCreateBodyDescriptionMax = 1000
+
+export const ServiceAccountsApiKeysCreateBody = /* @__PURE__ */ zod.object({
+    label: zod.string().max(serviceAccountsApiKeysCreateBodyLabelMax).describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysCreateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
+    scopes: zod.array(zod.string()).describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const serviceAccountsApiKeysPartialUpdateBodyLabelMax = 40
+
+export const serviceAccountsApiKeysPartialUpdateBodyDescriptionMax = 1000
+
+export const ServiceAccountsApiKeysPartialUpdateBody = /* @__PURE__ */ zod.object({
+    label: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyLabelMax)
+        .optional()
+        .describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
+    scopes: zod.array(zod.string()).optional().describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const ServiceAccountsApiKeysRollBody = /* @__PURE__ */ zod.object({
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            "When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry."
+        ),
+})
+
 /**
  * Create a new password for the sharing configuration.
  */
@@ -725,7 +802,11 @@ export const DashboardsSharingRefreshCreateBody = /* @__PURE__ */ zod
  * Submit a one-column HogQL query for event deletion.
  */
 export const DataDeletionRequestsCreateBody = /* @__PURE__ */ zod.object({
-    query: zod.string().describe('HogQL query that selects one event UUID column.'),
+    query: zod
+        .string()
+        .describe(
+            "HogQL query that selects one event UUID column. When some of the project's $feature_flag_called events are stored only in posthog.flag_evaluations, a query that reads events must also select uuid from posthog.flag_evaluations, for example with UNION ALL."
+        ),
     variables: zod
         .record(
             zod.string(),
@@ -745,7 +826,11 @@ export const DataDeletionRequestsCreateBody = /* @__PURE__ */ zod.object({
  * Validate a one-column HogQL query and count the selected event UUIDs.
  */
 export const DataDeletionRequestsPreviewCreateBody = /* @__PURE__ */ zod.object({
-    query: zod.string().describe('HogQL query that selects one event UUID column.'),
+    query: zod
+        .string()
+        .describe(
+            "HogQL query that selects one event UUID column. When some of the project's $feature_flag_called events are stored only in posthog.flag_evaluations, a query that reads events must also select uuid from posthog.flag_evaluations, for example with UNION ALL."
+        ),
     variables: zod
         .record(
             zod.string(),
@@ -853,11 +938,19 @@ export const FileSystemLinkCreateBody = /* @__PURE__ */ zod.object({
     shortcut: zod.boolean().nullish(),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = /* @__PURE__ */ zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
         ),
 })
 
@@ -1271,6 +1364,19 @@ export const SessionRecordingsSharingRefreshCreateBody = /* @__PURE__ */ zod
     })
     .describe('Mixin for serializers to add user access control fields')
 
+export const tagDefinitionsPartialUpdateBodyNameMax = 255
+
+export const TagDefinitionsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(tagDefinitionsPartialUpdateBodyNameMax)
+        .describe('New tag name. Existing names must be merged instead.'),
+})
+
+export const TagDefinitionsMergeCreateBody = /* @__PURE__ */ zod.object({
+    target_id: zod.uuid().describe('Existing destination tag in the same project.'),
+})
+
 /**
  * Guess which filter picker tab a search belongs to, so the picker can suggest or promote it.
  * @summary Classify a filter picker search
@@ -1548,7 +1654,7 @@ export const WorkloadTrustPolicyRequestsCreateBody = /* @__PURE__ */ zod.object(
 })
 
 /**
- * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row; it cannot be rotated automatically, so its project admins get an email to rotate it.
+ * Public, unauthenticated endpoint for self-service revocation of a leaked PostHog personal API key, project secret API key, legacy feature flags secure API key, or OAuth access/refresh token. If the token matches a real credential, it is revoked immediately and the owner is notified by email. This includes an expired OAuth access token: the paired refresh token it protects may still be live. A legacy feature flags secure API key is matched through its migrated project secret API key row and rolled like any other project secret API key.
  *
  * This endpoint only checks the region it is running on. `"found": false` does not guarantee the token is safe. If you're not sure which region issued it, check both: https://app.posthog.com/api/revoke_leaked_key and https://eu.posthog.com/api/revoke_leaked_key.
  * @summary Report and revoke a leaked PostHog API key or token

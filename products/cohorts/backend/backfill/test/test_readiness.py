@@ -186,6 +186,22 @@ class TestBackfillReadiness(BaseTest):
         self.assertIsNotNone(participation.superseded_at)
         self.assertEqual(run.status, CohortBackfillRunStatus.SUPERSEDED)
 
+    def test_edit_to_an_excluded_definition_before_supersession_cannot_stamp(self) -> None:
+        # The person hash moves in the same save, so the behavioral composition check misses the negation.
+        cohort, run = self._cohort_and_run()
+        filters = self._filters(7, person_hash="person-b")
+        for leaf in filters["properties"]["values"]:
+            leaf["negation"] = True
+        cohort.filters = filters
+        cohort.save(update_fields=["filters"])
+
+        self.assertFalse(stamp_events_readiness(run, cohort.id))
+
+        cohort.refresh_from_db()
+        run.refresh_from_db()
+        self.assertIsNone(cohort.last_backfill_events_at)
+        self.assertEqual(run.status, CohortBackfillRunStatus.SUPERSEDED)
+
     @parameterized.expand(
         [
             (f"{name}_{source}", make_run, stamp, stamp_column, source)

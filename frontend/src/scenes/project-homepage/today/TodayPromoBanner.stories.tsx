@@ -28,10 +28,25 @@ export const Broadcast: Story = {
         <TodayBroadcastBanner
             broadcast={{
                 broadcast: 'storybook-broadcast',
-                title: 'Managed warehouse is in beta',
-                text: 'Query your events and your connected sources in one place, with no warehouse of your own to run.',
-                emoji: '🏠',
-                emojiLabel: 'house',
+                title: 'MCP analytics is out of beta',
+                text: 'See which tools agents call on your MCP server, and where they fail.',
+                productKey: 'mcp_analytics',
+                ctas: [
+                    { text: 'Open MCP analytics', href: '/mcp-analytics/dashboard' },
+                    { text: 'Docs', href: 'https://posthog.com/docs/mcp-analytics' },
+                ],
+            }}
+        />
+    ),
+}
+
+export const BroadcastHtml: Story = {
+    render: () => (
+        <TodayBroadcastBanner
+            broadcast={{
+                broadcast: 'storybook-broadcast-html',
+                title: 'Three new things this week',
+                html: '<ul><li><strong>Funnels</strong> by group</li><li>Faster replays</li><li>Dark mode <em>everywhere</em></li></ul><p>More in the <a href="https://posthog.com/changelog" target="_blank">changelog</a>.</p>',
             }}
         />
     ),

@@ -32,7 +32,6 @@ from products.business_knowledge.backend.models import (
 )
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeSourceAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -55,7 +54,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         )
         return str(result.source_id)
 
-    def test_create_text_source_and_chunks(self, _ff) -> None:
+    def test_create_text_source_and_chunks(self) -> None:
         response = self.client.post(
             self.url,
             {"name": "Docs", "text": "Intro paragraph.\n\nSecond paragraph covers pricing."},
@@ -75,7 +74,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert KnowledgeDocument.objects.unscoped().filter(source=source, team=self.team).count() == 1
         assert KnowledgeChunk.objects.unscoped().filter(source=source, team=self.team).count() >= 1
 
-    def test_list_only_returns_own_team(self, _ff) -> None:
+    def test_list_only_returns_own_team(self) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(
@@ -91,7 +90,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         names = [row["name"] for row in response.json()["results"]]
         assert names == ["Mine"]
 
-    def test_list_applies_search_and_type_filters(self, _ff) -> None:
+    def test_list_applies_search_and_type_filters(self) -> None:
         from posthog.models.team import Team
 
         KnowledgeSource.objects.unscoped().create(team=self.team, name="Alpha docs", source_type="text", status="ready")
@@ -136,7 +135,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert names("added_by=learned&source_type=text&search=policy") == ["Learned policy"]
         assert names("added_by=human&search=policy") == []
 
-    def test_list_pages_do_not_skip_or_repeat_sources_with_equal_timestamps(self, _ff) -> None:
+    def test_list_pages_do_not_skip_or_repeat_sources_with_equal_timestamps(self) -> None:
         created_ids = sorted(
             str(
                 KnowledgeSource.objects.unscoped()
@@ -161,13 +160,13 @@ class TestKnowledgeSourceAPI(APIBaseTest):
 
         assert paged_ids == created_ids
 
-    def test_list_rejects_unknown_source_type(self, _ff) -> None:
+    def test_list_rejects_unknown_source_type(self) -> None:
         response = self.client.get(f"{self.url}?source_type=bogus")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         response = self.client.get(f"{self.url}?added_by=robot")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_cannot_read_other_team_source_via_id(self, _ff) -> None:
+    def test_cannot_read_other_team_source_via_id(self) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(
@@ -179,7 +178,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         response = self.client.get(f"{self.url}{theirs.id}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_cannot_delete_other_team_source(self, _ff) -> None:
+    def test_cannot_delete_other_team_source(self) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(
@@ -193,7 +192,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         # Untouched.
         assert KnowledgeSource.objects.unscoped().filter(id=theirs.id).exists()
 
-    def test_delete_cascades_and_fires_activity_log(self, _ff) -> None:
+    def test_delete_cascades_and_fires_activity_log(self) -> None:
         create = self.client.post(self.url, {"name": "Docs", "text": "body"}, format="json").json()
         source_id = create["id"]
         assert KnowledgeDocument.objects.unscoped().filter(source_id=source_id).exists()
@@ -207,7 +206,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         # Activity logging hook ran.
         assert ActivityLog.objects.filter(scope="KnowledgeSource", item_id=source_id, activity="deleted").exists()
 
-    def test_rejects_empty_text(self, _ff) -> None:
+    def test_rejects_empty_text(self) -> None:
         response = self.client.post(self.url, {"name": "Docs", "text": "   "}, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         body = response.json()
@@ -216,19 +215,19 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         # lands in `attr` so UX code can still target it.
         assert body.get("attr") == "text"
 
-    def test_rejects_oversized_text(self, _ff) -> None:
+    def test_rejects_oversized_text(self) -> None:
         response = self.client.post(self.url, {"name": "Docs", "text": "x" * 1_000_001}, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json().get("attr") == "text"
 
-    def test_create_defaults_source_type_to_text(self, _ff) -> None:
+    def test_create_defaults_source_type_to_text(self) -> None:
         # Stage 2a dispatches on `source_type`. Omitting it must still land
         # on the text path so Stage 1 clients keep working unchanged.
         response = self.client.post(self.url, {"name": "Docs", "text": "hello"}, format="json")
         assert response.status_code == status.HTTP_201_CREATED
         assert response.json()["source_type"] == "text"
 
-    def test_create_text_source_with_always_include(self, _ff) -> None:
+    def test_create_text_source_with_always_include(self) -> None:
         response = self.client.post(
             self.url,
             {"name": "Tone guide", "text": "Be friendly.", "always_include": True},
@@ -237,7 +236,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.content
         assert response.json()["always_include"] is True
 
-    def test_patch_always_include_without_text(self, _ff) -> None:
+    def test_patch_always_include_without_text(self) -> None:
         create_resp = self.client.post(
             self.url,
             {"name": "Policy", "text": "Be nice."},
@@ -252,7 +251,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert patch_resp.status_code == status.HTTP_200_OK, patch_resp.content
         assert patch_resp.json()["always_include"] is True
 
-    def test_generated_source_is_marked_in_list(self, _ff) -> None:
+    def test_generated_source_is_marked_in_list(self) -> None:
         source_id = self._create_generated_source()
 
         response = self.client.get(self.url)
@@ -267,7 +266,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert results[0]["learned_from_ticket_number"] == 42
         assert results[0]["learned_from_ticket_url"].endswith(f"/project/{self.team.id}/support/tickets/42")
 
-    def test_generated_source_ticket_url_uses_the_ticket_environment(self, _ff) -> None:
+    def test_generated_source_ticket_url_uses_the_ticket_environment(self) -> None:
         from posthog.models.team import Team
 
         child_team = Team.objects.create(
@@ -285,7 +284,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
             f"/project/{child_team.id}/support/tickets/42"
         )
 
-    def test_generated_source_text_can_be_read_and_updated(self, _ff) -> None:
+    def test_generated_source_text_can_be_read_and_updated(self) -> None:
         source_id = self._create_generated_source()
 
         text_response = self.client.get(f"{self.url}{source_id}/text/")
@@ -303,7 +302,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert document.content == "Updated refund window."
         assert document.metadata["edited_by_user"] is True
 
-    def test_generated_source_update_without_document_is_rejected(self, _ff) -> None:
+    def test_generated_source_update_without_document_is_rejected(self) -> None:
         source_id = self._create_generated_source()
         KnowledgeDocument.objects.unscoped().filter(source_id=source_id).delete()
 
@@ -317,7 +316,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert text_response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_generated_source_with_multiple_documents_cannot_be_updated(self, _ff) -> None:
+    def test_generated_source_with_multiple_documents_cannot_be_updated(self) -> None:
         source_id = self._create_generated_source()
         source = KnowledgeSource.objects.unscoped().get(id=source_id)
         extra_id = UUID("30000000-0000-0000-0000-000000000003")
@@ -345,7 +344,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert KnowledgeDocument.objects.unscoped().filter(source_id=source_id).count() == 2
         assert KnowledgeDocument.objects.unscoped().get(id=extra_id).content == "Second topic body."
 
-    def test_generated_source_can_be_deleted(self, _ff) -> None:
+    def test_generated_source_can_be_deleted(self) -> None:
         source_id = self._create_generated_source()
 
         response = self.client.delete(f"{self.url}{source_id}/")
@@ -353,7 +352,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not KnowledgeSource.objects.unscoped().filter(id=source_id).exists()
 
-    def test_generated_refresh_is_rejected_before_processing_source_checks(self, _ff) -> None:
+    def test_generated_refresh_is_rejected_before_processing_source_checks(self) -> None:
         source_id = self._create_generated_source()
         KnowledgeSource.objects.unscoped().create(
             team=self.team,
@@ -366,7 +365,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    def test_generated_source_cannot_be_created_through_api(self, _ff) -> None:
+    def test_generated_source_cannot_be_created_through_api(self) -> None:
         response = self.client.post(
             self.url,
             {"is_generated": True, "name": "Spoofed", "text": "Content"},
@@ -375,7 +374,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_deleting_a_library_keeps_the_source(self, _ff) -> None:
+    def test_deleting_a_library_keeps_the_source(self) -> None:
         created = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json")
         assert created.status_code == status.HTTP_201_CREATED, created.content
         source_id = created.json()["id"]
@@ -395,7 +394,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert not KnowledgeLibrary.objects.unscoped().filter(id=library_id).exists()
         assert not KnowledgeLibrarySource.objects.unscoped().filter(source_id=source_id).exists()
 
-    def test_library_ids_patch_succeeds_while_a_url_source_is_refreshing(self, _ff) -> None:
+    def test_library_ids_patch_succeeds_while_a_url_source_is_refreshing(self) -> None:
         created = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json")
         source_id = created.json()["id"]
         KnowledgeSource.objects.unscoped().filter(id=source_id).update(
@@ -410,7 +409,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert patched.json()["library_ids"] == [library_id]
 
     @parameterized.expand([("source",), ("library",)])
-    def test_a_rejected_patch_keeps_the_old_name(self, _ff, target: str) -> None:
+    def test_a_rejected_patch_keeps_the_old_name(self, target: str) -> None:
         created = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json")
         library = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json")
         unknown_id = "11111111-1111-1111-1111-111111111111"
@@ -426,11 +425,11 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert self.client.get(url).json()["name"] == "Docs"
 
-    def test_list_rejects_library_and_unfiled_together(self, _ff) -> None:
+    def test_list_rejects_library_and_unfiled_together(self) -> None:
         response = self.client.get(self.url, {"library_id": "11111111-1111-1111-1111-111111111111", "unfiled": "true"})
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_library_from_another_team_is_not_found(self, _ff) -> None:
+    def test_library_from_another_team_is_not_found(self) -> None:
         from posthog.models.organization import Organization
         from posthog.models.project import Project
         from posthog.models.team import Team
@@ -451,7 +450,7 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert retrieve.status_code == status.HTTP_404_NOT_FOUND
         assert search.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_parent_repo_replace_keeps_a_child_only_link(self, _ff) -> None:
+    def test_parent_repo_replace_keeps_a_child_only_link(self) -> None:
         from posthog.models.integration import Integration
         from posthog.models.scoping import team_scope
         from posthog.models.team import Team
@@ -501,7 +500,61 @@ class TestKnowledgeSourceAPI(APIBaseTest):
     def _libraries_url(self) -> str:
         return f"/api/projects/{self.team.id}/business_knowledge/libraries/"
 
-    def test_lists_live_indexed_urls(self, _ff) -> None:
+    def test_add_sources_keeps_the_sources_already_in_the_library(self) -> None:
+        kept, added = (
+            self.client.post(self.url, {"name": name, "text": "Pricing is public."}, format="json").json()["id"]
+            for name in ("Kept", "Added")
+        )
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+        self.client.patch(f"{self.url}{kept}/", {"library_ids": [library_id]}, format="json")
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/", {"source_ids": [kept, added]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["source_count"] == 2
+        assert set(
+            KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).values_list("source_id", flat=True)
+        ) == {UUID(kept), UUID(added)}
+
+    def test_add_sources_with_an_unknown_source_adds_none(self) -> None:
+        source_id = self.client.post(self.url, {"name": "Docs", "text": "Pricing is public."}, format="json").json()[
+            "id"
+        ]
+        library_id = self.client.post(self._libraries_url(), {"name": "Docs"}, format="json").json()["id"]
+
+        response = self.client.post(
+            f"{self._libraries_url()}{library_id}/add_sources/",
+            {"source_ids": [source_id, "11111111-1111-1111-1111-111111111111"]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "source_ids"
+        assert not KnowledgeLibrarySource.objects.unscoped().filter(library_id=library_id).exists()
+
+    def test_several_libraries_can_receive_learned_sources_but_not_none(self) -> None:
+        learned = self.client.post(self._libraries_url(), {"name": "Learned"}, format="json").json()["id"]
+        support = self.client.post(self._libraries_url(), {"name": "Support"}, format="json").json()["id"]
+
+        for library_id in (learned, support):
+            added = self.client.patch(f"{self._libraries_url()}{library_id}/", {"is_default": True}, format="json")
+            assert added.status_code == status.HTTP_200_OK, added.content
+            assert added.json()["is_default"] is True
+
+        removed = self.client.patch(f"{self._libraries_url()}{learned}/", {"is_default": False}, format="json")
+        assert removed.status_code == status.HTTP_200_OK, removed.content
+        last = self.client.patch(f"{self._libraries_url()}{support}/", {"is_default": False}, format="json")
+
+        assert last.status_code == status.HTTP_400_BAD_REQUEST
+        assert last.json()["attr"] == "is_default"
+        receiving = {
+            library["name"] for library in self.client.get(self._libraries_url()).json() if library["is_default"]
+        }
+        assert receiving == {"Support"}
+
+    def test_lists_live_indexed_urls(self) -> None:
         from posthog.models.team import Team
 
         source = KnowledgeSource.objects.unscoped().create(
@@ -572,7 +625,6 @@ class TestKnowledgeSourceAPI(APIBaseTest):
         assert self.client.get(f"{self.url}not-a-uuid/documents/").status_code == status.HTTP_404_NOT_FOUND
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestEmbeddingStatusAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -583,7 +635,7 @@ class TestEmbeddingStatusAPI(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.content
         return response.json()["id"]
 
-    def test_fresh_source_is_pending(self, _ff) -> None:
+    def test_fresh_source_is_pending(self) -> None:
         # The doc starts UNKNOWN — classification + embedding are still ahead,
         # and that must be visible from the create response already.
         response = self.client.post(self.url, {"name": "Docs", "text": "Some content."}, format="json")
@@ -600,7 +652,7 @@ class TestEmbeddingStatusAPI(APIBaseTest):
             ("unsafe_never_embeds", SafetyVerdict.UNSAFE, 0, False, "completed"),
         ]
     )
-    def test_embedding_status_reflects_document_state(self, _ff, name, verdict, attempts, emitted, expected) -> None:
+    def test_embedding_status_reflects_document_state(self, name, verdict, attempts, emitted, expected) -> None:
         source_id = self._create_source()
         KnowledgeDocument.objects.unscoped().filter(source_id=source_id).update(
             safety_verdict=verdict,
@@ -613,7 +665,7 @@ class TestEmbeddingStatusAPI(APIBaseTest):
         assert listed[0]["embedding_status"] == expected, name
 
     @parameterized.expand([("declined", False), ("undecided", None)])
-    def test_disabled_when_org_has_not_approved_ai_processing(self, _ff, _name, approved) -> None:
+    def test_disabled_when_org_has_not_approved_ai_processing(self, _name, approved) -> None:
         source_id = self._create_source()
         self.organization.is_ai_data_processing_approved = approved
         self.organization.save()
@@ -621,7 +673,6 @@ class TestEmbeddingStatusAPI(APIBaseTest):
         assert response["embedding_status"] == "disabled"
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeDocumentWindowAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -641,7 +692,7 @@ class TestKnowledgeDocumentWindowAPI(APIBaseTest):
         KnowledgeDocument.objects.unscoped().filter(source_id=source.id).update(safety_verdict=SafetyVerdict.SAFE)
         return KnowledgeDocument.objects.unscoped().get(source_id=source.id)
 
-    def test_window_returns_contiguous_span(self, _ff) -> None:
+    def test_window_returns_contiguous_span(self) -> None:
         doc = self._ready_safe_document(paragraphs=10)
         response = self.client.get(f"{self.base}/{doc.id}/window/?around_ordinal=5&radius=2")
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -661,7 +712,7 @@ class TestKnowledgeDocumentWindowAPI(APIBaseTest):
         assert first["source_name"] == "Docs"
         assert first["url"] == ""
 
-    def test_window_defaults_radius(self, _ff) -> None:
+    def test_window_defaults_radius(self) -> None:
         doc = self._ready_safe_document(paragraphs=20)
         response = self.client.get(f"{self.base}/{doc.id}/window/?around_ordinal=10")
         assert response.status_code == status.HTTP_200_OK
@@ -669,29 +720,29 @@ class TestKnowledgeDocumentWindowAPI(APIBaseTest):
         ordinals = [row["ordinal"] for row in response.json()]
         assert ordinals == list(range(5, 16))
 
-    def test_window_requires_around_ordinal(self, _ff) -> None:
+    def test_window_requires_around_ordinal(self) -> None:
         doc = self._ready_safe_document()
         response = self.client.get(f"{self.base}/{doc.id}/window/")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json().get("attr") == "around_ordinal"
 
-    def test_window_rejects_non_integer_params(self, _ff) -> None:
+    def test_window_rejects_non_integer_params(self) -> None:
         doc = self._ready_safe_document()
         response = self.client.get(f"{self.base}/{doc.id}/window/?around_ordinal=abc")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json().get("attr") == "around_ordinal"
 
-    def test_window_unknown_document_is_404(self, _ff) -> None:
+    def test_window_unknown_document_is_404(self) -> None:
         import uuid
 
         response = self.client.get(f"{self.base}/{uuid.uuid4()}/window/?around_ordinal=0")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_window_invalid_uuid_is_404(self, _ff) -> None:
+    def test_window_invalid_uuid_is_404(self) -> None:
         response = self.client.get(f"{self.base}/not-a-uuid/window/?around_ordinal=0")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_window_cross_team_document_is_404(self, _ff) -> None:
+    def test_window_cross_team_document_is_404(self) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(
@@ -701,7 +752,7 @@ class TestKnowledgeDocumentWindowAPI(APIBaseTest):
         response = self.client.get(f"{self.base}/{theirs.id}/window/?around_ordinal=0")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
-    def test_window_excludes_unsafe_document(self, _ff) -> None:
+    def test_window_excludes_unsafe_document(self) -> None:
         # A document that exists in the team but is not SAFE has no readable
         # chunks, so the window comes back empty (200, []), never leaking content.
         doc = self._ready_safe_document(paragraphs=5)
@@ -710,14 +761,7 @@ class TestKnowledgeDocumentWindowAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == []
 
-    def test_window_feature_flag_gated(self, _ff) -> None:
-        doc = self._ready_safe_document()
-        _ff.return_value = False
-        response = self.client.get(f"{self.base}/{doc.id}/window/?around_ordinal=0")
-        assert response.status_code == status.HTTP_403_FORBIDDEN
 
-
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeDocumentWindowScopes(APIBaseTest):
     """The window endpoint is the BK MCP surface; MCP authenticates with a
     personal API key / OAuth token, so the custom action must enforce
@@ -736,12 +780,12 @@ class TestKnowledgeDocumentWindowScopes(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
-    def test_read_scope_allows_window(self, _ff) -> None:
+    def test_read_scope_allows_window(self) -> None:
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_200_OK, response.content
 
-    def test_wrong_scope_is_forbidden(self, _ff) -> None:
+    def test_wrong_scope_is_forbidden(self) -> None:
         self._auth_with_pak(["insight:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -752,7 +796,6 @@ class TestKnowledgeDocumentWindowScopes(APIBaseTest):
 # ---------------------------------------------------------------------------
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeDocumentSearchAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -768,7 +811,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         return source
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_returns_ranked_chunks(self, _embed, _ff) -> None:
+    def test_search_returns_ranked_chunks(self, _embed) -> None:
         self._ready_safe_source(
             text="Pricing plans are available on request.\n\n" + "x " * 600 + "\n\nOur refund policy is flexible."
         )
@@ -802,7 +845,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert "pricing" in first["content"].lower() or "Pricing" in first["content"]
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_honors_limit(self, _embed, _ff) -> None:
+    def test_search_honors_limit(self, _embed) -> None:
         # The default source chunks into several passages that all match "lorem",
         # so neighbour expansion would return more than one chunk without the trim.
         self._ready_safe_source()
@@ -811,20 +854,20 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert len(response.json()) == 1
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_requires_query(self, _embed, _ff) -> None:
+    def test_search_requires_query(self, _embed) -> None:
         self._ready_safe_source()
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json().get("attr") == "query"
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_rejects_blank_query(self, _embed, _ff) -> None:
+    def test_search_rejects_blank_query(self, _embed) -> None:
         self._ready_safe_source()
         response = self.client.get(self.url, {"query": "   "})
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_cross_team_isolation(self, _embed, _ff) -> None:
+    def test_search_cross_team_isolation(self, _embed) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(
@@ -836,20 +879,15 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert response.json() == []
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_excludes_unsafe_documents(self, _embed, _ff) -> None:
+    def test_search_excludes_unsafe_documents(self, _embed) -> None:
         source = self._ready_safe_source(text="Return policy details " * 60)
         KnowledgeDocument.objects.unscoped().filter(source_id=source.id).update(safety_verdict=SafetyVerdict.UNSAFE)
         response = self.client.get(self.url, {"query": "return policy"})
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == []
 
-    def test_search_feature_flag_gated(self, _ff) -> None:
-        _ff.return_value = False
-        response = self.client.get(self.url, {"query": "anything"})
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_embedding_failure_falls_back_to_fts(self, _embed, _ff) -> None:
+    def test_search_embedding_failure_falls_back_to_fts(self, _embed) -> None:
         self._ready_safe_source(text="Deployment guide for kubernetes " * 60)
         response = self.client.get(self.url, {"query": "kubernetes"})
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -859,7 +897,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
     @patch("products.business_knowledge.backend.logic.rerank_chunks")
-    def test_search_rerank_param_calls_reranker(self, mock_rerank, _embed, _ff) -> None:
+    def test_search_rerank_param_calls_reranker(self, mock_rerank, _embed) -> None:
         self._ready_safe_source(text="Return policy details " * 60)
         mock_rerank.side_effect = lambda _team, query, results, *, top_k, trace, **_budget: list(reversed(results))
 
@@ -869,13 +907,13 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert mock_rerank.call_args.kwargs["top_k"] == 10
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_rerank_stays_inside_the_request_deadline(self, _embed, _ff) -> None:
+    def test_search_rerank_stays_inside_the_request_deadline(self, _embed) -> None:
         self._ready_safe_source()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
         gateway = MagicMock()
 
-        with patch("products.business_knowledge.backend.logic.build_ai_gateway_anthropic_client", return_value=gateway):
+        with patch("products.business_knowledge.backend.logic.build_anthropic_client", return_value=gateway):
             response = self.client.get(self.url, {"query": "lorem", "rerank": "true"})
 
         assert response.status_code == status.HTTP_200_OK, response.content
@@ -884,7 +922,7 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
         assert worst_case_seconds <= 30
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_search_rerank_defaults_false(self, _embed, _ff) -> None:
+    def test_search_rerank_defaults_false(self, _embed) -> None:
         self._ready_safe_source(text="Return policy details " * 60)
 
         with patch("products.business_knowledge.backend.logic.rerank_chunks") as mock_rerank:
@@ -893,7 +931,6 @@ class TestKnowledgeDocumentSearchAPI(APIBaseTest):
             mock_rerank.assert_not_called()
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeDocumentSearchScopes(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -909,13 +946,13 @@ class TestKnowledgeDocumentSearchScopes(APIBaseTest):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_read_scope_allows_search(self, _embed, _ff) -> None:
+    def test_read_scope_allows_search(self, _embed) -> None:
         self._auth_with_pak(["business_knowledge:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_200_OK, response.content
 
     @patch("posthog.api.embedding_worker.generate_embedding", side_effect=Exception("unavailable"))
-    def test_wrong_scope_is_forbidden(self, _embed, _ff) -> None:
+    def test_wrong_scope_is_forbidden(self, _embed) -> None:
         self._auth_with_pak(["insight:read"])
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -935,7 +972,6 @@ class TestDeriveScopeGlobs(SimpleTestCase):
         assert _derive_scope_globs(url) == expected
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 @patch("products.business_knowledge.backend.api.serializers.is_url_allowed", return_value=(True, None))
 class TestCrawlSourceAutoScope(APIBaseTest):
     def setUp(self) -> None:
@@ -944,7 +980,7 @@ class TestCrawlSourceAutoScope(APIBaseTest):
 
     @patch("products.business_knowledge.backend.api.views.KnowledgeSourceViewSet._start_background_ingest")
     @patch("products.business_knowledge.backend.api.views.logic.claim_url_source")
-    def test_same_origin_derives_globs_from_entry_url(self, mock_claim, _bg, _url, _ff) -> None:
+    def test_same_origin_derives_globs_from_entry_url(self, mock_claim, _bg, _url) -> None:
         mock_claim.return_value = KnowledgeSource(
             id="00000000-0000-0000-0000-000000000001",
             team=self.team,
@@ -975,7 +1011,7 @@ class TestCrawlSourceAutoScope(APIBaseTest):
 
     @patch("products.business_knowledge.backend.api.views.KnowledgeSourceViewSet._start_background_ingest")
     @patch("products.business_knowledge.backend.api.views.logic.claim_url_source")
-    def test_explicit_include_globs_override_auto_scope(self, mock_claim, _bg, _url, _ff) -> None:
+    def test_explicit_include_globs_override_auto_scope(self, mock_claim, _bg, _url) -> None:
         mock_claim.return_value = KnowledgeSource(
             id="00000000-0000-0000-0000-000000000002",
             team=self.team,
@@ -1002,7 +1038,7 @@ class TestCrawlSourceAutoScope(APIBaseTest):
 
     @patch("products.business_knowledge.backend.api.views.KnowledgeSourceViewSet._start_background_ingest")
     @patch("products.business_knowledge.backend.api.views.logic.claim_url_source")
-    def test_root_url_derives_empty_globs(self, mock_claim, _bg, _url, _ff) -> None:
+    def test_root_url_derives_empty_globs(self, mock_claim, _bg, _url) -> None:
         mock_claim.return_value = KnowledgeSource(
             id="00000000-0000-0000-0000-000000000003",
             team=self.team,
@@ -1028,7 +1064,7 @@ class TestCrawlSourceAutoScope(APIBaseTest):
 
     @patch("products.business_knowledge.backend.api.views.KnowledgeSourceViewSet._start_background_ingest")
     @patch("products.business_knowledge.backend.api.views.logic.update_url_source")
-    def test_update_url_rederives_globs_when_not_sent(self, mock_update, _bg, _url, _ff) -> None:
+    def test_update_url_rederives_globs_when_not_sent(self, mock_update, _bg, _url) -> None:
         source = KnowledgeSource.objects.unscoped().create(
             id="00000000-0000-0000-0000-000000000004",
             team=self.team,
@@ -1058,7 +1094,6 @@ class TestCrawlSourceAutoScope(APIBaseTest):
         assert call_kwargs["crawl_config"]["include_globs"] == ["/docs/new", "/docs/new/*"]
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestKnowledgeUsageAPI(APIBaseTest):
     def _source(self, name: str, *, learned: bool = False) -> KnowledgeSource:
         source = logic.create_text_source(team_id=self.team.id, created_by_id=self.user.id, name=name, text=name)
@@ -1083,7 +1118,7 @@ class TestKnowledgeUsageAPI(APIBaseTest):
         )
         KnowledgeUsageRecord.objects.unscoped().filter(id=record.id).update(created_at=at)
 
-    def test_usage_counts_runs_in_the_period_for_sources_that_still_exist(self, _ff) -> None:
+    def test_usage_counts_runs_in_the_period_for_sources_that_still_exist(self) -> None:
         now = datetime(2026, 5, 20, 12, 0, tzinfo=UTC)
         yesterday = now - timedelta(days=1)
         docs = self._source("Docs")

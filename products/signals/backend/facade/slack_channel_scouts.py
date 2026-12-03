@@ -2,13 +2,20 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend import slack_channel_scouts as _slack_channel_scouts
+from products.signals.backend.enums import SlackScoutGoal as SlackScoutGoal
 from products.signals.backend.slack_channel_scouts import (
     MAX_SLACK_SCOUT_CHANNELS as MAX_SLACK_SCOUT_CHANNELS,
+    SLACK_SCOUT_DESCRIPTION_MAX_LENGTH as SLACK_SCOUT_DESCRIPTION_MAX_LENGTH,
+    SLACK_SCOUT_INSTRUCTIONS_MAX_LENGTH as SLACK_SCOUT_INSTRUCTIONS_MAX_LENGTH,
     SLACK_SCOUT_NAME_MAX_LENGTH as SLACK_SCOUT_NAME_MAX_LENGTH,
     SLACK_SCOUT_SOURCE_PRODUCT as SLACK_SCOUT_SOURCE_PRODUCT,
+    SLACK_SCOUT_STEER_MAX_LENGTH as SLACK_SCOUT_STEER_MAX_LENGTH,
+    SlackChannel as SlackChannel,
     SlackChannelSelectionError as SlackChannelSelectionError,
     SlackChannelSource as SlackChannelSource,
     SlackScoutDefinition as SlackScoutDefinition,
+    SlackScoutFocusError as SlackScoutFocusError,
+    select_slack_channels as select_slack_channels,
 )
 
 
@@ -18,7 +25,15 @@ def list_slack_channel_sources(team: Team, user: User) -> list[SlackChannelSourc
 
 
 def plan_slack_channel_scout(
-    *, team: Team, user: User, source_id: str, channel_ids: list[str], steer: str
+    *,
+    team: Team,
+    user: User,
+    source_id: str,
+    channel_ids: list[str],
+    steer: str,
+    goal: SlackScoutGoal = SlackScoutGoal.PROBLEMS,
+    instructions: str = "",
+    description: str = "",
 ) -> SlackScoutDefinition:
     """The scout text and pre-check for the picked channels of one of the team's Slack sources `user` may view."""
     return _slack_channel_scouts.plan_slack_channel_scout(
@@ -27,4 +42,7 @@ def plan_slack_channel_scout(
         source_id=source_id,
         channel_ids=channel_ids,
         steer=steer,
+        goal=goal,
+        instructions=instructions,
+        description=description,
     )

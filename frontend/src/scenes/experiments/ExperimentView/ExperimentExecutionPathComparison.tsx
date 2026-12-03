@@ -25,10 +25,14 @@ import {
     NodeKind,
 } from '~/queries/schema/schema-general'
 
+import {
+    formatMetricValue,
+    getDefaultMetricTitle,
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { getExperimentRefreshMode } from 'products/experiments/frontend/metricQueryUtils'
+import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from 'products/experiments/frontend/utils'
+
 import { experimentLogic } from '../experimentLogic'
-import { getExperimentRefreshMode } from '../metricQueryUtils'
-import { formatMetricValue, getDefaultMetricTitle } from '../MetricsView/shared/utils'
-import { type ExperimentSavedMetric, sharedMetricsToExperimentMetrics } from '../utils'
 
 const COMPARISON_CONCURRENCY_LIMIT = 10
 

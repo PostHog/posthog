@@ -1,5 +1,9 @@
-# hoglint for PostHog: the Django pack, the PostHog pack, the PostHog preset and the owners provider.
+# Hoglint for PostHog: the Django pack, the PostHog pack, the PostHog preset and the owners provider.
 # Run from the repo root: `hoglint check`. `hoglint help hook` says what the pre-commit hook checks.
+# This file describes the repo: discovery, Django settings and hooks, registries and their loaders,
+# providers, the ledger. What is allowed (fields, zones, exports, rules, levels) goes in the preset,
+# tools/hoglint/presets/posthog.toml, so a change to policy and a change to the facts show as
+# different files in review.
 schema = 1
 extends = ["hoglint:django", "hoglint:posthog", "tools/hoglint/presets/posthog.toml"]
 
@@ -15,9 +19,54 @@ exclude      = [
   "products/signals/eval/**",
   "tools/infra-scripts/**",
 ]
-# Third-party packages hoglint reads: they ship installed apps, models and migrations, or
+# Third-party packages Hoglint reads: they ship installed apps, models and migrations, or
 # Temporal's decorators.
 external     = ["django", "rest_framework", "oauth2_provider", "social_django", "axes", "django_otp", "two_factor", "temporalio"]
+
+# These decorators make a dataclass: its fields are slots of the class's `__init__`. The house
+# `frozen` always makes it frozen; the others do when they pass `frozen=True`.
+dataclass_decorators        = ["dataclasses.dataclass", "posthog.dataclasses.frozen", "pydantic.dataclasses.dataclass"]
+frozen_dataclass_decorators = ["posthog.dataclasses.frozen"]
+# A registered Temporal item is read as itself when its outermost decorator is Temporal's own `defn`
+# and each decorator under it is one of these wrappers, in this form (`name()`: a factory a call of
+# which is the decorator). Each first-party wrapper's file is watched with the item. Any other
+# decorated item is unread.
+registering_decorators = ["temporalio.activity.defn", "temporalio.workflow.defn"]
+wrapper_decorators = [
+  "posthog.temporal.common.utils.close_db_connections",
+  "posthog.temporal.common.utils.asyncify",
+  "posthog.temporal.common.scoped.scoped_temporal()",
+  "products.replay_vision.backend.temporal.decorators.track_activity()",
+  "products.batch_exports.backend.temporal.utils.handle_non_retryable_errors()",
+  "products.wizard.backend.temporal.activities.errors.sanitize_activity_errors",
+  "products.warehouse_sources.backend.temporal.data_imports.util.with_internal_db_retries",
+  "products.signals.backend.trial.reports.trial_report_activity",
+  "posthoganalytics.scoped()",
+]
+# A pydantic model's annotated class attributes are its fields, as a dataclass's are.
+dataclass_bases             = ["pydantic.BaseModel", "pydantic.main.BaseModel"]
+# A string is a path edge only where the code holds a path: a patch target; the first argument of
+# a loader or of one of these, or an element of a list there; a value of a lazy map; any string of
+# a file that hands a computed value to one of those; anywhere in a settings module (the Django
+# pack names them from `[django] settings`). Elsewhere a string is text, also when it names a
+# module. These take a dotted path: an import or a run by name, a URL include, a team extension, a
+# Celery task sent by name, `python -m`, and the patch targets of `monkeypatch.setattr`,
+# `patch.dict`, `patch.multiple` and two local patch helpers.
+path_callees = [
+  "import_string", "include", "TeamExtensionDescriptor", "send_task", "subprocess.Popen", "subprocess.run",
+  "run_module", "importorskip", "register_assert_rewrite", "set_forkserver_preload",
+  "setattr", "patch.dict", "patch.multiple", "_patch", "mock_patch",
+]
+# Uses of these names are reference edges: facade-no-state reads where a facade opens a transaction
+# or leaves the team scope.
+reference_names = ["django.db.transaction.atomic", "posthog.models.scoping.unscoped"]
+# Migration packages: their files get the `migration` context. `posthog/rbac/migrations` holds
+# frozen data migrations run by hand. ClickHouse (`posthog/clickhouse/migrations`) and async
+# migrations stay prod, labelled as history in the preset.
+migrations = [
+  "ee/migrations/**", "posthog/migrations/**", "posthog/session/migrations/**", "products/*/backend/migrations/**",
+  "posthog/rbac/migrations/**",
+]
 
 [django]
 settings             = ["posthog.settings", "posthog.settings.*", "ee.settings"]
@@ -28,98 +77,200 @@ setting_name_helpers = { setting_name = "SOCIAL_AUTH_" }
 receiver_decorators  = ["django.dispatch.dispatcher.receiver", "posthog.models.signals.mutable_receiver"]
 oracles              = ["registry", "migration-loader"]
 # Functions that install a callback into another package: a call or decorator naming one is an
-# `installs` edge. Exact names; add a new hook here.
+# `installs` edge. Exact names; add a new hook here. `callables` names the arguments that hand the
+# hook a callable (keyword and position); Hoglint watches the module that defines it and what its
+# body imports. The other arguments are data.
 hooks = [
-  "ee.hogai.artifacts.handlers.base.register_handler",
-  "posthog.admin.console.registry.console.register_moved_action",
-  "posthog.admin.console.registry.console.register_moved_page",
-  "posthog.admin.inline_registry.register_admin_inline",
-  "posthog.admin.register_all_admin",
-  "posthog.api.file_system.deletion.register_delete_lock",
-  "posthog.api.file_system.deletion.register_file_change_check",
-  "posthog.api.file_system.deletion.register_file_system_type",
-  "posthog.api.file_system.deletion.register_post_delete_hook",
-  "posthog.api.file_system.deletion.register_post_restore_hook",
-  "posthog.api.file_system.deletion.register_pre_delete_hook",
-  "posthog.api.file_system.deletion.register_pre_restore_hook",
-  "posthog.api.file_system.deletion.register_prepare_delete_hook",
-  "posthog.api.file_system.registrations.register_core_file_system_types",
-  "posthog.api.file_system.visibility.register_file_system_visibility_filter",
-  "posthog.checks.register_check",
-  "posthog.dags.events_backfill_to_duckling.register_files_with_duckling",
-  "posthog.dags.events_backfill_to_duckling.register_persons_files_with_duckling",
-  "posthog.egress.limiter.policies.register_policy",
-  "posthog.hogql.direct_sql.registry.register_adapter",
-  "posthog.integrations.manager.register_source_kinds",
-  "posthog.integrations.manager.register_usage_provider",
-  "posthog.integrations.source_kinds.register_source_kinds",
-  "posthog.integrations.usages.register_usage_provider",
-  "posthog.management.commands.register_temporal_search_attributes.register_search_attributes",
-  "posthog.models.file_system.unfiled_file_saver.register_mixin_model",
-  "posthog.models.integration.auth_types.register_kind_auth_types",
-  "posthog.models.resource_transfer.registered_models.register_model",
-  "posthog.models.team.extensions.register_team_extension_signal",
-  "posthog.tasks.alerts.detectors.registry.register_detector",
-  "products.alerts_platform.backend.delivery.delivery_paths.register_chooser",
-  "products.alerts_platform.backend.delivery.delivery_paths.register_emitter",
-  "products.alerts_platform.backend.delivery.describers.register_image_resolver",
-  "products.alerts_platform.backend.delivery.describers.register_slack_renderer",
-  "products.alerts_platform.backend.facade.delivery.register_delivery_path_chooser",
-  "products.alerts_platform.backend.facade.delivery.register_destination_resolver",
-  "products.alerts_platform.backend.facade.delivery.register_image_resolver",
-  "products.alerts_platform.backend.facade.delivery.register_legacy_event_emitter",
-  "products.alerts_platform.backend.facade.delivery.register_legacy_webhook_body",
-  "products.alerts_platform.backend.facade.delivery.register_source_describer",
-  "products.alerts_platform.backend.facade.delivery.register_source_recipients",
-  "products.alerts_platform.backend.facade.delivery.register_source_slack_renderer",
-  "products.alerts_platform.backend.facade.source_configs.register_source_config",
-  "products.approvals.backend.actions.registry.register_actions",
-  "products.business_knowledge.backend.learning.providers.register_learning_provider",
-  "products.cdp.backend.validation.register_supported_function",
-  "products.conversations.backend.learning_provider.register_conversations_learning_provider",
-  "products.data_modeling.backend.facade.managed_viewset_hooks.register_expected_views_provider",
-  "products.error_tracking.backend.routes.register_routes",
-  "products.exports.backend.facade.exporters.register_export_format_handler",
-  "products.managed_warehouse.dags.groups_backfill.register_groups_files_with_duckling",
-  "products.marketing_analytics.backend.demo.warehouse.register_table",
-  "products.mcp_store.backend.oauth.register_dcr_client",
-  "products.review_hog.backend.facade.finished_review_hooks.register_finished_review_hook",
-  "products.review_hog.backend.reviewer.skill_loader.register_missing_blind_spots_config",
-  "products.review_hog.backend.reviewer.skill_loader.register_missing_perspective_configs",
-  "products.review_hog.backend.reviewer.skill_loader.register_missing_resolution_config",
-  "products.review_hog.backend.reviewer.skill_loader.register_missing_validation_config",
-  "products.signals.backend.emission.registry.register_signal_source",
-  "products.signals.backend.facade.source_scouts.register_source_scout_refresher",
-  "products.signals.backend.first_report_notification.register_first_report_notification",
-  "products.signals.backend.scout_harness.config_registry.register_missing_configs",
-  "products.signals.backend.spend.register_report_task_spend",
-  "products.signals.dags.inbox_ranking.training.side_inputs.register_side_input",
-  "products.skills.backend.api.archive_guards.register_skill_archive_guard",
-  "products.skills.backend.api.archive_guards.register_skill_rename_hook",
-  "products.stamphog.backend.facade.finished_review_hooks.register_finished_review_hook",
-  "products.stamphog.backend.facade.inbox_hooks.register_inbox_acting_reviewer_resolver",
-  "products.stamphog.backend.facade.review_evidence.register_review_evidence_provider",
-  "products.tasks.backend.facade.api.register_task_run_posthog_references",
-  "products.tasks.backend.facade.profiles.register_task_profile",
-  "products.tasks.backend.facade.profiles.register_task_profiles",
-  "products.tasks.backend.facade.task_run_signals.register_task_read_exclusion",
-  "products.tasks.backend.facade.task_run_signals.register_task_run_start_guard",
-  "products.visual_review.backend.logic.story_index.register_story_index",
-  "products.warehouse_sources.backend.temporal.data_imports.destinations.registry.register_destination_writer",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_account_property_projection",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_data_quality_checks_gate",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_emit_signals_gate",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_engineering_analytics_view_sync",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_projection",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_progress_recorder",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_recorder",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_sources",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_revenue_view_sync",
-  "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_saved_query_property_sources",
-  "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync.register_cdc_companion_table",
-  "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.builtin_writers.register_builtin_destination_writers",
-  "products.workflows.backend.services.account_audience.register_account_audience_provider",
+  { name = "ee.hogai.artifacts.handlers.base.register_handler", callables = ["handler_class", 0] },
+  { name = "posthog.admin.console.registry.console.register_moved_action", callables = ["resolver", 3] },
+  { name = "posthog.admin.console.registry.console.register_moved_page", callables = [] },
+  { name = "posthog.admin.inline_registry.register_admin_inline", callables = ["inline_cls", 1] },
+  { name = "posthog.admin.register_all_admin", callables = [] },
+  { name = "posthog.api.file_system.deletion.register_file_system_type", callables = ["queryset_modifier", 6] },
+  { name = "posthog.api.file_system.deletion.register_post_delete_hook", callables = ["hook", 1] },
+  { name = "posthog.api.file_system.deletion.register_post_restore_hook", callables = ["hook", 1] },
+  { name = "posthog.api.file_system.deletion.register_pre_delete_hook", callables = ["hook", 1] },
+  { name = "posthog.api.file_system.deletion.register_pre_restore_hook", callables = ["hook", 1] },
+  { name = "posthog.api.file_system.registrations.register_core_file_system_types", callables = [] },
+  { name = "posthog.api.file_system.visibility.register_file_system_visibility_filter", callables = ["filter_fn", 1] },
+  { name = "posthog.checks.register_check", callables = [] },
+  { name = "posthog.dags.events_backfill_to_duckling.register_files_with_duckling", callables = [] },
+  { name = "posthog.dags.events_backfill_to_duckling.register_persons_files_with_duckling", callables = [] },
+  { name = "posthog.egress.limiter.policies.register_policy", callables = ["policy", 1] },
+  { name = "posthog.hogql.direct_sql.registry.register_adapter", callables = ["adapter", 0] },
+  { name = "posthog.integrations.manager.register_source_kinds", callables = [] },
+  { name = "posthog.integrations.manager.register_usage_provider", callables = ["provider", 0] },
+  { name = "posthog.integrations.source_kinds.register_source_kinds", callables = [] },
+  { name = "posthog.integrations.usages.register_usage_provider", callables = ["provider", 0] },
+  { name = "posthog.management.commands.register_temporal_search_attributes.register_search_attributes", callables = [] },
+  { name = "posthog.models.file_system.unfiled_file_saver.register_mixin_model", callables = [] },
+  { name = "posthog.models.integration.auth_types.register_kind_auth_types", callables = [] },
+  { name = "posthog.models.resource_transfer.registered_models.register_model", callables = [] },
+  { name = "posthog.models.team.extensions.register_team_extension_signal", callables = [] },
+  { name = "posthog.tasks.alerts.detectors.registry.register_detector", callables = [] },
+  { name = "products.alerts_platform.backend.delivery.delivery_paths.register_chooser", callables = ["chooser", 0] },
+  { name = "products.alerts_platform.backend.delivery.delivery_paths.register_emitter", callables = ["emitter", 1] },
+  { name = "products.alerts_platform.backend.delivery.describers.register_image_resolver", callables = ["resolver", 1] },
+  { name = "products.alerts_platform.backend.delivery.describers.register_slack_renderer", callables = ["renderer", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_delivery_path_chooser", callables = ["chooser", 0] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_destination_resolver", callables = ["resolver", 0] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_image_resolver", callables = ["resolver", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_legacy_event_emitter", callables = ["emitter", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_legacy_webhook_body", callables = ["body", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_source_describer", callables = ["describer", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_source_recipients", callables = ["lookup", 1] },
+  { name = "products.alerts_platform.backend.facade.delivery.register_source_slack_renderer", callables = ["renderer", 1] },
+  { name = "products.alerts_platform.backend.facade.source_configs.register_source_config", callables = ["loader", 1] },
+  { name = "products.approvals.backend.actions.registry.register_actions", callables = [] },
+  { name = "products.business_knowledge.backend.learning.providers.register_learning_provider", callables = ["provider", 0] },
+  { name = "products.cdp.backend.validation.register_supported_function", callables = [] },
+  { name = "products.conversations.backend.learning_provider.register_conversations_learning_provider", callables = [] },
+  { name = "products.data_modeling.backend.facade.managed_viewset_hooks.register_expected_views_provider", callables = ["fn", 1] },
+  { name = "products.error_tracking.backend.routes.register_routes", callables = [] },
+  { name = "products.exports.backend.facade.exporters.register_export_format_handler", callables = ["handler", 2, "content_path", 3] },
+  { name = "products.managed_warehouse.dags.groups_backfill.register_groups_files_with_duckling", callables = [] },
+  { name = "products.marketing_analytics.backend.demo.warehouse.register_table", callables = [] },
+  { name = "products.mcp_store.backend.oauth.register_dcr_client", callables = [] },
+  { name = "products.review_hog.backend.facade.finished_review_hooks.register_finished_review_hook", callables = ["fn", 0] },
+  { name = "products.review_hog.backend.reviewer.skill_loader.register_missing_blind_spots_config", callables = [] },
+  { name = "products.review_hog.backend.reviewer.skill_loader.register_missing_perspective_configs", callables = [] },
+  { name = "products.review_hog.backend.reviewer.skill_loader.register_missing_resolution_config", callables = [] },
+  { name = "products.review_hog.backend.reviewer.skill_loader.register_missing_validation_config", callables = [] },
+  { name = "products.signals.backend.emission.registry.register_signal_source", callables = ["config", 2] },
+  { name = "products.signals.backend.facade.source_scouts.register_source_scout_refresher", callables = [] },
+  { name = "products.signals.backend.first_report_notification.register_first_report_notification", callables = [] },
+  { name = "products.signals.backend.scout_harness.config_registry.register_missing_configs", callables = [] },
+  { name = "products.signals.backend.spend.register_report_task_spend", callables = [] },
+  { name = "products.signals.dags.inbox_ranking.training.side_inputs.register_side_input", callables = ["loader", 0] },
+  { name = "products.skills.backend.api.archive_guards.register_skill_archive_guard", callables = ["fn", 0] },
+  { name = "products.skills.backend.api.archive_guards.register_skill_rename_hook", callables = ["fn", 0] },
+  { name = "products.stamphog.backend.facade.finished_review_hooks.register_finished_review_hook", callables = ["fn", 0] },
+  { name = "products.stamphog.backend.facade.inbox_hooks.register_inbox_acting_reviewer_resolver", callables = ["fn", 0] },
+  { name = "products.stamphog.backend.facade.review_evidence.register_review_evidence_provider", callables = ["fn", 0] },
+  { name = "products.tasks.backend.facade.api.register_task_run_posthog_references", callables = [] },
+  { name = "products.tasks.backend.facade.profiles.register_task_profile", callables = [] },
+  { name = "products.tasks.backend.facade.profiles.register_task_profiles", callables = [] },
+  { name = "products.tasks.backend.facade.task_run_signals.register_task_read_exclusion", callables = ["exclusion", 0] },
+  { name = "products.tasks.backend.facade.task_run_signals.register_task_run_start_guard", callables = ["guard", 0] },
+  { name = "products.visual_review.backend.logic.story_index.register_story_index", callables = [] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.destinations.registry.register_destination_writer", callables = ["factory", 1] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_account_property_projection", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_data_quality_checks_gate", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_emit_signals_gate", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_engineering_analytics_view_sync", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_projection", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_progress_recorder", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_recorder", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_person_property_sync_sources", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_revenue_view_sync", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.external_product_hooks.register_saved_query_property_sources", callables = ["fn", 0] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync.register_cdc_companion_table", callables = ["project_columns", 11] },
+  { name = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.builtin_writers.register_builtin_destination_writers", callables = [] },
+  { name = "products.workflows.backend.services.account_audience.register_account_audience_provider", callables = ["provider", 0] },
 ]
+
+# ── Registries: core finds product code by file convention ─────
+
+[registries.routes]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/routes.py"
+attribute = "register_routes"
+lifecycle = "setup"
+
+[registries.data_freshness]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/data_freshness.py"
+attribute = "DATA_SOURCES"
+lifecycle = "on-demand"
+
+[registries.scopes]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/scopes.py"
+attribute = "SCOPE_DOCS"
+lifecycle = "on-demand"
+
+[registries.webhook_consumers]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/webhook_consumers.py"
+attribute = "WEBHOOK_CONSUMERS"
+shape     = "abc:posthog.ingress.contracts.WebhookConsumer"
+lifecycle = "first-request"
+
+[registries.health_checks]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/health_checks.py"
+attribute = "HEALTH_CHECKS"
+shape     = "abc:posthog.temporal.health_checks.framework.HealthCheckRegistration"
+lifecycle = "worker-start"
+
+# The Temporal worker, the scheduler and the log pipeline read each product's `TEMPORAL`
+# declaration: the workflows and activities it binds to task queues, its schedule reconcilers,
+# interceptors and log-source resolvers.
+[registries.temporal]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/temporal.py"
+attribute = "TEMPORAL"
+shape     = "abc:posthog.temporal.common.registration.TemporalRegistration"
+lifecycle = "worker-start"
+
+[registries.integration_usages]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/integration_usages.py"
+attribute = "integration_usages"
+lifecycle = "on-demand"
+
+[registries.integration_hooks]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/integration_hooks.py"
+attribute = "after_integration_saved"
+lifecycle = "on-demand"
+
+[registries.today_highlights]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/today_highlights.py"
+attribute = "HIGHLIGHT_SOURCES"
+lifecycle = "on-demand"
+
+[registries.data_catalog_digest]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/data_catalog_digest.py"
+attribute = "DIGEST_SOURCES"
+lifecycle = "on-demand"
+
+# activity_log.py merges each product's activity-log tuning when Django sets up. The loader reads
+# four optional dicts, and a registry names one: a file that lacks it still matches the registry,
+# and the file glob alone puts it in the watched set.
+[registries.activity_log_config]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/activity_log_config.py"
+attribute = "FIELD_EXCLUSIONS"
+lifecycle = "setup"
+
+# entitlements/registry.py reads each product's entitlement reactors when it first builds the
+# registry.
+[registries.entitlement_reactors]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/entitlement_reactors.py"
+attribute = "ENTITLEMENT_REACTORS"
+lifecycle = "on-demand"
+
+# load_all_sources() imports every vendor's `source.py` with importlib, and the module registers its
+# source class on SourceRegistry by decorator; no attribute holds it. Vendors under the top-level
+# `products/warehouse_sources/sources` package load the same way, but the backend CI path filter
+# leaves that tree out, so no selection reads their watched files.
+[registries.warehouse_source_modules]
+loader    = "products.warehouse_sources.backend.temporal.data_imports.sources.load_all_sources"
+module    = "products/warehouse_sources/backend/temporal/data_imports/sources/*/source.py"
+attribute = "__all__"
+lifecycle = "on-demand"
+
+# The admin console imports each installed app's `console` module by name when it first lists its
+# pages; the module registers its panels and tools on the `console` registry it imports.
+[registries.admin_console]
+loader    = "posthog.admin.console.registry.ConsoleRegistry.discover"
+module    = "products/{product}/backend/console.py"
+attribute = "console"
+lifecycle = "on-demand"
 
 # The PostHog pack takes no settings; the table turns it on.
 [posthog]

@@ -10,6 +10,7 @@ import pandas as pd
 
 from posthog.hogql.query import execute_hogql_query
 
+from products.engineering_analytics.backend.facade.contracts import CIEngine
 from products.engineering_analytics.backend.logic.cost import (
     RunnerOS,
     RunnerProvider,
@@ -32,6 +33,8 @@ from products.warehouse_sources.backend.facade.testing import create_data_wareho
 
 TEST_BUCKET = "test_storage_bucket-posthog.products.engineering_analytics.job_costs"
 GITHUB_SOURCE_PREFIX = "myprefix"
+
+_GHA = CIEngine.GITHUB_ACTIONS
 
 # Each row is (scenario, labels, started_at, completed_at, status) and exercises a distinct
 # classify_runner or cost branch. No row carries a steps payload, so billed elapsed equals wall-clock.
@@ -197,7 +200,7 @@ class TestJobCostsViewParity(ClickhouseTestMixin, BaseTest):
             assert multiplier == (billing_multiplier(tier) if tier else None), scenario
             assert billable == _expected_billable(labels, billed), scenario
 
-            expected_cost = estimate_job_cost_usd(labels, billed)
+            expected_cost = estimate_job_cost_usd(labels, billed, ci_engine=_GHA)
             if expected_cost is None:
                 assert cost is None, scenario
             else:
@@ -234,12 +237,12 @@ class TestJobCostsViewParity(ClickhouseTestMixin, BaseTest):
         _name, duration, billable, cost = by_job["with-steps"]
         assert duration == 600
         assert billable == billed_elapsed_seconds(600, 23) == 577
-        assert cost == pytest.approx(estimate_job_cost_usd(labels, 577))
+        assert cost == pytest.approx(estimate_job_cost_usd(labels, 577, ci_engine=_GHA))
 
         _name, duration, billable, cost = by_job["no-steps"]
         assert duration == 600
         assert billable == billed_elapsed_seconds(600, None) == 600
-        assert cost == pytest.approx(estimate_job_cost_usd(labels, 600))
+        assert cost == pytest.approx(estimate_job_cost_usd(labels, 600, ci_engine=_GHA))
 
     def test_earlier_attempt_jobs_keep_their_run_attribution(self) -> None:
         # The runs snapshot upserts by id, so after a partial re-run only the attempt-2 run row exists.
@@ -274,13 +277,13 @@ class TestJobCostsViewParity(ClickhouseTestMixin, BaseTest):
             assert (row[2], row[3], row[4]) == ("PostHog", "posthog", pr_number), row[0]
 
         assert not by_attempt[("passed", 1)][5]
-        assert by_attempt[("passed", 1)][6] == pytest.approx(estimate_job_cost_usd(labels, 600))
+        assert by_attempt[("passed", 1)][6] == pytest.approx(estimate_job_cost_usd(labels, 600, ci_engine=_GHA))
         assert by_attempt[("passed", 2)][5]
         assert by_attempt[("passed", 2)][6] is None
 
         # Three executions happened: the passed job once and the failed job twice.
-        passed_cost = estimate_job_cost_usd(labels, 600)
-        failed_cost = estimate_job_cost_usd(labels, 300)
+        passed_cost = estimate_job_cost_usd(labels, 600, ci_engine=_GHA)
+        failed_cost = estimate_job_cost_usd(labels, 300, ci_engine=_GHA)
         assert passed_cost is not None and failed_cost is not None
         total = sum(row[6] for row in rows if row[6] is not None)
         assert total == pytest.approx(passed_cost + 2 * failed_cost)
@@ -328,7 +331,7 @@ class TestJobCostsViewParity(ClickhouseTestMixin, BaseTest):
             _n, _a, copy, _duration, billable, cost = by_attempt[key]
             assert not copy, key
             assert billable == _expected_billable(labels, 600 if key == ("passed", 1) else 300), key
-            assert cost == pytest.approx(estimate_job_cost_usd(labels, billable)), key
+            assert cost == pytest.approx(estimate_job_cost_usd(labels, billable, ci_engine=_GHA)), key
 
         for key in (("queued", 1), ("queued", 2)):
             _n, _a, copy, duration, billable, cost = by_attempt[key]

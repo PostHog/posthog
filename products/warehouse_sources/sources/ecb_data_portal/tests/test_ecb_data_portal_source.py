@@ -70,6 +70,11 @@ class TestEcbDataPortalSource:
                 "(Caused by NewConnectionError('<urllib3.connection.HTTPSConnection object at 0x7f0000000000>: "
                 "Failed to establish a new connection: [Errno 111] Connection refused'))",
             ),
+            (
+                "exhausted_503_retries",
+                "503 Server Error: Service Temporarily Unavailable for url: "
+                "https://data-api.ecb.europa.eu/service/data/ICP/M.U2.N.000000.4.ANR?format=csvdata",
+            ),
         ],
     )
     def test_exhausted_connection_retries_are_retryable(self, _name: str, observed_error: str) -> None:

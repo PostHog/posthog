@@ -1,3 +1,4 @@
+import json
 from typing import cast
 
 from rest_framework import request, response, viewsets
@@ -9,6 +10,11 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.llm.gateway_client import GatewayNotConfiguredError, build_openai_client
 from posthog.models import User
+from posthog.rate_limit import AIBurstRateThrottle, AISustainedRateThrottle
+
+# The properties of one violation event stay far below this, even with a long policy.
+# The limit stops one request from sending a very large prompt to the model.
+MAX_PROPERTIES_BYTES = 64 * 1024
 
 prompt = r"""
 You are a security consultant that explains CSP violation reports.
@@ -44,17 +50,20 @@ class CSPReportingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "INTERNAL"
     serializer_class = _FallbackSerializer
     permission_classes = [IsAuthenticated]
+    # The default throttles skip session requests, and each request here is a paid model call
+    throttle_classes = [AIBurstRateThrottle, AISustainedRateThrottle]
 
     @action(detail=False, methods=["POST"])
     def explain(self, request: request.Request, *args, **kwargs) -> response.Response:
         properties = request.data.get("properties")
         if not properties:
             return response.Response({"error": "properties is required"}, status=400)
+        if len(json.dumps(properties)) > MAX_PROPERTIES_BYTES:
+            return response.Response({"error": "properties is too large"}, status=400)
 
         user = cast(User, request.user)
         try:
             client = build_openai_client(
-                "django",
                 ai_product="csp_reporting",
                 properties={"ai_feature": "explain-violation", "team_id": str(self.team_id)},
                 distinct_id=user.distinct_id or str(user.id),

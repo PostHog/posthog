@@ -125,11 +125,35 @@ class SourceFilterPreviewSustainedThrottle(_SourceFilterPreviewThrottle):
     rate = "300/hour"
 
 
+class SourceFilterValidateBurstThrottle(_SourceFilterPreviewThrottle):
+    # The editor checks the expression on each typing pause, and the check reads no warehouse data.
+    scope = "signal_source_filter_validate_burst"
+    rate = "120/minute"
+
+
+class SourceFilterValidateSustainedThrottle(_SourceFilterPreviewThrottle):
+    scope = "signal_source_filter_validate_sustained"
+    rate = "3000/hour"
+
+
 class ReportSearchThrottle(PersonalApiKeyOrUserRateThrottle):
     # Per project, because a semantic search reads every report vector of the project from ClickHouse
     # and a fleet of scouts shares one project's budget.
     scope = "signal_report_search"
     rate = "120/minute"
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        team_id = self.safely_get_team_id_from_view(view)
+        if team_id is not None:
+            return self.cache_format % {"scope": self.scope, "ident": f"team_{team_id}"}
+        return super().get_cache_key(request, view)
+
+
+class ReportErrorTrackingIssueThrottle(PersonalApiKeyOrUserRateThrottle):
+    # Per project, because each lookup scans the project's signal history in ClickHouse, and every agent
+    # reading an error tracking issue in the inbox line's arm starts one.
+    scope = "signal_report_error_tracking_issue"
+    rate = "60/minute"
 
     def get_cache_key(self, request: Request, view: Any) -> str | None:
         team_id = self.safely_get_team_id_from_view(view)

@@ -7,6 +7,7 @@ import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 import * as dashboardsApi from '@posthog/products-dashboards/frontend/generated/api'
 
 import { ApiError } from 'lib/api'
+import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import {
     MANAGED_TRINO_SCHEMA_SCOPE,
@@ -40,6 +41,7 @@ import { ChartDisplayType, InsightShortId, InsightModel } from '~/types'
 
 import { BIEditorView, DEFAULT_BI_CONFIG, buildBIQuery } from 'products/business_intelligence/frontend/biEditorTypes'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
+import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { CONNECTION_SAVE_AS_VIEW_REASON } from 'products/data_warehouse/frontend/shared/viewEngine'
 import { sqlEditorDraftStorage } from 'products/data_warehouse/frontend/sqlEditorDraftStorage'
 
@@ -58,6 +60,11 @@ import { SQLEditorMode } from './sqlEditorModes'
 // tests without the full React component tree — disable auto-mounting
 jest.mock('lib/utils/kea-logic-builders', () => ({
     permanentlyMount: () => () => {},
+}))
+
+jest.mock('lib/components/MCPHint/mcpHintLogic', () => ({
+    ...jest.requireActual('lib/components/MCPHint/mcpHintLogic'),
+    tryShowMCPHint: jest.fn(),
 }))
 
 const MOCK_INSIGHT_SHORT_ID = 'abc123' as InsightShortId
@@ -376,6 +383,25 @@ describe('sqlEditorLogic', () => {
         }
     })
 
+    it('shows the agent hint for a user-initiated run but not when suppressed', async () => {
+        const response = { results: [[1]], columns: ['value'], types: [['value', 'UInt8']] }
+        const querySpy = jest.spyOn(queryRunner, 'performQuery').mockResolvedValue(response as never)
+        try {
+            logic = sqlEditorLogic({ tabId: 'agent-hint', mode: SQLEditorMode.Embedded })
+            logic.mount()
+            await expectLogic(databaseLogic).toFinishAllListeners()
+            jest.mocked(tryShowMCPHint).mockClear()
+
+            logic.actions.runQuery('SELECT 1', undefined, false, true)
+            expect(tryShowMCPHint).not.toHaveBeenCalled()
+
+            logic.actions.runQuery('SELECT 1')
+            expect(tryShowMCPHint).toHaveBeenCalledWith('sql.execute', { derivedPrompt: 'Run this SQL: SELECT 1' })
+        } finally {
+            querySpy.mockRestore()
+        }
+    })
+
     describe('local draft recovery', () => {
         const mountEditor = (mode = SQLEditorMode.FullScene): void => {
             logic = sqlEditorLogic({ tabId: TAB_ID, mode, monaco: createMockMonaco(), editor: createMockEditor() })
@@ -509,11 +535,11 @@ describe('sqlEditorLogic', () => {
             logic.unmount()
             initKeaTests()
             mountEditor()
-            serverViewQuery = 'SELECT latest_saved'
             await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
                 .toDispatchActions(['createTab', 'setQueryInput'])
                 .toFinishAllListeners()
                 .toMatchValues({ queryInput: 'SELECT unfinished', hasEditorChanges: true })
+            serverViewQuery = 'SELECT latest_saved'
 
             await expectLogic(logic, () => {
                 logic.actions.discardChanges()
@@ -783,44 +809,67 @@ describe('sqlEditorLogic', () => {
             expect(queryRequests[0].variables).toEqual({ 'region-id': selectedVariable })
         })
 
-        it('preserves the view revision the recovered edits were based on', async () => {
-            serverViewHistoryId = 'original-revision'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            logic.actions.setQueryInput('SELECT unfinished')
-            logic.unmount()
-            initKeaTests()
-            serverViewHistoryId = 'new-revision'
-            serverViewQuery = 'SELECT another_edit'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('original-revision')
-            expect(
-                sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)?.get()
-            ).toMatchObject({ edited_history_id: 'original-revision' })
-            await expectLogic(logic, () =>
-                logic.actions.updateView({
-                    id: MOCK_VIEW.id,
-                    query: { kind: NodeKind.HogQLQuery, query: 'SELECT unfinished' },
-                    edited_history_id: 'original-revision',
-                    types: [],
+        it.each([
+            ['keeps the recovered edits on top of', 'accept', 'SELECT unfinished'],
+            ['drops the recovered edits for', 'reject', 'SELECT another_edit'],
+        ])(
+            '%s the newer saved view when the view changed after the edits began',
+            async (_name, choice, expectedQuery) => {
+                const storedDraft = (): ReturnType<NonNullable<ReturnType<typeof sqlEditorDraftStorage>>['get']> =>
+                    sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)!.get()
+                serverViewHistoryId = 'original-revision'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+                logic.actions.setQueryInput('SELECT unfinished')
+                logic.unmount()
+                initKeaTests()
+                serverViewHistoryId = 'new-revision'
+                serverViewQuery = 'SELECT another_edit'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+
+                expect(logic.values).toMatchObject({
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: {
+                        originalValue: 'SELECT another_edit',
+                        suggestedValue: 'SELECT unfinished',
+                        acceptText: 'Keep my edits',
+                        rejectText: 'Use saved version',
+                    },
                 })
-            )
-                .toDispatchActions(['_setSuggestionPayload'])
-                .toFinishAllListeners()
-                .toNotHaveDispatchedActions([
-                    'updateViewSuccess',
-                    dataWarehouseViewsLogic.actionTypes.updateDataWarehouseSavedQuery,
-                ])
-            expect(logic.values.suggestionPayload).toMatchObject({
-                originalValue: 'SELECT another_edit',
-                suggestedValue: 'SELECT unfinished',
-            })
-        })
+                expect(storedDraft()).toMatchObject({
+                    q: 'SELECT unfinished',
+                    edited_history_id: 'original-revision',
+                })
+
+                if (choice === 'accept') {
+                    logic.props.editor!.getValue = () => logic.values.suggestedQueryInput
+                    logic.actions.onAcceptSuggestedQueryInput()
+                } else {
+                    logic.actions.onRejectSuggestedQueryInput()
+                }
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values).toMatchObject({
+                    queryInput: expectedQuery,
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: null,
+                })
+                if (choice === 'accept') {
+                    expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('new-revision')
+                    expect(storedDraft()).toMatchObject({
+                        q: 'SELECT unfinished',
+                        baseline_query: 'SELECT another_edit',
+                        edited_history_id: 'new-revision',
+                    })
+                } else {
+                    expect(storedDraft()).toBeNull()
+                }
+            }
+        )
 
         it('clears the local draft after reverting to the saved query', async () => {
             mountEditor()
@@ -2719,6 +2768,76 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.suggestionPayload).toBeNull()
         })
 
+        it.each([
+            ['view', 'SELECT 2'],
+            ['insight', 'SELECT 2'],
+            ['view', ''],
+        ])('shows unsaved %s edits %j against the saved query before discarding them', async (kind, editedQuery) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+            logic.actions.createTab(
+                savedQuery,
+                kind === 'view' ? MOCK_VIEW : undefined,
+                kind === 'insight' ? MOCK_INSIGHT : undefined
+            )
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setQueryInput(editedQuery)
+
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                originalQueryInput: savedQuery,
+                suggestedQueryInput: editedQuery,
+                acceptText: 'Discard changes',
+            })
+            logic.actions.onRejectSuggestedQueryInput()
+            expect(logic.values).toMatchObject({ queryInput: editedQuery, hasEditorChanges: true })
+
+            logic.actions.reviewEditorChanges('edited_tag')
+            logic.actions.onAcceptSuggestedQueryInput()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values).toMatchObject({
+                queryInput: savedQuery,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
+
+        it.each([
+            [
+                'only settings changed',
+                (): void =>
+                    logic.actions.setSourceQuery({
+                        ...logic.values.sourceQuery,
+                        source: {
+                            ...logic.values.sourceQuery.source,
+                            filters: { dateRange: { date_from: '-30d' } },
+                        },
+                    }),
+            ],
+            [
+                'the diff is already open',
+                (): void => {
+                    logic.actions.setQueryInput('SELECT 2')
+                    logic.actions.reviewEditorChanges('edited_tag')
+                },
+            ],
+        ])('discards without opening a diff when %s', async (_case, makeEdit) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            makeEdit()
+            expect(logic.values.hasEditorChanges).toBe(true)
+
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                queryInput: MOCK_VIEW.query.query,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
+
         it('updateEditingView builds the update from the open view, the edit and the last run', async () => {
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
@@ -3552,7 +3671,7 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.sendRawQueryEnabled).toEqual(false)
         })
 
-        it('forces raw SQL mode when the selected connection does not support HogQL', async () => {
+        it.each([true, false])('handles a raw-only connection with allowRawSql=%s', async (allowRawSql) => {
             useMocks({
                 get: {
                     '/api/projects/:team_id/external_data_sources/connections/': [
@@ -3573,6 +3692,7 @@ describe('sqlEditorLogic', () => {
             })
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
+                allowRawSql,
                 monaco: createMockMonaco(),
                 editor: createMockEditor(),
             })
@@ -3583,12 +3703,53 @@ describe('sqlEditorLogic', () => {
             router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'raw-conn-1' })
 
             await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
-            await expectLogic(logic).toDispatchActions(['setSendRawQuery'])
+            await expectLogic(connectionSelectorLogic()).toFinishAllListeners()
+            await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.selectedConnectionSupportsHogQL).toEqual(false)
-            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(true)
-            expect(logic.values.sendRawQueryEnabled).toEqual(true)
-            expect(String(router.values.hashParams.raw)).toEqual('1')
+            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(allowRawSql ? true : undefined)
+            expect(logic.values.sendRawQueryEnabled).toEqual(allowRawSql)
+            expect(router.values.hashParams.raw).toEqual(allowRawSql ? 1 : undefined)
+        })
+
+        it('keeps raw SQL disabled across bindings and source changes for the same tab', async () => {
+            logic = sqlEditorLogic({
+                tabId: TAB_ID,
+                monaco: createMockMonaco(),
+                editor: createMockEditor(),
+            })
+            logic.mount()
+            router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'conn-123', raw: '1' })
+            await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
+
+            const restrictedBinding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: false })
+            const unmountRestrictedBinding = restrictedBinding.mount()
+            const binding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: undefined })
+            const unmountBinding = binding.mount()
+            try {
+                expect(binding.values.rawSqlAllowed).toBe(false)
+                binding.actions.setSendRawQuery(true)
+                binding.actions.setExecutionTarget('managed_trino')
+                expect(binding.values.sourceQuery.source.executionTarget).toBeUndefined()
+
+                binding.actions.setSourceQuery({
+                    ...binding.values.sourceQuery,
+                    source: {
+                        ...binding.values.sourceQuery.source,
+                        connectionId: 'conn-456',
+                        sendRawQuery: true,
+                    },
+                })
+                await expectLogic(binding).toFinishAllListeners()
+
+                expect(binding.values.sourceQuery.source.connectionId).toBe('conn-456')
+                expect(binding.values.sourceQuery.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.activeTab?.sourceQuery?.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.sendRawQueryEnabled).toBe(false)
+            } finally {
+                unmountBinding()
+                unmountRestrictedBinding()
+            }
         })
 
         it('strips legacy top-level connection ids when source query changes', async () => {

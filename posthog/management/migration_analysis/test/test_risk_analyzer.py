@@ -1,14 +1,19 @@
+import uuid
+
 import pytest
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
-from django.db import migrations, models
+from django.contrib.postgres.functions import RandomUUID
+from django.db import connection, migrations, models
 from django.db.migrations.state import ModelState, ProjectState
+from django.utils import timezone
 
 from parameterized import parameterized
 
 from posthog.management.migration_analysis.analyzer import RiskAnalyzer
 from posthog.management.migration_analysis.models import MigrationRisk, OperationRisk, RiskLevel
+from posthog.management.migration_analysis.operations import AlterFieldAnalyzer, RemoveConstraintAnalyzer
 from posthog.management.migration_analysis.policies import (
     AtomicFalsePolicy,
     ConcurrentIndexIdempotencyPolicy,
@@ -31,12 +36,28 @@ from posthog.migration_helpers import (
     SafeRemoveIndexConcurrently,
     ValidateConstraint,
 )
+from posthog.product_db_config import ProductDBRoute
+
+
+def _custom_default():
+    return {"version": 1}
+
+
+def _create_widget_table(*extra_sql):
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE TABLE posthog_widget (id serial PRIMARY KEY, name varchar(100) NOT NULL, "
+            "slug varchar(100) NOT NULL, note varchar(100), count integer NOT NULL, flag boolean NOT NULL DEFAULT false)"
+        )
+        cursor.execute("CREATE INDEX widget_slug_idx ON posthog_widget (slug)")
+        cursor.execute("CREATE INDEX widget_note_idx ON posthog_widget (note)")
+        for sql in extra_sql:
+            cursor.execute(sql)
 
 
 def create_mock_operation(op_class, **kwargs):
     """Helper to create mock migration operations"""
-    op = MagicMock(spec=op_class)
-    op.__class__.__name__ = op_class.__name__
+    op = op_class.__new__(op_class)
     for key, value in kwargs.items():
         setattr(op, key, value)
     return op
@@ -111,9 +132,9 @@ class TestAddFieldOperations:
 
         risk = self.analyzer.analyze_operation(op)
 
-        # blank=True is just form validation, so this needs a default to be safe
-        assert risk.score == 1
-        assert risk.level == RiskLevel.SAFE
+        # blank=True is just form validation, so the column is still NOT NULL with a Python-only default
+        assert risk.score == 3
+        assert risk.level == RiskLevel.NEEDS_REVIEW
 
     def test_add_not_null_with_default(self):
         field: models.Field = models.CharField(max_length=100, default="test", null=False, blank=False)
@@ -126,9 +147,9 @@ class TestAddFieldOperations:
 
         risk = self.analyzer.analyze_operation(op)
 
-        assert risk.score == 1
-        assert "constant" in risk.reason.lower()
-        assert risk.level == RiskLevel.SAFE
+        assert risk.score == 3
+        assert "old release" in risk.reason
+        assert risk.level == RiskLevel.NEEDS_REVIEW
 
     def test_add_not_null_without_default(self):
         """Test NOT NULL field without default - Django doesn't set default, it's NOT_PROVIDED by default."""
@@ -149,6 +170,38 @@ class TestAddFieldOperations:
         assert risk.score == 5
         assert "locks table" in risk.reason.lower()
         assert risk.level == RiskLevel.BLOCKED
+
+    @parameterized.expand(
+        [
+            ("list_default", models.JSONField(default=list), 3),
+            ("dict_default", models.JSONField(default=dict), 3),
+            ("custom_callable_default", models.JSONField(default=_custom_default), 3),
+            ("volatile_uuid_default", models.UUIDField(default=uuid.uuid4), 3),
+            ("volatile_now_default", models.DateTimeField(default=timezone.now), 3),
+            ("constant_default", models.BooleanField(default=False), 3),
+            ("constant_db_default_beside_python_default", models.BooleanField(default=False, db_default=False), 1),
+            ("unique_volatile_default", models.UUIDField(default=uuid.uuid4, unique=True), 5),
+            ("unique_dict_default", models.JSONField(default=dict, unique=True), 5),
+            ("unique_constant_default", models.CharField(max_length=10, default="x", unique=True), 5),
+            ("unique_constant_db_default", models.CharField(max_length=10, db_default="x", unique=True), 5),
+            ("indexed_empty_string_default", models.CharField(max_length=10, default=str, db_index=True), 3),
+            ("indexed_constant_default", models.CharField(max_length=10, default="x", db_index=True), 3),
+            ("indexed_constant_db_default", models.CharField(max_length=10, db_default="x", db_index=True), 3),
+            ("constant_db_default", models.BooleanField(db_default=False), 1),
+            ("function_db_default", models.UUIDField(db_default=RandomUUID()), 5),
+            (
+                "function_db_default_beside_python_default",
+                models.UUIDField(default=uuid.uuid4, db_default=RandomUUID()),
+                5,
+            ),
+        ]
+    )
+    def test_add_not_null_with_computed_default(self, _name, field, expected_score):
+        op = migrations.AddField(model_name="testmodel", name="test_field", field=field)
+
+        risk = self.analyzer.analyze_operation(op)
+
+        assert risk.score == expected_score
 
     def test_add_many_to_many_field(self):
         """ManyToMany fields create junction tables, not columns - always safe."""
@@ -204,7 +257,26 @@ class TestAlterOperations:
     def setup_method(self):
         self.analyzer = RiskAnalyzer()
 
-    def test_alter_field(self):
+    def _state(self):
+        state = ProjectState()
+        state.add_model(
+            ModelState(
+                app_label="posthog",
+                name="Widget",
+                fields=[
+                    ("id", models.AutoField(primary_key=True)),
+                    ("name", models.CharField(max_length=100)),
+                    ("slug", models.CharField(max_length=100, db_index=True)),
+                    ("note", models.CharField(max_length=100, null=True)),
+                    ("count", models.IntegerField(default=0)),
+                    ("flag", models.BooleanField(db_default=False)),
+                ],
+                options={"indexes": [models.Index(fields=["note"], name="widget_note_idx")]},
+            )
+        )
+        return state
+
+    def test_alter_field_without_migration_context(self):
         op = create_mock_operation(
             migrations.AlterField,
             model_name="testmodel",
@@ -217,6 +289,155 @@ class TestAlterOperations:
         assert risk.score == 3
         assert "locks" in risk.reason.lower() or "data loss" in risk.reason.lower()
         assert risk.level == RiskLevel.NEEDS_REVIEW
+
+    @parameterized.expand(
+        [
+            ("longer_varchar", [migrations.AlterField("widget", "name", models.CharField(max_length=200))], 1),
+            ("varchar_to_text", [migrations.AlterField("widget", "name", models.TextField())], 1),
+            (
+                "indexed_longer_varchar",
+                [migrations.AlterField("widget", "slug", models.CharField(max_length=300, db_index=True))],
+                3,
+            ),
+            (
+                "longer_varchar_under_a_meta_index",
+                [migrations.AlterField("widget", "note", models.CharField(max_length=200, null=True))],
+                3,
+            ),
+            ("drop_db_default_of_not_null_column", [migrations.AlterField("widget", "flag", models.BooleanField())], 3),
+            (
+                "drop_db_default_with_drop_not_null",
+                [migrations.AlterField("widget", "flag", models.BooleanField(null=True))],
+                1,
+            ),
+            (
+                "drop_not_null",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=100, null=True))],
+                1,
+            ),
+            (
+                "drop_not_null_and_longer",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=300, null=True))],
+                1,
+            ),
+            ("python_default_only", [migrations.AlterField("widget", "count", models.IntegerField(default=5))], 0),
+            ("shorter_varchar", [migrations.AlterField("widget", "name", models.CharField(max_length=50))], 3),
+            ("set_not_null", [migrations.AlterField("widget", "note", models.CharField(max_length=100))], 3),
+            ("integer_to_bigint", [migrations.AlterField("widget", "count", models.BigIntegerField(default=0))], 3),
+            (
+                "new_unique_constraint",
+                [migrations.AlterField("widget", "name", models.CharField(max_length=100, unique=True))],
+                3,
+            ),
+            (
+                "indexed_varchar_to_text_rebuilds_like_index",
+                [migrations.AlterField("widget", "slug", models.TextField(db_index=True))],
+                3,
+            ),
+            (
+                "index_drop_needs_the_live_catalog",
+                [migrations.AlterField("widget", "slug", models.CharField(max_length=100))],
+                3,
+            ),
+            (
+                "shorter_than_an_earlier_op_in_the_same_migration",
+                [
+                    migrations.AlterField("widget", "name", models.CharField(max_length=200)),
+                    migrations.AlterField("widget", "name", models.CharField(max_length=150)),
+                ],
+                3,
+            ),
+            (
+                "nested_in_separate_database_and_state",
+                [
+                    migrations.SeparateDatabaseAndState(
+                        database_operations=[migrations.AlterField("widget", "name", models.CharField(max_length=200))]
+                    )
+                ],
+                3,
+            ),
+        ]
+    )
+    @pytest.mark.django_db
+    def test_alter_field_scores_the_sql_it_emits(self, _name, operations, expected_score):
+        _create_widget_table()
+
+        assert self._analyze(operations).max_score == expected_score
+
+    def _analyze(self, operations):
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = operations
+        state = self._state()
+
+        with patch.object(AlterFieldAnalyzer, "_state_before", lambda _self, _migration: state):
+            return self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+    @parameterized.expand(
+        [
+            ("no_dependents", True, [], (), 1),
+            ("raw_expression_index", True, ["CREATE INDEX widget_lower_name ON posthog_widget ((lower(name)))"], (), 3),
+            (
+                "raw_partial_index",
+                True,
+                ["CREATE INDEX widget_counted ON posthog_widget (count) WHERE name <> ''"],
+                (),
+                3,
+            ),
+            ("view_on_the_column", True, ["CREATE VIEW widget_names AS SELECT name FROM posthog_widget"], (), 3),
+            ("table_missing", False, [], (), 3),
+            (
+                "database_not_resolvable",
+                True,
+                [],
+                (ProductDBRoute(app_label="posthog", database="nowhere", source="test"),),
+                3,
+            ),
+        ]
+    )
+    @pytest.mark.django_db
+    def test_type_change_checks_the_live_catalog(self, _name, create_table, extra_sql, routes, expected_score):
+        if create_table:
+            _create_widget_table(*extra_sql)
+
+        with patch("posthog.management.migration_analysis.live_catalog.get_product_db_routes", return_value=routes):
+            migration_risk = self._analyze([migrations.AlterField("widget", "name", models.CharField(max_length=200))])
+
+        assert migration_risk.max_score == expected_score
+
+    @parameterized.expand(
+        [
+            ("raw_index_in_an_unapplied_migration", {}, 3),
+            ("raw_index_in_an_applied_migration", {("posthog", "0001_raw_index"): MagicMock()}, 1),
+            ("loader_cannot_list_applied_migrations", None, 3),
+        ]
+    )
+    @pytest.mark.django_db
+    def test_type_change_checks_raw_sql_in_unapplied_migrations(self, _name, applied_migrations, expected_score):
+        _create_widget_table()
+        raw_index_sql = 'CREATE INDEX widget_lower_name ON "posthog_widget" ((lower(name)))'
+        raw_index = type("Migration", (migrations.Migration,), {"operations": [migrations.RunSQL(raw_index_sql)]})(
+            "0001_raw_index", "posthog"
+        )
+        widen = migrations.AlterField("widget", "name", models.CharField(max_length=200))
+        widening = type("Migration", (migrations.Migration,), {"operations": [widen]})("0002_widen_name", "posthog")
+        loader = MagicMock()
+        loader.applied_migrations = applied_migrations
+        loader.graph.nodes = {("posthog", "0001_raw_index"): raw_index, ("posthog", "0002_widen_name"): widening}
+        state = self._state()
+
+        with patch.object(AlterFieldAnalyzer, "_state_before", lambda _self, _migration: state):
+            migration_risk = self.analyzer.analyze_migration_with_context(
+                widening, "posthog/migrations/0002_widen_name.py", loader
+            )
+
+        assert migration_risk.max_score == expected_score
+
+    def test_type_change_without_database_access_needs_review(self):
+        migration_risk = self._analyze([migrations.AlterField("widget", "name", models.CharField(max_length=200))])
+
+        assert migration_risk.max_score == 3
 
 
 class TestRenameOperations:
@@ -321,6 +542,50 @@ class TestIndexOperations:
         assert risk.score == 0
         assert "safe" in risk.reason.lower()
         assert risk.level == RiskLevel.SAFE
+
+    @parameterized.expand(
+        [
+            ("remove_constraint_without_migration_context", migrations.RemoveConstraint("testmodel", "one_owner"), 2),
+            ("rename_index", migrations.RenameIndex(model_name="testmodel", new_name="new_idx", old_name="old_idx"), 0),
+        ]
+    )
+    def test_catalog_only_index_and_constraint_ops_are_scored(self, _name, op, expected_score):
+        risk = self.analyzer.analyze_operation(op)
+
+        assert risk.score == expected_score
+        assert "Unscored" not in risk.reason
+
+    @parameterized.expand(
+        [
+            ("unique_constraint", "one_owner", 2),
+            ("check_constraint", "positive_count", 1),
+            ("constraint_missing_from_state", "never_declared", 2),
+        ]
+    )
+    def test_remove_constraint_needs_review_unless_it_is_a_check(self, _name, constraint_name, expected_score):
+        state = ProjectState()
+        state.add_model(
+            ModelState(
+                app_label="posthog",
+                name="Widget",
+                fields=[("id", models.AutoField(primary_key=True)), ("count", models.IntegerField())],
+                options={
+                    "constraints": [
+                        models.UniqueConstraint(fields=["count"], name="one_owner"),
+                        models.CheckConstraint(condition=models.Q(count__gte=0), name="positive_count"),
+                    ]
+                },
+            )
+        )
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [migrations.RemoveConstraint("widget", constraint_name)]
+
+        with patch.object(RemoveConstraintAnalyzer, "_state_before", lambda _self, _migration: state):
+            migration_risk = self.analyzer.analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == expected_score
 
 
 class TestRunSQLOperations:
@@ -1222,24 +1487,36 @@ class TestDropTableValidation:
 
     @parameterized.expand(
         [
-            ("scalar_column", "prompt", "prompt"),
+            ("scalar_column", "prompt", "prompt", "llm_analytics", False, 2),
             # A foreign key is where the two names disagree: state calls the field `owner`,
             # and the column Django made for it is `owner_id`.
-            ("foreign_key_column", "owner", "owner_id"),
+            ("foreign_key_column", "owner", "owner_id", "llm_analytics", False, 2),
+            ("same_named_field_removed_in_another_app", "prompt", "prompt", "experiments", False, 5),
+            ("field_added_back_after_its_state_removal", "prompt", "prompt", "llm_analytics", True, 5),
         ]
     )
-    def test_drop_column_with_prior_state_removal(self, _name: str, state_field_name: str, column_name: str):
+    def test_drop_column_with_prior_state_removal(
+        self,
+        _name: str,
+        state_field_name: str,
+        column_name: str,
+        state_removal_app: str,
+        added_back: bool,
+        expected_score: int,
+    ):
         """
         Valid pattern: Prior migration removes field from state, then drop column.
 
-        Migration 0006: SeparateDatabaseAndState removes Evaluation.<field>
+        Migration 0005: SeparateDatabaseAndState removes Evaluation.<field>
         Migration 0007: ALTER TABLE ... DROP COLUMN IF EXISTS <column>
         """
         # Create mock migration graph with proper staging
         mock_migration = MagicMock()
         mock_migration.app_label = "llm_analytics"
         mock_migration.name = "0007_drop_evaluation_prompt_column"
-        mock_migration.dependencies = [("llm_analytics", "0006_remove_evaluation_prompt")]
+        removal_key = (state_removal_app, "0005_remove_evaluation_prompt")
+        added_back_key = ("llm_analytics", "0006_add_evaluation_prompt_back")
+        mock_migration.dependencies = [added_back_key if added_back else removal_key]
 
         # Create the DROP COLUMN operation
         drop_op = create_mock_operation(
@@ -1251,7 +1528,7 @@ class TestDropTableValidation:
         # Create parent migration with SeparateDatabaseAndState
         parent_migration = MagicMock()
         parent_migration.app_label = "llm_analytics"
-        parent_migration.name = "0006_remove_evaluation_prompt"
+        parent_migration.name = "0005_remove_evaluation_prompt"
 
         remove_field_op = create_mock_operation(migrations.RemoveField, model_name="Evaluation", name=state_field_name)
         separate_op = create_mock_operation(
@@ -1260,11 +1537,17 @@ class TestDropTableValidation:
             database_operations=[],
         )
         parent_migration.operations = [separate_op]
+        added_back_migration = MagicMock()
+        added_back_migration.dependencies = [removal_key]
+        added_back_migration.operations = [
+            migrations.AddField("Evaluation", state_field_name, models.TextField(null=True))
+        ]
 
         # Create mock loader
         mock_loader = MagicMock()
         mock_loader.disk_migrations = {
-            ("llm_analytics", "0006_remove_evaluation_prompt"): parent_migration,
+            removal_key: parent_migration,
+            added_back_key: added_back_migration,
             ("llm_analytics", "0007_drop_evaluation_prompt_column"): mock_migration,
         }
 
@@ -1273,9 +1556,7 @@ class TestDropTableValidation:
             mock_migration, "llm_analytics/migrations/0007_drop_evaluation_prompt_column.py", mock_loader
         )
 
-        # Should be NEEDS_REVIEW (score 2) since properly staged
-        assert migration_risk.level == RiskLevel.NEEDS_REVIEW
-        assert migration_risk.max_score == 2
+        assert migration_risk.max_score == expected_score
 
     def test_drop_column_with_prior_state_removal_quoted_identifiers(self):
         """Same as test_drop_column_with_prior_state_removal but with double-quoted identifiers."""
@@ -1532,6 +1813,127 @@ class TestCombinationRisks:
         assert len(combination_risks) > 0
         assert any("CRITICAL" in warning for warning in combination_risks)
         assert any("DML" in warning for warning in combination_risks)
+
+    @parameterized.expand(
+        [
+            (
+                "trigger_event_and_function_body",
+                "CREATE OR REPLACE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                "UPDATE audit SET n = n + 1; RETURN NEW; END $$; "
+                "CREATE TRIGGER t BEFORE UPDATE OR DELETE ON test_table FOR EACH ROW EXECUTE FUNCTION bump();",
+                False,
+            ),
+            (
+                "trigger_event_with_columns",
+                "CREATE TRIGGER t AFTER UPDATE OF a, b ON test_table EXECUTE FUNCTION f();",
+                False,
+            ),
+            ("do_block_runs_now", "DO $$ BEGIN UPDATE test_table SET foo = 'bar'; END $$;", True),
+            (
+                "function_called_by_select",
+                "CREATE FUNCTION f() RETURNS void AS $$ UPDATE test_table SET x = 1 $$ LANGUAGE sql; SELECT f();",
+                True,
+            ),
+            (
+                "function_called_as_table_function",
+                "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; "
+                "SELECT * FROM f();",
+                True,
+            ),
+            (
+                "schema_qualified_function_called",
+                'CREATE FUNCTION public."f"() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; '
+                "SELECT 1 FROM public.f();",
+                True,
+            ),
+            (
+                "quoted_name_with_dash_called",
+                'CREATE FUNCTION "f-g"() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; '
+                'SELECT * FROM "f-g"();',
+                True,
+            ),
+            (
+                "quoted_name_with_space_called",
+                'CREATE FUNCTION "my func"() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; '
+                'SELECT "my func"();',
+                True,
+            ),
+            (
+                "quoted_schema_with_space_called",
+                'CREATE FUNCTION "my schema".f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; '
+                'SELECT "my schema".f();',
+                True,
+            ),
+            (
+                "comment_between_name_and_paren",
+                "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; "
+                "SELECT f /* run it */ ();",
+                True,
+            ),
+            (
+                "name_with_dollar_called",
+                "CREATE FUNCTION f$1() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; SELECT f$1();",
+                True,
+            ),
+            (
+                "quoted_name_ending_in_escaped_quote_called",
+                'CREATE FUNCTION "ab"""() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; '
+                'SELECT "ab"""();',
+                True,
+            ),
+            (
+                "unquoted_name_called_with_quotes",
+                'CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; SELECT "f"();',
+                True,
+            ),
+            (
+                "prefix_of_called_name_leaves_body_out",
+                "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; SELECT f$1();",
+                False,
+            ),
+            (
+                "quoted_name_not_called_leaves_body_out",
+                'CREATE FUNCTION "f-g"() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; SELECT g();',
+                False,
+            ),
+            (
+                "unrelated_call_leaves_body_out",
+                "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$ UPDATE test_table SET x = 1 $$; SELECT now();",
+                False,
+            ),
+            (
+                "procedure_called_by_call",
+                "CREATE PROCEDURE p() LANGUAGE sql AS $$ DELETE FROM test_table $$; CALL p();",
+                True,
+            ),
+            (
+                "single_quoted_body_before_do_block",
+                "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'; "
+                "DO $$ BEGIN UPDATE test_table SET a = 1; END $$;",
+                True,
+            ),
+            (
+                "update_after_function",
+                "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1 $$; UPDATE test_table SET a = 1;",
+                True,
+            ),
+        ]
+    )
+    def test_runsql_dml_counts_only_sql_run_by_the_migration(self, _name, sql, expect_dml):
+        mock_migration = MagicMock()
+        mock_migration.atomic = True
+        mock_migration.operations = [
+            create_mock_operation(
+                migrations.AddField, model_name="test", name="new_field", field=models.CharField(null=True)
+            ),
+            create_mock_operation(migrations.RunSQL, sql=sql),
+        ]
+
+        operation_risks = [self.analyzer.analyze_operation(op) for op in mock_migration.operations]
+        combination_risks = self.analyzer.check_operation_combinations(mock_migration, operation_risks)
+
+        assert any("DML" in warning for warning in combination_risks) == expect_dml
+        assert (operation_risks[1].level == RiskLevel.BLOCKED) == expect_dml
 
     def test_runsql_with_ddl_and_schema_operations(self):
         """DDL + schema ops should give specific message about splitting"""
@@ -1950,6 +2352,62 @@ class TestCombinationRisks:
         # Index on existing table should still be score 4
         assert migration_risk.operations[0].score == 4
         assert migration_risk.level == RiskLevel.BLOCKED
+
+
+def _run_extra_sql(self, app_label, schema_editor, from_state, to_state):
+    schema_editor.execute("UPDATE posthog_team SET name = ''")
+
+
+# Named AddField, the way a migration file would subclass the Django operation.
+_CustomAddField = type("AddField", (migrations.AddField,), {"database_forwards": _run_extra_sql})
+_CustomAddFieldClaimingDjangoModule = type(
+    "AddField",
+    (migrations.AddField,),
+    {"database_forwards": _run_extra_sql, "__module__": "django.db.migrations.operations.fields"},
+)
+_CustomAddFieldClaimingDjangoClass = type(
+    "AddField",
+    (migrations.AddField,),
+    {"database_forwards": _run_extra_sql, "__class__": property(lambda _self: migrations.AddField)},
+)
+
+
+class TestCustomOperationClasses:
+    @parameterized.expand(
+        [
+            ("migration_defined_subclass", _CustomAddField, 2),
+            ("subclass_that_claims_the_django_class", _CustomAddFieldClaimingDjangoClass, 2),
+            ("subclass_that_claims_the_django_module", _CustomAddFieldClaimingDjangoModule, 2),
+            ("real_django_class", migrations.AddField, 1),
+        ]
+    )
+    def test_only_known_classes_are_scored_by_name(self, _name, op_class, expected_score):
+        op = op_class(model_name="dashboard", name="note", field=models.CharField(max_length=10, null=True))
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [op]
+
+        migration_risk = RiskAnalyzer().analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == expected_score
+
+    def test_custom_class_nested_in_separate_database_and_state_needs_review(self):
+        op = _CustomAddField(model_name="dashboard", name="note", field=models.CharField(null=True))
+        migration = MagicMock()
+        migration.app_label = "posthog"
+        migration.name = "0001_test"
+        migration.operations = [migrations.SeparateDatabaseAndState(database_operations=[op])]
+
+        migration_risk = RiskAnalyzer().analyze_migration(migration, "posthog/migrations/0001_test.py")
+
+        assert migration_risk.max_score == 2
+        assert any("Custom operation class" in risk.reason for risk in migration_risk.operations)
+
+    def test_known_posthog_helper_keeps_its_score(self):
+        risk = RiskAnalyzer().analyze_operation(DropForeignKey("posthog_mymodel", column="owner_id"))
+
+        assert risk.score == 1
 
 
 class TestUnmanagedModels:
@@ -2845,6 +3303,18 @@ class TestGuardedCatchupMigrations:
         risk = self.analyzer.analyze_migration(migration, "posthog.0003")
         assert not risk.info_messages
         assert risk.level == RiskLevel.BLOCKED
+
+    def test_squash_tail_with_a_class_claiming_the_squash_module_is_analyzed_normally(self):
+        claims_squash_module = type(
+            "AddFieldIfMissing",
+            (migrations.AddField,),
+            {"database_forwards": _run_extra_sql, "__module__": "posthog.migration_helpers.squash_idempotent"},
+        )
+        ops = [*self._guarded_ops(), claims_squash_module(model_name="mymodel", name="other", field=models.TextField())]
+        migration = self._migration("0004_squash_2026_08_21_schema_addons", ops)
+        risk = self.analyzer.analyze_migration(migration, "posthog.0004")
+        assert not risk.info_messages
+        assert risk.level != RiskLevel.SAFE
 
     def test_guarded_ops_without_the_squash_name_keep_normal_analysis(self):
         migration = self._migration("0812_backfill_fk", self._guarded_ops())

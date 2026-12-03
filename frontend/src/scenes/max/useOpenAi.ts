@@ -1,12 +1,10 @@
 import { useValues } from 'kea'
 
-import { newInternalTab } from 'lib/utils/newInternalTab'
-import { urls } from 'scenes/urls'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelTab } from '~/types'
 
-import { stashPendingMaxContext } from './maxLogic'
 import { MaxOpenContext, convertToMaxUIContext } from './utils'
 
 export interface UseOpenAiReturn {
@@ -22,10 +20,11 @@ export function useOpenAi(): UseOpenAiReturn {
     const isMaxOpen = sidePanelOpen && selectedTab === SidePanelTab.Max
 
     const openAi = (initialPrompt?: string, context?: MaxOpenContext): void => {
-        if (context) {
-            stashPendingMaxContext(convertToMaxUIContext(context))
-        }
-        newInternalTab(urls.ai(undefined, initialPrompt))
+        void openAiPrompt(initialPrompt ?? '', {
+            target: 'new-tab',
+            autoSubmit: !!initialPrompt,
+            uiContext: context ? convertToMaxUIContext(context) : undefined,
+        })
     }
 
     return {

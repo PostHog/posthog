@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
     mockBodyReadsInc,
@@ -39,7 +39,7 @@ vi.mock('@/resources/ui-apps.generated', async (importOriginal) => importOrigina
 vi.mock('@/resources/ui-apps', async (importOriginal) => importOriginal())
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { ResourceCatalog } from '@/hono/resource-catalog'
+import { REVALIDATE_DEADLINE_MS, REVALIDATE_INTERVAL_MS, ResourceCatalog } from '@/hono/resource-catalog'
 import { getPromptsFromManifest } from '@/resources'
 import { fetchAndExtractEntries } from '@/resources/internals'
 import type { ContextMillResource } from '@/resources/manifest-types'
@@ -106,6 +106,12 @@ describe('ResourceCatalog', () => {
         vi.clearAllMocks()
         mockRevalidationDurationStop.mockClear()
         redis = createMockRedis()
+        vi.useFakeTimers({ toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.mocked(fetchAndExtractEntries).mockReset()
     })
 
     describe('warmup and resource listing', () => {
@@ -234,6 +240,7 @@ describe('ResourceCatalog', () => {
                 entries: [makeEntry('new')],
                 omnibusSkillsArchive: null,
             })
+            vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
 
             await catalog.revalidateContextMillResources('initialize')
 
@@ -245,6 +252,133 @@ describe('ResourceCatalog', () => {
                 status: 'success',
                 result: 'cold_refresh',
             })
+        })
+
+        it.each([
+            [REVALIDATE_INTERVAL_MS - 1, 'name-old'],
+            [REVALIDATE_INTERVAL_MS, 'name-new'],
+        ])('re-reads the shared manifest only after the interval (%i ms later)', async (elapsedMs, expectedName) => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
+                entries: [makeEntry('old')],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+            redis._store.delete(MANIFEST_CURRENT_KEY)
+            vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
+                entries: [makeEntry('new')],
+                omnibusSkillsArchive: null,
+            })
+
+            vi.advanceTimersByTime(elapsedMs)
+            await catalog.revalidateContextMillResources('initialize')
+
+            expect(catalog.getResourcesList().resources.map((r) => r.name)).toContain(expectedName)
+        })
+
+        it('shares one refresh between handshakes that arrive together', async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({
+                entries: [makeEntry('a')],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+            redis._store.delete(MANIFEST_CURRENT_KEY)
+            vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+
+            await Promise.all([
+                catalog.revalidateContextMillResources('initialize'),
+                catalog.revalidateContextMillResources('initialize'),
+            ])
+
+            expect(mockRevalidationsInc.mock.calls.filter(([labels]) => labels.source === 'initialize')).toHaveLength(1)
+        })
+
+        it('stops holding handshakes on a stalled refresh after the deadline', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+            vi.mocked(fetchAndExtractEntries)
+                .mockResolvedValueOnce({ entries: [makeEntry('stable')], omnibusSkillsArchive: null })
+                .mockImplementationOnce(() => new Promise(() => {}))
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+            redis._store.delete(MANIFEST_CURRENT_KEY)
+            vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+
+            let settled = false
+            void catalog.revalidateContextMillResources('initialize').then(() => {
+                settled = true
+            })
+            await vi.advanceTimersByTimeAsync(REVALIDATE_DEADLINE_MS)
+
+            expect({
+                settled,
+                names: catalog.getResourcesList().resources.map((r) => r.name),
+            }).toEqual({ settled: true, names: expect.arrayContaining(['name-stable']) })
+        })
+
+        it('starts no second download while one is stalled, even with nothing to serve', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                vi.mocked(fetchAndExtractEntries)
+                    .mockRejectedValueOnce(new Error('network'))
+                    .mockImplementation(() => new Promise(() => {}))
+                vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+                const catalog = new ResourceCatalog(mockEnv, redis)
+                await catalog.warmup()
+                void catalog.revalidateContextMillResources('initialize')
+                await vi.advanceTimersByTimeAsync(REVALIDATE_DEADLINE_MS)
+
+                let settled = false
+                void catalog.revalidateContextMillResources('initialize').then(() => {
+                    settled = true
+                })
+                await vi.advanceTimersByTimeAsync(60_000)
+
+                expect({ settled, downloads: vi.mocked(fetchAndExtractEntries).mock.calls.length }).toEqual({
+                    settled: true,
+                    downloads: 2,
+                })
+            } finally {
+                consoleError.mockRestore()
+            }
+        })
+
+        it.each([
+            ['waits for the interval when it has resources to serve', true, 'name-stable'],
+            ['retries at once when it has nothing to serve', false, 'name-new'],
+        ])('after a failed refresh, %s', async (_case, warmupSucceeds, expectedName) => {
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+                if (warmupSucceeds) {
+                    vi.mocked(fetchAndExtractEntries)
+                        .mockResolvedValueOnce({ entries: [makeEntry('stable')], omnibusSkillsArchive: null })
+                        .mockRejectedValueOnce(new Error('network'))
+                } else {
+                    vi.mocked(fetchAndExtractEntries).mockRejectedValueOnce(new Error('network'))
+                }
+                const catalog = new ResourceCatalog(mockEnv, redis)
+                await catalog.warmup()
+                if (warmupSucceeds) {
+                    redis._store.delete(MANIFEST_CURRENT_KEY)
+                    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+                    await catalog.revalidateContextMillResources('initialize')
+                }
+                vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
+                    entries: [makeEntry('new')],
+                    omnibusSkillsArchive: null,
+                })
+
+                await catalog.revalidateContextMillResources('initialize')
+
+                expect(catalog.getResourcesList().resources.map((r) => r.name)).toContain(expectedName)
+            } finally {
+                consoleError.mockRestore()
+            }
         })
 
         it('keeps existing context-mill resources when revalidation fails', async () => {
@@ -261,6 +395,7 @@ describe('ResourceCatalog', () => {
 
                 redis._store.delete(MANIFEST_CURRENT_KEY)
                 vi.mocked(fetchAndExtractEntries).mockRejectedValueOnce(new Error('network'))
+                vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
 
                 await catalog.revalidateContextMillResources('initialize')
 
@@ -312,6 +447,26 @@ describe('ResourceCatalog', () => {
             const content = result.contents[0]! as { uri: string; text: string; mimeType: string }
             expect(content.text).toBe('content of doc')
             expect(content.uri).toBe('posthog://doc')
+        })
+
+        it("reads a skill's former URI, and lists only the skill's own", async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({
+                entries: [
+                    makeEntry('skills/new/all'),
+                    { ...makeEntry('skills/old/all'), aliasOf: 'id-skills/new/all' },
+                ],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+
+            const listed = catalog.getResourcesList().resources.map((resource) => resource.uri)
+            const read = await catalog.readResource({ uri: 'posthog://skills/old/all' })
+
+            expect(listed).toContain('posthog://skills/new/all')
+            expect(listed).not.toContain('posthog://skills/old/all')
+            expect(read.contents).toEqual([expect.objectContaining({ text: 'content of skills/old/all' })])
         })
 
         it('returns empty contents for unknown URI', async () => {

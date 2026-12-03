@@ -25,6 +25,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     TrialGrade,
     format_grade_summary,
     grade_trial,
+    scenarios_digest,
 )
 from products.mcp_analytics.backend.agent_evals.model_graders import (
     DEFAULT_GRADERS,
@@ -65,6 +66,8 @@ class Command(BaseCommand):
 
         try:
             run = TypeAdapter(AgentRunReport).validate_json(report_path.read_bytes())
+        except OSError as unreadable:
+            raise CommandError(f"cannot read {report_path}: {unreadable.strerror}") from None
         except ValidationError as invalid:
             raise CommandError(f"{report_path} is not a run_mcp_evals report: {invalid}") from invalid
         scenarios = {scenario.id: scenario for scenario in run.scenarios}
@@ -83,12 +86,22 @@ class Command(BaseCommand):
         if not graders:
             raise CommandError("no grader can run")
 
-        models = {"expected_tools": "deterministic", "judge": judge_model, "jev": JEV_LATEST}
+        models = {
+            "expected_tools": "deterministic",
+            "tool_errors": "deterministic",
+            "judge": judge_model,
+            "jev": JEV_LATEST,
+        }
         report = GradedReport(
             server_origin=run.server_origin,
             model=run.model,
             effort=run.effort,
+            trials_per_scenario=run.trials_per_scenario,
+            max_turns=run.max_turns,
+            max_tokens=run.max_tokens,
             started_at=run.started_at,
+            tool_names=run.tool_names,
+            scenarios_digest=scenarios_digest(run.scenarios),
             grader_models={name: models[name] for name in graders},
             grades=asyncio.run(_grade_all(run.trials, scenarios, graders, concurrency)),
         )

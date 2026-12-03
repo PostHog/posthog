@@ -112,6 +112,27 @@ class TestRevertOutcomes(_WarehouseMixin, APIBaseTest):
         ]
         assert outcomes["truncated"] is False
 
+    def test_recognizes_revert_titles_behind_a_conventional_commit_prefix(self) -> None:
+        candidate_titles = {
+            200: ('fix(hogql): revert "export only the read keys"', True),
+            202: ('feat(a)!: revert "x"', True),
+            203: ("fix(x): revert poll skip", False),
+            205: ('docs: explain how to revert "x"', False),
+        }
+        targets = [_merged(number, "alice") for number in candidate_titles]
+        candidates = [
+            _merged(number + 100, "bob", merged_days_ago=2, title=title, body=f"Reverts #{number}.")
+            for number, (title, _) in candidate_titles.items()
+        ]
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, targets + candidates)
+        self._create_table("github_workflow_runs", WORKFLOW_RUNS_COLUMNS, [])
+
+        outcomes = self._get()
+
+        assert sorted(pr["number"] for pr in outcomes["reverted_pull_requests"]) == [
+            number for number, (_, is_revert) in candidate_titles.items() if is_revert
+        ]
+
     def test_reports_missing_body_and_review_data_instead_of_zero_reverts(self) -> None:
         columns_without_body = {name: column for name, column in PULL_REQUESTS_COLUMNS.items() if name != "body"}
         self._create_table(

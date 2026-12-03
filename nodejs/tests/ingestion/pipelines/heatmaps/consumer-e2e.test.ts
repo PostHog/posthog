@@ -1,5 +1,3 @@
-import { Message } from 'node-rdkafka'
-
 import { CookielessManagerComponent } from '~/ingestion/common/cookieless/cookieless-manager'
 import { KafkaProducerRegistryComponent } from '~/ingestion/common/outputs/producer-registry'
 import {
@@ -8,72 +6,22 @@ import {
 } from '~/ingestion/common/outputs/producers'
 import { Component, newScope } from '~/ingestion/common/scopes'
 import { getDefaultIngestionOutputsConfig } from '~/ingestion/config'
-import {
-    HeatmapsConsumerConfig,
-    HeatmapsSharedScope,
-    createHeatmapsConsumer,
-} from '~/ingestion/pipelines/heatmaps/consumer'
+import { createHeatmapsPipeline, createHeatmapsScope } from '~/ingestion/pipelines/heatmaps'
+import { GrpcBatchContext, GrpcIngestContext, GrpcIngestInput } from '~/servers/grpc-stream-ingest-driver'
 import { Clickhouse } from '~/tests/helpers/clickhouse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import {
     EventBuilder,
-    IngesterLike,
     createKafkaMessages,
     createTestWithTeamIngester,
     ensureIngestionE2EInfraReady,
 } from '~/tests/helpers/ingestion-e2e'
-
-type CapturedBatchHandler = (messages: Message[]) => Promise<{ backgroundTask?: Promise<unknown> } | void>
-
-// Captures the per-batch handler that `KafkaConsumerComponent` wires into the
-// Kafka consumer at start, so the test can drive batches through the real
-// pipeline without a live consumer. Prefixed `mock` so the jest.mock factory
-// is allowed to reference it.
-let mockCapturedHandler: CapturedBatchHandler | undefined
-
-jest.mock('~/common/kafka/consumer', () => {
-    const actual = jest.requireActual('~/common/kafka/consumer')
-    const { HealthCheckResultOk } = jest.requireActual('~/types')
-    return {
-        ...actual,
-        createKafkaConsumer: jest.fn(() => ({
-            connect: (handler: CapturedBatchHandler) => {
-                mockCapturedHandler = handler
-                return Promise.resolve()
-            },
-            disconnect: () => Promise.resolve(),
-            isHealthy: () => new HealthCheckResultOk(),
-            offsetsStore: () => undefined,
-        })),
-    }
-})
+import { ScopedPipelineTestIngester } from '~/tests/helpers/scoped-pipeline-test-ingester'
 
 jest.mock('~/common/utils/logger')
 
 function constComponent<T extends object>(value: T): Component<T> {
     return { start: () => Promise.resolve({ value, stop: () => Promise.resolve() }) }
-}
-
-class HeatmapsTestIngester implements IngesterLike {
-    private stopScope?: () => Promise<void>
-
-    constructor(private readonly consumerScope: ReturnType<typeof createHeatmapsConsumer>) {}
-
-    async start(): Promise<void> {
-        const { stop } = await this.consumerScope.start()
-        this.stopScope = stop
-    }
-
-    async stop(): Promise<void> {
-        await this.stopScope?.()
-    }
-
-    async handleKafkaBatch(messages: Message[]): Promise<{ backgroundTask?: Promise<unknown> }> {
-        if (!mockCapturedHandler) {
-            throw new Error('Kafka consumer batch handler was not captured — did the consumer start?')
-        }
-        return (await mockCapturedHandler(messages)) ?? {}
-    }
 }
 
 async function fetchHeatmaps(clickhouse: Clickhouse, teamId: number): Promise<any[]> {
@@ -82,15 +30,7 @@ async function fetchHeatmaps(clickhouse: Clickhouse, teamId: number): Promise<an
 
 describe('Heatmaps consumer E2E', () => {
     const testWithTeamIngester = createTestWithTeamIngester({}, (infra) => {
-        const config: HeatmapsConsumerConfig = {
-            ...infra.config,
-            ...getDefaultIngestionOutputsConfig(),
-            INGESTION_CONSUMER_GROUP_ID: 'heatmaps-e2e-test',
-            INGESTION_CONSUMER_CONSUME_TOPIC: 'heatmaps-e2e-test',
-            INGESTION_PIPELINE: 'heatmaps',
-            INGESTION_LANE: null,
-            KAFKA_BATCH_START_LOGGING_ENABLED: false,
-        }
+        const config = { ...infra.config, ...getDefaultIngestionOutputsConfig() }
 
         // Empty producer env values fall back to the rdkafka defaults (broker
         // `kafka:9092`), which is the same broker the rest of the test suite
@@ -99,7 +39,7 @@ describe('Heatmaps consumer E2E', () => {
             ...getDefaultKafkaUpstreamProducerEnvConfig(),
             ...getDefaultKafkaDownstreamProducerEnvConfig(),
         }
-        const sharedScope: HeatmapsSharedScope = newScope('heatmaps-e2e-shared', (b) =>
+        const sharedScope = newScope('heatmaps-e2e-shared', (b) =>
             b
                 .add('postgres', constComponent(infra.postgres))
                 .add('redisPool', constComponent(infra.redisPool))
@@ -111,7 +51,16 @@ describe('Heatmaps consumer E2E', () => {
                 )
         )
 
-        return new HeatmapsTestIngester(createHeatmapsConsumer(config, sharedScope))
+        return new ScopedPipelineTestIngester(
+            createHeatmapsScope(config, sharedScope),
+            { pipeline: 'heatmaps', lane: 'unknown' },
+            (container) =>
+                createHeatmapsPipeline<GrpcIngestInput, GrpcIngestContext, GrpcBatchContext>({
+                    ...container,
+                    teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
+                    concurrentBatches: config.INGESTION_WORKER_CONCURRENT_BATCHES,
+                })
+        )
     })
 
     let clickhouse: Clickhouse

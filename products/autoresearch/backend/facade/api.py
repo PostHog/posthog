@@ -89,6 +89,7 @@ from ..training.agent_model import (
     resolve_agent_run_config,
     validate_agent_settings,
 )
+from ..training.evidence import SUMMARY_KEY as RESEARCH_EVIDENCE_SUMMARY_KEY
 from ..training.explanation import (
     MAX_TOP_FEATURES as _MAX_TOP_FEATURES,
     FeatureDirection as _FeatureDirection,
@@ -98,6 +99,7 @@ from ..training.recipe_validation import RecipeValidationError, feature_sql_hint
 from ..training.schedule import ScheduleRun, research_schedule, schedule_runs_for
 from ..training.shadow_set import shadow_set_ids
 from .contracts import (
+    ActionTarget,
     AgentModelOption,
     AgentModelOptions,
     AgentReasoningEffortOption,
@@ -128,6 +130,7 @@ from .contracts import (
     PredictionSegmentThresholds,
     ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     ResolvedTemplate,
     Run,
     StoredArtifact,
@@ -469,6 +472,7 @@ def _pipeline_to_contract(
         effective_agent_reasoning_effort=agent_config.reasoning_effort,
         training_phase=schedule.phase,
         next_research_at=schedule.next_research_at,
+        research_backoff_failed_runs=schedule.backoff_failed_runs,
         not_promoted_reason=(
             activity.not_promoted_reason
             if row.status == AutoresearchPipeline.Status.BOOTSTRAPPING and champion is None
@@ -545,6 +549,25 @@ def _iteration_trail_entry(row: AutoresearchIteration) -> IterationTrailEntry:
     )
 
 
+def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | None:
+    """The evidence completion stored in the run summary. None for an open run, a run completed
+    before the evidence existed, and a run whose evidence could not be computed."""
+    stored = (summary or {}).get(RESEARCH_EVIDENCE_SUMMARY_KEY)
+    if not isinstance(stored, dict):
+        return None
+    try:
+        first_outcome_due = stored.get("first_outcome_due")
+        return ResearchEvidence(
+            research_runs_since_gain=stored["research_runs_since_gain"],
+            champion_validated_dates=stored["champion_validated_dates"],
+            first_outcome_due=date.fromisoformat(first_outcome_due) if first_outcome_due else None,
+            consecutive_failed_runs=stored["consecutive_failed_runs"],
+        )
+    except (KeyError, TypeError, ValueError):
+        logger.warning("autoresearch_research_evidence_unreadable")
+        return None
+
+
 def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
     return TrainingRun(
         id=row.id,
@@ -565,6 +588,10 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         reader_summary=row.reader_summary,
         headline=row.headline,
         next_steps=row.next_steps,
+        verdict=row.verdict,
+        verdict_reason=row.verdict_reason,
+        verdict_next_run_in_days=row.verdict_next_run_in_days,
+        research_evidence=_research_evidence(row.summary),
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,
@@ -590,6 +617,7 @@ def _iteration_to_contract(row: AutoresearchIteration) -> Iteration:
         headline=row.headline,
         agent_confidence=row.agent_confidence,
         parent_suggestion=row.parent_suggestion_id,
+        baseline_of_model=row.baseline_of_model_id,
         created_at=row.created_at,
     )
 
@@ -1044,8 +1072,8 @@ def output_person_property_taken(team_id: int, value: str, *, exclude_pipeline_i
     return qs.exists()
 
 
-def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
-    """Resolve an action target to ``(action_name, action_id)``, scoped to the project.
+def resolve_action_target(project_id: int, action_id: Any) -> ActionTarget:
+    """Resolve an action target, scoped to the project.
 
     Actions live on the project's root team, so the lookup matches the labeler's
     (``team__project_id``) rather than the pipeline's own team, which would miss them from
@@ -1067,7 +1095,9 @@ def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
             f"Action {action_id} has a step that can match '{PREDICTION_EVENT_NAME}'. "
             "Every step of a target action must name an event other than the prediction event."
         )
-    return action.name or "", int(action_id)
+    return ActionTarget(
+        id=action.id, name=action.name or "", team_id=action.team_id, created_by_id=action.created_by_id
+    )
 
 
 # ── Training agent model ───────────────────────────────────────────────────
@@ -1689,6 +1719,10 @@ def record_iteration(
         if "parent_suggestion" in fields:
             parent_suggestion = _parent_suggestion_row(team_id, training_run, fields["parent_suggestion"])
             defaults["parent_suggestion"] = parent_suggestion
+        if "baseline_of_model" in fields:
+            defaults["baseline_of_model"] = _baseline_champion_row(
+                team_id, training_run, fields["baseline_of_model"], iteration_number=iteration_number
+            )
 
         iteration, _ = AutoresearchIteration.objects.update_or_create(
             team_id=team_id,
@@ -1730,6 +1764,35 @@ def _parent_suggestion_row(
     return suggestion
 
 
+def _baseline_champion_row(
+    team_id: int, training_run: AutoresearchTrainingRun, model_id: Any, *, iteration_number: int
+) -> AutoresearchModel | None:
+    """The champion an iteration refits as the run's baseline. Promotion compares candidates with
+    the baseline's score, so only the current champion qualifies, and only once per run."""
+    if not model_id:
+        return None
+    model_uuid = _as_uuid(model_id)
+    champion = None
+    if model_uuid is not None:
+        champion = (
+            AutoresearchModel.objects.for_team(team_id)
+            .filter(id=model_uuid, pipeline=training_run.pipeline, role=AutoresearchModel.Role.CHAMPION)
+            .first()
+        )
+    if champion is None:
+        raise AutoresearchConflict("baseline_of_model must be the current champion of this pipeline.")
+    other_baseline = (
+        AutoresearchIteration.objects.filter(training_run=training_run, baseline_of_model__isnull=False)
+        .exclude(iteration_number=iteration_number)
+        .first()
+    )
+    if other_baseline is not None:
+        raise AutoresearchConflict(
+            f"Iteration {other_baseline.iteration_number} is already this run's baseline. A run has one baseline."
+        )
+    return champion
+
+
 def complete_run(
     team_id: int,
     training_run_id: str | UUID,
@@ -1743,6 +1806,9 @@ def complete_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> TrainingRun:
     """Finalize a run. Promotion is server-side, so an agent cannot set the champion."""
     # Promotion imports the inference sandbox, and with it pandas and pyarrow; the router imports
@@ -1766,6 +1832,9 @@ def complete_run(
             reader_summary=reader_summary or None,
             headline=headline or None,
             next_steps=next_steps or None,
+            verdict=verdict or None,
+            verdict_reason=verdict_reason or None,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
     except PromotionError as exc:
         raise AutoresearchConflict(str(exc)) from exc
@@ -1831,6 +1900,9 @@ def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 
                 iteration_count=run.iteration_count,
                 completed_at=run.completed_at,
                 summary=run.summary or None,
+                verdict=run.verdict,
+                verdict_reason=run.verdict_reason,
+                verdict_next_run_in_days=run.verdict_next_run_in_days,
                 iterations=[_iteration_trail_entry(i) for i in run.iterations.all()],
             )
             for run in runs
@@ -2256,6 +2328,7 @@ VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
+TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices

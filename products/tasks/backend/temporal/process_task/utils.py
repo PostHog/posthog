@@ -4,6 +4,7 @@ import re
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import UUID
@@ -11,6 +12,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from pydantic import BaseModel
 
@@ -19,8 +21,13 @@ from posthog.egress.limiter.policies import Priority
 from posthog.enums import LabeledStrEnum
 from posthog.integrations import IntegrationManager
 from posthog.llm.gateway_client import GatewayNotConfiguredError, ensure_scout_trial_capture_ready
-from posthog.models.github_integration_base import GitHubIntegrationBase, GitHubIntegrationError
+from posthog.models.github_integration_base import (
+    GitHubInstallationToken,
+    GitHubIntegrationBase,
+    GitHubIntegrationError,
+)
 from posthog.models.integration import GitHubIntegration
+from posthog.models.oauth import OAuthAccessToken
 from posthog.models.user import User
 from posthog.models.user_integration import (
     NEEDS_REAUTHORIZATION_Q,
@@ -367,8 +374,10 @@ def normalize_directory_resume_snapshot_mount_path(snapshot_mount_path: object) 
     return None
 
 
-def is_resume_snapshot_usable(mount_path: str | None) -> bool:
-    return mount_path is not None
+def is_resume_snapshot_usable(mount_path: str | None, *, expires_at: str | None, now: datetime) -> bool:
+    if mount_path is None:
+        return False
+    return expires_at is None or now < datetime.fromisoformat(expires_at)
 
 
 class RunState(BaseModel, extra="allow"):
@@ -392,6 +401,7 @@ class RunState(BaseModel, extra="allow"):
     same_run_resume_idle: bool = False
     snapshot_external_id: str | None = None
     snapshot_mount_path: str | None = None
+    snapshot_expires_at: str | None = None
     sandbox_id: str | None = None
     sandbox_url: str | None = None
     sandbox_connect_token: str | None = None
@@ -414,7 +424,9 @@ class RunState(BaseModel, extra="allow"):
         return normalize_directory_resume_snapshot_mount_path(self.snapshot_mount_path)
 
     def resume_snapshot_is_usable(self) -> bool:
-        return is_resume_snapshot_usable(self.resume_snapshot_mount_path())
+        return is_resume_snapshot_usable(
+            self.resume_snapshot_mount_path(), expires_at=self.snapshot_expires_at, now=timezone.now()
+        )
 
     def resume_snapshot_carry_state(self) -> dict[str, Any]:
         """State keys a successor run must copy (always the full set, never the external ID
@@ -428,6 +440,8 @@ class RunState(BaseModel, extra="allow"):
         mount_path = self.resume_snapshot_mount_path()
         if mount_path is not None:
             carried["snapshot_mount_path"] = mount_path
+        if self.snapshot_expires_at is not None:
+            carried["snapshot_expires_at"] = self.snapshot_expires_at
         # The snapshot holds files written during another member's turns.
         if self.agent_memory_locked:
             carried["agent_memory_locked"] = True
@@ -585,6 +599,7 @@ _UNMOUNTED_REASON_NOTICES: dict[UnmountedInstallationReason, str] = {
     "revoked": "a project admin turned this server off for you",
     "not_shared": "share it with this agent in the MCP Store",
     "owner_only": "only the person who connected it can use it",
+    "owner_left": "the person who connected it no longer has access to this project",
 }
 
 
@@ -628,6 +643,12 @@ def include_personal_mcp_for_task(task: Task, state: dict[str, Any] | None) -> b
     if profile is not None:
         return profile.personal_mcp
     return not task.internal
+
+
+def _token_may_run_write_tools(token: str) -> bool:
+    # Read from the minted token, not the requested scopes, so a workflow's or trial's scope ceiling binds the
+    # gateway credential too; `project:write` is the bar the member proxy applies, narrower than `has_write_scopes`.
+    return OAuthAccessToken.with_scope("project:write").filter(token=token).exists()
 
 
 def get_user_mcp_server_configs(
@@ -698,6 +719,7 @@ def get_user_mcp_server_configs(
         credential_owner_id=credential_owner_id,
         allowed_installation_ids=allowed_installation_ids,
         allowed_gateway_server_ids=allowed_gateway_server_ids,
+        may_run_write_tools=_token_may_run_write_tools(token),
     )
     api_base = get_sandbox_api_url().rstrip("/")
     consumer = _resolve_mcp_consumer(
@@ -1231,6 +1253,22 @@ def resolve_readonly_github_integration(team_id: int, *, include_unavailable: bo
     return integration
 
 
+def mint_readonly_github_credential(integration: GitHubIntegration, repository: str) -> GitHubInstallationToken | None:
+    if not _private_repositories([repository]):
+        return None
+    names = _installation_repository_names(integration, [repository])
+    if not names:
+        return None
+    try:
+        return integration.mint_scoped_installation_credential(
+            {"contents": "read", "metadata": "read"}, repositories=names
+        )
+    except GitHubIntegrationError as error:
+        if error.status_code == 422:
+            return None
+        raise
+
+
 def get_readonly_github_token(team_id: int, repositories: Sequence[str] = ()) -> Optional[str]:
     """Mint an ephemeral read-only GitHub token scoped to the sandbox repositories, or None.
 
@@ -1724,7 +1762,6 @@ def run_gateway_env_vars(ctx: TaskProcessingContext, task: Task) -> dict[str, st
             revoke_private_gateway_token(token)
             raise
         return {
-            "LLM_GATEWAY_URL": "",
             "AI_GATEWAY_URL": gateway_url,
             "AI_GATEWAY_PRODUCTS": "signals_scout",
             "AI_GATEWAY_TOKEN": token,
