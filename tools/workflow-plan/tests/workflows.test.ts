@@ -101,6 +101,8 @@ const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const aeoImage = suite('cd-aeo-image.yml')
+const mcpImage = suite('cd-mcp-image.yml')
+const agentProxyImage = suite('cd-agent-proxy-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -620,6 +622,138 @@ const EXPECTATIONS: Expectation[] = [
             results: {
                 posthog_llm_analytics_build: 'success',
                 deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        mcpImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    mcpImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-mcp-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    mcpImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        agentProxyImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    agentProxyImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
                 ordered_image_alias: 'success',
             },
         }
@@ -1656,7 +1790,7 @@ describe('CI workflow run plans', () => {
             plan.jobs['calculate-running-time']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
         ).toBe(runs)
         const cleanup = plan.jobs['calculate-running-time']?.steps.find(
-            (step) => step.name === 'Clear stale backend coverage warning'
+            (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )
         expect(cleanup?.runs ?? false).toBe(runs)
     })
@@ -2191,22 +2325,66 @@ describe('CI workflow run plans', () => {
     })
 
     it.each([
-        ['draft PR', pullRequest({ draft: true }), true],
-        ['ready PR', pullRequest(), true],
-        ['fork PR', pullRequest({ fork: true }), true],
-        ['merge queue', mergeQueue(), true],
-        ['master push', push(), false],
-        ['hourly schedule', schedule(), false],
-    ] as const)('Node quality checks on %s', (name, github, runs) => {
+        ['draft PR', pullRequest({ draft: true }), true, true],
+        ['ready PR', pullRequest(), true, true],
+        ['fork PR', pullRequest({ fork: true }), true, true],
+        ['merge queue', mergeQueue(), true, true],
+        ['master push', push(), false, true],
+        ['hourly schedule', schedule(), false, true],
+        ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false, false],
+        ['no-ci PR marked ready', pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }), true, true],
+        ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true, true],
+    ] as const)('Node quality checks on %s', (name, github, runs, detects) => {
         const wf = workflow('ci-nodejs.yml')
+        expect((wf.on as { pull_request?: { types?: string[] } }).pull_request?.types).toContain('ready_for_review')
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
-        if (github.event_name === 'schedule') {
-            expect(plan.jobs.build?.result).toBe('success')
-            expect(plan.jobs.tests?.result).toBe('success')
+        expect(plan.jobs.changes?.result).toBe(detects ? 'success' : 'skipped')
+        for (const job of ['build', 'tests', 'rust_ingestion_e2e']) {
+            expect(plan.jobs[job]?.result, job).toBe(detects && github.event_name !== 'push' ? 'success' : 'skipped')
         }
+        if (!detects) {
+            expect(plan.jobs['dynamic-ci-filter']?.result).toBe('skipped')
+        }
+        expect(plan.jobs.node_tests?.result).toBe('success')
+        expect(plan.jobs.node_tests?.steps.find((step) => step.name === 'Check outcomes')?.runs).toBe(true)
+        const needs = Object.fromEntries(
+            ['changes', 'tests', 'rust_ingestion_e2e', 'build', 'lint'].map((job) => [
+                job,
+                { result: plan.jobs[job]?.result },
+            ])
+        )
+        const script = evaluateValue(
+            wf.jobs.node_tests?.steps?.find((step) => step.name === 'Check outcomes')?.run,
+            { needs },
+            planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        )
+        const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
+        expect(gate.status, gate.stdout).toBe(0)
     })
+
+    it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
+        '%s builds a PR image once the PR is ready, never for a draft',
+        (file) => {
+            const wf = workflow(file)
+            const trigger = (wf.on as { pull_request?: { types?: string[] } }).pull_request
+            expect(trigger?.types).toContain('ready_for_review')
+            const vars = { CD_DEPLOY_ENABLED: 'true' }
+            for (const [name, github, builds] of [
+                ['draft PR', pullRequest({ draft: true }), false],
+                ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false],
+                ['PR marked ready', pullRequest({ action: 'ready_for_review' }), true],
+                ['ready PR push', pullRequest(), true],
+                ['merge queue', mergeQueue(), false],
+                ['master push', push(), true],
+            ] as const) {
+                const plan = planWorkflow(wf, { name, github, vars, steps: allFiltersChanged(wf) })
+                expect(plan.errors).toEqual([])
+                expect(plan.jobs.build?.result, name).toBe(builds ? 'success' : 'skipped')
+            }
+        }
+    )
 
     it.each([
         ['Rust-only PR', pullRequest(), 'true', 'false', true, true],
