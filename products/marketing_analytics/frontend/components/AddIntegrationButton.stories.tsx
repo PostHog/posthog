@@ -77,11 +77,7 @@ const meta: Meta<typeof AddIntegrationButton> = {
         }),
     ],
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS, FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
         testOptions: { viewport: { width: 520, height: 1024 } },
     },
 }
@@ -152,6 +148,6 @@ export const SourcesDisabled: Story = {
         const body = within(canvasElement.ownerDocument.body)
         await body.findByText('Native integrations')
         expect(body.queryByText('Apple Ads')).not.toBeInTheDocument()
-        expect(body.queryAllByText(/^new$/i)).toHaveLength(1)
+        expect(body.queryAllByText(/^new$/i)).toHaveLength(2)
     },
 }

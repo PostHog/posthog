@@ -193,26 +193,26 @@ class TestGetAttributionHealth(SimpleTestCase):
         assert response.total_events_with_utm == 300
         assert response.total_events_matched_to_any_integration == 300
 
-    @parameterized.expand([(True, None), (False, None), (True, "TwitterAds"), (False, "TwitterAds")])
+    @parameterized.expand([(True, None), (False, None), (True, "AppleSearchAds"), (False, "AppleSearchAds")])
     @pytest.mark.asyncio
     async def test_disabled_sources_are_not_attribution_targets(self, enabled: bool, source_type: str | None) -> None:
         self.mock_flag.return_value = enabled
         self.mock_fetch.return_value = [
-            _UtmRow(raw_utm_source="twitter", event_count=20, last_seen_at=None),
-            _UtmRow(raw_utm_source="twitter_paid", event_count=10, last_seen_at=None, paid_event_count=10),
+            _UtmRow(raw_utm_source="apple", event_count=20, last_seen_at=None),
+            _UtmRow(raw_utm_source="apple_paid", event_count=10, last_seen_at=None, paid_event_count=10),
             _UtmRow(raw_utm_source="google", event_count=50, last_seen_at=None),
         ]
 
         response = await get_attribution_health(self.team, source_type=source_type)
 
-        assert any(e.integration_key == "twitter_ads" for e in response.integrations) is enabled
+        assert any(e.integration_key == "apple_ads" for e in response.integrations) is enabled
         assert any(e.integration_key == "google_ads" for e in response.integrations) is (source_type is None)
         assert response.total_events_with_utm == 80
         assert response.total_events_matched_to_any_integration == (70 if enabled else 50)
         assert response.total_events_unmatched == (10 if enabled else 30)
         samples = {s.raw_value: s for s in response.all_utm_source_samples}
-        assert samples["twitter"].matched_integration == ("twitter_ads" if enabled else None)
-        assert samples["twitter_paid"].suggested_integration == ("twitter_ads" if enabled else None)
+        assert samples["apple"].matched_integration == ("apple_ads" if enabled else None)
+        assert samples["apple_paid"].suggested_integration == ("apple_ads" if enabled else None)
 
     @pytest.mark.asyncio
     async def test_unknown_source_type_filter_returns_empty(self):
