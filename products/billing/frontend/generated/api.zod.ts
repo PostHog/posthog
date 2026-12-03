@@ -55,16 +55,7 @@ export const BillingCreditsPurchaseCreateBody = /* @__PURE__ */ zod.object({
     annual_credit_amount_usd: zod
         .number()
         .min(billingCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin)
-        .nullish()
         .describe('Annual credits in USD before the purchase discount.'),
-    annual_amount_usd: zod
-        .number()
-        .nullish()
-        .describe('Legacy selection: annual invoice amount in USD after discount.'),
-    discount_percent: zod
-        .number()
-        .nullish()
-        .describe('Discount percentage accompanying the legacy annual invoice amount.'),
     collection_method: zod
         .enum(['charge_automatically', 'send_invoice'])
         .describe('\* `charge_automatically` - Card\n\* `send_invoice` - Invoice')
@@ -470,16 +461,7 @@ export const BillingOrganizationCreditsPurchaseCreateBody = /* @__PURE__ */ zod.
     annual_credit_amount_usd: zod
         .number()
         .min(billingOrganizationCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin)
-        .nullish()
         .describe('Annual credits in USD before the purchase discount.'),
-    annual_amount_usd: zod
-        .number()
-        .nullish()
-        .describe('Legacy selection: annual invoice amount in USD after discount.'),
-    discount_percent: zod
-        .number()
-        .nullish()
-        .describe('Discount percentage accompanying the legacy annual invoice amount.'),
     collection_method: zod
         .enum(['charge_automatically', 'send_invoice'])
         .describe('\* `charge_automatically` - Card\n\* `send_invoice` - Invoice')

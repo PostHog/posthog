@@ -388,13 +388,7 @@ class CreditPurchaseStatus(TextChoices):
 
 class CreditPurchaseSelectionSerializer(serializers.Serializer):
     annual_credit_amount_usd = serializers.IntegerField(
-        required=False, allow_null=True, min_value=3333, help_text="Annual credits in USD before the purchase discount."
-    )
-    annual_amount_usd = serializers.IntegerField(
-        required=False, allow_null=True, help_text="Legacy selection: annual invoice amount in USD after discount."
-    )
-    discount_percent = serializers.IntegerField(
-        required=False, allow_null=True, help_text="Discount percentage accompanying the legacy annual invoice amount."
+        min_value=3333, help_text="Annual credits in USD before the purchase discount."
     )
     collection_method = serializers.ChoiceField(
         choices=CreditPurchaseCollectionMethod.choices,

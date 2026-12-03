@@ -231,19 +231,8 @@ export interface CreditPurchaseSelectionApi {
     /**
      * Annual credits in USD before the purchase discount.
      * @minimum 3333
-     * @nullable
      */
-    annual_credit_amount_usd?: number | null
-    /**
-     * Legacy selection: annual invoice amount in USD after discount.
-     * @nullable
-     */
-    annual_amount_usd?: number | null
-    /**
-     * Discount percentage accompanying the legacy annual invoice amount.
-     * @nullable
-     */
-    discount_percent?: number | null
+    annual_credit_amount_usd: number
     /** Charge the card on file or send an invoice for payment.
      *
      * * `charge_automatically` - Card
@@ -325,19 +314,8 @@ export interface BillingCreditsPurchaseRequestApi {
     /**
      * Annual credits in USD before the purchase discount.
      * @minimum 3333
-     * @nullable
      */
-    annual_credit_amount_usd?: number | null
-    /**
-     * Legacy selection: annual invoice amount in USD after discount.
-     * @nullable
-     */
-    annual_amount_usd?: number | null
-    /**
-     * Discount percentage accompanying the legacy annual invoice amount.
-     * @nullable
-     */
-    discount_percent?: number | null
+    annual_credit_amount_usd: number
     /** Charge the card on file or send an invoice for payment.
      *
      * * `charge_automatically` - Card

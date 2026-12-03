@@ -148,6 +148,52 @@ describe('billingLogic', () => {
         }
     })
 
+    it('reuses the purchase identity after a lost POST reply and reopening the modal', async () => {
+        const originalUUID = Object.getOwnPropertyDescriptor(crypto, 'randomUUID')
+        let nextId = 0
+        Object.defineProperty(crypto, 'randomUUID', {
+            configurable: true,
+            value: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
+        })
+        try {
+            billingState = { ...billingState, has_active_subscription: true }
+            const sent: unknown[] = []
+            useMocks({
+                post: {
+                    '/api/organizations/:organization_id/billing/credits/purchase': async (req) => {
+                        sent.push(await req.request.json())
+                        return sent.length === 1
+                            ? [502, { detail: 'The upstream reply was lost' }]
+                            : [200, { success: true }]
+                    },
+                },
+            })
+            billingLogic.mount()
+            await expectLogic(() => billingLogic.actions.loadBilling()).toFinishAllListeners()
+            billingLogic.actions.showPurchaseCreditsModal(true)
+            billingLogic.actions.setCreditFormValues({ creditInput: '10000', collectionMethod: 'send_invoice' })
+            await expectLogic(() => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
+            billingLogic.actions.showPurchaseCreditsModal(false)
+            billingLogic.actions.showPurchaseCreditsModal(true)
+            billingLogic.actions.setCreditFormValues({ creditInput: '10000', collectionMethod: 'send_invoice' })
+            await expectLogic(() => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
+            expect(sent).toHaveLength(2)
+            expect(sent[0]).toEqual(expect.objectContaining({ request_id: expect.any(String) }))
+            expect(sent[1]).toEqual(sent[0])
+            billingLogic.actions.showPurchaseCreditsModal(true)
+            billingLogic.actions.setCreditFormValues({ creditInput: '10000', collectionMethod: 'send_invoice' })
+            await expectLogic(() => billingLogic.actions.submitCreditForm()).toFinishAllListeners()
+            expect(sent).toHaveLength(3)
+            expect(sent[2]).not.toEqual(sent[0])
+        } finally {
+            if (originalUUID) {
+                Object.defineProperty(crypto, 'randomUUID', originalUUID)
+            } else {
+                Reflect.deleteProperty(crypto, 'randomUUID')
+            }
+        }
+    })
+
     it.each([
         ['processing', 'Preparing your credit invoice'],
         ['closed', 'Your credit invoice was closed'],

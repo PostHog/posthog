@@ -1704,13 +1704,15 @@ export const billingLogic = kea<billingLogicType>([
                 if (cache.creditPurchaseRequest?.key !== key) {
                     cache.creditPurchaseRequest = { key, id: crypto.randomUUID() }
                 }
+                const purchaseRequest = cache.creditPurchaseRequest
                 const response = await billingOrganizationCreditsPurchaseCreate(
                     billingOrganizationId(values.currentOrganization),
                     {
                         ...selection,
-                        request_id: cache.creditPurchaseRequest.id,
+                        request_id: purchaseRequest.id,
                     }
                 )
+                purchaseRequest.confirmed = true
 
                 actions.showPurchaseCreditsModal(false)
                 if (response.purchase) {
@@ -2183,7 +2185,7 @@ export const billingLogic = kea<billingLogicType>([
         },
         showPurchaseCreditsModal: ({ isOpen }) => {
             if (isOpen) {
-                if (values.creditOverview.status === 'none') {
+                if (values.creditOverview.status === 'none' && cache.creditPurchaseRequest?.confirmed) {
                     delete cache.creditPurchaseRequest
                 }
                 actions.reportCreditsModalShown()
