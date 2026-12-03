@@ -86,6 +86,7 @@ export interface AnnotationsOverlayProps {
      *  collide. Used by compare-against-previous bar charts to show one overlay per period. */
     kind?: string
     annotationsScope?: AnnotationsOverlayLogicProps['annotationsScope']
+    showReferenceLines?: boolean
 }
 
 interface AnnotationsOverlayCSSProperties extends React.CSSProperties {
@@ -102,9 +103,10 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     insightNumericId,
     kind,
     annotationsScope,
+    showReferenceLines,
 }: AnnotationsOverlayProps): JSX.Element {
     const { insightProps } = useValues(insightLogic)
-    const showReferenceLines = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
+    const referenceLinesEnabled = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
     const { tickIntervalPx, firstTickLeftPx, getDataPointX } = useAnnotationsPositioning(geometry)
 
     // Memoize ticks by value to prevent unnecessary kea selector cascades.
@@ -213,6 +215,7 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
                 ref={overlayRef}
             >
                 {showReferenceLines &&
+                    referenceLinesEnabled &&
                     clusters.map((cluster) => (
                         <div
                             key={`line-${cluster.date.toISOString()}`}

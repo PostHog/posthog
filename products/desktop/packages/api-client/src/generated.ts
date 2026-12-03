@@ -2415,6 +2415,7 @@ export namespace Schemas {
             | Record<string, ResultCustomizationByPosition>
             | null;
         showAlertThresholdLines: boolean | null;
+        showAnnotationLines: boolean | null;
         showAnnotations: boolean | null;
         showConfidenceIntervals: boolean | null;
         showLabelsOnSeries: boolean | null;

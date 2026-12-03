@@ -86,6 +86,7 @@ interface InsightDisplayContext
     isTimeToConvertFunnel: boolean
     funnelBinCount: number | undefined
     todayRailNav: boolean
+    annotationReferenceLines: boolean
     isMetric: boolean
     isBoxPlot: boolean
     isPie: boolean
@@ -155,6 +156,7 @@ function useInsightDisplayContext(): InsightDisplayContext {
     } = useValues(funnelDataLogic(insightProps))
     const isTrendsFunnel = !!trendsFunnel
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const annotationReferenceLines = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
     const {
         showValuesOnSeries,
         mightContainFractionalNumbers,
@@ -220,6 +222,7 @@ function useInsightDisplayContext(): InsightDisplayContext {
         isTimeToConvertFunnel: !!isTimeToConvertFunnel,
         funnelBinCount: typeof funnelsFilter?.binCount === 'number' ? funnelsFilter.binCount : undefined,
         todayRailNav,
+        annotationReferenceLines,
         isMetric,
         isBoxPlot,
         isPie,
@@ -457,6 +460,17 @@ const INSIGHT_BINDINGS: DisplayOptionBindings<InsightDisplayContext> = {
             }),
         dataAttr: 'insight-annotations-picker',
         changedCount: (c) => c.showAnnotations === false || !!c.annotationsScope,
+    },
+    annotationLines: {
+        showCondition: (c) =>
+            c.annotationReferenceLines &&
+            c.isTrends &&
+            !c.hideContinuousChartOptions &&
+            !c.isBoxPlot &&
+            c.showAnnotations !== false,
+        value: (c) => !!c.trendsFilter?.showAnnotationLines,
+        onChange: (showAnnotationLines, c) => updateTrendsFilter(c, { showAnnotationLines }),
+        changedCount: (c) => c.trendsFilter?.showAnnotationLines,
     },
     unit: {
         // Percent stacking swaps the raw values out for percentages, so there is no unit left to pick.

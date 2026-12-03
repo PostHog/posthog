@@ -9231,6 +9231,10 @@ class TrendsFilter(BaseModel):
         )
     )
     showAlertThresholdLines: bool | None = False
+    showAnnotationLines: bool | None = Field(
+        default=False,
+        description="Draw a dashed vertical line through the plot at each annotation.",
+    )
     showAnnotations: bool | None = True
     showConfidenceIntervals: bool | None = None
     showLabelsOnSeries: bool | None = None

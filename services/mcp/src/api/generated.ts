@@ -8424,6 +8424,8 @@ export namespace Schemas {
       /** Customizations for the appearance of result datasets. */
       resultCustomizations?: TrendsFilterResultCustomizations;
       showAlertThresholdLines?: boolean | null;
+      /** Draw a dashed vertical line through the plot at each annotation. */
+      showAnnotationLines?: boolean | null;
       showAnnotations?: boolean | null;
       showConfidenceIntervals?: boolean | null;
       showLabelsOnSeries?: boolean | null;

@@ -227,6 +227,7 @@ export const DISPLAY_OPTIONS = [
             { value: AnnotationScope.Organization, label: 'Organization' },
         ],
     },
+    { name: 'annotationLines', label: 'Show annotation lines', group: 'display', advanced: true, control: 'checkbox' },
     { name: 'unit', label: 'Unit', stacked: true, group: 'display', control: 'custom' },
     {
         name: 'resultCustomizationBy',

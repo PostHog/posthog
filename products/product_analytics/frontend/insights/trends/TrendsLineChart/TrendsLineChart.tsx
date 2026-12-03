@@ -476,7 +476,13 @@ export function TrendsLineChart({
                     isHidden={getTrendsHidden}
                 />
             ) : null}
-            {showAnnotations && <AnnotationsLayer insightNumericId={insight.id || 'new'} dates={annotationsDates} />}
+            {showAnnotations && (
+                <AnnotationsLayer
+                    insightNumericId={insight.id || 'new'}
+                    dates={annotationsDates}
+                    showReferenceLines={!!trendsFilter?.showAnnotationLines}
+                />
+            )}
             {context?.chartOverlay}
         </TimeSeriesLineChart>
     )

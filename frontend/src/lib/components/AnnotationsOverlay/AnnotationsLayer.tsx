@@ -22,6 +22,7 @@ interface AnnotationsLayerProps {
      *  to anchor on the correct bar within each band. */
     previousSeriesKey?: string
     annotationsScope?: AnnotationsOverlayProps['annotationsScope']
+    showReferenceLines?: boolean
 }
 
 const WRAPPER_STYLE: React.CSSProperties = {
@@ -49,6 +50,7 @@ export function AnnotationsLayer({
     previousDates,
     previousSeriesKey,
     annotationsScope,
+    showReferenceLines,
 }: AnnotationsLayerProps): React.ReactElement | null {
     const { scales, dimensions, labels, axis } = useChartLayout()
     const xTickFormatter = axis.xTickFormatter
@@ -109,6 +111,7 @@ export function AnnotationsLayer({
                 chartWidth={dimensions.width}
                 insightNumericId={insightNumericId}
                 annotationsScope={annotationsScope}
+                showReferenceLines={showReferenceLines}
             />
             {previousGeometry && previousDates && (
                 <AnnotationsOverlay
@@ -118,6 +121,7 @@ export function AnnotationsLayer({
                     insightNumericId={insightNumericId}
                     kind="previous"
                     annotationsScope={annotationsScope}
+                    showReferenceLines={showReferenceLines}
                 />
             )}
         </div>

@@ -63724,6 +63724,11 @@
                     "default": false,
                     "type": "boolean"
                 },
+                "showAnnotationLines": {
+                    "default": false,
+                    "description": "Draw a dashed vertical line through the plot at each annotation.",
+                    "type": "boolean"
+                },
                 "showAnnotations": {
                     "default": true,
                     "type": "boolean"
