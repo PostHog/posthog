@@ -1,4 +1,5 @@
 import os
+import weakref
 import threading
 from collections.abc import Callable
 from functools import partial
@@ -11,6 +12,7 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.integrations.shadow.worker import THREAD_NAME, ShadowJob, ShadowWorker
+from posthog.test.waiting import wait_until
 
 READS = "integrations_shadow_read_total"
 WAIT_SECONDS = 10
@@ -31,6 +33,15 @@ def _append_with_thread(ran: list[tuple[int, int]], index: int) -> None:
 def _record_thread_and_set(threads: list[threading.Thread], done: threading.Event) -> None:
     threads.append(threading.current_thread())
     done.set()
+
+
+class _Sample:
+    pass
+
+
+def _hold_sample(sample: _Sample, threads: list[threading.Thread], ran: threading.Event) -> None:
+    threads.append(threading.current_thread())
+    ran.set()
 
 
 class TestShadowWorkerDrain(SimpleTestCase):
@@ -108,6 +119,20 @@ class TestShadowWorkerThread(SimpleTestCase):
         self.assertEqual(thread.name, THREAD_NAME)
         self.assertTrue(thread.daemon)
         self.assertFalse(thread.is_alive())
+
+    def test_frees_the_job_data_while_the_thread_waits_for_the_next_job(self) -> None:
+        worker = ShadowWorker()
+        sample = _Sample()
+        sample_ref = weakref.ref(sample)
+        ran = threading.Event()
+        threads: list[threading.Thread] = []
+        worker.submit(_job(partial(_hold_sample, sample, threads, ran)))
+        del sample
+
+        self.assertTrue(ran.wait(WAIT_SECONDS))
+        wait_until(lambda: sample_ref() is None, timeout=WAIT_SECONDS, message="the worker kept the last job")
+        self.assertTrue(threads[0].is_alive())
+        self.assertTrue(worker.stop(timeout=WAIT_SECONDS))
 
     def test_a_submit_after_stop_starts_a_new_thread(self) -> None:
         worker = ShadowWorker()
