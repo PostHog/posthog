@@ -1,3 +1,4 @@
+import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useMemo, useState } from 'react'
 
@@ -10,8 +11,13 @@ import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariabl
 
 import type { NotebookAppLayoutApi } from '../generated/api.schemas'
 import { appCellTitle } from './notebookAppLayout'
-import { notebookAppSources } from './notebookAppSources'
-import type { ViewerOutput } from './notebookAppViewerLogic'
+import { notebookAppSources, sourceResultStatus } from './notebookAppSources'
+import {
+    notebookAppViewerLogic,
+    type PrivateCellState,
+    type ViewerOutput,
+    type ViewerProps,
+} from './notebookAppViewerLogic'
 
 export function NotebookAppSourceInspector({
     shortId,
@@ -19,6 +25,7 @@ export function NotebookAppSourceInspector({
     layout,
     variables,
     outputs = {},
+    privateCells = {},
     staleNodeIds = {},
     updatedAt,
     resultsAsOf,
@@ -32,6 +39,7 @@ export function NotebookAppSourceInspector({
     layout: NotebookAppLayoutApi
     variables: NotebookVariable[]
     outputs?: Record<string, ViewerOutput>
+    privateCells?: Record<string, PrivateCellState>
     staleNodeIds?: Record<string, NotebookStaleReason>
     updatedAt?: string
     resultsAsOf?: string | null
@@ -45,6 +53,7 @@ export function NotebookAppSourceInspector({
     const selected = sources.find((source) => source.nodeId === selectedId) ?? sources[0]
     const cell = selected?.cell
     const output = selected && outputs[selected.nodeId]
+    const privateCell = selected && privateCells[selected.nodeId]
     const code = output?.query ?? selected?.calculation?.code
     return (
         <LemonModal
@@ -64,7 +73,7 @@ export function NotebookAppSourceInspector({
                 {busy && <div role="status">Updating app results…</div>}
                 {updatedAt ? (
                     <div>
-                        <span>Results refreshed </span>
+                        <span>SQL results refreshed </span>
                         <TZLabel time={updatedAt} />
                     </div>
                 ) : resultsAsOf ? (
@@ -117,20 +126,22 @@ export function NotebookAppSourceInspector({
                                     </dd>
                                     <dt>Result</dt>
                                     <dd className="m-0">
-                                        {staleNodeIds[cell.id]
-                                            ? 'Stale: rerun this source'
-                                            : output
-                                              ? 'Refreshed in this session'
-                                              : cell.type === 'component' && (cell.props.runId || cell.props.result)
-                                                ? 'Saved notebook result'
-                                                : 'No saved result'}
+                                        {sourceResultStatus(
+                                            cell,
+                                            variables,
+                                            output,
+                                            privateCell,
+                                            !!staleNodeIds[cell.id]
+                                        )}
                                     </dd>
-                                    {cell.type === 'component' && typeof cell.props.runId === 'string' && (
-                                        <>
-                                            <dt>Saved run</dt>
-                                            <dd className="m-0 break-all">{cell.props.runId}</dd>
-                                        </>
-                                    )}
+                                    {!privateCell?.result &&
+                                        cell.type === 'component' &&
+                                        typeof cell.props.runId === 'string' && (
+                                            <>
+                                                <dt>Saved run</dt>
+                                                <dd className="m-0 break-all">{cell.props.runId}</dd>
+                                            </>
+                                        )}
                                 </dl>
                                 {code && (
                                     <CodeEditorResizeable
@@ -196,4 +207,34 @@ export function NotebookAppSourceInspector({
             </div>
         </LemonModal>
     )
+}
+
+export function NotebookAppViewerSourceInspector({
+    viewer,
+    onSource,
+    onClose,
+}: {
+    viewer: ViewerProps
+    onSource: (nodeId: string) => void
+    onClose: () => void
+}): JSX.Element | null {
+    const { release, variables, results, privateCells, resultsLoading, dirty } = useValues(
+        notebookAppViewerLogic(viewer)
+    )
+    return release ? (
+        <NotebookAppSourceInspector
+            shortId={viewer.shortId}
+            markdown={release.markdown}
+            layout={release.layout}
+            variables={variables}
+            outputs={results?.outputs}
+            privateCells={privateCells}
+            updatedAt={results && Object.keys(results.outputs).length ? results.updatedAt : undefined}
+            resultsAsOf={release.results_as_of}
+            busy={resultsLoading}
+            dirty={dirty}
+            onSource={onSource}
+            onClose={onClose}
+        />
+    ) : null
 }

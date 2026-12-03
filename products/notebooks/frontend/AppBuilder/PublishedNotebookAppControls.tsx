@@ -12,7 +12,7 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
-import { NotebookAppSourceInspector } from './NotebookAppSourceInspector'
+import { NotebookAppViewerSourceInspector } from './NotebookAppSourceInspector'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { notebookAppViewPath } from './notebookAppViewLink'
 
@@ -106,16 +106,8 @@ export function PublishedNotebookAppControls({
                         Inspect data sources
                     </LemonButton>
                     {sourcesOpen && (
-                        <NotebookAppSourceInspector
-                            shortId={shortId}
-                            markdown={release.markdown}
-                            layout={layout}
-                            variables={variables}
-                            outputs={results?.outputs}
-                            updatedAt={results?.updatedAt}
-                            resultsAsOf={release.results_as_of}
-                            busy={busy}
-                            dirty={dirty}
+                        <NotebookAppViewerSourceInspector
+                            viewer={viewer}
                             onSource={(nodeId) => router.actions.push(urls.notebook(shortId), {}, { node: nodeId })}
                             onClose={() => setSourcesOpen(false)}
                         />

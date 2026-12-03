@@ -205,7 +205,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     )
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
-            {sourcesOpen && (
+            {sourcesOpen && !showViewer && (
                 <NotebookAppSourceInspector
                     shortId={shortId}
                     markdown={markdownEditorValue}
@@ -475,6 +475,9 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             )}
             {showViewer && (
                 <PublishedNotebookApp
+                    sourceInspector={
+                        sourcesOpen ? { onClose: () => setSourcesOpen(false), onSource: openSource } : undefined
+                    }
                     key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
                     shortId={shortId}
                     draft={{

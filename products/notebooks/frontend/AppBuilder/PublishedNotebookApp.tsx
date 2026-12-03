@@ -22,6 +22,7 @@ import { NotebookAppQueryChoicesContext, queryChoices, sqlChoiceSource } from '.
 import { appSourceCells } from './notebookAppLayout'
 import { savedQueryResult } from './notebookAppPublishedResults'
 import { resolveAppSelection } from './notebookAppSelection'
+import { NotebookAppViewerSourceInspector } from './NotebookAppSourceInspector'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
@@ -35,11 +36,13 @@ export default function PublishedNotebookApp({
     initialInputs,
     initialTab,
     draft,
+    sourceInspector,
 }: {
     shortId: string
     initialInputs?: unknown
     initialTab?: unknown
     draft?: NotebookAppReleaseApi
+    sourceInspector?: { onClose: () => void; onSource: (nodeId: string) => void }
 }): JSX.Element {
     const project = String(ApiConfig.getCurrentTeamId())
     const sessionId = useId()
@@ -58,20 +61,23 @@ export default function PublishedNotebookApp({
         return <Spinner />
     }
     const canvas = release.layout.blocks.find((block) => block.canvas_exports !== undefined)
-    if (canvas) {
-        return <PublishedNotebookCanvas key={release.revision} viewer={viewer} release={release} block={canvas} />
-    }
-
     return (
-        <NotebookAppOutputControlsContext.Provider
-            value={(cell) =>
-                cell.type === 'component' && (cell.tagName === 'PythonV2' || cell.tagName === 'SQLV2') ? (
-                    <ViewerComputeControls viewer={viewer} cell={cell} />
-                ) : undefined
-            }
-        >
-            <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
-        </NotebookAppOutputControlsContext.Provider>
+        <>
+            {sourceInspector && <NotebookAppViewerSourceInspector viewer={viewer} {...sourceInspector} />}
+            {canvas ? (
+                <PublishedNotebookCanvas key={release.revision} viewer={viewer} release={release} block={canvas} />
+            ) : (
+                <NotebookAppOutputControlsContext.Provider
+                    value={(cell) =>
+                        cell.type === 'component' && (cell.tagName === 'PythonV2' || cell.tagName === 'SQLV2') ? (
+                            <ViewerComputeControls viewer={viewer} cell={cell} />
+                        ) : undefined
+                    }
+                >
+                    <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
+                </NotebookAppOutputControlsContext.Provider>
+            )}
+        </>
     )
 }
 
