@@ -22,12 +22,14 @@ export function shortTimeFormat(
     const dates = labels.map(at).sort((a, b) => a.valueOf() - b.valueOf())
     const first = dates[0]
     const last = dates[dates.length - 1]
-    const withTime = dates.some((date) => date.hour() !== 0 || date.minute() !== 0)
+    const spanDays = last.diff(first, 'day', true)
+    // Across a few days or more, the time of day is noise next to the date, as on the line chart's axis.
+    const withTime = spanDays < 3 && dates.some((date) => date.hour() !== 0 || date.minute() !== 0)
     const format = withTime
         ? last.isSame(first, 'day')
             ? 'HH:mm'
             : 'MMM D, HH:mm'
-        : last.diff(first, 'day') > 365
+        : spanDays > 365
           ? 'MMM YYYY'
           : 'MMM D'
     return (time) => {

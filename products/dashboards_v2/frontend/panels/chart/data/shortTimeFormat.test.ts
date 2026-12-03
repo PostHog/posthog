@@ -27,6 +27,11 @@ describe('shortTimeFormat', () => {
             times: ['2026-06-27T09:00:00.000Z', '2026-06-28T17:00:00.000Z'],
             expected: ['Jun 27, 02:00', 'Jun 28, 10:00'],
         },
+        {
+            name: 'drops the time across weeks',
+            times: ['2026-06-01T09:30:00.000Z', '2026-07-14T17:45:00.000Z'],
+            expected: ['Jun 1', 'Jul 14'],
+        },
     ])('$name', ({ times, expected }) => {
         const format = shortTimeFormat(times, 'America/Los_Angeles')
         expect(times.map((time) => format?.(time))).toEqual(expected)
