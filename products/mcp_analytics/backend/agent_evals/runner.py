@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import anthropic
 from anthropic.types import Message, MessageParam, TextBlockParam, ToolParam
@@ -204,20 +204,19 @@ async def _run_scenario(
 def describe_failure(error: Exception, config: RunConfig) -> str:
     # HTTP errors quote the request URL in their own normalized form, and a rejected header's value,
     # so every URL is cut to its origin rather than matched against the configured one.
-    return _redact(_URL.sub(lambda match: server_origin(match.group(0)), _describe(error)), config)
+    return _redact(_URL.sub(lambda match: _cut_to_origin(match.group(0)), _describe(error)), config)
 
 
 def _redact(text: str, config: RunConfig) -> str:
     # A path on the server can carry a capability, in whatever form the server quotes it.
     server = _authority(config.url)
-    text = _URL.sub(lambda match: _cut_to_origin_on(server, match.group(0)), text)
+    text = _URL.sub(lambda match: _cut_to_origin(match.group(0), only_on=server), text)
     # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
     quoted = {
         secret
         for name, value in config.headers.items()
         if name.lower() not in PUBLIC_HEADERS
-        for secret in (value, value.partition(" ")[2])
-        if secret
+        for secret in (value, *value.split(maxsplit=1)[1:])
     }
     # Longest first, so one value cannot break up a longer one that contains it.
     for secret in sorted(quoted, key=len, reverse=True):
@@ -225,18 +224,18 @@ def _redact(text: str, config: RunConfig) -> str:
     return text
 
 
-def _cut_to_origin_on(server: str, url: str) -> str:
+def _cut_to_origin(url: str, only_on: tuple[str, int | None] | None = None) -> str:
     try:
-        return server_origin(url) if _authority(url) == server else url
-    # Tool results are free text, and a URL the parser rejects cannot name the server.
+        return server_origin(url) if only_on in (None, _authority(url)) else url
+    # Free text can hold a URL the parser rejects, and its path may still be the server's.
     except ValueError:
-        return url
+        return "[redacted]"
 
 
-def _authority(url: str) -> str:
+def _authority(url: str) -> tuple[str, int | None]:
     parts = urlsplit(url)
-    default_port = {"http": ":80", "https": ":443"}.get(parts.scheme.lower(), "")
-    return parts.netloc.rpartition("@")[2].lower().removesuffix(default_port)
+    host = unquote(parts.hostname or "").lower().rstrip(".")
+    return host, parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
 
 
 def _describe(error: Exception) -> str:
@@ -319,7 +318,9 @@ def quiet_transport_logs() -> Iterator[None]:
             logger.setLevel(level)
 
 
-_URL = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+# A URL ends where another begins, so a run of URLs joined by commas is cut one by one.
+_URL = re.compile(r"https?://(?:(?!https?://)[^\s'\"<>`])+", re.IGNORECASE)
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def server_origin(url: str) -> str:

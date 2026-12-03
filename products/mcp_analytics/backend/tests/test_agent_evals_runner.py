@@ -45,6 +45,7 @@ CREDENTIAL_HEADERS = {
     "X-Api-Key": API_KEY,
     "X-Short-Key": SHORT_KEY,
     "Authorization": f"Bearer {TOKEN}",
+    "Proxy-Authorization": "Basic  pxy-credential",
 }
 ANSWERED = AgentTrial(
     scenario_id=SCENARIO.id,
@@ -72,6 +73,8 @@ class TestRunnerBoundaries(SimpleTestCase):
             # The token holds the short key, which must not break it up.
             ("credential_without_its_scheme", f"invalid token {TOKEN}", "invalid token [redacted]"),
             ("a_short_credential", f"rejected X-Short-Key {SHORT_KEY}", "rejected X-Short-Key [redacted]"),
+            ("a_credential_after_two_spaces", "proxy rejected pxy-credential", "proxy rejected [redacted]"),
+            ("a_malformed_url", "upstream http://[oops failed", "upstream [redacted] failed"),
             (
                 "a_public_header_value",
                 "status 2 on a retry from eval runner a",
@@ -309,7 +312,33 @@ class TestToolAllowlist(SimpleTestCase):
             ),
             ("a_link_to_another_host", "see https://us.posthog.com/project/2/flags", None),
             ("a_link_to_another_port", "see https://mcp.example.com:8010/project/2/flags", None),
-            ("a_malformed_url", "see http://[oops", None),
+            (
+                "a_link_joined_to_the_endpoint",
+                f"https://us.posthog.com/a,{SERVER_URL}",
+                "https://us.posthog.com/a,https://mcp.example.com",
+            ),
+            (
+                "the_endpoint_with_a_trailing_dot",
+                f"see {SERVER_URL.replace('com', 'com.')}",
+                "see https://mcp.example.com.",
+            ),
+            (
+                "the_endpoint_with_an_encoded_host",
+                "see https://mcp.exampl%65.com/mcp/cap-secret",
+                "see https://mcp.exampl%65.com",
+            ),
+            (
+                "the_endpoint_with_an_empty_port",
+                "see https://mcp.example.com:/mcp/cap-secret",
+                "see https://mcp.example.com:",
+            ),
+            ("the_endpoint_in_backticks", f"`{SERVER_URL}`", "`https://mcp.example.com`"),
+            (
+                "the_endpoint_port_under_another_scheme",
+                "see http://mcp.example.com:443/mcp/cap-secret",
+                "see http://mcp.example.com:443",
+            ),
+            ("a_malformed_url", "see http://[oops", "see [redacted]"),
         ]
     )
     def test_a_credential_a_tool_returns_never_reaches_the_agent(
