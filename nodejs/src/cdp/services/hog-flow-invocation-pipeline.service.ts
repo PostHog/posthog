@@ -38,7 +38,7 @@ export interface HogFlowInvocationPipelineConfig {
 
 const counterHogFlowInvocationsTriggered = new Counter({
     name: 'cdp_hog_flow_invocations_triggered_total',
-    help: 'Workflow runs a consumer started, after rate limits, quotas and masking. Compare before and after CDP_HOGFLOW_LOAD_ONLY_RUNNABLE goes on.',
+    help: 'Workflow runs a consumer built, after rate limits, quotas and masking, before they are queued. A batch that fails before queueing counts again on retry. Compare before and after CDP_HOGFLOW_LOAD_ONLY_RUNNABLE goes on.',
     labelNames: ['consumer', 'trigger_type'],
 })
 
