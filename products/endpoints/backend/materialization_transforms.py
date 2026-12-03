@@ -141,7 +141,7 @@ def convert_insight_query_to_hogql(
     return result
 
 
-@dataclass
+@dataclass(frozen=False)
 class MaterializableVariable:
     """Info about a variable that can be materialized"""
 
@@ -168,7 +168,7 @@ class MaterializableVariable:
     downstream_plans: dict[str, "DownstreamCTEPlan"] = field(default_factory=dict)
 
 
-@dataclass
+@frozen
 class VariableUsageInWhere:
     """Details of how a variable is used in a WHERE clause"""
 
