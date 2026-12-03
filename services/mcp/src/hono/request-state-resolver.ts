@@ -49,6 +49,7 @@ import {
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from './constants'
+import { type GetStartedExperiment, MCP_GET_STARTED_FLAG, resolveGetStartedExperiment } from './get-started'
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
@@ -109,6 +110,7 @@ export interface ResolvedState {
     businessKnowledgeContent?: BusinessKnowledgeContent | undefined
     metricCatalog?: MetricCatalogContent | undefined
     inboxWaitingCount?: number | undefined
+    getStarted?: GetStartedExperiment | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
     requestContext: MCPRequestContext
@@ -307,6 +309,7 @@ export class RequestStateResolver {
                 MCP_SELF_DRIVING_NUDGE_FLAG,
                 MCP_TIME_SERIES_CHARTS_FLAG,
                 MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+                MCP_GET_STARTED_FLAG,
                 ...GUIDANCE_RULE_FLAGS,
             ]),
         ]
@@ -478,7 +481,7 @@ export class RequestStateResolver {
         const mayBeOpenAiApp =
             classifyAuthMethod(props.apiToken) === 'oauth' && (!oauthClientId || isChatGptAppConnection(oauthClientId))
         // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
-        const [allTools, businessKnowledgeContent, metricCatalog, inboxWaitingCount] = await Promise.all([
+        const [allTools, businessKnowledgeContent, metricCatalog, inboxWaitingCount, getStarted] = await Promise.all([
             withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
             filteredTools.some(({ name }) => BUSINESS_KNOWLEDGE_SEARCH_TOOLS.has(name))
                 ? timed('business_knowledge', () => this.resolveBusinessKnowledgeContent(context))
@@ -489,6 +492,7 @@ export class RequestStateResolver {
             inboxNudgeEligible && !mayBeOpenAiApp
                 ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
                 : undefined,
+            resolveGetStartedExperiment(context, mergedFlags[MCP_GET_STARTED_FLAG], caller),
         ])
         // Both arms of an experiment report where the line could show, so they cover the same people. An inbox known to
         // hold no reports shows no line, so it reports nothing.
@@ -533,6 +537,7 @@ export class RequestStateResolver {
             businessKnowledgeContent,
             metricCatalog,
             inboxWaitingCount,
+            getStarted,
             suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,
@@ -693,7 +698,7 @@ export class RequestStateResolver {
             return { flags: {}, payloads: {} }
         }
         // Enable product surfaces locally because the analytics flag client is disabled there.
-        // Recruitment, intent, guidance, Inbox-first, Inbox nudge and chart experiments stay off so ordinary development keeps the default behavior.
+        // Recruitment, intent, guidance, Inbox-first, Inbox nudge, chart and get-started experiments stay off so ordinary development keeps the default behavior.
         if (isLocalApi()) {
             return {
                 flags: Object.fromEntries(
@@ -705,6 +710,7 @@ export class RequestStateResolver {
                             key !== MCP_SELF_DRIVING_NUDGE_FLAG &&
                             key !== MCP_TIME_SERIES_CHARTS_FLAG &&
                             key !== MCP_FEATURE_FLAGS_LAUNCH_FLAG &&
+                            key !== MCP_GET_STARTED_FLAG &&
                             !GUIDANCE_RULE_FLAGS.includes(key),
                     ])
                 ),

@@ -39,6 +39,7 @@ const TITLES: Record<TabKey, string> = {
     errors: 'Errors',
     replay: 'Sessions',
     web_analytics: 'Web analytics',
+    experiments: 'Experiments',
 }
 
 interface TabsHeaderProps {

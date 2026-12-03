@@ -44,7 +44,7 @@ jobs:
         outputs:
             image-filter: ${{ steps.compute.outputs.images }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
                   sparse-checkout: |
@@ -230,7 +230,7 @@ jobs:
             - name: get deployer token
               if: steps.check.outputs.skip != 'true'
               id: deployer
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
@@ -277,7 +277,7 @@ jobs:
 
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Compute ordered release tag
               id: ordered-release
@@ -351,11 +351,11 @@ jobs:
 
             - name: Set up Docker Buildx for ordered image aliases
               if: ${{ steps.ordered-release.outputs.tag != '' }}
-              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
             - name: Login to ghcr.io
               if: ${{ steps.ordered-release.outputs.tag != '' && matrix.registry == 'ghcr' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -364,7 +364,7 @@ jobs:
             - name: Configure AWS credentials for the shared-services ECR
               id: ecr-credentials
               if: ${{ steps.ordered-release.outputs.tag != '' && matrix.registry == 'ecr' }}
-              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
               with:
                   role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
                   aws-region: us-east-1
@@ -372,7 +372,7 @@ jobs:
             - name: Login to the shared-services ECR
               id: ecr
               if: ${{ steps.ecr-credentials.outcome == 'success' }}
-              uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
+              uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
             - name: Publish and reconcile ordered image aliases
               id: publish-alias

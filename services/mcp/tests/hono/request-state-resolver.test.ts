@@ -14,6 +14,8 @@ const {
     mockDistinctId,
     mockOrgLookups,
     mockAiConsent,
+    mockProject,
+    mockOrgDataFreshness,
     flagsBoundary,
     mockContextApi,
 } = vi.hoisted(() => ({
@@ -32,6 +34,8 @@ const {
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
     mockAiConsent: { current: undefined as boolean | undefined },
+    mockProject: { current: undefined as { ingested_event: boolean } | undefined },
+    mockOrgDataFreshness: { current: undefined as { team_id: number; freshness: string }[] | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -189,6 +193,8 @@ vi.mock('@/hono/request-context', async () => {
                                 mockOrgLookups.started += 1
                                 return undefined
                             }),
+                            getCachedOrFetchProject: vi.fn(async () => mockProject.current),
+                            getOrFetchOrgDataFreshness: vi.fn(async () => mockOrgDataFreshness.current),
                         },
                     }
                 }),
@@ -211,13 +217,16 @@ import {
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
 } from '@/hono/constants'
+import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
+import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
+import { ToolExecutor } from '@/hono/tool-executor'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
 import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import type { MCPAnalyticsContext } from '@/lib/posthog/analytics'
@@ -280,6 +289,8 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockAnalyticsContext.current = undefined
         mockDistinctId.current = 'distinct-id'
         mockAiConsent.current = undefined
+        mockProject.current = undefined
+        mockOrgDataFreshness.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -401,6 +412,115 @@ describe('RequestStateResolver MCP client contexts', () => {
                 payloads: { [guidanceFlag]: { label: 'Guidance copy' } },
                 exposures: input.reported ? [[guidanceFlag, 'treated']] : [],
             })
+        }
+    )
+
+    it.each([
+        { caller: 'a Claude connector in the text arm', variant: 'text', listed: true, exposures: ['text'] },
+        {
+            caller: 'a Claude connector in the card arm',
+            variant: 'card',
+            listed: true,
+            card: true,
+            exposures: ['card'],
+        },
+        { caller: 'a Claude connector in the control arm', variant: 'control', listed: false, exposures: ['control'] },
+        {
+            caller: 'a Claude connector whose project has events',
+            variant: 'text',
+            ingestedEvent: true,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector whose project only has LLM analytics or error tracking data',
+            variant: 'text',
+            orgDataFreshness: [{ team_id: 1, freshness: 'live' }],
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector in an organization whose other project has events',
+            variant: 'text',
+            orgDataFreshness: [
+                { team_id: 1, freshness: 'never' },
+                { team_id: 2, freshness: 'stale' },
+            ],
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector whose organization could not be read',
+            variant: 'text',
+            orgDataFreshness: null,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'Cursor in the text arm',
+            variant: 'text',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a task run in the text arm',
+            variant: 'text',
+            props: { taskId: 'task-1' },
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'an impersonated Claude connector session in the text arm',
+            variant: 'text',
+            impersonated: true,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector limited to some tools in the text arm',
+            variant: 'text',
+            props: { tools: ['dashboard-get'] },
+            listed: false,
+            exposures: [],
+        },
+    ])(
+        'lists get-started and reports exposure only to the experiment audience: $caller',
+        async ({ caller, variant, ingestedEvent, orgDataFreshness, impersonated, props, listed, card, exposures }) => {
+            mockDistinctId.current = `distinct-id for ${caller}`
+            mockApiKey.is_impersonated = impersonated
+            mockProject.current = { ingested_event: ingestedEvent ?? false }
+            mockOrgDataFreshness.current =
+                orgDataFreshness === null ? undefined : (orgDataFreshness ?? [{ team_id: 1, freshness: 'never' }])
+            const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
+            vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
+            flagsBoundary.events.length = 0
+            flagsBoundary.response = {
+                flags: {
+                    [MCP_GET_STARTED_FLAG]: {
+                        key: MCP_GET_STARTED_FLAG,
+                        value: variant,
+                        reason: { code: 'condition_match' },
+                        metadata: { id: 1, version: 1 },
+                    },
+                },
+                errorsWhileComputingFlags: false,
+                requestId: 'request-1',
+            }
+
+            const state = await makeResolver().resolve(makeProps({ clientUserAgent: 'Claude-User', ...props }))
+            const executor = new ToolExecutor({ getPreBuiltEntries: () => [] } as any, new InstructionsBuilder(''))
+            const { tools } = await executor.handleToolsList(state)
+            await getPostHogClient().flush()
+
+            const getStarted = tools.find(({ name }) => name === 'get-started')
+            expect({
+                listed: getStarted !== undefined,
+                card: getStarted?._meta?.ui !== undefined,
+                exposures: flagsBoundary.events
+                    .filter((event) => event.event === '$feature_flag_called')
+                    .map((event) => event.properties.$feature_flag_response),
+            }).toEqual({ listed, card: card ?? false, exposures })
         }
     )
 

@@ -37,7 +37,6 @@ from posthog.models.utils import (
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rbac.decorators import field_access_control
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.settings.utils import get_list
 
 # Relocated to the Django-free posthog.week_start_day module so the HogQL engine can use it
@@ -149,14 +148,11 @@ class TeamManager(models.Manager):
         team.primary_dashboard_id = starter_dashboard.id
 
         # Create default session recording playlists
-        for playlist in DEFAULT_PLAYLISTS:
-            SessionRecordingPlaylist.objects.create(
-                team=team,
-                name=str(playlist["name"]),
-                filters=playlist["filters"],
-                description=str(playlist.get("description", "")),
-                type="filters",
-            )
+        from products.session_replay.backend.facade import (
+            api as session_replay_api,  # noqa: PLC0415 -- breaks the team import cycle
+        )
+
+        session_replay_api.create_default_playlists(team.id, DEFAULT_PLAYLISTS)
         team.save()
 
         # Star the default products for all users who have access to this new team
