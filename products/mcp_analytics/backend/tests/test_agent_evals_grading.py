@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+from unittest import mock
+
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
@@ -18,6 +20,7 @@ from parameterized import parameterized
 from posthog.llm.system_one import JsonValue, NoulAnswer, Question, RefusalAnswer, SystemOneResult
 from posthog.llm.system_one_client import SystemOneClient
 
+from products.mcp_analytics.backend.agent_evals import model_graders
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolCallRecord, TrialUsage
 from products.mcp_analytics.backend.agent_evals.grading import (
     GradedReport,
@@ -314,10 +317,12 @@ class TestGradeCommand(SimpleTestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def _run(self, report_json: str, graders: str | None = None, out: str = "graded.json") -> tuple[str, str]:
+    def _run(
+        self, report_json: str, graders: str | None = None, out: str = "graded.json", **extra: object
+    ) -> tuple[str, str]:
         (self.directory / "run.json").write_text(report_json)
         stdout, stderr = StringIO(), StringIO()
-        options: dict[str, object] = {"report": self.directory / "run.json", "out": self.directory / out}
+        options: dict[str, object] = {"report": self.directory / "run.json", "out": self.directory / out, **extra}
         if graders is not None:
             options["graders"] = graders
         call_command("grade_mcp_evals", stdout=stdout, stderr=stderr, **options)
@@ -363,6 +368,7 @@ class TestGradeCommand(SimpleTestCase):
             ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
             ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
             ("whose_url_does_not_parse", "https://[::1/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
+            ("whose_credential_records_prompts", "https://gateway.example.com/v1", "phe_invented", "AI_GATEWAY_API_KEY cannot keep prompts off"),
         ]
     )  # fmt: skip
     def test_by_default_jev_stays_off_and_the_judge_is_skipped_for_a_gateway(
@@ -374,3 +380,12 @@ class TestGradeCommand(SimpleTestCase):
         written = json.loads((self.directory / "graded.json").read_text())
         assert stderr.startswith(f"skipping grader judge: {reason}")
         assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}
+
+    @override_settings(AI_GATEWAY_URL="https://gateway.example.com/v1", AI_GATEWAY_API_KEY="phe_invented")
+    def test_the_judge_grades_on_a_credential_that_records_prompts_once_the_record_is_accepted(self) -> None:
+        judge = _judge(_FakeMessages(_judge_reply('{"passed": true, "rationale": "ok"}')))
+        with mock.patch.object(model_graders, "make_judge", lambda client, model: judge):
+            _, stderr = self._run(_report_json(SCENARIO.id), "judge", allow_recorded_prompts=True)
+
+        written = json.loads((self.directory / "graded.json").read_text())
+        assert (stderr, list(written["grader_models"])) == ("", ["judge"])

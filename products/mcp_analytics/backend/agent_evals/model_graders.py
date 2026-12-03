@@ -110,11 +110,13 @@ def make_jev(client: SystemOneClient) -> Grader:
 @frozen
 class GraderSettings:
     judge_model: str = DEFAULT_JUDGE_MODEL
+    allow_recorded_prompts: bool = False
 
 
 def _build_judge(settings: GraderSettings) -> Grader:
     try:
-        return make_judge(eval_model_client("eval_judge"), settings.judge_model)
+        client = eval_model_client("eval_judge", allow_recorded_prompts=settings.allow_recorded_prompts)
+        return make_judge(client, settings.judge_model)
     except ModelUnavailable as unavailable:
         raise GraderUnavailable(str(unavailable)) from None
 

@@ -22,7 +22,7 @@ from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
-from products.mcp_analytics.backend.agent_evals.model_client import eval_model_client
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
@@ -331,13 +331,33 @@ class TestEvalModelClient(SimpleTestCase):
 
         assert (headers["X-PostHog-Privacy-Mode"], headers["X-PostHog-Product"]) == ("true", "mcp_analytics")
 
+    @override_settings(**{**GATEWAY, "AI_GATEWAY_API_KEY": "phe_invented"})
+    def test_a_credential_that_records_prompts_is_refused_until_the_caller_accepts_the_record(self) -> None:
+        with self.assertRaisesMessage(ModelUnavailable, "--allow-recorded-prompts"):
+            eval_model_client("eval_agent")
+
+        eval_model_client("eval_agent", allow_recorded_prompts=True)
+
 
 class TestRunCommandGateway(SimpleTestCase):
-    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
-    def test_without_a_gateway_the_command_fails_before_it_reads_or_contacts_anything(self) -> None:
-        with self.assertRaisesMessage(CommandError, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"):
+    @parameterized.expand(
+        [
+            ("no_gateway", "", {}, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("a_credential_that_records_prompts", "phe_invented", {}, "--allow-recorded-prompts"),
+            ("that_credential_accepted_then_the_next_check", "phe_invented", {"allow_recorded_prompts": True, "trials": 0}, "--trials must be a positive integer"),
+        ]
+    )  # fmt: skip
+    def test_the_gateway_is_checked_before_the_command_reads_or_contacts_anything(
+        self, _name: str, key: str, options: dict[str, object], message: str
+    ) -> None:
+        gateway = {**GATEWAY, "AI_GATEWAY_API_KEY": key} if key else {"AI_GATEWAY_URL": "", "AI_GATEWAY_API_KEY": ""}
+        with override_settings(**gateway), self.assertRaisesMessage(CommandError, message):
             call_command(
-                "run_mcp_evals", url="http://localhost:8787/mcp", scenarios=Path("gone.yaml"), out=Path("gone.json")
+                "run_mcp_evals",
+                url="http://localhost:8787/mcp",
+                scenarios=Path("gone.yaml"),
+                out=Path("gone.json"),
+                **options,
             )
 
 

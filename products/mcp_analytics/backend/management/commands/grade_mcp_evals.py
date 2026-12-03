@@ -27,6 +27,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     grade_trial,
     scenarios_digest,
 )
+from products.mcp_analytics.backend.agent_evals.model_client import add_allow_recorded_prompts
 from products.mcp_analytics.backend.agent_evals.model_graders import (
     DEFAULT_GRADERS,
     DEFAULT_JUDGE_MODEL,
@@ -51,6 +52,7 @@ class Command(BaseCommand):
         )
         parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
         parser.add_argument("--concurrency", type=int, default=4)
+        add_allow_recorded_prompts(parser)
 
     def handle(self, *args: object, **options: object) -> None:
         concurrency = cast(int, options["concurrency"])
@@ -76,7 +78,9 @@ class Command(BaseCommand):
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
 
         judge_model = cast(str, options["judge_model"])
-        grader_settings = GraderSettings(judge_model=judge_model)
+        grader_settings = GraderSettings(
+            judge_model=judge_model, allow_recorded_prompts=cast(bool, options["allow_recorded_prompts"])
+        )
         graders: dict[str, Grader] = {}
         for name in names:
             try:
