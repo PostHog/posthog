@@ -7,7 +7,6 @@ import { ComponentType, Suspense, useEffect, useRef } from 'react'
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
-import { Resizer } from 'lib/lemon-ui/Resizer/Resizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -20,13 +19,13 @@ import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
-import { TodayPaneIntro } from './TodayPaneIntro'
 import { TodayPhoneHeader } from './TodayPhoneHeader'
 import { TodayPreviewCardProvider } from './TodayPreviewCardProvider'
 import { TodayRail } from './TodayRail'
 import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
+import { TodayResizeGrip } from './TodayResizeGrip'
 import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
@@ -144,7 +143,6 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         persistent: true,
         closeThreshold: TODAY_SIDEBAR_CLOSE_THRESHOLD,
         onToggleClosed: (closed) => setSidebarOpen(!closed),
-        onDoubleClick: () => toggleSidebar('resizer'),
     }
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
 
@@ -221,11 +219,11 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                     </div>
                 }
                 actions={
-                    <div className="-me-2 flex items-center gap-2">
-                        {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
-                        {!placeMode && <TodayPaneIntro key={shownPane} pane={shownPane} />}
-                        {PaneAction && <PaneAction />}
-                    </div>
+                    PaneAction && (
+                        <div className="-me-2 flex items-center gap-2">
+                            <PaneAction />
+                        </div>
+                    )
                 }
             />
             {paneContent}
@@ -321,8 +319,13 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         style={{ width: sidebarWidth }}
                     >
                         {pane}
-                        {/* The frame already draws the seam, so the handle's own line shows only on hover. */}
-                        <Resizer {...resizerLogicProps} visible={false} className="z-2" offset={0} />
+                        <TodayResizeGrip
+                            resizerProps={resizerLogicProps}
+                            tooltipSide="inline-end"
+                            aria-label="Resize sidebar"
+                            data-attr="today-sidebar-resize"
+                            placement="end-border"
+                        />
                     </aside>
                 )
             )}
