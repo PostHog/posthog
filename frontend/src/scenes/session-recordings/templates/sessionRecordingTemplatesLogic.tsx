@@ -223,7 +223,7 @@ export const sessionReplayTemplatesLogic = kea<sessionReplayTemplatesLogicType>(
                     }
                     let response
                     try {
-                        // nosemgrep: prefer-codegen-api-namespaced-replay
+                        // nosemgrep: prefer-codegen-api-namespaced-session_replay
                         response = await api.recordings.list(query)
                     } catch {
                         breakpoint()

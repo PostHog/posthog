@@ -1,6 +1,8 @@
 version: 1
 owners: []
 rules:
+    - match: '/storage/customer_s3.py'
+      owners: batch-exports
     - match:
           - '/tag_management.py'
           - '/tag_management_access.py'

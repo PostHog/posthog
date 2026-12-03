@@ -14,6 +14,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from PIL import Image
 
+from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.comment import Comment
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team import Team
@@ -68,7 +69,7 @@ class TestEmailConnectDomainCaseInsensitivity(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_lowercases_domain(self, _mock_mailgun: MagicMock):
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "Support@Example.COM", "from_name": "Support"},
             content_type="application/json",
         )
@@ -82,7 +83,7 @@ class TestEmailConnectDomainCaseInsensitivity(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_rejects_duplicate_domain_different_casing_cross_org(self, _mock_mailgun: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -93,11 +94,9 @@ class TestEmailConnectDomainCaseInsensitivity(BaseTest):
         OrganizationMembership.objects.create(
             user=self.user, organization=other_org, level=OrganizationMembership.Level.ADMIN
         )
-        self.user.current_team = second_team
-        self.user.save()
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{second_team.id}/conversations/email/connect/",
             {"from_email": "help@Example.COM", "from_name": "Help"},
             content_type="application/json",
         )
@@ -117,37 +116,37 @@ class TestEmailChannelPermissions(BaseTest):
             (
                 "connect",
                 "post",
-                "/api/conversations/v1/email/connect",
+                "connect",
                 {"from_email": "s@example.com", "from_name": "S"},
             ),
             (
                 "disconnect",
                 "post",
-                "/api/conversations/v1/email/disconnect",
+                "disconnect",
                 {"config_id": "00000000-0000-0000-0000-000000000999"},
             ),
             (
                 "set-default",
                 "post",
-                "/api/conversations/v1/email/set-default",
+                "set_default",
                 {"config_id": "00000000-0000-0000-0000-000000000999"},
             ),
             (
                 "set-display-name",
                 "post",
-                "/api/conversations/v1/email/set_display_name",
+                "set_display_name",
                 {"config_id": "00000000-0000-0000-0000-000000000999", "from_name": "Support"},
             ),
             (
                 "set-sender-name-template",
                 "post",
-                "/api/conversations/v1/email/set_sender_name_template",
+                "set_sender_name_template",
                 {"config_id": "00000000-0000-0000-0000-000000000999", "sender_name_template": "{author_first_name}"},
             ),
             (
                 "set-trusted-relay",
                 "post",
-                "/api/conversations/v1/email/set-trusted-relay",
+                "set_trusted_relay",
                 {
                     "config_id": "00000000-0000-0000-0000-000000000999",
                     "trusted_relay_sender": "relay@example.com",
@@ -155,8 +154,10 @@ class TestEmailChannelPermissions(BaseTest):
             ),
         ]
     )
-    def test_member_cannot_access(self, _name, method, path, body):
-        response = getattr(self.client, method)(path, body, content_type="application/json")
+    def test_member_cannot_access(self, _name, method, action, body):
+        response = getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/conversations/email/{action}/", body, content_type="application/json"
+        )
         assert response.status_code == 403
 
     @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
@@ -166,7 +167,7 @@ class TestEmailChannelPermissions(BaseTest):
         self.organization_membership.save()
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "s@example.com", "from_name": "S"},
             content_type="application/json",
         )
@@ -178,11 +179,114 @@ class TestEmailChannelPermissions(BaseTest):
 
         # Disconnect with a nonexistent config_id returns 404 (not crash)
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": "00000000-0000-0000-0000-000000000999"},
             content_type="application/json",
         )
         assert response.status_code == 404
+
+    @patch("products.conversations.backend.api.email_settings.mailgun_add_domain", return_value={})
+    @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
+    def test_connect_uses_the_project_in_the_url_not_the_users_current_project(self, _mock_mailgun: MagicMock):
+        # The user last opened another project (in another tab, say), but is on this project's settings page
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        other_team = Team.objects.create(organization=self.organization)
+        self.user.current_team = other_team
+        self.user.save()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
+            {"from_email": "hello@example.com", "from_name": "Hello"},
+            content_type="application/json",
+        )
+
+        assert response.status_code == 200
+        channel = EmailChannel.objects.get(from_email="hello@example.com")
+        assert channel.team_id == self.team.id
+        listed = self.client.get(f"/api/projects/{self.team.id}/conversations/email/status/").json()["configs"]
+        assert [config["id"] for config in listed] == [str(channel.id)]
+        assert self.client.get(f"/api/projects/{other_team.id}/conversations/email/status/").json()["configs"] == []
+
+    @parameterized.expand(
+        [
+            ("status", "get", {}),
+            ("connect", "post", {"from_email": "s@example.com", "from_name": "S"}),
+            ("verify_domain", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+        ]
+    )
+    def test_cannot_target_a_project_the_user_cannot_access(self, action, method, body):
+        other_team = Team.objects.create(organization=Organization.objects.create(name="Not mine"))
+
+        if method == "post":
+            response = self.client.post(
+                f"/api/projects/{other_team.id}/conversations/email/{action}/", body, content_type="application/json"
+            )
+        else:
+            response = self.client.get(f"/api/projects/{other_team.id}/conversations/email/{action}/")
+
+        assert response.status_code in (403, 404)
+        assert not EmailChannel.objects.filter(team=other_team).exists()
+
+    @parameterized.expand(
+        [
+            ("status", "get", {}),
+            ("disconnect", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            ("verify_domain", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            ("set_default", "post", {"config_id": "00000000-0000-0000-0000-000000000999"}),
+            (
+                "set_trusted_relay",
+                "post",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "trusted_relay_sender": "relay@example.com"},
+            ),
+            (
+                "set_sender_name_template",
+                "post",
+                {"config_id": "00000000-0000-0000-0000-000000000999", "sender_name_template": "{author_first_name}"},
+            ),
+        ]
+    )
+    def test_impersonation_jwt_cannot_access_email_settings(self, action, method, body):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        token = encode_jwt({"id": self.user.id}, timedelta(minutes=15), PosthogJwtAudience.IMPERSONATED_USER)
+        self.client.logout()
+
+        url = f"/api/projects/{self.team.id}/conversations/email/{action}/"
+        if method == "post":
+            response = self.client.post(
+                url, body, content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {token}"
+            )
+        else:
+            response = self.client.get(url, HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        assert response.status_code == 403
+
+    def test_project_token_cannot_override_url_team(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        other_team = Team.objects.create(organization=self.organization)
+        other_channel = EmailChannel.objects.create(
+            team=other_team,
+            kind=EmailChannelKind.SUPPORT,
+            inbound_token="other-team-token",
+            from_email="other@example.com",
+            from_name="Other Support",
+            domain="example.com",
+        )
+
+        status_response = self.client.get(
+            f"/api/projects/{self.team.id}/conversations/email/status/?token={other_team.api_token}"
+        )
+        assert status_response.status_code == 200
+        assert status_response.json()["configs"] == []
+
+        disconnect_response = self.client.post(
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
+            {"token": other_team.api_token, "config_id": str(other_channel.id)},
+        )
+        assert disconnect_response.status_code == 404
+        assert EmailChannel.objects.filter(id=other_channel.id).exists()
 
     def test_member_lists_only_owned_customer_communication_channels(self) -> None:
         other_owner = User.objects.create(email="other-owner@example.com")
@@ -202,7 +306,9 @@ class TestEmailChannelPermissions(BaseTest):
                 domain="example.com",
             )
 
-        response = self.client.get(f"/api/conversations/v1/email/status?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}")
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/conversations/email/status/?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}"
+        )
 
         assert response.status_code == 200
         assert [config["owner_id"] for config in response.json()["configs"]] == [self.user.id]
@@ -213,7 +319,7 @@ class TestEmailChannelPermissions(BaseTest):
         self, mock_mailgun_add_domain: MagicMock
     ) -> None:
         connect_response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": self.user.email,
                 "from_name": self.user.email,
@@ -238,7 +344,7 @@ class TestEmailChannelPermissions(BaseTest):
         mock_mailgun_add_domain.assert_not_called()
 
         disconnect_response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -267,7 +373,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/confirm-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/confirm_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -308,7 +414,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -348,7 +454,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -388,7 +494,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -426,12 +532,12 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         first_response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
         second_response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -469,7 +575,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/verify-forwarding",
+            f"/api/projects/{self.team.id}/conversations/email/verify_forwarding/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -478,7 +584,7 @@ class TestEmailChannelPermissions(BaseTest):
         assert "verification limit" in response.json()["error"]
         mock_email_message.assert_not_called()
 
-    @parameterized.expand(["confirm-forwarding", "verify-forwarding"])
+    @parameterized.expand(["confirm_forwarding", "verify_forwarding"])
     def test_non_owner_cannot_access_forwarding_setup_action(self, endpoint: str) -> None:
         owner = User.objects.create(email="channel-owner@example.com")
         OrganizationMembership.objects.create(
@@ -505,7 +611,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            f"/api/conversations/v1/email/{endpoint}",
+            f"/api/projects/{self.team.id}/conversations/email/{endpoint}/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -534,7 +640,9 @@ class TestEmailChannelPermissions(BaseTest):
             confirmation_action="https://mail-settings.google.com/mail/vf-expired",
         )
 
-        response = self.client.get(f"/api/conversations/v1/email/status?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}")
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/conversations/email/status/?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}"
+        )
 
         assert response.status_code == 200
         assert response.json()["configs"][0]["connection_status"] == "confirmation_expired"
@@ -581,7 +689,7 @@ class TestEmailChannelPermissions(BaseTest):
             )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "reserved@example.com",
                 "from_name": "Customer success",
@@ -615,7 +723,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "another@example.com",
                 "from_name": "Another address",
@@ -644,7 +752,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "new@example.com",
                 "from_name": "New address",
@@ -668,7 +776,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": other_owner.email,
                 "from_name": other_owner.email,
@@ -700,7 +808,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -728,7 +836,7 @@ class TestEmailChannelPermissions(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/send-test",
+            f"/api/projects/{self.team.id}/conversations/email/send_test/",
             {"config_id": str(channel.id)},
             content_type="application/json",
         )
@@ -748,14 +856,14 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_multiple_emails(self, mock_mailgun: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         assert r1.status_code == 200
 
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -768,7 +876,7 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_support_channel_rejects_shared_provider_domain(self, mock_mailgun: MagicMock):
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@gmail.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -799,7 +907,7 @@ class TestEmailMultiConfig(BaseTest):
         new_records = {"sending_dns_records": [{"record_type": "TXT", "value": "new"}]}
         mock_add_domain.return_value = old_records
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -808,7 +916,7 @@ class TestEmailMultiConfig(BaseTest):
         mock_get_domain.return_value = mailgun_domain
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -829,14 +937,14 @@ class TestEmailMultiConfig(BaseTest):
     ):
         mock_add_domain.return_value = {"sending_dns_records": [{"record_type": "TXT", "value": "old"}]}
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         mock_add_domain.side_effect = Exception("mailgun down")
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -850,12 +958,12 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_reject_duplicate_from_email(self, _mock_mailgun: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support Again"},
             content_type="application/json",
         )
@@ -865,18 +973,16 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_same_org_different_team_domain_allowed(self, mock_mailgun: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         mock_mailgun.reset_mock()
 
         second_team = Team.objects.create(organization=self.organization)
-        self.user.current_team = second_team
-        self.user.save()
 
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{second_team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -888,7 +994,7 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_cross_org_domain_rejected(self, _mock_mailgun: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -898,11 +1004,9 @@ class TestEmailMultiConfig(BaseTest):
         OrganizationMembership.objects.create(
             user=self.user, organization=other_org, level=OrganizationMembership.Level.ADMIN
         )
-        self.user.current_team = second_team
-        self.user.save()
 
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{second_team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -914,12 +1018,12 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_disconnect_one_keeps_email_enabled(self, _mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -927,7 +1031,7 @@ class TestEmailMultiConfig(BaseTest):
         config1_id = r1.json()["config"]["id"]
 
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": config1_id},
             content_type="application/json",
         )
@@ -943,14 +1047,14 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_disconnect_last_disables_email(self, _mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         config_id = r1.json()["config"]["id"]
 
         self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": config_id},
             content_type="application/json",
         )
@@ -964,19 +1068,19 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_disconnect_keeps_domain_if_sibling_exists(self, mock_delete: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
 
         config1_id = r1.json()["config"]["id"]
         self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": config1_id},
             content_type="application/json",
         )
@@ -1004,7 +1108,7 @@ class TestEmailMultiConfig(BaseTest):
         mock_logger_info: MagicMock,
     ):
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -1060,7 +1164,7 @@ class TestEmailMultiConfig(BaseTest):
         mock_verify.return_value = {"state": reverified_state}
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -1090,7 +1194,7 @@ class TestEmailMultiConfig(BaseTest):
         _mock_get_domain: MagicMock,
     ):
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
@@ -1103,17 +1207,17 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_status_returns_all_configs(self, _mock_mailgun: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
 
-        response = self.client.get("/api/conversations/v1/email/status")
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/email/status/")
         assert response.status_code == 200
         data = response.json()
         assert len(data["configs"]) == 2
@@ -1124,7 +1228,7 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_connect_customer_communication_channel(self, _mock_mailgun: MagicMock) -> None:
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "csm@example.com",
                 "from_name": "Customer success",
@@ -1166,7 +1270,7 @@ class TestEmailMultiConfig(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "csm@gmail.com",
                 "from_name": "Customer success",
@@ -1184,7 +1288,7 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_customer_channel_rejects_owner_outside_organization(self, mock_mailgun: MagicMock) -> None:
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "csm@example.com",
                 "from_name": "Customer success",
@@ -1214,7 +1318,7 @@ class TestEmailMultiConfig(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "csm@example.com",
                 "from_name": "Customer success",
@@ -1249,9 +1353,9 @@ class TestEmailMultiConfig(BaseTest):
             domain="example.com",
         )
 
-        support_response = self.client.get("/api/conversations/v1/email/status")
+        support_response = self.client.get(f"/api/projects/{self.team.id}/conversations/email/status/")
         customer_response = self.client.get(
-            f"/api/conversations/v1/email/status?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}"
+            f"/api/projects/{self.team.id}/conversations/email/status/?kind={EmailChannelKind.CUSTOMER_COMMUNICATION}"
         )
 
         assert [config["from_email"] for config in support_response.json()["configs"]] == ["support@example.com"]
@@ -1273,7 +1377,7 @@ class TestEmailMultiConfig(BaseTest):
             )
 
         response = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {
                 "from_email": "csm@example.com",
                 "from_name": "Customer success",
@@ -1295,7 +1399,7 @@ class TestEmailMultiConfig(BaseTest):
 
         for i in range(MAX_EMAIL_CONFIGS_PER_TEAM):
             r = self.client.post(
-                "/api/conversations/v1/email/connect",
+                f"/api/projects/{self.team.id}/conversations/email/connect/",
                 {"from_email": f"addr{i}@example{i}.com", "from_name": f"Name {i}"},
                 content_type="application/json",
             )
@@ -1304,7 +1408,7 @@ class TestEmailMultiConfig(BaseTest):
         # A failed Mailgun release must not mask the limit error
         mock_delete.side_effect = RuntimeError("mailgun unavailable")
         r = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "overflow@overflow.com", "from_name": "Overflow"},
             content_type="application/json",
         )
@@ -1336,14 +1440,14 @@ class TestEmailMultiConfig(BaseTest):
 
         for i in range(MAX_EMAIL_CONFIGS_PER_TEAM):
             r = self.client.post(
-                "/api/conversations/v1/email/connect",
+                f"/api/projects/{self.team.id}/conversations/email/connect/",
                 {"from_email": f"addr{i}@example{i}.com", "from_name": f"Name {i}"},
                 content_type="application/json",
             )
             assert r.status_code == 200, f"Failed to connect config {i}: {r.json()}"
 
         r = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "overflow@overflow.com", "from_name": "Overflow"},
             content_type="application/json",
         )
@@ -1359,18 +1463,16 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_idor_disconnect_other_teams_config(self, _mock_mailgun: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@team1.com", "from_name": "Team1"},
             content_type="application/json",
         )
         config_id = r1.json()["config"]["id"]
 
         second_team = Team.objects.create(organization=self.organization)
-        self.user.current_team = second_team
-        self.user.save()
 
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{second_team.id}/conversations/email/disconnect/",
             {"config_id": config_id},
             content_type="application/json",
         )
@@ -1384,33 +1486,27 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_verify_domain_updates_all_siblings(self, _mock_verify: MagicMock, _mock_add: MagicMock):
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
 
         # Also connect on a different team in the same org
         second_team = Team.objects.create(organization=self.organization)
-        self.user.current_team = second_team
-        self.user.save()
         self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{second_team.id}/conversations/email/connect/",
             {"from_email": "sales@example.com", "from_name": "Sales"},
             content_type="application/json",
         )
 
-        # Switch back to original team to verify
-        self.user.current_team = self.team
-        self.user.save()
-
         config2_id = r2.json()["config"]["id"]
         response = self.client.post(
-            "/api/conversations/v1/email/verify-domain",
+            f"/api/projects/{self.team.id}/conversations/email/verify_domain/",
             {"config_id": config2_id},
             content_type="application/json",
         )
@@ -1430,18 +1526,16 @@ class TestEmailMultiConfig(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_idor_verify_other_teams_config(self, _mock_verify: MagicMock, _mock_add: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@team1.com", "from_name": "Team1"},
             content_type="application/json",
         )
         config_id = r1.json()["config"]["id"]
 
         second_team = Team.objects.create(organization=self.organization)
-        self.user.current_team = second_team
-        self.user.save()
 
         response = self.client.post(
-            "/api/conversations/v1/email/verify-domain",
+            f"/api/projects/{second_team.id}/conversations/email/verify_domain/",
             {"config_id": config_id},
             content_type="application/json",
         )
@@ -1465,7 +1559,7 @@ class TestEmailTrustedRelaySettings(BaseTest):
 
     def test_admin_can_set_and_clear_trusted_relay_sender(self):
         response = self.client.post(
-            "/api/conversations/v1/email/set-trusted-relay",
+            f"/api/projects/{self.team.id}/conversations/email/set_trusted_relay/",
             {
                 "config_id": str(self.config.id),
                 "trusted_relay_sender": "Relay@Example.COM",
@@ -1477,11 +1571,11 @@ class TestEmailTrustedRelaySettings(BaseTest):
         self.config.refresh_from_db()
         assert self.config.trusted_relay_sender == "relay@example.com"
 
-        status_response = self.client.get("/api/conversations/v1/email/status")
+        status_response = self.client.get(f"/api/projects/{self.team.id}/conversations/email/status/")
         assert status_response.json()["configs"][0]["trusted_relay_sender"] == "relay@example.com"
 
         response = self.client.post(
-            "/api/conversations/v1/email/set-trusted-relay",
+            f"/api/projects/{self.team.id}/conversations/email/set_trusted_relay/",
             {
                 "config_id": str(self.config.id),
                 "trusted_relay_sender": "",
@@ -1505,7 +1599,7 @@ class TestEmailTrustedRelaySettings(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/set-trusted-relay",
+            f"/api/projects/{self.team.id}/conversations/email/set_trusted_relay/",
             {
                 "config_id": str(other_config.id),
                 "trusted_relay_sender": "relay@example.com",
@@ -1519,7 +1613,7 @@ class TestEmailTrustedRelaySettings(BaseTest):
 
     def test_invalid_trusted_relay_sender_returns_field_error(self):
         response = self.client.post(
-            "/api/conversations/v1/email/set-trusted-relay",
+            f"/api/projects/{self.team.id}/conversations/email/set_trusted_relay/",
             {
                 "config_id": str(self.config.id),
                 "trusted_relay_sender": "not-an-email",
@@ -1543,7 +1637,7 @@ class TestEmailDisplayNameSettings(BaseTest):
 
     def _set_display_name(self, config: EmailChannel, from_name: str):
         return self.client.post(
-            "/api/conversations/v1/email/set_display_name",
+            f"/api/projects/{self.team.id}/conversations/email/set_display_name/",
             {"config_id": str(config.id), "from_name": from_name},
             content_type="application/json",
         )
@@ -1703,7 +1797,7 @@ class TestEmailSenderNameTemplateSettings(BaseTest):
 
     def _set_template(self, config: EmailChannel, template: str):
         return self.client.post(
-            "/api/conversations/v1/email/set_sender_name_template",
+            f"/api/projects/{self.team.id}/conversations/email/set_sender_name_template/",
             {"config_id": str(config.id), "sender_name_template": template},
             content_type="application/json",
         )
@@ -1744,7 +1838,7 @@ class TestEmailSenderNameTemplateSettings(BaseTest):
             for channel in EmailChannel.objects.filter(id__in=[config.id, other_config.id, personal_config.id])
         }
         assert templates == {"support@example.com": template, "other@example.com": "", "me@example.com": ""}
-        status_response = self.client.get("/api/conversations/v1/email/status")
+        status_response = self.client.get(f"/api/projects/{self.team.id}/conversations/email/status/")
         assert status_response.json()["configs"][0]["sender_name_template"] == template
 
 
@@ -3623,7 +3717,9 @@ class TestEmailSendTestView(BaseTest):
         mock_send_mime.return_value = "<mg-id@example.com>"
 
         response = self.client.post(
-            "/api/conversations/v1/email/send-test", self._post(), content_type="application/json"
+            f"/api/projects/{self.team.id}/conversations/email/send_test/",
+            self._post(),
+            content_type="application/json",
         )
 
         assert response.status_code == 200
@@ -3654,7 +3750,9 @@ class TestEmailSendTestView(BaseTest):
         mock_send_mime.side_effect = getattr(mailgun_mod, exc_name)(exc_arg)
 
         response = self.client.post(
-            "/api/conversations/v1/email/send-test", self._post(), content_type="application/json"
+            f"/api/projects/{self.team.id}/conversations/email/send_test/",
+            self._post(),
+            content_type="application/json",
         )
 
         assert response.status_code == expected_status
@@ -3666,7 +3764,11 @@ class TestEmailSendTestView(BaseTest):
 
         mock_send_mime.side_effect = MailgunDomainNotRegistered("gone")
 
-        self.client.post("/api/conversations/v1/email/send-test", self._post(), content_type="application/json")
+        self.client.post(
+            f"/api/projects/{self.team.id}/conversations/email/send_test/",
+            self._post(),
+            content_type="application/json",
+        )
 
         self.config.refresh_from_db()
         assert self.config.domain_verified is False
@@ -3703,12 +3805,12 @@ class TestEmailDefaultChannel(BaseTest):
     @override_settings(CONVERSATIONS_EMAIL_INBOUND_DOMAIN="mg.posthog.com")
     def test_first_connected_channel_becomes_default(self, _mock_mailgun: MagicMock):
         r1 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "support@example.com", "from_name": "Support"},
             content_type="application/json",
         )
         r2 = self.client.post(
-            "/api/conversations/v1/email/connect",
+            f"/api/projects/{self.team.id}/conversations/email/connect/",
             {"from_email": "billing@example.com", "from_name": "Billing"},
             content_type="application/json",
         )
@@ -3721,7 +3823,7 @@ class TestEmailDefaultChannel(BaseTest):
         second = self._create_config("billing@example.com")
 
         response = self.client.post(
-            "/api/conversations/v1/email/set-default",
+            f"/api/projects/{self.team.id}/conversations/email/set_default/",
             {"config_id": str(second.id)},
             content_type="application/json",
         )
@@ -3739,7 +3841,7 @@ class TestEmailDefaultChannel(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/set-default",
+            f"/api/projects/{self.team.id}/conversations/email/set_default/",
             {"config_id": str(customer_channel.id)},
             content_type="application/json",
         )
@@ -3758,7 +3860,7 @@ class TestEmailDefaultChannel(BaseTest):
         )
 
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": str(default.id)},
             content_type="application/json",
         )
@@ -3780,7 +3882,7 @@ class TestEmailDefaultChannel(BaseTest):
         self.team.save(update_fields=["conversations_settings"])
 
         response = self.client.post(
-            "/api/conversations/v1/email/disconnect",
+            f"/api/projects/{self.team.id}/conversations/email/disconnect/",
             {"config_id": str(support_channel.id)},
             content_type="application/json",
         )
