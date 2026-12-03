@@ -1,5 +1,6 @@
 import { act, cleanupAsync, renderHook, waitFor } from '@testing-library/react-native'
 import type { Context, ReactElement, ReactNode } from 'react'
+import { AppState, type AppStateStatus } from 'react-native'
 import { ApiError } from '@/api/client'
 import { type LiveProjectApi, MOBILE_EVENT, WEB_EVENT } from '@/api/live'
 import { queryClient } from '@/api/queryClient'
@@ -23,9 +24,10 @@ jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 )
 let mockFocused = true
-let mockAppActive = true
 let mockMode: 'demo' | 'live' = 'demo'
 let mockScope: ProjectScope | null = null
+const initialAppState = AppState.currentState
+const appStateListeners = new Set<(state: AppStateStatus) => void>()
 const mockFetchProject = jest.fn<Promise<LiveProjectApi>, []>()
 const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>]>()
 // A hook under `MockFocus` reads its own focus, so a test can blur Live while another screen stays focused.
@@ -45,13 +47,19 @@ jest.mock('@/demo/demoMode', () => ({
     useDataMode: () => mockMode,
 }))
 jest.mock('@/auth/useProjectScope', () => ({ useProjectScope: () => mockScope }))
-jest.mock('@/features/handoff/useTaskRun', () => ({ useAppActive: () => mockAppActive }))
 jest.mock('@/api/live', () => ({
     ...jest.requireActual<typeof import('@/api/live')>('@/api/live'),
     fetchLiveProject: () => mockFetchProject(),
     fetchLiveQuery: (query: Record<string, unknown>) => mockFetchQuery(query),
 }))
 jest.mock('@/lib/analytics', () => ({ track: jest.fn() }))
+
+function emitAppState(state: AppStateStatus): void {
+    AppState.currentState = state
+    for (const listener of appStateListeners) {
+        listener(state)
+    }
+}
 
 async function advance(ms: number): Promise<void> {
     await act(async () => {
@@ -416,7 +424,13 @@ describe('useLiveFeed', () => {
         useItemErrors.getState().reset()
         mockFocused = true
         liveFocused = true
-        mockAppActive = true
+        AppState.currentState = 'active'
+        jest.spyOn(AppState, 'addEventListener').mockImplementation((event, listener) => {
+            if (event === 'change') {
+                appStateListeners.add(listener)
+            }
+            return { remove: () => appStateListeners.delete(listener) }
+        })
         mockMode = 'demo'
         mockScope = null
         jest.useFakeTimers()
@@ -427,12 +441,38 @@ describe('useLiveFeed', () => {
 
     afterEach(async () => {
         await cleanupAsync()
+        AppState.currentState = initialAppState
         globalThis.fetch = originalFetch
         clearLiveWorldShare()
         jest.useRealTimers()
         jest.restoreAllMocks()
         jest.clearAllMocks()
     })
+
+    test.each([true, false])(
+        'refreshes stale events after batched app state events only if Live is focused (%s)',
+        async (focused) => {
+            liveProject({ ingested_event: true }, 'web')
+            const { result, rerender } = await renderFeed()
+            expect(result.current.snapshot.events).toEqual([])
+            const requestsPerRefresh = mockFetchQuery.mock.calls.length
+
+            mockFocused = focused
+            rerender({})
+            traffic = 'app'
+            jest.setSystemTime(Date.now() + 60_000)
+            act(() => {
+                emitAppState('inactive')
+                emitAppState('background')
+                emitAppState('active')
+                emitAppState('active')
+            })
+            await advance(0)
+
+            expect(result.current.snapshot.events?.map((event) => event.id)).toEqual(focused ? ['e1'] : [])
+            expect(mockFetchQuery).toHaveBeenCalledTimes(focused ? requestsPerRefresh * 2 : requestsPerRefresh)
+        }
+    )
 
     test('reopening keeps the last values while refreshing and after a failed refresh', async () => {
         const first = await renderFeed()
@@ -833,13 +873,15 @@ describe('useLiveFeed', () => {
             const beforeRefresh = respond.mock.calls.length
             act(() => result.current.pull())
             mockFocused = visibility !== 'tab blur'
-            mockAppActive = visibility !== 'app background'
             rerender({})
+            if (visibility === 'app background') {
+                act(() => emitAppState('background'))
+            }
             await advance(LIVE_DEMO_READ_MS * 4 + RECONNECT_NOTICE_DELAY_MS)
             expect(result.current.status).toBe('live')
             expect(onError).not.toHaveBeenCalled()
             expect(respond.mock.calls.slice(beforeRefresh).map(([key]) => key)).toEqual(
-                visibility === 'tab blur' ? [] : readKeys
+                visibility === 'active' ? readKeys : []
             )
         }
     )
@@ -959,13 +1001,16 @@ describe('useLiveFeed', () => {
             await advance(0)
             expect(result.current).toEqual({ feed: true, chip: true })
 
-            mockFocused = event !== 'tab blur'
-            mockAppActive = event !== 'app background'
-            rerender({})
+            if (event === 'tab blur') {
+                mockFocused = false
+                rerender({})
+            } else {
+                act(() => emitAppState('background'))
+            }
             expect(result.current).toEqual({ feed: false, chip: false })
 
             mockFocused = true
-            mockAppActive = true
+            act(() => emitAppState('active'))
             rerender({})
             expect(result.current).toEqual({ feed: true, chip: true })
         }
