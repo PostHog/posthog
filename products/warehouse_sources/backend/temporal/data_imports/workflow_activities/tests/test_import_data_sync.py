@@ -34,6 +34,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
+    SYNC_RUN_STALLED_MESSAGE,
     WORKER_RESTART_ERROR_MESSAGE,
     ExternalDataSchema,
 )
@@ -350,6 +351,14 @@ class TestJobToContinue(BaseTest):
                 "webhook",
                 True,
             ),
+            (
+                "heartbeat_timeout",
+                ExternalDataJob.Status.FAILED,
+                SYNC_RUN_STALLED_MESSAGE,
+                "incremental",
+                "incremental",
+                True,
+            ),
             ("user_cancel", ExternalDataJob.Status.FAILED, "Sync cancelled by user", "webhook", "webhook", False),
             ("source_error", ExternalDataJob.Status.FAILED, "401 Unauthorized", "webhook", "webhook", False),
             ("completed", ExternalDataJob.Status.COMPLETED, None, "webhook", "webhook", False),
@@ -371,7 +380,7 @@ class TestJobToContinue(BaseTest):
             ),
         ]
     )
-    def test_only_a_job_stopped_by_worker_restarts_hands_its_cursor_to_the_next_job(
+    def test_only_a_job_that_posthog_stopped_hands_its_cursor_to_the_next_job(
         self, _name: str, status: str, latest_error: str | None, previous_sync_type: str, sync_type: str, expected: bool
     ) -> None:
         source = ExternalDataSource.objects.create(
@@ -395,19 +404,19 @@ class TestJobToContinue(BaseTest):
 
         assert [continued.id for continued in jobs_to_continue] == ([previous.id] if expected else [])
 
-    def test_the_chain_stops_at_the_first_job_that_worker_restarts_did_not_stop(self) -> None:
+    def test_the_chain_stops_at_the_first_job_that_posthog_did_not_stop(self) -> None:
         source = ExternalDataSource.objects.create(
             source_id=str(uuid.uuid4()), connection_id=str(uuid.uuid4()), team=self.team, source_type="Stripe"
         )
         schema = ExternalDataSchema.objects.create(name="Charge", team=self.team, source=source, sync_type="webhook")
 
-        def stopped() -> ExternalDataJob:
+        def stopped(latest_error: str = WORKER_RESTART_ERROR_MESSAGE) -> ExternalDataJob:
             return ExternalDataJob.objects.create(
                 team=self.team,
                 pipeline=source,
                 schema=schema,
                 status=ExternalDataJob.Status.FAILED,
-                latest_error=WORKER_RESTART_ERROR_MESSAGE,
+                latest_error=latest_error,
                 schema_snapshot={"sync_type": "webhook"},
             )
 
@@ -415,7 +424,7 @@ class TestJobToContinue(BaseTest):
         completed = ExternalDataJob.objects.create(
             team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.COMPLETED
         )
-        older, newer = stopped(), stopped()
+        older, newer = stopped(SYNC_RUN_STALLED_MESSAGE), stopped()
         job = ExternalDataJob.objects.create(
             team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
         )

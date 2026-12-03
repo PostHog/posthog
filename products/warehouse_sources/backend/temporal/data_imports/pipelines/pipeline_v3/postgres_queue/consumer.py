@@ -1167,9 +1167,10 @@ class DeltaBatchConsumerAdapter:
         so the cursor does not advance, the next run re-extracts the same window, and its
         primary key makes that merge idempotent. Loading is therefore strictly progress.
 
-        The exception is a job that worker restarts stopped: the next job continues its source
-        cursor and does not read those rows again, so this drain is the only way they land. That
-        job may not complete while one of these batches is unloaded (``continued_job_ids``).
+        The exception is a job that PostHog's side stopped (worker restarts, or a heartbeat
+        timeout): the next job continues its source cursor and does not read those rows again, so
+        this drain is the only way they land. That job may not complete while one of these batches
+        is unloaded (``continued_job_ids``).
         """
         if batch.sync_type != DRAINABLE_AFTER_FAILURE_SYNC_TYPE:
             return False

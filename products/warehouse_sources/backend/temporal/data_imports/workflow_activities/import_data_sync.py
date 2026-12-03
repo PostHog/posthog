@@ -39,6 +39,7 @@ from products.warehouse_sources.backend.logic.source_inputs import SourceInputsS
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
+    SYNC_RUN_STALLED_MESSAGE,
     WORKER_RESTART_ERROR_MESSAGE,
     ExternalDataSchema,
     UnsupportedSyncTypeError,
@@ -253,6 +254,12 @@ CONTINUABLE_SYNC_TYPES = frozenset(
 )
 
 
+# The errors of a job that PostHog's side stopped: hand-offs from workers that shut down, or a worker
+# that died or stopped heartbeating. The loader still drains the queued batches of both
+# (`loader_drains_failed_job`), so the next job can continue the cursor without losing a row.
+CONTINUABLE_JOB_ERRORS = frozenset({WORKER_RESTART_ERROR_MESSAGE, SYNC_RUN_STALLED_MESSAGE})
+
+
 # Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
 # batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
 MAX_CONTINUED_JOBS = 20
@@ -272,7 +279,7 @@ def _import_shutdown_grace_seconds() -> float:
 
 @database_sync_to_async_pool
 def _jobs_to_continue(job: ExternalDataJob, schema: ExternalDataSchema) -> list[ExternalDataJob]:
-    """The jobs before this one that worker restarts stopped, newest first, when this job can continue their cursor.
+    """The jobs before this one that PostHog's side stopped, newest first, when this job can continue their cursor.
 
     This job continues the cursor of the first one. Each job of the chain continued the one before
     it, so the rows before that cursor are in the queued batches of all of them. The job finalizer
@@ -292,7 +299,7 @@ def _jobs_to_continue(job: ExternalDataJob, schema: ExternalDataSchema) -> list[
     )
     chain: list[ExternalDataJob] = []
     for previous in previous_jobs:
-        if previous.status != ExternalDataJob.Status.FAILED or previous.latest_error != WORKER_RESTART_ERROR_MESSAGE:
+        if previous.status != ExternalDataJob.Status.FAILED or previous.latest_error not in CONTINUABLE_JOB_ERRORS:
             break
         # A cursor belongs to the query that wrote it, and another sync type reads the source with another query.
         if (previous.schema_snapshot or {}).get("sync_type") != schema.sync_type:
