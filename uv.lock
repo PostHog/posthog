@@ -6465,7 +6465,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.10.1" },
+    { name = "posthoganalytics", specifier = "==8.11.0" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6635,16 +6635,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.10.1"
+version = "8.11.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f9/d5/eef8aae35e38c1659590d2515fc438135a3318d9b63b710e5b3187ec9824/posthoganalytics-8.10.1.tar.gz", hash = "sha256:8d8df6a7d007c6344852e9a086e5fccd6bf883b947620e0aadf3558c19504e45", size = 571653, upload-time = "2026-12-02T20:21:53.851Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/9c/ce652fedd7ca2e388f6766a9d759a96459c0d03ff7783ab4fa53162a7bff/posthoganalytics-8.11.0.tar.gz", hash = "sha256:8f41d07d7af2a1e1d479306a380173f60d42a723dd7ff9d50ae1bf9bd7df7578", size = 577096, upload-time = "2026-12-03T11:23:53.526Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/db/eb6ff68c56b37aeb95f3daae89b5ca43448ace2f01786fc33583170e1204/posthoganalytics-8.10.1-py3-none-any.whl", hash = "sha256:79690c7b713c3d621d40b6618e5bc9302372e90a43a3b1cc5c1d19c61602d9b0", size = 655281, upload-time = "2026-12-02T20:21:52.136Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/14/02ece668e6197748835862bcefd2089e66ba120bea4210d7c0f83e114082/posthoganalytics-8.11.0-py3-none-any.whl", hash = "sha256:61afa0a77268e938a35d4e1698856c85c59a9e4a200edb83298f834989f7f714", size = 661428, upload-time = "2026-12-03T11:23:51.48Z" },
 ]
 
 [[package]]
