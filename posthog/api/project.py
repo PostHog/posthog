@@ -136,12 +136,6 @@ from posthog.project_creation_limits import (
     organization_project_limit_reached,
 )
 from posthog.scopes.catalog import APIScopeObjectOrNotSupported
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
 from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
 
@@ -174,6 +168,12 @@ from products.notifications.backend.facade.api import (
     NotificationType,
     TargetType,
     create_notification,
+)
+from products.session_replay.backend.data_retention import (
+    VALID_RETENTION_PERIODS,
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
 )
 
 logger = structlog.get_logger(__name__)
