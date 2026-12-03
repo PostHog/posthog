@@ -1131,7 +1131,7 @@ def lookup_invite_for_saml(email: str, saml_relay_state: str) -> Optional[Organi
     )
     # The same holds for an invite that the exclusive membership rule refuses. A failed login there could
     # lock the person out of the organization they must leave first.
-    existing_user = User.objects.filter(email__iexact=email).first() if invite else None
+    existing_user = EmailLookupHandler.get_user_by_email(email, is_active=None) if invite else None
     if invite and existing_user and exclusive_membership_conflict(existing_user.id, invite.organization):
         return None
     return invite
