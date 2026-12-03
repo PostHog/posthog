@@ -690,7 +690,7 @@ def get_kwargs_for_client(
 def is_file_backed_user(creds: ClickHouseCredentials, user: str | None) -> bool:
     # True when the resolved connection authenticates as a user whose credential comes from a
     # rotating token file. The readonly path resolves to its own static credentials, so it keeps
-    # the static password. connection_creds returns None for the logs cluster's own user.
+    # the static password.
     return bool(creds.password_file) and user == creds.user
 
 
