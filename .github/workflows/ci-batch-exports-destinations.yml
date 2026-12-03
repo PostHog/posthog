@@ -11,6 +11,13 @@
 #   WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
 # Every workflow in this repo can read org secrets, so only the two Snowflake steps below name them.
 #
+# They point at a CI-only Snowflake account with no production data:
+#   service user WAREHOUSE_DESTINATIONS_CI_USER (TYPE = SERVICE, RSA key only),
+#   role WAREHOUSE_DESTINATIONS_CI_ROLE (CREATE DATABASE on the account, USAGE on the warehouse),
+#   warehouse WAREHOUSE_DESTINATIONS_CI_WH (XSMALL, AUTO_SUSPEND 60),
+#   resource monitor WAREHOUSE_DESTINATIONS_CI_RM (20 credits a month, suspends at 100%).
+# The role and warehouse secrets must hold these exact uppercase names, because the test fixtures quote them.
+#
 # This check is intentionally not required: a vendor outage must not block merges.
 # It runs on GitHub-hosted runners, so the secrets never reach a Depot runner and Depot needs no egress rule.
 name: Batch exports destinations CI
