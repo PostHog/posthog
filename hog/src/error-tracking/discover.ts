@@ -64,9 +64,8 @@ const DETECTORS: readonly Detector[] = [
         matches: (path, answers) => answers.mapping.has(path),
     },
     {
-        // A bundle counts only when its sourcemap exists, as in posthog-cli. Bundles without one are
-        // skipped without a message in a folder, because most build folders hold some, and with one
-        // in `discover` when the bundle is a path of its own.
+        // A bundle counts only when its sourcemap exists, as in posthog-cli. In a folder, bundles
+        // without one are skipped without a message, because most build folders hold some.
         kind: 'js',
         extensions: JS_EXTENSIONS,
         matches: (path, answers) => hasBundleName(path, JS_EXTENSIONS) && answers.sourcemap.has(path),

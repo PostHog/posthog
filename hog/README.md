@@ -426,7 +426,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 
 Without paths, the commands read `errorTracking.sources` from `posthog.json`, where `ignore` globs skip files. Each folder there must be inside the project. Pass a folder outside it on the command line.
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
-A JavaScript bundle without a sourcemap is skipped, also when you pass it as a path. hog lists it as skipped, and doesn't stop the upload.
+hog skips a JavaScript bundle without a sourcemap. A bundle you pass as a path is also listed as skipped.
 `--kind` skips detection.
 hog skips a bundle whose sourcemap is outside the selected paths and never opens that map, so it never reads, rewrites, uploads or deletes a file elsewhere.
 
