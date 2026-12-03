@@ -930,6 +930,8 @@ def _resolve_sandbox_backend(
     requested_template = (state or {}).get("sandbox_template")
     if requested_template not in (None, SandboxTemplate.DEFAULT_BASE.value):
         return "modal"
+    if (state or {}).get("wizard_config") is not None:
+        return "modal"
     if has_user_custom_image or task_runtime == Task.Runtime.PI:
         return "modal"
 
@@ -1147,7 +1149,24 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            custom_image = sandbox_environment.custom_image
+            network_only = profile is not None and profile.network.picked_environment_network_only
+            if network_only:
+                # Imported here: workflow_tasks reaches this module back through the serializers.
+                from products.tasks.backend.logic.services.workflow_tasks import (
+                    WorkflowTaskSandboxEnvironmentInvalid,
+                    validate_sandbox_environment,
+                )
+
+                # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
+                try:
+                    validate_sandbox_environment(task.team_id, sandbox_environment_id)
+                except WorkflowTaskSandboxEnvironmentInvalid as error:
+                    raise TaskInvalidStateError(
+                        str(error),
+                        {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
+                        cause=error,
+                    )
+            custom_image = None if network_only else sandbox_environment.custom_image
             if custom_image is not None:
                 has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
@@ -1167,6 +1186,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                     )
             if profile is not None and sandbox_environment.internal:
                 allowed_domains = _profile_allowed_domains(profile.network)
+            elif profile is not None and NetworkAccess.FULL not in profile.network.levels:
+                raise TaskInvalidStateError(
+                    f"Task profile {profile.key} does not accept sandbox environment {sandbox_environment_id}",
+                    {"sandbox_environment_id": sandbox_environment_id, "profile": profile.key},
+                    cause=RuntimeError(
+                        f"Task profile {profile.key} limits network access, so its runs cannot use a picked environment"
+                    ),
+                )
             elif sandbox_environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL:
                 allowed_domains = None
             else:
