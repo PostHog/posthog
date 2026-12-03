@@ -1,12 +1,8 @@
 # PostMono's policy for PostHog's backend tests. tools/postmono/README.md documents the format.
-# Nothing reads this file in CI yet. The switch PR wires `postmono pick` in once the evidence gate in
-# tools/postmono-replay passes; there is no shadow job.
-# Paths come from the `backend` and `legacy` filters in .depot/workflows/ci-backend.yml and the rules in
-# .github/scripts/turbo-discover.js, which keep deciding until PostMono takes over.
+# Paths mirror the `backend` and `legacy` filters in .depot/workflows/ci-backend.yml and .github/scripts/turbo-discover.js.
+# Stage rows defer kinds to later stages. `postmono check` validates this file.
 
 [admit]
-# The files that start the plan: the backend filter, plus PostMono's policy and the evidence producers. Once the
-# discover job always starts, this list is the start rule.
 paths = [
   "ee/**", "!ee/frontend/**",
   "common/__init__.py", "common/hogql_parser/**", "common/hogvm/**", "common/ingestion/**",
@@ -15,7 +11,7 @@ paths = [
   "packages/personhog-proto/**", "packages/owners-yaml/**",
   "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
   "posthog/**",
-  # The product files the backend filter starts the jobs for. A product's other inputs join (below).
+  # The product files the backend filter starts jobs for. Other product inputs are in `joins`.
   "products/**/backend/**", "products/**/*.py", "products/*/package.json", "products/*/turbo.json",
   "products/*/manifest.tsx", "products/isolation_baseline.txt", "products/db_routing.yaml",
   "products/feature_flags/mcp/tools.yaml", "products/tasks/mcp/tools.yaml",
@@ -31,11 +27,11 @@ paths = [
   "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
   "bin/wait-for-docker", "bin/ci-wait-for-docker",
   "postmono.toml", "tools/postmono/**",
-  # The evidence and facts producers. A change to one runs everything through [run_all].
+  # The evidence producers. A change to one runs everything through [run_all].
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
   ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
   ".github/scripts/hoglint_run.py", ".github/scripts/postmono_links.py",
-  # The hogli commands and Hoglint files that other jobs of the workflow run. See start_only.
+  # Files that other jobs of the workflow run. See start_only.
   "tools/hogli/**", "hogli.yaml", "tools/hogli-commands/hogli_commands/db_schema.py",
   "tools/hogli-commands/hogli_commands/prechecks.py", "tools/hogli-commands/hogli_commands/telemetry_props.py",
   "tools/hogli-commands/hogli_commands/hint_hook.py", "tools/hogli-commands/hogli_commands/hints.py",
@@ -43,54 +39,32 @@ paths = [
   "tools/owners/**", "hoglint.ledger", "hoglint.exceptions.toml",
   "!**/*.md", "!**/*.mdx",
 ]
-# Files that start the plan but that no backend test acts on, so they ask for nothing themselves. Alone they run
-# nothing, as today. Beside a joining file they start the plan, as the backend filter starts the jobs, and the joining
-# file counts. Beside a product test they still make the cascade untrusted, because `[units] tests_beside` judges
-# every changed file.
+# No backend test acts on these files, so alone they run nothing. Beside a product test they still make the
+# cascade untrusted, because `[units] tests_beside` judges every changed file.
 start_only = [
   ".depot/actions/**", "!.depot/actions/setup-uv/**",
   "tools/hogli/**", "hogli.yaml", "tools/hogli-commands/**", "tools/owners/**",
   "hoglint.ledger", "hoglint.exceptions.toml",
-  # No test reads an owners file. Under products/, Hoglint's tree, the default recipes and owners-yaml's conformance
-  # cases, it still counts toward what its directory runs (isProductInputFile, watchedPolicyChanges, the turbo.json
-  # backend:test inputs of ai_observability and of the owners-yaml lib).
+  # No test reads an owners file. The excluded trees count it as an input of their own directory.
   "**/owners.yaml", "!products/**", "!tools/hoglint/**",
   "!packages/llm-normalizer/src/normalizer/recipe/default_recipes/**", "!packages/owners-yaml/conformance/**",
 ]
-# Product inputs that start no backend job: the backend filter excludes them (vendors, .mdx) or never lists them
-# (mcp, services, eval, product.yaml, owners files outside backend/, loose files such as products/ruff.toml). Once
-# another file started the jobs, turbo-discover.js counts them: a file outside a product's frontend and test
-# directories toward its product (isProductInputFile), any file under its backend/ too (isUndeclaredProductInput),
-# and a loose file toward every product (products_root). Markdown that is not a prompt counts nowhere, unless a
-# turbo.json backend:test input names it (joins_always, and the owners-yaml lib below).
-# products/desktop and products/mobile have no backend tests.
+# Product inputs that start no backend job but count once another file started the jobs, as in turbo-discover.js
+# (isProductInputFile, isUndeclaredProductInput). products/desktop and products/mobile have no backend tests.
 joins = [
   "products/*/**", "!products/*/**/frontend/**", "!products/*/**/tests/**", "!products/*/**/test/**",
   "!products/*/**/__pycache__/**",
   "products/*/backend/**", "!products/*/backend/**/__pycache__/**",
   "products/*",
   "!**/*.md", "!products/desktop/**", "!products/mobile/**",
-  # The owners-yaml lib's turbo.json input, for its Markdown, which fires the `libs` reach. A legacy edit never counts a
-  # lib (legacyMustRunProducts keeps products only), so this is a plain join.
+  # The owners-yaml lib's turbo.json input, so its Markdown fires the `libs` reach.
   "packages/owners-yaml/conformance/**",
 ]
-# With a [shared] change, turbo-discover.js still runs the product of a changed file under its backend/
-# (isUndeclaredProductInput, productsWithUndeclaredInputChanges into mustRunProducts), with no cascade. The other
-# joining files, vendors and owners files outside backend/ included, count for nothing then. A deleted Python file
-# under products/ still makes every unit run, joining or not: legacyMustRunProducts walks importers, and
-# deletedProductPythonFiles reads every deletion under products/. The core does that for any deleted file under a unit
-# that the graph covers, so it needs no path here.
-# Over-run beside a [shared] change, stated: an admitted product file that is no Turbo backend:test input (a
-# snapshot, a YAML or JSON file under backend/) still reaches its unit's importers, as every changed unit file does.
-# The legacy path runs that product alone (productsWithUndeclaredInputChanges) and walks importers only from the
-# products Turbo reports (legacyMustRunProducts). Matching it needs the Turbo input set per unit, and it narrows the
-# plan, so it waits for its own decision.
+# Beside a [shared] change, turbo-discover.js still runs the product of a changed file under backend/.
+# Over-run: any admitted file under backend/ also reaches its unit's importers. Narrowing it needs its own decision.
 joins_with_shared = ["products/*/backend/**"]
-# Turbo backend:test inputs (turbo.json `inputs`) that start no backend job. Once another file started the jobs,
-# Turbo's affected query reports their package whatever else changed, and with a [shared] change legacyMustRunProducts
-# still runs that product and its import dependents. So they are placed beside a [shared] change too. The root
-# turbo.json gives every product `../../common/**/*.py`, which [run_all] claims. The other lines are the product
-# turbo.json inputs that [admit]'s `!**/*.md` and `!**/*.mdx` drop.
+# Turbo backend:test inputs that start no backend job. Turbo counts them whatever else changed, so they join
+# beside a [shared] change too.
 joins_always = [
   "common/**/*.py",
   "products/ai_observability/shared/**", "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
@@ -104,47 +78,28 @@ runtime = [
 ]
 
 [units]
-# Every product directory is a unit, also one whose package has no backend:test task or only an echo stub (billing,
-# persons, session_replay, toolbar and others). turbo-discover.js never lists those (getAllProducts,
-# testlessProducts), so today a diff whose only product file sits in one runs nothing. PostMono cascades it like any
-# other non-isolated unit. This over-run is stated, not matched: matching needs a reader for the backend:test scripts,
-# and it narrows the plan, so it waits for its own decision.
-# That cascade walks importers, so a deleted file under any unit beside it, or in the testless unit itself, makes every
-# unit `uncertain` from ready on. The after_full_pass rows defer `unit_cascade`, not `uncertain`, so this holds after a
-# full pass too.
+# Every product directory is a unit, also one with no backend:test task.
+# Over-run: turbo-discover.js runs nothing for those (testlessProducts). Narrowing it needs its own decision.
 glob = "products/*"
 # Test modules and snapshots only. backend/test/utils.py is not one: core loads it by name.
-# Over-run, stated: a file under a unit's tests/ or test/ directory outside backend/ that no turbo.json backend:test
-# input names (dags/tests/, for one) counts for its unit like any other unit file. turbo-discover.js counts it toward
-# no product: isProductInputFile skips tests/ and test/ directories, and isUndeclaredProductInput reads backend/ only.
-# So for one alone today runs nothing, where PostMono runs its unit, and a non-isolated unit's cascade on top. A
-# deleted one walks importers too (for an isolated unit a deleted file is a contract change), so every unit runs as
-# `uncertain`. Matching needs these files told apart from the tests under backend/, and it narrows the plan, so it
-# waits for its own decision.
-# Over-run, stated: a deleted test module or snapshot of an isolated unit is a contract change, so Django gets a
-# `unit_cascade` and runs in full at ready before a full pass and at recovery. turbo-discover.js sees test files only
-# there (productCascadePhase 1), trusts the selector and runs its subset. Matching needs a row that keeps Django out of
-# a cascade whose changed files are all tests, and it narrows the plan, so it waits for its own decision.
+# Over-run: a test file outside backend/ (dags/tests/) counts for its unit, and a deleted test of an isolated unit
+# is a contract change. turbo-discover.js counts neither. Narrowing either needs its own decision.
 tests = ["**/test_*.py", "**/*_test.py", "**/__snapshots__/*.ambr"]
 models = ["**/models.py", "**/models/**", "**/migrations.py", "**/migrations/**"]
 # Skills data is read by its own product and the [[inputs]] readers below, and core cannot reach it.
 data = ["products/*/skills/**", "!**/*.py"]
-# What may change beside test files while the test cascade stays one a stage can defer (productCascadePhase in
-# turbo-discover.js): Markdown other than a product prompt, and frontend code. Any other file breaks that trust.
+# Files that may change beside tests while a stage can still defer the test cascade (productCascadePhase).
 tests_beside = ["**/*.md", "**/*.mdx", "!products/*/**/prompts/**/*.md", "frontend/**", "products/*/frontend/**"]
 subset_from = "selector"
 
 [suites.django]
-# Over-run, stated: `poe` is the legacy-mode leg (persons-on-events off), which ci-backend.yml runs only for an event
-# other than pull_request (RUN_LEGACY_MODE_LEG). A stage row defers kinds, never a variant, so a plan on a pull request
-# still runs `poe`, in full or as its subset. Matching needs a way for a stage to leave out a variant, which the core
-# does not have, so it waits for its own decision.
+# Over-run: ci-backend.yml runs `poe` only outside pull_request, but a stage cannot defer a variant. Narrowing it
+# needs its own decision.
 variants = ["core", "temporal", "poe", "compat"]
 subset_from = "selector"
 # Dagster Python: ci-dagster.yml runs its tests, and no module Django loads imports posthog.dags.
 empty_ok = ["posthog/dags/**/*.py"]
-# Documentation may sit beside it (isDagsterOnlyLegacyEdit in turbo-discover.js). The core Markdown that Django
-# reads at runtime is admitted, so it still counts against the exemption.
+# Matches isDagsterOnlyLegacyEdit in turbo-discover.js.
 empty_ok_beside = ["**/*.md", "**/*.mdx"]
 
 [shared]
@@ -163,19 +118,13 @@ paths = [
   ".github/clickhouse-versions.json",
   "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
   "bin/wait-for-docker", "bin/ci-wait-for-docker",
-  # The legacy filter's other files (pyproject.toml, uv.lock, products/__init__.py, products/conftest.py and
-  # products/db_routing.yaml) stay out. Each one makes the selector request a full run, and on a draft
-  # turbo-discover.js answers a full-run request with no Django at all. Here the draft row then defers `selected`, as
-  # today, and [run_all] runs everything from ready on.
+  # The legacy filter's other files stay out. Each makes the selector request a full run, which drafts answer
+  # with no Django, and [run_all] covers them from ready on.
 ]
 
 [run_all]
-# Over-run, stated: from ready on, a [run_all] file runs Django in full, where turbo-discover.js often runs only the
-# selector's subset. Beside a direct legacy edit it trusts the selector unless the selector requests a full run, and
-# common/**/*.py outside the selector's full-run patterns and the default recipes request none. After a full pass it
-# waives an untrusted product cascade and the full-run request of pyproject.toml, uv.lock, products/__init__.py,
-# products/conftest.py and products/db_routing.yaml. Matching needs [run_all] to leave Django to the selector there, and
-# it narrows the plan, so it waits for its own decision.
+# Over-run: a [run_all] file runs Django in full, where turbo-discover.js often runs only the selector's subset.
+# Narrowing it needs its own decision.
 paths = [
   "postmono.toml", "tools/postmono/**", "uv.lock", "pyproject.toml",
   # Hoglint's policy and engine: the graph evidence would judge the change that made it.
@@ -186,11 +135,9 @@ paths = [
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
   ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
   ".github/scripts/hoglint_run.py", ".github/scripts/postmono_links.py",
-  # Every product's turbo.json backend:test task takes ../../common/**/*.py as an input, so turbo-discover.js runs
-  # every product.
+  # Every product's turbo.json backend:test task takes ../../common/**/*.py as an input.
   "common/**/*.py",
-  # No backend test reads them, but they are an input of ai_observability's turbo.json, and turbo-discover.js runs
-  # everything for that non-isolated product.
+  # An input of ai_observability's turbo.json. That product is not isolated, so everything runs.
   "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
 ]
 
@@ -212,25 +159,12 @@ units = ["signals"]
 graph = { kind = "graph", file = "hoglint-evidence.json" }
 selector = { kind = "selector", file = "selection.postmono.json" }
 schema = { kind = "reach", file = "schema-impact.json", triggers = ["frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py"] }
-# Over-run, stated, in four cases. turbo-discover.js counts a lib only when no legacy file changed
-# (legacyMustRunProducts keeps products only), but the libs reach also fires beside a [shared] change. From ready on it
-# then runs the lib's importers and Django in full, and the `libs` stage rows keep a product test cascade's units.
-# Beside a trusted product cascade, the lib cascade keeps the product reason, so turbo-discover.js runs only the
-# selector's Django subset, and the reach runs Django in full. After a full pass, turbo-discover.js also waives an
-# untrusted product cascade beside a lib change and runs only the selector's subset, and the reach still runs Django in
-# full. Skipping the reach in those cases would match it, and it narrows the plan, so it waits for its own decision.
-# The trigger is every file of the package, but Turbo counts the lib only for its backend:test inputs
-# (packages/owners-yaml/turbo.json). For any other file, such as owners.schema.json or LICENSE, turbo-discover.js keeps
-# the set of products the diff reached and narrows the product matrix to it after a full pass, while the `libs` stage
-# rows keep every unit of the cascade. Matching needs the trigger to follow the lib's Turbo inputs without a hand list
-# here, and it narrows the plan, so it waits for its own decision too.
+# Over-run: the reach also fires beside a [shared] change and for package files that are no Turbo input of the lib,
+# where turbo-discover.js often runs only the selector's subset. Narrowing it needs its own decision.
 libs = { kind = "reach", file = "lib-importers.json", triggers = ["packages/owners-yaml/**"] }
-# The tracked symlinks under products/ (.github/scripts/postmono_links.py --under products/). The reader keeps a
-# product's links only when the product's package has a backend:test script, as turbo-discover.js does.
-# Over-run, stated: a link's path is placed beside a [shared] change too, so a changed link target runs the link's
-# unit and its importers. With a legacy edit turbo-discover.js never looks at links (only decideProductChange calls
-# linksToChangedFiles). Skipping links beside [shared] would match it, and it narrows the plan, so it waits for its own
-# decision.
+# Tracked symlinks under products/, kept only for products with a backend:test script, as turbo-discover.js does.
+# Over-run: links also count beside a [shared] change, where turbo-discover.js ignores them. Narrowing it needs its
+# own decision.
 links = { kind = "links", file = "links.json" }
 
 # A row defers kinds for groups ("units" or a suite id) to a named `later` stage. "*" is every kind the
@@ -258,13 +192,9 @@ later = "ready"
 why = "drafts run only the Django subset"
 
 [[stages.defer]]
-# On a draft the selector runs only for a legacy edit (`needs.changes.outputs.legacy` in ci-backend.yml), so a draft
-# with no [shared] file has no Django subset to run.
-# Over-run, stated: when the selector requests a full run (posthog/test/**, a settings module, requirements-dev.txt, a
-# crosslang data file) and a [shared] file changed, turbo-discover.js runs no Django on a draft, but this row keeps
-# `selected`, so the subset runs. Deferring `selected` everywhere on a full-run request would drop the subset that a
-# ready push runs after a full pass, where turbo-discover.js waives the request. Matching needs a row condition on the
-# full-run request, and it narrows the plan, so it waits for its own decision.
+# On a draft the selector runs only for a legacy edit, so a draft with no [shared] file has no subset to run.
+# Over-run: with a full-run request and a [shared] change, this row keeps the subset where turbo-discover.js runs
+# no Django. Narrowing it needs its own decision.
 groups = ["django"]
 kinds = ["selected"]
 later = "queue"
@@ -272,18 +202,12 @@ unless_shared = true
 why = "drafts run the Django subset only for a shared change"
 
 [[stages]]
-# Over-run, stated: beside a [shared] change, turbo-discover.js sees a direct legacy edit and trusts the selector. So
-# Django runs the selector's subset unless the selector requests a full run, and the product matrix narrows to the
-# products Turbo reports, all their importers and the selector's products (legacyMustRunProducts). Here a non-isolated
-# unit's code change still gives every unit and Django a `unit_cascade` or `model_cascade`, and an isolated unit's
-# contract change gives Django one. Before a full pass, and at recovery always, all of them run in full. Matching needs
-# a row that applies only when a [shared] file changed, and it narrows the plan, so it waits for its own decision.
+# Over-run: beside a [shared] change, cascades run in full where turbo-discover.js trusts the selector. Narrowing
+# it needs its own decision.
 name = "ready"
 
 [[stages.defer]]
-# turbo-discover.js takes one hop from a contract change on a product-only diff (contractCascadeIsDirect).
-# When the diff also edits core it walks every hop from every changed product, isolated or not and contract or
-# internal (legacyMustRunProducts).
+# Matches contractCascadeIsDirect and legacyMustRunProducts in turbo-discover.js.
 groups = ["units"]
 kinds = ["transitive_dependent"]
 later = "queue"
@@ -297,12 +221,8 @@ later = "queue"
 why = "the selector's subset runs; the queue runs the rest"
 
 [[stages.defer]]
-# A schema change runs every product in turbo-discover.js: its `schema` reason replaces the product cascade's,
-# and only a product cascade may narrow the product matrix.
-# A lib change keeps the product reason, but when core imports the lib, turbo-discover.js drops the set the diff reached
-# (`diffProducts = null`), so it never narrows the product matrix either. Core imports owners-yaml, the only `libs`
-# trigger, so `libs` counts here for units. Django keeps the selector's subset, because the product reason stays. The
-# `libs` line in [evidence] states the over-run for a package file that is no Turbo input of the lib.
+# turbo-discover.js never narrows the product matrix after a schema change, or after a change to a lib that core
+# imports (owners-yaml). Django keeps the selector's subset for a lib change.
 groups = ["units"]
 kinds = ["test_cascade"]
 later = "queue"
@@ -317,8 +237,7 @@ unless_triggered = ["schema"]
 why = "the selector's subset runs; the queue runs the rest"
 
 [[stages.after_full_pass]]
-# The same `schema` reason keeps turbo-discover.js from waiving the full run after a full pass. The waived cascade
-# narrows the product matrix to the set the diff reached, so a lib change core imports keeps it whole (see above).
+# A schema change blocks the full-run waiver, and a lib that core imports keeps the product matrix whole.
 groups = ["units"]
 kinds = ["selector_full", "unit_cascade", "model_cascade"]
 later = "queue"
