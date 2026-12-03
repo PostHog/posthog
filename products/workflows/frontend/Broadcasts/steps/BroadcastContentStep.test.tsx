@@ -278,7 +278,7 @@ describe('BroadcastContentStep', () => {
             expect(statusReads).toBe(0)
         })
 
-        it('drops the sent banner once the email changes or a retry fails', async () => {
+        it('drops the sent banner once the email changes or a retry starts', async () => {
             useMocks(boundary())
             await openDraftFrom('survey_respondents')
             await userEvent.click(await screen.findByText('Send me a test'))
@@ -290,8 +290,14 @@ describe('BroadcastContentStep', () => {
             broadcastWizardLogic({ id: 'new' }).actions.setEmail(EMAIL)
             expect(await screen.findByText(/Sent from the PostHog test sender/)).toBeInTheDocument()
             provisionWorks = false
+            let releaseProvision = (): void => {}
+            provisionGate = new Promise((resolve) => {
+                releaseProvision = resolve
+            })
             await userEvent.click(screen.getByText('Send me a test'))
             await waitFor(() => expect(provisioned).toBe(2))
+            expect(screen.queryByText(/Sent from the PostHog test sender/)).not.toBeInTheDocument()
+            releaseProvision()
             await expectLogic(broadcastTestSendLogic({ id: 'new' })).toDispatchActions(['sendSandboxTestFailure'])
             expect(screen.queryByText(/Sent from the PostHog test sender/)).not.toBeInTheDocument()
             expect(submitted).toHaveLength(1)
