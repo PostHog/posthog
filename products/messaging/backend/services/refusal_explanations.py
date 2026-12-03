@@ -44,7 +44,11 @@ def recipient_unreachable() -> RefusalExplanation:
 
 
 def _restore_archived(team_id: int) -> str:
-    return f"If it's archived, restore it first from {absolute_uri(f'/project/{team_id}/workflows?status=archived')}."
+    return (
+        f"If it's archived, restore it first from {absolute_uri(f'/project/{team_id}/workflows?status=archived')}. "
+        "A workflow made for an email sent without a saved template isn't in that list, so set its `status` to "
+        "`draft` with the workflows API instead."
+    )
 
 
 def workflow_off(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
@@ -63,7 +67,7 @@ def workflow_refused(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
         "This email's workflow is turned off, archived or deleted, or its trigger changed.",
         fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')} and enable "
         f"it. {_restore_archived(team_id)} If its trigger changed, restore the last version with the API trigger "
-        "from the workflow's History tab, bring over any later changes to its email, and publish it. If the "
+        "from the workflow's History tab, redo any changes made since that version, and publish it. If the "
         "workflow was deleted, make the email's template transactional again. An email sent without a saved "
         "template gets a new workflow when you send it again. Then send the email again.",
         docs_url=ERRORS_DOCS,
