@@ -10,6 +10,7 @@ from uuid import UUID
 import structlog
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationNotFound
@@ -80,6 +81,14 @@ UPSTREAM_PROVIDER_FAILURE_MESSAGE = (
 )
 UPSTREAM_PROVIDER_ERROR_STATUS_PATTERN = re.compile(r"\bapi error:\s*(?:429|5\d\d)\b", re.IGNORECASE)
 SANDBOX_TASK_SPEND_LIMIT_MARKER = "this agent run reached its spend limit"
+# The agent server stores a failure as "<error_type>: <message>", and the card shows only the message.
+_ERROR_TYPE_PREFIX_PATTERN = re.compile(r"^[a-z]+(?:_[a-z]+)+:\s+")
+# A thread reply starts the next run, so the card drops "start the task again" and keeps any settings link after it.
+_START_TASK_AGAIN_PATTERN = re.compile(
+    r"(?:,\s*then|\.\s*then|\.)\s*start the task again\.?(?:\s+(?P<url>https?://\S+))?$", re.IGNORECASE
+)
+_SENTENCE_BREAK_PATTERN = re.compile(r"(?<=\.)\s+")
+_ERROR_TEXT_LIMIT = 200
 DEFAULT_FAILURE_RECOVERY_HINT = (
     "Reply in this thread with `retry` to try again from the latest checkpoint, "
     "or add the missing details and I'll re-plan before continuing."
@@ -103,6 +112,8 @@ _BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_form
 # Slack closed the stream, so every later append and the stop call fail the same way.
 _STREAM_ENDED_ERROR_CODE = "message_not_in_streaming_state"
 _MESSAGE_NOT_FOUND_ERROR_CODE = "message_not_found"
+# The reaction or its message is already gone, so there is nothing left to remove.
+_ABSENT_REACTION_ERRORS = frozenset({"no_reaction", _MESSAGE_NOT_FOUND_ERROR_CODE})
 
 
 class ReplyKind(StrEnum):
@@ -182,7 +193,7 @@ def _status_chunks(task_updates: list[dict[str, Any]] | None, markdown_text: str
 
 
 def _format_task_error(error: str) -> str:
-    error = error.strip()
+    error = _ERROR_TYPE_PREFIX_PATTERN.sub("", error.strip(), count=1)
     if not error:
         return "Unknown error"
 
@@ -193,6 +204,18 @@ def _format_task_error(error: str) -> str:
         return UPSTREAM_PROVIDER_FAILURE_MESSAGE
 
     return error
+
+
+def _split_fix_steps(error: str) -> tuple[str, str | None]:
+    start_again = _START_TASK_AGAIN_PATTERN.search(error)
+    if start_again is None:
+        return error, None
+    sentences = _SENTENCE_BREAK_PATTERN.split(error[: start_again.start()], maxsplit=1)
+    summary = sentences[0].rstrip(".") + "."
+    fix_steps = [sentences[1].rstrip(".") + "."] if len(sentences) > 1 else []
+    if start_again["url"]:
+        fix_steps.append(start_again["url"])
+    return summary, " ".join(fix_steps) or None
 
 
 @dataclass(frozen=False)
@@ -303,7 +326,6 @@ class SlackThreadHandler:
         self._team_id_looked_up = False
         self._client: WebClient | None = None
         self._bot_user_id: str | None = None
-        self._fork_flag: bool | None = None
         self._shared_channel_off: bool | None = None
         self._last_answer: _PostedAnswer | None = None
         # Safe to keep for the handler's life: each activity call builds a fresh handler.
@@ -432,18 +454,13 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` outside the rollout.
+        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
-        nothing to describe off the integration lookup behind the flag — the same
-        bargain `_footer_block` makes.
+        nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        # Memoized like the sibling gates: a reply asks for this up to three times, and
-        # the flag is evaluated remotely.
-        if self._fork_flag is None:
-            self._fork_flag = is_slack_app_forking_enabled(integration)
-        if not self._fork_flag:
+        if not is_slack_app_forking_enabled(integration):
             return None
         return fork_menu_element(integration.id)
 
@@ -577,6 +594,26 @@ class SlackThreadHandler:
             )
         except Exception as e:
             logger.warning("slack_update_reaction_failed", error=str(e))
+
+    def clear_working_reaction(self) -> None:
+        """Remove the :eyes: from the message this turn answers, once the answer is in the thread.
+
+        The activity that posts the answer does not run again for the same answer, so a rate-limited
+        removal retries here. It uses a client of its own, so that the posts of this handler keep
+        their own retry policy. Slack refuses a rate-limited request without acting on it, which makes
+        the retry safe.
+        """
+        target_ts = self.turn_person_message_ts
+        if not target_ts:
+            return
+        try:
+            client = SlackIntegration(self._get_integration()).client
+            client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=1))
+            client.reactions_remove(channel=self.context.channel, timestamp=target_ts, name="eyes")
+        except Exception as e:
+            if isinstance(e, SlackApiError) and e.response.get("error") in _ABSENT_REACTION_ERRORS:
+                return
+            logger.warning("slack_clear_working_reaction_failed", error=str(e))
 
     def start_status_stream(
         self,
@@ -1047,13 +1084,17 @@ class SlackThreadHandler:
     ) -> None:
         """Post the error message. The session link is in the footer."""
         header = "*The hedgehog hit a snag* :hedgehog: :boom:"
-        error = _format_task_error(error)
-        truncated_error = error[:200] if len(error) > 200 else error
+        summary, fix_steps = _split_fix_steps(_format_task_error(error))
+        truncated_error = summary[:_ERROR_TEXT_LIMIT]
 
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
             {"type": "section", "text": {"type": "mrkdwn", "text": truncated_error}},
         ]
+        if fix_steps:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": f"*To fix it:* {fix_steps[:_ERROR_TEXT_LIMIT]}"}}
+            )
         if recovery_hint:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": recovery_hint}})
 

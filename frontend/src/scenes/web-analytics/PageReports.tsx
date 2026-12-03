@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 
 import * as xRayPng from '@posthog/brand/hoggies/png/x-ray'
 
@@ -11,6 +11,7 @@ import { LemonInputSelect } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect
 
 import { PageReportDetail } from 'products/web_analytics/frontend/pageReports/PageReportDetail'
 import { PageReportsDirectory } from 'products/web_analytics/frontend/pageReports/PageReportsDirectory'
+import { pageReportSiteLogic } from 'products/web_analytics/frontend/pageReports/pageReportSiteLogic'
 import { pageReportsTeaserLogic } from 'products/web_analytics/frontend/pageReports/pageReportsTeaserLogic'
 
 import { webAnalyticsDateMapping } from './constants'
@@ -105,6 +106,7 @@ export function PageReportsFilters({ tabs }: { tabs: JSX.Element }): JSX.Element
 export function PageReports(): JSX.Element {
     const { hasPageUrl, tiles, isDirectoryEnabled, pageUrl } = useValues(pageReportsLogic)
     const { recordPageReportsVisit } = useActions(pageReportsTeaserLogic)
+    useMountedLogic(pageReportSiteLogic)
 
     useOnMountEffect(() => {
         if (isDirectoryEnabled) {

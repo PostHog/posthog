@@ -329,6 +329,7 @@ class BatchExportInsertIntoInternalStageInputs:
     is_workflows: bool = False
     on_demand: bool = False
     destination_default_fields: list[BatchExportField] | None = None
+    use_new_events_schema: bool = False
 
     @property
     def properties_to_log(self) -> dict[str, typing.Any]:
@@ -483,6 +484,7 @@ async def _stage_query_results(
             extra_query_parameters=extra_query_parameters,
             num_partitions=num_partitions,
             is_workflows=inputs.is_workflows,
+            new_events_schema_opt_in=inputs.use_new_events_schema,
         )
         query_or_model = stage_query.query
         query_parameters = stage_query.parameters
@@ -726,6 +728,7 @@ async def _get_query(
     filters: list[dict[str, str | bool | float | list[str | bool | float] | None]] | None = None,
     num_partitions: int | None = None,
     is_workflows: bool = False,
+    new_events_schema_opt_in: bool = False,
     **parameters,
 ) -> _StageQuery:
     if fields is None:
@@ -782,7 +785,7 @@ async def _get_query(
         else:
             parameters["include_events"] = []
 
-        reads_new_events_table = batch_exports_read_new_events_table(team_id)
+        reads_new_events_table = batch_exports_read_new_events_table(team_id, export_opted_in=new_events_schema_opt_in)
         if reads_new_events_table:
             events_query = await _get_new_events_query(
                 team_id=team_id,
@@ -812,13 +815,16 @@ async def _get_query(
 
     parameters["team_id"] = team_id
 
-    tags = query_tagging.get_query_tags()
-    tags.team_id = team_id
+    batch_export_uuid: uuid.UUID | None = None
     with suppress(Exception):
-        tags.batch_export_id = uuid.UUID(batch_export_id)
-    tags.product = Product.BATCH_EXPORT
-    tags.query_type = "batch_export"
-    parameters["log_comment"] = tags.to_json()
+        batch_export_uuid = uuid.UUID(batch_export_id)
+    query_tagging.tag_queries(
+        team_id=team_id,
+        batch_export_id=batch_export_uuid,
+        product=Product.BATCH_EXPORT,
+        query_type="batch_export",
+    )
+    parameters["log_comment"] = query_tagging.get_query_tags().to_json()
 
     parameters = {**parameters, **extra_query_parameters}
     return _StageQuery(

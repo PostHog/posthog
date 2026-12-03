@@ -39,6 +39,7 @@ expired newest chunks do not take it on every run and the backfill keeps advanci
 
 import os
 import time
+import logging
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -63,7 +64,14 @@ from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.clickhouse.client.execute import KillSwitchLevel, get_kill_switch_level, sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.cloud_utils import is_cloud
-from posthog.dags.common import JobOwners, check_for_concurrent_runs, chunk_ranges
+from posthog.dags.common import (
+    JobOwners,
+    LogContext,
+    ProcessLogContext,
+    check_for_concurrent_runs,
+    chunk_ranges,
+    run_in_processes,
+)
 from posthog.models import Team
 from posthog.models.team.team import DEFAULT_CURRENCY
 from posthog.models.team.team_marketing_analytics_config import TeamMarketingAnalyticsConfig
@@ -304,7 +312,7 @@ class _TeamBudget:
 
 
 def _ensure_chunks(
-    context: dagster.OpExecutionContext,
+    context: LogContext,
     team: Team,
     table: LazyComputationTable,
     build_insert_query: Callable[[], ast.SelectQuery | None],
@@ -400,7 +408,7 @@ def _ensure_chunks(
 
 
 def _ensure_touchpoints_for_team(
-    context: dagster.OpExecutionContext,
+    context: LogContext,
     team: Team,
     filter_test_accounts: bool,
     start: datetime,
@@ -433,7 +441,7 @@ def _ensure_touchpoints_for_team(
 
 
 def _ensure_conversions_for_team(
-    context: dagster.OpExecutionContext,
+    context: LogContext,
     team: Team,
     config: MarketingAnalyticsConfig,
     goals: list,
@@ -501,7 +509,7 @@ def _team_has_cost_sources(team: Team) -> bool:
 
 
 def _ensure_costs_for_team(
-    context: dagster.OpExecutionContext,
+    context: LogContext,
     team: Team,
     start: datetime,
     end: datetime,
@@ -547,7 +555,7 @@ def _ensure_costs_for_team(
                 team,
                 LazyComputationTable.MARKETING_COSTS_PREAGGREGATED,
                 partial(adapter.build_materialization_query, source_id),
-                costs_precompute_ttl_schedule(team),
+                costs_precompute_ttl_schedule(adapter.cost_data_synced_at()),
                 start,
                 end,
                 chunk_days,
@@ -623,9 +631,7 @@ def _plan_team(team: Team) -> _TeamWarmPlan | None:
         return None
 
 
-def _warm_team(
-    context: dagster.OpExecutionContext, plan: _TeamWarmPlan, end: datetime, deadline: float | None = None
-) -> _WarmCounts:
+def _warm_team(context: LogContext, plan: _TeamWarmPlan, end: datetime, deadline: float | None = None) -> _WarmCounts:
     """Warm one planned team's precomputes over the rolling window.
 
     Returns (conversion_teams, costs_teams, failures) increments. Runs in a worker thread of the op's
@@ -737,13 +743,13 @@ def _rotated_for_hour(plans: list[_TeamWarmPlan], end: datetime) -> list[_TeamWa
     return plans[offset:] + plans[:offset]
 
 
-def _warm_teams(context: dagster.OpExecutionContext, team_ids: list[int], end: datetime) -> dict[str, int]:
+def _warm_teams(context: LogContext, team_ids: list[int], end: datetime) -> dict[str, int]:
     """Warm the marketing precompute tables over the rolling window for `team_ids`.
 
     Teams are warmed in parallel (`_warm_team` in a thread pool, `MARKETING_PRECOMPUTE_TEAM_CONCURRENCY`
     workers), which overlaps the ClickHouse INSERTs. Printing each INSERT is CPU-bound Python, so real
     parallelism across teams comes from running shards in separate processes (see
-    `warm_marketing_precompute_shard_op`). Each team warms touchpoints + conversions when it has
+    `warm_marketing_precompute_op`). Each team warms touchpoints + conversions when it has
     conversion goals; costs stay gated on the costs precompute flag plus the team having warehouse tables.
     Every team, and each warming block within it, is isolated — one failure never aborts the rest.
 
@@ -866,13 +872,32 @@ def _shard_count() -> int:
     return min(MAX_SHARDS, max(1, int(os.getenv(SHARDS_ENV_VAR, str(DEFAULT_SHARDS)))))
 
 
-@dagster.op(out=dagster.DynamicOut(dict))
-def split_marketing_precompute_teams_op(context: dagster.OpExecutionContext):
-    """Select the teams to warm and fan them out into team-disjoint shards.
+def _split_into_shards(team_ids: list[int], shards: int, end: datetime) -> list[dict]:
+    buckets: dict[int, list[int]] = {}
+    for team_id in team_ids:
+        buckets.setdefault(team_id % shards, []).append(team_id)
+    return [{"team_ids": buckets[shard_index], "end": end.isoformat()} for shard_index in sorted(buckets)]
 
-    Each shard becomes its own mapped op, a separate subprocess with its own GIL. Printing each INSERT is
-    CPU-bound Python, so threads inside one process queue on the interpreter and real parallelism needs
-    processes. Every shard shares one `end`, so all shards warm the same windows.
+
+def _sum_shard_results(results: list[dict[str, int]]) -> dict[str, int]:
+    total = _empty_result()
+    for result in results:
+        for key in total:
+            total[key] += result[key]
+    return total
+
+
+def _warm_shard(shard: dict) -> dict[str, int]:
+    context = ProcessLogContext(log=logging.getLogger(__name__))
+    return _warm_teams(context, shard["team_ids"], datetime.fromisoformat(shard["end"]))
+
+
+@dagster.op
+def warm_marketing_precompute_op(context: dagster.OpExecutionContext) -> dict[str, int]:
+    """Select the teams to warm, split them into team-disjoint shards, and warm each shard in its own process.
+
+    Printing each INSERT is CPU-bound Python, so threads inside one process queue on the interpreter and
+    real parallelism needs processes. Every shard shares one `end`, so all shards warm the same windows.
     """
     team_ids = list(dict.fromkeys(get_selected_team_ids()))  # dedupe so a repeated id doesn't warm twice
     shards = _shard_count()
@@ -882,30 +907,12 @@ def split_marketing_precompute_teams_op(context: dagster.OpExecutionContext):
     )
     if not team_ids:
         context.log.info(f"marketing_precompute_noop ({SELECTED_TEAM_IDS_ENV_VAR} is empty)")
-        return
-    end = datetime.now(UTC).isoformat()
-    buckets: dict[int, list[int]] = {}
-    for team_id in team_ids:
-        buckets.setdefault(team_id % shards, []).append(team_id)
-    for shard_index in sorted(buckets):
-        yield dagster.DynamicOutput({"team_ids": buckets[shard_index], "end": end}, mapping_key=f"shard_{shard_index}")
+        return _empty_result()
 
-
-@dagster.op
-def warm_marketing_precompute_shard_op(context: dagster.OpExecutionContext, shard: dict) -> dict[str, int]:
-    result = _warm_teams(context, shard["team_ids"], datetime.fromisoformat(shard["end"]))
-    context.add_output_metadata(result)
-    return result
-
-
-@dagster.op
-def summarize_marketing_precompute_op(context: dagster.OpExecutionContext, results: list[dict]) -> dict[str, int]:
-    total = _empty_result()
-    for result in results:
-        for key in total:
-            total[key] += result[key]
+    shard_results = run_in_processes(_warm_shard, _split_into_shards(team_ids, shards, datetime.now(UTC)))
+    total = _sum_shard_results(shard_results)
     context.log.info(
-        f"marketing_precompute_summary shards={len(results)} teams={total['teams']} "
+        f"marketing_precompute_summary shards={len(shard_results)} teams={total['teams']} "
         f"conversion_teams={total['conversion_teams']} costs_teams={total['costs_teams']} "
         f"failures={total['failures']} deferred={total['deferred']}"
     )
@@ -938,9 +945,7 @@ def summarize_marketing_precompute_op(context: dagster.OpExecutionContext, resul
     },
 )
 def marketing_precompute_job():
-    summarize_marketing_precompute_op(
-        split_marketing_precompute_teams_op().map(warm_marketing_precompute_shard_op).collect()
-    )
+    warm_marketing_precompute_op()
 
 
 @dagster.schedule(

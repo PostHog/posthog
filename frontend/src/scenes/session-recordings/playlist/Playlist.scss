@@ -14,8 +14,14 @@
     }
 }
 
-.Playlist__main--stacked .SessionRecordingPlayerWrapper--watch .SessionRecordingPlayerWrapper__player {
-    height: clamp(14rem, 34vh, 32rem);
+.SessionRecordingPlaylistHeightWrapper:has(.Playlist__main--stacked) {
+    height: auto;
+}
+
+.Playlist .Playlist__main--stacked,
+.Playlist__main--stacked {
+    flex: none;
+    height: auto;
 }
 
 .NotebookNode__box .Playlist__list {

@@ -4,7 +4,8 @@ import time
 import uuid
 import asyncio
 import hashlib
-from collections.abc import Sequence
+import functools
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -39,9 +40,11 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
+from posthog.slack.block_actions import BlockActionHandler, block_action_handler_for
+from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.client import sync_connect
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_instance_region
+from posthog.utils import get_instance_region, safe_cache_delete, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.commands.backend.facade import api as commands_api
@@ -49,17 +52,26 @@ from products.security.backend.facade.api import access_refused as security_acce
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
 from products.slack_app.backend import inbox_channel
-from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
+from products.slack_app.backend.analytics import (
+    capture_setting_changed,
+    capture_slack_event,
+    is_internal_install,
+    slack_session_id,
+)
 from products.slack_app.backend.discussion_replies import try_ingest_discussion_reply
+from products.slack_app.backend.error_context import tag_slack_error_context
 from products.slack_app.backend.feature_flags import (
     ASSISTANT_REQUIRED_SCOPES,
     is_slack_app_assistant_enabled,
     is_slack_app_oauth_enabled,
-    is_slack_app_onboarding_enabled,
 )
 from products.slack_app.backend.helpers import local_dev_slack_email
 from products.slack_app.backend.logic import interview_recruitment, reply_suggestions
-from products.slack_app.backend.logic.connect_tool import CONNECT_TOOL_SKIP_ACTION_ID, resume_mention_workflow
+from products.slack_app.backend.logic.connect_tool import (
+    CONNECT_TOOL_SKIP_ACTION_ID,
+    capture_connect_resolved,
+    resume_mention_workflow,
+)
 from products.slack_app.backend.logic.daily_focus import (
     DAILY_FOCUS_OFF_ACTION_ID,
     daily_focus_off_blocks,
@@ -76,6 +88,11 @@ from products.slack_app.backend.logic.inbox_report_actions import (
     SIGNALS_REMOVE_REVIEWER_ACTION_ID,
     SIGNALS_REPORT_STATE_ACTION_IDS,
     SIGNALS_RESOLVE_REPORT_ACTION_ID,
+)
+from products.slack_app.backend.logic.missing_scopes_notice import (
+    MISSING_SCOPES_NOTICE_THROTTLED,
+    notify_missing_scopes,
+    queue_missing_scopes_admin_notice,
 )
 from products.slack_app.backend.logic.onboarding import interactivity as onboarding_interactivity
 from products.slack_app.backend.logic.onboarding.actions import (
@@ -116,7 +133,12 @@ from products.slack_app.backend.services import (
     slack_welcome_messages,
     turn_feedback,
 )
-from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
+from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
+from products.slack_app.backend.services.channel_settings import (
+    channel_untagged_question_mode,
+    may_answer_untagged_question,
+    resolve_channel_untagged_question_mode,
+)
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX, mention_command_redirect
 from products.slack_app.backend.services.integration_resolver import (
     ResolutionResult,
@@ -153,7 +175,6 @@ from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOP
 from products.slack_app.backend.services.slack_settings import (
     resolve_channel_welcome_mode,
     resolve_untagged_followup_mode,
-    resolve_untagged_question_mode,
     set_untagged_question_mode,
 )
 from products.slack_app.backend.services.slack_user_info import (
@@ -167,7 +188,6 @@ from products.slack_app.backend.services.slack_user_info import (
 from products.slack_app.backend.services.slack_user_oauth import (
     build_invite_url,
     find_linked_posthog_user,
-    linked_posthog_distinct_id,
     linked_posthog_user_ids,
     post_link_invite_message,
 )
@@ -242,6 +262,11 @@ NOT_SNOOZABLE_FROM_SLACK = "This alert couldn't be snoozed from Slack. Snooze it
 EDITED_MENTION_WINDOW_SECONDS = 60 * 60
 # Outlives the window, because an expired marker would let an edit start a second run.
 MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
+
+# Outlives Slack's retry window (3 retries over about 5 minutes), so the last retry can still claim the marker.
+EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
+# Outlives the slowest routing attempt, and expires if the worker dies mid-attempt so a later retry is dropped.
+EVENT_IN_FLIGHT_MARKER_TTL_SECONDS = 60
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
 ROUTE_PROXIED = "proxied"
@@ -777,7 +802,8 @@ def _proxy_request_headers(request: HttpRequest) -> dict[str, str]:
     # Drop Host plus the host-identifying forwarded headers so the receiver computes its own
     # host from the new TCP connection rather than mirroring the sender's edge. X-Forwarded-For
     # is intentionally preserved so the original Slack client IP survives the inter-region hop.
-    stripped = {"host", "x-forwarded-host", "forwarded"}
+    # The receiver drops every request with Slack retry headers, so a replayed retry must arrive without them.
+    stripped = {"host", "x-forwarded-host", "forwarded", "x-slack-retry-num", "x-slack-retry-reason"}
     headers = {key: value for key, value in request.headers.items() if key.lower() not in stripped}
     headers[REGION_PROXY_HEADER] = "1"
     return headers
@@ -1568,7 +1594,7 @@ def _mark_message_handled(slack_team_id: str, event: dict[str, Any], handled_as:
         cache.set(cache_key, handled_as, timeout=MESSAGE_HANDLED_MARKER_TTL_SECONDS)
 
 
-def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> str | None:
+def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str, *, replayed: bool = False) -> str | None:
     """Why an edited ``app_mention`` must start nothing, or None when it must start a run.
 
     The marker claim is atomic and comes last, so a second edit of the same message stops here.
@@ -1589,7 +1615,10 @@ def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> s
     if time.time() - posted_at > EDITED_MENTION_WINDOW_SECONDS:
         return "too_old"
     if not claim_message_handled(slack_team_id, event, "edited_mention"):
-        return f"handled_as_{cache.get(cache_key) or 'unknown'}"
+        handled_as = cache.get(cache_key)
+        if replayed and handled_as == "edited_mention":
+            return None
+        return f"handled_as_{handled_as or 'unknown'}"
     return None
 
 
@@ -1783,44 +1812,6 @@ def _untagged_followups_switched_off(
         posthog_user=posthog_user,
     )
     return True
-
-
-def _notify_missing_slack_scopes(
-    slack: SlackIntegration,
-    event: dict,
-    missing: frozenset[str],
-) -> bool:
-    """Tell the user the install is missing scopes and how to fix it.
-
-    `chat:write` has been part of the base Slack scope set since the integration existed,
-    so the feedback post itself is safe to attempt even when other scopes are absent.
-
-    Returns whether the notice was posted, so callers can record whether the user was
-    left with an explanation or with silence.
-    """
-    channel = event.get("channel", "")
-    thread_ts = event.get("thread_ts") or event.get("ts", "")
-    slack_user_id = event.get("user", "")
-    integration = slack.integration
-
-    logger.warning(
-        "slack_app_slack_missing_scopes",
-        integration_id=integration.id,
-        team_id=integration.team_id,
-        missing=sorted(missing),
-    )
-
-    if not channel or not thread_ts or not slack_user_id:
-        return False
-
-    settings_url = f"{settings.SITE_URL}/integrations/slack"
-    text = (
-        ":warning: PostHog can't reply because the Slack integration is missing required "
-        f"permissions: `{', '.join(sorted(missing))}`.\n"
-        f"A project admin needs to reconnect Slack from project settings: {settings_url}"
-    )
-
-    return _post_slack_user_feedback(slack, channel, slack_user_id, thread_ts, text, prefer_thread_message=True)
 
 
 def get_slack_email_for_user(probe_integration: WorkspaceIntegration, slack_user_id: str) -> str | None:
@@ -2339,7 +2330,7 @@ def _handle_assistant_dm_message(
     slack = SlackIntegration(integration)
     missing = slack.missing_scopes(ASSISTANT_REQUIRED_SCOPES)
     if missing:
-        _notify_missing_slack_scopes(slack, event, missing)
+        notify_missing_scopes(slack, event, missing)
         return ROUTE_HANDLED_LOCALLY
 
     # Carry the channel the user was viewing (from assistant_thread_context_changed) so the agent
@@ -2374,6 +2365,13 @@ def _route_assistant_event(
     ):
         return ROUTE_HANDLED_LOCALLY
     if not (fields.slack_user_id and fields.dm_channel_id and fields.thread_ts):
+        logger.info(
+            "slack_app_assistant_event_ignored",
+            reason="missing_fields",
+            event_type=event_type,
+            slack_team_id=slack_team_id,
+            event_id=event_id,
+        )
         return ROUTE_HANDLED_LOCALLY
 
     result = load_integrations(
@@ -2414,6 +2412,15 @@ def _route_assistant_event(
         slack_user_id=fields.slack_user_id,
         event_id=event_id,
     )
+    if event_type == "assistant_thread_started":
+        # Captured before the membership check, so the event counts every time Slack opens the agent container,
+        # including for a person who is not linked to a PostHog user yet.
+        capture_slack_event(
+            probe,
+            "slack app assistant thread started",
+            slack_user_id=fields.slack_user_id,
+            posthog_user=resolution.user,
+        )
     if resolution.user is None:
         # The Slack user isn't a resolvable org member — tell them why (DMs only).
         if event_type == "message":
@@ -2422,9 +2429,6 @@ def _route_assistant_event(
     posthog_user = resolution.user
 
     if event_type == "assistant_thread_started":
-        capture_slack_event(
-            probe, "slack app assistant thread started", slack_user_id=fields.slack_user_id, posthog_user=posthog_user
-        )
         return _handle_assistant_thread_started(SlackIntegration(probe), fields.dm_channel_id, fields.thread_ts)
     if event_type == "assistant_thread_context_changed":
         _store_assistant_channel_context(probe.id, fields.dm_channel_id, fields.thread_ts, fields.viewed_channel_id)
@@ -2580,10 +2584,85 @@ def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
             "slack app uninstalled",
             was_proxied=was_proxied(request),
             linked_project_count=len(linked_integrations),
+            # A reinstall reuses the rows, so the oldest one dates the first connection, not the current install.
+            days_since_first_connected=(timezone.now() - min(row.created_at for row in linked_integrations)).days,
         )
     if not was_proxied(request) and cross_region_routing_enabled():
         _proxy_event_to_region(request, other_region_domain(request.get_host()))
     return ROUTE_HANDLED_LOCALLY
+
+
+def _poster_user_ids(
+    slack_team_id: str, slack_user_id: str, channel: str, event_id: str | None
+) -> Callable[[], tuple[int, ...]]:
+    """Resolve the poster's PostHog accounts on the first call only, the same way a Slack command does."""
+
+    @functools.cache
+    def resolve() -> tuple[int, ...]:
+        workspace_result = load_integrations(
+            slack_team_id=slack_team_id,
+            kinds=[SLACK_INTEGRATION_KIND],
+            slack_user_id=slack_user_id,
+            channel=channel,
+        )
+        if not workspace_result.candidates:
+            return ()
+        resolution = resolve_user_for_workspace(
+            workspace_result=workspace_result,
+            slack_team_id=slack_team_id,
+            slack_user_id=slack_user_id,
+            event_id=event_id,
+        )
+        if resolution.user is None:
+            return ()
+        linked = linked_posthog_user_ids(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
+        return tuple(dict.fromkeys((resolution.user.id, *linked)))
+
+    return resolve
+
+
+def _channel_post_tags_app(event: dict[str, Any], slack_team_id: str, slack_user_id: str, channel: str) -> bool:
+    """Whether the post tags the app, so the ``app_mention`` copy runs it as a command instead."""
+    if "<@" not in str(event.get("text") or ""):
+        return False
+    candidates = load_integrations(
+        slack_team_id=slack_team_id, kinds=[SLACK_INTEGRATION_KIND], slack_user_id=slack_user_id, channel=channel
+    ).candidates
+    return bool(candidates) and _message_tags_bot(event, candidates[0])
+
+
+def _offer_channel_post_to_hooks(
+    event: dict[str, Any], slack_team_id: str, event_id: str | None, *, is_ext_shared_channel: bool
+) -> bool:
+    """Offer a top-level channel post by a person to the products that registered a channel message handler.
+
+    Returns True when a product took the post. A reply in an externally shared channel would reach
+    people outside the organization, so those posts are not offered.
+    """
+    text, channel, slack_user_id, message_ts = (event.get(key) for key in ("text", "channel", "user", "ts"))
+    if not (
+        isinstance(text, str)
+        and isinstance(channel, str)
+        and isinstance(slack_user_id, str)
+        and isinstance(message_ts, str)
+    ):
+        return False
+    if is_ext_shared_channel or event.get("subtype") or event.get("channel_type") not in ("channel", "group"):
+        return False
+    if not _is_top_level_channel_post(event) or _thread_message_ignore_reason(event) is not None:
+        return False
+    if _channel_post_tags_app(event, slack_team_id, slack_user_id, channel):
+        return False
+    return dispatch_channel_message(
+        ChannelMessage(
+            slack_team_id=slack_team_id,
+            channel_id=channel,
+            message_ts=message_ts,
+            slack_user_id=slack_user_id,
+            text=text,
+            poster_user_ids=_poster_user_ids(slack_team_id, slack_user_id, channel, event_id),
+        )
+    )
 
 
 def _route_untagged_question(
@@ -2632,8 +2711,8 @@ def _route_untagged_question(
     if _us_should_handle_instead(slack_team_id, [SLACK_INTEGRATION_KIND], can_defer, incoming_host):
         return _proxy_event_and_return_route(request, other_domain, {ALREADY_EMITTED_HEADER: "1"})
 
-    # One indexed read, ahead of user resolution, which can call Slack's users.info for every author.
-    if resolve_untagged_question_mode(slack_team_id, slack_user_id) == UntaggedFollowupMode.NEVER:
+    # Indexed reads, ahead of user resolution, which can call Slack's users.info for every author.
+    if not may_answer_untagged_question(slack_team_id, slack_user_id, channel):
         return ROUTE_HANDLED_LOCALLY
 
     resolution = resolve_user_for_workspace(
@@ -2689,22 +2768,26 @@ def _dispatch_mention_to_target(
     slack = SlackIntegration(mention_target)
     missing = slack.missing_scopes(REQUIRED_SLACK_SCOPES)
     if missing:
+        reply_surface: str | None = None
+        admin_notice_queued = False
         if untagged_followup_mapping is not None:
             logger.info(
                 "slack_app_thread_message_missing_scopes",
                 slack_team_id=slack_team_id,
                 integration_id=mention_target.id,
             )
-            replied = False
         else:
-            replied = _notify_missing_slack_scopes(slack, event, missing)
+            reply_surface = notify_missing_scopes(slack, event, missing)
+            admin_notice_queued = queue_missing_scopes_admin_notice(slack, event, missing)
         _report_slack_mention_dropped(
             event,
             slack_team_id,
             reason="missing_scopes",
-            replied=replied,
+            replied=reply_surface not in (None, MISSING_SCOPES_NOTICE_THROTTLED),
             integration=mention_target,
             posthog_user=posthog_user,
+            reply_surface=reply_surface,
+            admin_notice_queued=admin_notice_queued,
         )
         return ROUTE_HANDLED_LOCALLY
 
@@ -2799,6 +2882,7 @@ def route_posthog_code_event_to_relevant_region(
     event_id: str | None = None,
     *,
     is_ext_shared_channel: bool = False,
+    replayed: bool = False,
 ) -> str:
     event_type = event.get("type")
     incoming_host = request.get_host()
@@ -2882,6 +2966,11 @@ def route_posthog_code_event_to_relevant_region(
                     event_id=event_id,
                     is_ext_shared_channel=is_ext_shared_channel,
                 )
+                # The sending region offered the post only to the handlers of its own projects. The
+                # projects of this region exist only here, so this region offers the post again.
+                _offer_channel_post_to_hooks(
+                    event, slack_team_id, event_id, is_ext_shared_channel=is_ext_shared_channel
+                )
                 return ROUTE_HANDLED_LOCALLY
 
             should_try_other_region = request.headers.get(ALREADY_EMITTED_HEADER) != "1" and emit_slack_message_event(
@@ -2889,6 +2978,7 @@ def route_posthog_code_event_to_relevant_region(
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared_channel,
+                write_events=not replayed,
             )
             # The emit sees only this region's connections, and the drops below end a top-level post
             # before the pipeline's region gate could forward it. For a channel trigger, every
@@ -2898,19 +2988,21 @@ def route_posthog_code_event_to_relevant_region(
             if not proxied and cross_region_routing_enabled():
                 if should_try_other_region:
                     return _proxy_event_and_return_route(request, other_domain)
-                _mirror_message_event_to_other_region(
-                    request,
-                    event,
-                    slack_team_id=slack_team_id,
-                    incoming_host=incoming_host,
-                    other_domain=other_domain,
-                )
+                # The first attempt of a replay already queued the mirror before its route failed.
+                if not replayed:
+                    _mirror_message_event_to_other_region(
+                        request,
+                        event,
+                        slack_team_id=slack_team_id,
+                        incoming_host=incoming_host,
+                        other_domain=other_domain,
+                    )
 
         if event_type == "app_mention":
             ignore_reason = _app_mention_ignore_reason(event)
             drop_context: dict[str, Any] = {}
             if ignore_reason == "edit":
-                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id)
+                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id, replayed=replayed)
                 if edit_ignore_cause is None:
                     ignore_reason = None
                     logger.info(
@@ -2954,6 +3046,12 @@ def route_posthog_code_event_to_relevant_region(
             # Top-level channel posts dominate the wire volume, so they leave the shared pipeline
             # here and face cheap gates before any DB hit.
             if _is_top_level_channel_post(event):
+                # A post that a product took, such as a pull request link in a Broadcast channel, is not a
+                # question for the agent.
+                if _offer_channel_post_to_hooks(
+                    event, slack_team_id, event_id, is_ext_shared_channel=is_ext_shared_channel
+                ):
+                    return ROUTE_HANDLED_LOCALLY
                 return _route_untagged_question(
                     request,
                     event,
@@ -3770,6 +3868,10 @@ def _route_team_join(
     account-linking flow when their email doesn't match — so eligibility
     sorts itself out on first use. The DM stays dark for installs that lack
     the assistant scopes.
+
+    The welcome never starts the onboarding thread: a new member did not ask
+    for the app yet, so the setup card waits until they open the DM or Home
+    tab, or tag the app.
     """
     joiner = event.get("user") if isinstance(event.get("user"), dict) else None
     slack_user_id = joiner.get("id") if joiner else None
@@ -3787,13 +3889,6 @@ def _route_team_join(
 
     integration = next((c for c in workspace_result.candidates if is_slack_app_assistant_enabled(c)), None)
     if integration is None:
-        return ROUTE_HANDLED_LOCALLY
-
-    if is_slack_app_onboarding_enabled(
-        integration, linked_posthog_distinct_id(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-    ):
-        # The onboarding thread opens with the same welcome, and its stored state replaces the dedupe below.
-        request_onboarding(integration, slack_user_id, may_start=True, spread_burst=True)
         return ROUTE_HANDLED_LOCALLY
 
     if not _claim_once(_team_join_onboarding_cache_key(slack_team_id, slack_user_id)):
@@ -4090,6 +4185,37 @@ def _post_untagged_question_prompt(
 
     home_tab_url = app_home_url(integration)
     home_tab_label = f"<{home_tab_url}|PostHog app Home tab>" if home_tab_url else "PostHog app Home tab"
+    # The author's own setting cannot stop offers in a channel with its own mode, so the turn-off button is left out.
+    channel_decides = channel_untagged_question_mode(integration, channel) is not None
+    actions: list[dict[str, Any]] = [
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_RUN,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Yes, answer it"},
+            "value": context_token,
+        },
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
+            "text": {"type": "plain_text", "text": "No thanks"},
+            "value": context_token,
+        },
+    ]
+    if not channel_decides:
+        actions.append(
+            {
+                "type": "button",
+                "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
+                "text": {"type": "plain_text", "text": "Only when I tag you"},
+                "value": context_token,
+            }
+        )
+    footer = (
+        "The settings of this channel decide when PostHog offers an answer. A project admin can change them in PostHog."
+        if channel_decides
+        else f"You can change this in the {home_tab_label}."
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
@@ -4105,31 +4231,11 @@ def _post_untagged_question_prompt(
         {
             "type": "actions",
             "block_id": f"{UNTAGGED_QUESTION_BLOCK_ID_PREFIX}_actions:{context_token}",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_RUN,
-                    "style": "primary",
-                    "text": {"type": "plain_text", "text": "Yes, answer it"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
-                    "text": {"type": "plain_text", "text": "No thanks"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
-                    "text": {"type": "plain_text", "text": "Only when I tag you"},
-                    "value": context_token,
-                },
-            ],
+            "elements": actions,
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"You can change this in the {home_tab_label}."}],
+            "elements": [{"type": "mrkdwn", "text": footer}],
         },
     ]
 
@@ -4253,16 +4359,27 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
     cache.delete(_picker_context_cache_key(context_token))
     set_untagged_question_mode(integration.integration_id, slack_user_id, UntaggedFollowupMode.NEVER)
     capture_slack_event(integration, "slack app unprompted answers turned off", slack_user_id=slack_user_id)
-    inbox_interactivity.post_response_url(
-        response_url,
-        {
-            "replace_original": True,
-            "text": (
-                "Got it. I'll only answer your questions in channels when you tag me. "
-                "You can change this in the PostHog app Home tab."
-            ),
-        },
+    capture_setting_changed(
+        integration,
+        slack_user_id=slack_user_id,
+        scope="personal",
+        setting="untagged_questions",
+        source="unprompted_offer",
+        value=UntaggedFollowupMode.NEVER.value,
     )
+    # An offer posted before the channel got its own mode still has the button, and the channel mode wins there.
+    event_channel = (context.get("event") or {}).get("channel")
+    channel_mode = channel_untagged_question_mode(
+        integration, event_channel if isinstance(event_channel, str) else None
+    )
+    text = (
+        "Got it. In other channels, I answer your questions only when you tag me. This channel has its own "
+        "setting, and that setting applies here. You can change your setting in the PostHog app Home tab."
+        if channel_mode is not None
+        else "Got it. I'll only answer your questions in channels when you tag me. "
+        "You can change this in the PostHog app Home tab."
+    )
+    inbox_interactivity.post_response_url(response_url, {"replace_original": True, "text": text})
     return HttpResponse(status=200)
 
 
@@ -4281,12 +4398,14 @@ def post_thread_join_prompt(
     joiner_slack_user_id: str,
     opens_thread: bool,
     plan_name: str | None = None,
+    turns_off_chatgpt_apps: bool = False,
 ) -> None:
     """Ask the thread creator whether someone else may join their thread.
 
     ``opens_thread`` says that approving lets anyone join the thread, not only this person.
     ``plan_name`` names the creator's plan when the thread's task runs on it, so the creator
-    knows that people who join spend it.
+    knows that people who join spend it. ``turns_off_chatgpt_apps`` says that the creator's
+    setting turns off their ChatGPT apps for the thread once someone joins.
 
     The whole event is stashed behind a one-off token, so letting them join sends the original
     message rather than a reconstruction of it. The person who asked hears that the creator was
@@ -4296,6 +4415,8 @@ def post_thread_join_prompt(
     plan_note = (
         f"This task runs on your {plan_name}, so messages from people who join use it too. " if plan_name else ""
     )
+    if turns_off_chatgpt_apps:
+        plan_note += "Letting them join turns off your ChatGPT apps for the rest of this thread. "
     pending_key = _thread_join_pending_key(integration.id, channel, thread_ts, joiner_slack_user_id)
     if not cache.add(pending_key, True, timeout=THREAD_JOIN_PROMPT_MAX_AGE_SECONDS):
         return
@@ -4712,8 +4833,16 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     )
     value = read_action_value(action) if action else None
     workflow_id = value.get("workflow_id") if value else None
-    if isinstance(workflow_id, str) and workflow_id:
+    if value and isinstance(workflow_id, str) and workflow_id:
         resume_mention_workflow(workflow_id)
+        capture_connect_resolved(
+            value.get("integration_id"),
+            payload.get("team", {}).get("id", ""),
+            outcome="continued",
+            workflow_id=workflow_id,
+            template_id=value.get("template_id"),
+            slack_user_id=payload.get("user", {}).get("id"),
+        )
     response_url = payload.get("response_url")
     if isinstance(response_url, str) and response_url:
         _delete_ephemeral_via_response_url(response_url)
@@ -5121,6 +5250,7 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            "is_internal": is_internal_install(integration),
             **_slack_attachment_props(event),
         }
         if posthog_user is not None and identified_distinct_id is not None:
@@ -5192,6 +5322,7 @@ def _report_slack_mention_dropped(
         if integration is not None:
             properties["integration_id"] = integration.id
             properties["team_id"] = integration.team_id
+            properties["is_internal"] = is_internal_install(integration)
 
         posthoganalytics.capture(
             distinct_id=(posthog_user.distinct_id if posthog_user else None)
@@ -5263,6 +5394,7 @@ def _start_mention_workflow(
     for the same reason, and makes the workflow ask its classifier first.
     Reply suggestions skip these side effects because their clicks have their own analytics event.
     """
+    tag_slack_error_context(slack_team_id, integration)
     is_fork = bool(fork_source_channel and fork_source_thread_ts)
     if not untagged_followup and not untagged_question and not is_fork and not is_reply_suggestion:
         _report_slack_mention_received(
@@ -5272,6 +5404,8 @@ def _start_mention_workflow(
             posthog_user=posthog_user,
             awaited_request_reply=awaited_request_reply,
         )
+        if isinstance(event.get("channel"), str):
+            schedule_channel_metadata_refresh(integration, event["channel"], is_ext_shared=is_ext_shared_channel)
         if _resolve_pending_repo_picker_from_followup(event, integration):
             return ROUTE_HANDLED_LOCALLY
     workflow_inputs = PostHogCodeSlackMentionWorkflowInputs(
@@ -5353,6 +5487,118 @@ def _decode_picker_context(context_token: str) -> dict[str, Any] | None:
     return None
 
 
+def _event_marker_key(marker: Literal["event_route_failed", "event_in_flight"], event_id: str) -> str:
+    return f"slack_app:{marker}:v1:{event_id}"
+
+
+def _claim_event_route_failed_marker(event_id: str) -> bool:
+    # delete() is the atomic claim: when two retries arrive together, only one of them deletes the key.
+    try:
+        return bool(cache.delete(_event_marker_key("event_route_failed", event_id)))
+    except Exception:
+        logger.warning("slack_app_event_route_failed_marker_claim_failed", event_id=event_id, exc_info=True)
+        return False
+
+
+def _parse_event_body(body: bytes) -> dict[str, Any] | None:
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _slack_event_id(data: dict[str, Any] | None) -> str | None:
+    event_id = data.get("event_id") if data else None
+    return event_id if isinstance(event_id, str) and event_id else None
+
+
+def _event_attempt_in_flight(event_id: str) -> bool:
+    # A plain read, because get_safe_cache deletes the key on a read error and would end a live attempt's marker.
+    try:
+        return cache.get(_event_marker_key("event_in_flight", event_id)) is not None
+    except Exception:
+        logger.warning("slack_app_event_in_flight_marker_read_failed", event_id=event_id, exc_info=True)
+        return False
+
+
+RetryDisposition = Literal["first_delivery", "replay", "in_flight", "drop"]
+_RETRY_DISPOSITION_STATUS: dict[RetryDisposition, int] = {"in_flight": 503, "drop": 200}
+_RETRY_DISPOSITION_LOG_EVENT: dict[RetryDisposition, str] = {
+    "replay": "slack_app_event_retry_replayed",
+    "in_flight": "slack_app_event_retry_deferred",
+    "drop": "slack_app_event_retry",
+}
+
+
+def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDisposition:
+    retry_num = request.headers.get("X-Slack-Retry-Num")
+    if not retry_num:
+        return "first_delivery"
+    # Only an event we answered with 502 replays, because a slow first attempt can succeed after Slack gave up on it.
+    # In-flight is read first: an attempt writes its failed marker before clearing in-flight, so no retry misses both.
+    disposition: RetryDisposition = "drop"
+    if event_id:
+        if _event_attempt_in_flight(event_id):
+            disposition = "in_flight"
+        elif _claim_event_route_failed_marker(event_id):
+            disposition = "replay"
+    logger.info(
+        _RETRY_DISPOSITION_LOG_EVENT[disposition],
+        retry_num=retry_num,
+        retry_reason=request.headers.get("X-Slack-Retry-Reason"),
+        event_id=event_id,
+    )
+    return disposition
+
+
+def _route_and_mark_failure(
+    request: HttpRequest,
+    event: dict[str, Any],
+    slack_team_id: str,
+    *,
+    event_id: str | None,
+    is_ext_shared_channel: bool,
+    replayed: bool,
+) -> str:
+    route = functools.partial(
+        route_posthog_code_event_to_relevant_region,
+        request,
+        event,
+        slack_team_id,
+        event_id=event_id,
+        is_ext_shared_channel=is_ext_shared_channel,
+        replayed=replayed,
+    )
+    # Only an attempt that can forward to the other region can return ROUTE_PROXY_FAILED, so only it pays for markers.
+    if not event_id or was_proxied(request) or not cross_region_routing_enabled():
+        return route()
+    # The marker covers the whole attempt, because integration lookups before any forward can also outlast Slack's
+    # 3s deadline.
+    in_flight_key = _event_marker_key("event_in_flight", event_id)
+    mark_failed = functools.partial(
+        safe_cache_set,
+        _event_marker_key("event_route_failed", event_id),
+        True,
+        timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS,
+    )
+    safe_cache_set(in_flight_key, True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
+    try:
+        result = route()
+    except Exception:
+        # The replay consumed the failed marker, so it is restored to keep Slack's next retry replayable.
+        if replayed:
+            mark_failed()
+        raise
+    else:
+        if result == ROUTE_PROXY_FAILED:
+            mark_failed()
+        return result
+    finally:
+        # Deleted after the failed marker is written, so a retry always finds one of the two markers.
+        safe_cache_delete(in_flight_key)
+
+
 @csrf_exempt
 def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
@@ -5365,14 +5611,13 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         logger.warning("slack_app_event_invalid_request", error=str(e))
         return HttpResponse("Invalid request", status=403)
 
-    retry_num = request.headers.get("X-Slack-Retry-Num")
-    if retry_num:
-        logger.info("slack_app_event_retry", retry_num=retry_num)
-        return HttpResponse(status=200)
+    data = _parse_event_body(request.body)
+    event_id = _slack_event_id(data)
+    retry_disposition = _retry_disposition(request, event_id)
+    if retry_status := _RETRY_DISPOSITION_STATUS.get(retry_disposition):
+        return HttpResponse(status=retry_status)
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
+    if data is None:
         return HttpResponse("Invalid JSON", status=400)
 
     event_type = data.get("type")
@@ -5384,7 +5629,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if event_type == "event_callback":
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
-        event_id = data.get("event_id")
+        tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
             # ``is_ext_shared_channel`` lives on the event envelope (Slack adds it for
@@ -5403,12 +5648,13 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                     resources=_link_shared_resource_refs(event),
                 )
             is_ext_shared = bool(raw_is_ext_shared_channel)
-            result = route_posthog_code_event_to_relevant_region(
+            result = _route_and_mark_failure(
                 request,
                 event,
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared,
+                replayed=retry_disposition == "replay",
             )
             logger.info(
                 "slack_app_event_dispatch_result",
@@ -6108,6 +6354,32 @@ def _signals_report_state_action(payload: dict) -> tuple[str, dict] | None:
     return (action["action_id"], value) if isinstance(value, dict) else None
 
 
+def _registered_block_action(payload: dict) -> tuple[dict, BlockActionHandler] | None:
+    """The first action of the payload that a product registered a handler for, with that handler."""
+    for action in payload.get("actions", []):
+        action_id = action.get("action_id")
+        if isinstance(action_id, str) and (handler := block_action_handler_for(action_id)) is not None:
+            return action, handler
+    return None
+
+
+def _extract_registered_action_hints(payload: dict) -> int | None:
+    """Integration id that a registered product button carries in its JSON value, for region routing."""
+    registered = _registered_block_action(payload)
+    if registered is None:
+        return None
+    return _extract_action_value_hints(payload, registered[0]["action_id"])[0]
+
+
+def _handle_registered_block_action(payload: dict, action: dict, handler: BlockActionHandler) -> HttpResponse:
+    try:
+        handler(payload, action)
+    except Exception:
+        # The owning product failed, and a non-200 answer only makes Slack show an error icon on the button.
+        logger.exception("slack_app_registered_block_action_failed", action_id=action.get("action_id"))
+    return HttpResponse(status=200)
+
+
 def _extract_dismiss_hints(payload: dict) -> int | None:
     """Integration id carried by a signals report follow-up button, used for region-ownership routing."""
     clicked = _signals_report_state_action(payload)
@@ -6371,7 +6643,7 @@ def _handle_insight_alert_snooze(payload: dict) -> HttpResponse:
 
     Only Slack-side concerns live here (parsing, workspace-integration match, org membership) —
     alert-side authorization and the mutation itself belong to products.alerts and are reached
-    through its facade, never a direct cross-product model import (hoglint's `public-surface`).
+    through its facade, never a direct cross-product model import (Hoglint's `public-surface`).
     """
     action = _insight_alert_snooze_action(payload)
     slack_team_id = payload.get("team", {}).get("id")
@@ -6621,6 +6893,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     alert_snooze_uuid = _extract_alert_snooze_hints(payload)
     inbox_integration_id = inbox_interactivity.extract_inbox_hints(payload)
     project_picker_integration_id = project_picker.picked_integration_id(payload)
+    registered_action_integration_id = _extract_registered_action_hints(payload)
     # Both controls a reply carries, the modal a thumbs-down opens, and the reply suggestions claim
     # the same workspace, so one hint serves all of them. The modal and the suggestions need their
     # own extractors: a view submission carries no action, and each suggestion has its own action id.
@@ -6639,6 +6912,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
     )
     requesting_user = payload.get("user", {}).get("id", "")
     slack_team_id = payload.get("team", {}).get("id")
+    tag_slack_error_context(slack_team_id)
 
     local = False
     ctx_integration_id = context.get("integration_id") if context else None
@@ -6657,7 +6931,7 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
         # existence check alone settles region ownership — no need to consult Integration here.
         # Authorization (workspace-integration match + org-member gate) is enforced in
         # _handle_insight_alert_snooze. Routed through the alerts facade rather than the model
-        # directly, so products.slack_app stays off products.alerts's internals (hoglint's `public-surface`).
+        # directly, so products.slack_app stays off products.alerts's internals (Hoglint's `public-surface`).
         from products.alerts.backend.facade.api import (  # noqa: PLC0415 — cross-product lookup kept off the slack import path
             get_alert_team_id,
         )
@@ -6684,6 +6958,10 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
         # settled in the fork activity, and a rating is matched to its run in the feedback
         # handler.
         local = workspace_integration_exists(reply_control_integration_id, slack_team_id)
+    elif slack_team_id and registered_action_integration_id:
+        # A button of another product, registered in posthog.slack.block_actions. Routing only claims
+        # the workspace. Who may click is decided by the product's handler.
+        local = workspace_integration_exists(registered_action_integration_id, slack_team_id)
 
     proxied = was_proxied(request)
     incoming_host = request.get_host()
@@ -6765,6 +7043,8 @@ def posthog_code_interactivity_handler(request: HttpRequest) -> HttpResponse:
         return _handle_app_home_view_submission(payload)
 
     if payload_type == "block_actions":
+        if (registered := _registered_block_action(payload)) is not None:
+            return _handle_registered_block_action(payload, *registered)
         actions = payload.get("actions", [])
         for action in actions:
             action_id = action.get("action_id")

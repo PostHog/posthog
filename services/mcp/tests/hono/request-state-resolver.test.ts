@@ -9,12 +9,29 @@ const {
     mockRedisFailures,
     mockPinned,
     mockGetApiKey,
+    mockInboxForYouCount,
     mockAnalyticsContext,
     mockDistinctId,
+    mockOrgLookups,
+    mockAiConsent,
+    flagsBoundary,
+    mockContextApi,
 } = vi.hoisted(() => ({
+    mockOrgLookups: { started: 0 },
+    flagsBoundary: {
+        response: {} as Record<string, unknown>,
+        flagsRequests: [] as Record<string, unknown>[],
+        events: [] as { event: string; properties: Record<string, unknown> }[],
+    },
+    mockContextApi: {
+        config: { baseUrl: 'https://example.com', apiToken: 'phx_test' },
+        request: vi.fn(),
+    },
     mockGetApiKey: vi.fn(),
+    mockInboxForYouCount: vi.fn(),
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
+    mockAiConsent: { current: undefined as boolean | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -39,6 +56,26 @@ const {
     // The request-scoped context the last resolve handed to RequestContext.
     mockPinned: { last: undefined as { orgId?: string; projectId?: string; sessionScoped: boolean } | undefined },
 }))
+
+vi.mock('@/lib/posthog/client', async () => {
+    const { PostHogMCP } = await import('@posthog/mcp-analytics')
+    const client = new PostHogMCP('phc_test', {
+        host: 'https://flags.posthog.invalid',
+        flushAt: 1,
+        flushInterval: 0,
+        disableCompression: true,
+        fetch: async (url, options) => {
+            const body = JSON.parse(String(options.body))
+            if (url.includes('/flags/')) {
+                flagsBoundary.flagsRequests.push(body)
+                return { status: 200, text: async () => '', json: async () => flagsBoundary.response }
+            }
+            flagsBoundary.events.push(...(body.batch ?? []))
+            return { status: 200, text: async () => '{"results":{}}', json: async () => ({ results: {} }) }
+        },
+    })
+    return { getPostHogClient: () => client }
+})
 
 vi.mock('@/lib/posthog/flags', () => ({
     evaluateFeatureFlags: vi.fn(async () => ({ flags: {}, payloads: {} })),
@@ -138,11 +175,20 @@ vi.mock('@/hono/request-context', async () => {
                         throw mockRedisFailures.contextError
                     }
                     return {
+                        api: mockContextApi,
                         stateManager: {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
+                            getProjectId: vi.fn(async () => '1'),
                             getApiKey: mockGetApiKey,
-                            getAiConsentGiven: vi.fn(async () => undefined),
-                            getAvailableFeatures: vi.fn(async () => undefined),
+                            getOrFetchInboxForYouCount: mockInboxForYouCount,
+                            getAiConsentGiven: vi.fn(async () => {
+                                mockOrgLookups.started += 1
+                                return mockAiConsent.current
+                            }),
+                            getAvailableFeatures: vi.fn(async () => {
+                                mockOrgLookups.started += 1
+                                return undefined
+                            }),
                         },
                     }
                 }),
@@ -158,19 +204,33 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG } from '@/hono/constants'
+import {
+    MCP_CURSOR_EXEC_MODE_FLAG,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+    MCP_SERVED_SKILLS_LIST_FLAG,
+} from '@/hono/constants'
+import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
+import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
+import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import type { MCPAnalyticsContext } from '@/lib/posthog/analytics'
+import { getPostHogClient } from '@/lib/posthog/client'
 import { evaluateFeatureFlags, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import { PROJECT_SECRET_KEY_SCOPES, PROJECT_SECRET_KEY_TOOLS } from '@/lib/project-secret-key'
 import { parseRequestProperties, type RequestProperties } from '@/lib/request-properties'
+import * as servedSkills from '@/skills/served-skills'
 import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import * as toolDefinitions from '@/tools/toolDefinitions'
 import type { Env } from '@/tools/types'
+
+import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
+import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
 function makeProps(overrides: Partial<RequestProperties> = {}): RequestProperties {
     return {
@@ -218,6 +278,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockPinned.last = undefined
         mockAnalyticsContext.current = undefined
         mockDistinctId.current = 'distinct-id'
+        mockAiConsent.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -290,6 +351,58 @@ describe('RequestStateResolver MCP client contexts', () => {
         }
     })
 
+    it.each([
+        { request: 'an analytics request', reported: true },
+        { request: 'an impersonated request', impersonated: true, reported: false },
+        { request: 'a request with analytics suppressed', suppressed: true, reported: false },
+    ])(
+        'keeps guidance flag payloads from the one flags request and reports exposure only when analytics are allowed: $request',
+        async (input) => {
+            mockApiKey.is_impersonated = input.impersonated
+            mockApiKey.suppress_analytics = input.suppressed
+            mockDistinctId.current = `distinct-id for ${input.request}`
+            const guidanceFlag = GUIDANCE_RULE_FLAGS[0]!
+            const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
+            vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
+            flagsBoundary.flagsRequests.length = 0
+            flagsBoundary.events.length = 0
+            flagsBoundary.response = {
+                flags: {
+                    [guidanceFlag]: {
+                        key: guidanceFlag,
+                        value: 'treated',
+                        reason: { code: 'condition_match' },
+                        metadata: { id: 1, version: 1, payload: JSON.stringify({ label: 'Guidance copy' }) },
+                    },
+                    [MCP_INTENT_PROMPT_FLAG]: {
+                        key: MCP_INTENT_PROMPT_FLAG,
+                        value: true,
+                        reason: { code: 'condition_match' },
+                        metadata: { id: 2, version: 1, payload: JSON.stringify({ prompt: 'Not guidance' }) },
+                    },
+                },
+                errorsWhileComputingFlags: false,
+                requestId: 'request-1',
+            }
+
+            const state = await makeResolver().resolve(makeProps())
+            state.reportFlagExposure?.(guidanceFlag)
+            await getPostHogClient().flush()
+
+            expect({
+                flagsRequests: flagsBoundary.flagsRequests.length,
+                payloads: state.guidanceFlagPayloads,
+                exposures: flagsBoundary.events
+                    .filter((event) => event.event === '$feature_flag_called')
+                    .map((event) => [event.properties.$feature_flag, event.properties.$feature_flag_response]),
+            }).toEqual({
+                flagsRequests: 1,
+                payloads: { [guidanceFlag]: { label: 'Guidance copy' } },
+                exposures: input.reported ? [[guidanceFlag, 'treated']] : [],
+            })
+        }
+    )
+
     it('times each resolution step it ran', async () => {
         const state = await makeResolver().resolve(makeProps())
 
@@ -304,6 +417,22 @@ describe('RequestStateResolver MCP client contexts', () => {
             'stored_context',
             'tool_filter',
         ])
+    })
+
+    it('reads the organization while flags are still evaluating', async () => {
+        let releaseFlags: (() => void) | undefined
+        vi.mocked(evaluateFeatureFlags).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    releaseFlags = () => resolve({ flags: {}, payloads: {} })
+                })
+        )
+        mockOrgLookups.started = 0
+
+        const pending = makeResolver().resolve(makeProps())
+        await vi.waitFor(() => expect(mockOrgLookups.started).toBe(2))
+        releaseFlags!()
+        await pending
     })
 
     it('counts the catalog scan in the tool filter step', async () => {
@@ -663,13 +792,21 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTERVIEW_RECRUITMENT_FLAG,
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
+        MCP_SERVED_SKILLS_LIST_FLAG,
+        'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
+        const servedSkillFlags = vi
+            .spyOn(servedSkills, 'getServedSkillFeatureFlags')
+            .mockReturnValue(['flag-only-a-served-skill-names'])
         vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({ flags: { [flag]: true }, payloads: {} })
+        try {
+            const result = await makeResolver().resolve(makeProps())
 
-        const result = await makeResolver().resolve(makeProps())
-
-        expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
-        expect(result.toolFeatureFlags?.[flag]).toBe(true)
+            expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
+            expect(result.toolFeatureFlags?.[flag]).toBe(true)
+        } finally {
+            servedSkillFlags.mockRestore()
+        }
     })
 
     it.each([[{ projectId: '1' }], [undefined]])('carries the analytics context %j', async (analyticsContext) => {
@@ -814,6 +951,39 @@ describe('RequestStateResolver MCP client contexts', () => {
         const state = await makeResolver().resolve(makeProps({ mcpConsumer: input.consumer }))
 
         expect(state.intentPrompt).toEqual(input.enabled ? prompt.prompt : undefined)
+    })
+
+    it('appends the Self-driving status note to the resolved tools of a project that has not activated it', async () => {
+        const flagOn = { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true }
+        vi.mocked(resolveFeatureFlagOverrides)
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
+        mockContextApi.request.mockReset().mockImplementation(stubSelfDrivingRequests())
+        mockAiConsent.current = true
+        const tools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
+            name,
+            description: `Synthetic ${name}`,
+            scopes: [],
+        }))
+        const catalog = { getFilteredTools: vi.fn(() => tools) }
+        const redis = makeGuidanceRedis()
+        const resolver = new RequestStateResolver(catalog as any, redis, {} as Env)
+
+        await resolver.resolve(makeProps())
+        const state = await resolver.resolve(makeProps())
+
+        expect(state.allTools.map((tool) => tool.description)).toEqual([
+            expect.stringContaining('reports from agents on this issue. Call `self-driving-status-get` once'),
+            'Synthetic self-driving-status-get',
+        ])
+        expect(mockContextApi.request).toHaveBeenCalledTimes(1)
+        expect(inboxStatusReads(mockContextApi.request)).toBe(1)
+
+        await reserveSelfDrivingCapDelivery(redis, selfDrivingCapKeys(state.context, '1', mockDistinctId.current))
+        expect((await resolver.resolve(makeProps())).allTools.map((tool) => tool.description)).toEqual(
+            tools.map((tool) => tool.description)
+        )
     })
 
     it('honors a dev/test flag override even when evaluation returns nothing', async () => {
@@ -1004,7 +1174,145 @@ describe('RequestStateResolver MCP client contexts', () => {
 
         expect(result.useSingleExec).toBe(true)
         expect(result.gatewayToolsEnabled).toBe(enabled)
+        // The inbox instructions line reads the origin from the state to leave out runs that PostHog started.
+        expect(result.taskOriginProduct).toBe(overrides.taskOriginProduct)
     })
+
+    it.each([
+        {
+            name: 'the test variant',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: true,
+            shown: true,
+        },
+        {
+            name: 'a flag without variants',
+            flag: true,
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: false,
+            shown: true,
+        },
+        {
+            name: 'the control variant',
+            flag: 'control',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+            exposed: true,
+            shown: false,
+        },
+        {
+            name: 'the test variant without the list tool',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: [],
+            count: undefined,
+            exposed: false,
+            shown: false,
+        },
+        {
+            name: 'the test variant in a run that PostHog started',
+            flag: 'test',
+            props: { mcpConsumer: 'posthog-code', taskOriginProduct: 'signal_report' },
+            // Only a server-minted token makes the declared consumer count.
+            scopes: ['internal_run:read'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: false,
+            shown: false,
+        },
+        {
+            name: 'the test variant on the PostHog app for ChatGPT and Codex',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            oauthClientId: CHATGPT_APP_OAUTH_CLIENT_ID,
+            count: undefined,
+            exposed: true,
+            shown: true,
+        },
+        {
+            name: 'the test variant on an OAuth token whose client id left the cache',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: true,
+            shown: true,
+        },
+        {
+            name: 'the test variant on an OAuth token from another client',
+            flag: 'test',
+            props: { apiToken: 'pha_test' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            oauthClientId: 'another-client',
+            count: 3,
+            exposed: true,
+            shown: true,
+        },
+        {
+            name: 'the test variant on Claude web or desktop',
+            flag: 'test',
+            props: { mcpClientName: 'Claude Desktop', mcpVendorClient: 'ClaudeAI' },
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+            exposed: false,
+            shown: false,
+        },
+        {
+            name: 'the test variant with an empty inbox',
+            flag: 'test',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            waiting: 0,
+            count: 0,
+            exposed: false,
+            shown: false,
+        },
+    ])(
+        'reads the inbox count, reports the exposure and marks the context only where the inbox line could show: $name',
+        async ({ flag, props, scopes, tools, oauthClientId, waiting = 3, count, exposed, shown }) => {
+            mockApiKey.scopes = scopes
+            if (oauthClientId) {
+                mockTokenStore.set('oauthClientId', oauthClientId)
+            }
+            const reportExposure = vi.fn()
+            vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({
+                flags: { [MCP_SELF_DRIVING_NUDGE_FLAG]: flag },
+                payloads: {},
+                reportExposure,
+            })
+            mockInboxForYouCount.mockReset().mockResolvedValue(waiting)
+            const { resolver, getFilteredTools } = makeResolverWithCatalog()
+            getFilteredTools.mockReturnValue(tools.map((name) => ({ name, scopes: [] })))
+
+            const result = await resolver.resolve(makeProps(props))
+
+            expect({
+                count: result.inboxWaitingCount,
+                exposures: reportExposure.mock.calls,
+                shown: result.context.inboxNudgeShown,
+            }).toEqual({
+                count,
+                exposures: exposed ? [[MCP_SELF_DRIVING_NUDGE_FLAG]] : [],
+                shown,
+            })
+        }
+    )
 
     it('keeps Store connections on individual tools without nested connectors', async () => {
         vi.mocked(resolveFeatureFlagOverrides).mockReturnValueOnce({ 'mcp-gateway': true })

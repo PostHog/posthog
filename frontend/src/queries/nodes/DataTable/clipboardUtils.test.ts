@@ -24,12 +24,15 @@ jest.mock('@posthog/lemon-ui', () => ({
         error: jest.fn(),
     },
 }))
-jest.mock('papaparse', () => ({
-    unparse: jest.fn((data: unknown[][], options: { delimiter?: string } = {}) => {
-        const delimiter = options.delimiter || ','
-        return data.map((row: unknown[]) => row.join(delimiter)).join('\n')
-    }),
-}))
+jest.mock('papaparse', () => {
+    const actualPapa = jest.requireActual('papaparse')
+    return {
+        ...actualPapa,
+        unparse: jest.fn((data: unknown[][], options: Record<string, unknown> = {}) =>
+            actualPapa.unparse(data, { ...options, newline: '\n' })
+        ),
+    }
+})
 
 const mockCopyToClipboard = copyToClipboard as jest.MockedFunction<typeof copyToClipboard>
 const mockLemonToastError = lemonToast.error as jest.MockedFunction<typeof lemonToast.error>
@@ -312,6 +315,46 @@ describe('clipboardUtils', () => {
             expect(mockCopyToClipboard).toHaveBeenNthCalledWith(2, 'pageview', 'table')
         })
 
+        describe.each([
+            ['CSV', copyTableToCsv, ','],
+            ['TSV', copyTableToExcel, '\t'],
+        ] as const)('%s formula prefixes', (_format, copyTable, delimiter) => {
+            it.each([NodeKind.HogQLQuery, NodeKind.EventsQuery] as const)('copies %s cells as text', (sourceKind) => {
+                const query = createMockQuery(sourceKind)
+                // A pasted tab or line break would start a new cell, so each becomes a space or is dropped.
+                const cases = [
+                    ['=1+1', "'=1+1"],
+                    ['+2', "'+2"],
+                    ['-2', "'-2"],
+                    ['@name', "'@name"],
+                    ['\tvalue', 'value'],
+                    ['\rvalue', 'value'],
+                    ['=1+1\n', "'=1+1 "],
+                    ['=1+1\r', "'=1+1 "],
+                    ['text\n=1+1', 'text =1+1'],
+                    ['=1+1\u2028', "'=1+1\u2028"],
+                    ['=1+1\u2029', "'=1+1\u2029"],
+                ] as const
+                const rows: DataTableRow[] = cases.flatMap(([value]) => [
+                    { result: [value] },
+                    { result: [[value]] },
+                    { result: [[[value], 'other']] },
+                ])
+                rows.push({ result: [['plain', 'text']] }, { result: [-2] }, { result: [null] })
+
+                copyTable(rows, ['=column\nname'], query)
+
+                const copied = mockCopyToClipboard.mock.calls[0][0] as string
+                expect(Papa.parse(copied, { delimiter }).data).toEqual([
+                    ["'=column name"],
+                    ...cases.flatMap(([, expected]) => [[expected], [expected], [`${expected},other`]]),
+                    ['plain,text'],
+                    ['-2'],
+                    [''],
+                ])
+            })
+        })
+
         it('shows error on copy failure', () => {
             mockCopyToClipboard.mockImplementation(() => {
                 throw new Error('Copy failed')
@@ -364,7 +407,7 @@ describe('clipboardUtils', () => {
                 ['pageview', '2023-01-01T00:00:00Z', 'user123'],
                 ['click', '2023-01-01T00:01:00Z', 'user456'],
             ]
-            expect(mockPapaUnparse).toHaveBeenCalledWith(expectedData, { delimiter: '\t' })
+            expect(mockPapaUnparse).toHaveBeenCalledWith(expectedData, expect.objectContaining({ delimiter: '\t' }))
 
             const expectedOutput =
                 'event\ttimestamp\tuser_id\npageview\t2023-01-01T00:00:00Z\tuser123\nclick\t2023-01-01T00:01:00Z\tuser456'

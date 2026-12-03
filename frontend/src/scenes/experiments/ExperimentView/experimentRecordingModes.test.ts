@@ -1,6 +1,10 @@
 import { ExperimentMetric, ExperimentMetricType, NodeKind } from '~/queries/schema/schema-general'
 
-import { FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON, FUNNEL_SERVER_SIDE_COMPLETION_REASON } from '../utils'
+import {
+    FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
+    FUNNEL_SERVER_SIDE_COMPLETION_REASON,
+} from 'products/experiments/frontend/utils'
+
 import { METRIC_UNSELECTABLE_COPY, getMetricRecordingModes } from './experimentRecordingModes'
 
 const meanMetric = (source: Record<string, unknown>): ExperimentMetric =>

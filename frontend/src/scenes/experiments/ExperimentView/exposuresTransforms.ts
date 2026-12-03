@@ -4,8 +4,8 @@ import { dayjs } from 'lib/dayjs'
 
 import { ExperimentExposureCriteria, ExperimentExposureTimeSeries } from '~/queries/schema/schema-general'
 
-import { getActivationConfig, isDefaultExposureConfig } from '../exposureContract'
-import { getExposureConfigDisplayName } from '../utils'
+import { getActivationConfig, isDefaultExposureConfig } from 'products/experiments/frontend/exposureContract'
+import { getExposureConfigDisplayName } from 'products/experiments/frontend/utils'
 
 export function buildExposureSeries(timeseries: ExperimentExposureTimeSeries[]): {
     labels: string[]

@@ -4,8 +4,8 @@ from django.utils import timezone
 
 from products.conversations.backend.facade.types import RoleSlaBreach
 from products.conversations.backend.role_sla import list_role_sla_breaches
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 
 WINDOW = timedelta(hours=24)
 # Relevance is 1 because the ticket is assigned to the viewer's role, so the score

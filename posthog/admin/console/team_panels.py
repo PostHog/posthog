@@ -5,12 +5,11 @@ from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
-from django.urls import reverse
 
 from posthog.admin.console.panels import Fact, Operation, Panel, Tone
 from posthog.admin.console.registry import console
+from posthog.admin.console.remote_config_tool import RemoteConfigCacheTool
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models.organization import OrganizationMembership
 from posthog.models.remote_config import RemoteConfig
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -26,27 +25,7 @@ class TeamOverviewPanel(Panel):
 
     def facts(self, obj: Model) -> list[Fact]:
         assert isinstance(obj, Team)
-        owner = (
-            OrganizationMembership.objects.filter(
-                organization_id=obj.organization_id, level=OrganizationMembership.Level.OWNER
-            )
-            .select_related("user")
-            .order_by("joined_at")
-            .first()
-        )
         return [
-            Fact(
-                label="Owner", value=owner.user.email, href=reverse("admin_console_user", kwargs={"pk": owner.user_id})
-            )
-            if owner
-            else Fact(label="Owner", value="No owner"),
-            Fact(label="Members", value=str(obj.organization.members.count())),
-            Fact(
-                label="Project",
-                value=str(obj.project_id),
-                mono=True,
-                href=reverse("admin_console_project", kwargs={"pk": obj.project_id}),
-            ),
             Fact(label="Created", value=obj.created_at.strftime("%b %-d, %Y")),
             Fact(label="Timezone", value=obj.timezone),
             Fact(
@@ -67,13 +46,13 @@ class RemoteConfigPanel(Panel):
 
     def facts(self, obj: Model) -> list[Fact]:
         assert isinstance(obj, Team)
-        tool_url = reverse("admin_console_tool", kwargs={"tool_key": "remote-config-cache"})
         return [
             Fact(
-                label="Cache", value="SDKs read the team's config from this cache. It rebuilds when the config changes."
+                label="Cache",
+                value="SDKs read the project's config from this cache. It rebuilds when the config changes.",
             ),
             Fact(label="Cache key", value=RemoteConfig.get_hypercache().get_cache_key(obj.api_token), mono=True),
-            Fact(label="Cached config", value="View the JSON", href=f"{tool_url}?team={obj.pk}"),
+            Fact(label="Cached config", value="View the JSON", href=RemoteConfigCacheTool.url_for(obj)),
         ]
 
     def operations(self, obj: Model) -> list[Operation]:
@@ -82,7 +61,7 @@ class RemoteConfigPanel(Panel):
                 key="rebuild",
                 label="Rebuild cache",
                 handler=rebuild_remote_config_cache,
-                description="Recomputes the remote config for this team and writes it to Redis and S3.",
+                description="Recomputes the remote config for this project and writes it to Redis and S3.",
             )
         ]
 
@@ -95,7 +74,7 @@ class SetApiTokenForm(forms.Form):
 def rebuild_remote_config_cache(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
     assert isinstance(obj, Team)
     RemoteConfig.rebuild_cache_for_team(obj)
-    messages.success(request, f"Cache rebuilt for team '{obj.name}' (token: {obj.api_token}).")
+    messages.success(request, f"Cache rebuilt for project '{obj.name}' (token: {obj.api_token}).")
     return None
 
 
@@ -112,9 +91,9 @@ def set_api_token(request: HttpRequest, obj: Model, form: forms.Form | None) -> 
         messages.error(request, str(error))
         return HttpResponse(status=400)
     except IntegrityError:
-        messages.error(request, "Another team already owns this API token. Pick a different value.")
+        messages.error(request, "Another project already owns this API token. Pick a different value.")
         return HttpResponse(status=400)
-    messages.success(request, f"API token updated for team '{obj.name}'.")
+    messages.success(request, f"API token updated for project '{obj.name}'.")
     return None
 
 
@@ -139,7 +118,7 @@ class ApiTokenPanel(Panel):
                 label="Set API token",
                 handler=set_api_token,
                 danger=True,
-                description="SDKs that still send the old token stop reaching this team.",
+                description="SDKs that still send the old token stop reaching this project.",
                 form_class=SetApiTokenForm,
                 undo_hint="This cannot be undone automatically. To go back, set the old token again.",
             )

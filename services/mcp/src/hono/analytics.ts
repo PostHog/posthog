@@ -23,7 +23,7 @@ import { EXECUTE_SQL_TOOL_NAME } from '@/tools/posthogAiTools/executeSql'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
-import { MCP_INBOX_FIRST_FLAG } from './constants'
+import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -171,6 +171,8 @@ export interface ToolCallAnalyticsMeta {
     parameters?: unknown
     /** What the agent got back → `$mcp_response`. The SDK sanitizes and truncates it. */
     response?: unknown
+    /** Key names of the request's `_meta`, never values -> `mcp_request_meta_keys`. */
+    requestMetaKeys?: string[]
 }
 
 export async function trackToolCall(
@@ -249,9 +251,20 @@ export async function trackToolCall(
                 // Which vendor ran the tool, so "who do people actually call" is a
                 // breakdown rather than a string split over `tool_name` in HogQL.
                 ...(gatewayServer ? { mcp_gateway_server: gatewayServer } : {}),
+                ...(analyticsMeta?.requestMetaKeys ? { mcp_request_meta_keys: analyticsMeta.requestMetaKeys } : {}),
+                ...(requestContext.clientConversation
+                    ? {
+                          $mcp_session_source: 'client_metadata',
+                          mcp_client_conversation_key: requestContext.clientConversation.key,
+                      }
+                    : {}),
+                ...(requestContext.requestHeaderNames
+                    ? { mcp_request_header_names: requestContext.requestHeaderNames }
+                    : {}),
                 ...extraProperties,
                 [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
                 [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
+                [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
                 is_impersonated: state.isImpersonated === true,
                 suppress_analytics: state.suppressAnalytics === true,
             },
@@ -293,7 +306,7 @@ export async function trackExecuteSqlGeneration(
         const sessionUuid = await state.reqCtx.getEffectiveSessionUuid(state.requestContext)
         const { properties, groups } = buildBaseProperties(state, analyticsContext)
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_generation',
             groups,
@@ -663,7 +676,7 @@ export async function trackToolSpan(toolName: string, state: ResolvedState, meta
             state.clientProfile.consumer === 'posthog_ai' ? omitAppData(meta.output) : meta.output
         )
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_span',
             groups,
@@ -795,6 +808,7 @@ export async function trackSkillInvoked(state: ResolvedState, invocation: SkillI
                 skill_identifier: `${invocation.source}:${invocation.skill}`,
                 skill_read_kind: invocation.readKind,
                 ...(invocation.path ? { skill_file_path: invocation.path } : {}),
+                ...(invocation.requestedAlias ? { skill_requested_alias: invocation.requestedAlias } : {}),
             },
         })
     } catch {
