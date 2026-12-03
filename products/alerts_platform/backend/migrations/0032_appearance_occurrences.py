@@ -11,7 +11,7 @@ import products.alerts_platform.backend.models.platform_alert
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("alerts_platform", "0029_platform_alert_managed_via"),
+        ("alerts_platform", "0031_insight_alerts_skip_resolved"),
         ("posthog", "1424_workload_trust_policy"),
     ]
 
