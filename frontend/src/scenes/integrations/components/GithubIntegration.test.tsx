@@ -1,3 +1,5 @@
+import { MOCK_TEAM_ID } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
@@ -143,6 +145,52 @@ describe('GithubIntegration', () => {
         await clickConnect(<GithubIntegration />)
 
         expect(connectClicks()).toEqual([])
+    })
+
+    it('finds an installation GitHub already has by signing in with GitHub, then returns to this page', async () => {
+        let startBody: Record<string, unknown> | undefined
+        useMocks({
+            post: {
+                '/api/users/@me/integrations/github/start/': async ({ request }) => {
+                    startBody = (await request.json()) as Record<string, unknown>
+                    return [
+                        200,
+                        {
+                            install_url: 'https://github.com/login/oauth/authorize?state=synthetic',
+                            connect_flow: 'oauth_discover',
+                        },
+                    ]
+                },
+            },
+        })
+        const originalLocation = window.location
+        const returnPath = `${originalLocation.pathname}${originalLocation.search}`
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: {
+                href: originalLocation.href,
+                pathname: originalLocation.pathname,
+                search: originalLocation.search,
+            },
+        })
+        try {
+            render(
+                <Provider>
+                    <GithubIntegration connectSurface="settings" />
+                </Provider>
+            )
+            await userEvent.click(await screen.findByText('Find your installation'))
+
+            await waitFor(() =>
+                expect(window.location.href).toBe('https://github.com/login/oauth/authorize?state=synthetic')
+            )
+            expect(startBody).toEqual({ team_id: MOCK_TEAM_ID, discover: true, next: returnPath })
+            expect(connectClicks()).toEqual([
+                { integration: 'github', integration_kind: 'github', surface: 'settings_find_existing' },
+            ])
+        } finally {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        }
     })
 
     it.each([

@@ -27,7 +27,7 @@ from posthog.api.github_callback.state import (
     store_unified_authorize_state,
 )
 from posthog.api.github_callback.types import FlowKind, GitHubAuthorizeState, github_oauth_authorize_url
-from posthog.api.user_integration import _has_unlinked_github_installations
+from posthog.api.user_integration import UserGitHubLinkStartRequestSerializer, _has_unlinked_github_installations
 from posthog.constants import AvailableFeature
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.egress.limiter.policies import Priority
@@ -483,13 +483,25 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertEqual(data.get("connect_flow"), "app_install")
         self.assertIn("github.com/apps/posthog-dev/installations/new", data["install_url"])
 
+    @parameterized.expand(
+        [
+            ("posthog_code_without_team_github", {"connect_from": "posthog_code"}, None),
+            (
+                "web_discover",
+                {"discover": True, "next": "/settings/project-integrations"},
+                "/settings/project-integrations",
+            ),
+        ]
+    )
     @override_settings(
         GITHUB_APP_CLIENT_ID="gh_client_123", SITE_URL="https://us.posthog.com", GITHUB_APP_CLIENT_SECRET="s"
     )
-    def test_github_start_returns_oauth_discover_url_for_posthog_code_without_team_github(self):
+    def test_github_start_returns_oauth_discover_url(
+        self, _name: str, body: dict[str, Any], expected_next_url: str | None
+    ) -> None:
         response = self.client.post(
             "/api/users/@me/integrations/github/start/",
-            {"team_id": self.team.id, "connect_from": "posthog_code"},
+            {"team_id": self.team.id, **body},
             content_type="application/json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -500,6 +512,21 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertIn("github.com/login/oauth/authorize", url)
         self.assertIn("client_id=gh_client_123", url)
         self.assertIn("redirect_uri=https%3A%2F%2Fus.posthog.com%2Fcomplete%2Fgithub-link%2F", url)
+        token, _ = parse_github_authorize_state_param(parse_qs(urlparse(url).query)["state"][0])
+        assert token is not None
+        stored = load_authorize_state(token, user_id=self.user.id)
+        assert stored is not None
+        assert stored.flow == FlowKind.OAUTH_DISCOVER
+        assert stored.next_url == expected_next_url
+
+    @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123", GITHUB_APP_SLUG="posthog-dev")
+    def test_github_start_refuses_next_off_this_site(self) -> None:
+        response = self.client.post(
+            "/api/users/@me/integrations/github/start/",
+            {"discover": True, "next": "https://evil.example/settings"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     @override_settings(GITHUB_APP_CLIENT_ID="gh_client_123", SITE_URL="https://us.posthog.com")
     def test_github_start_web_fast_path_returns_oauth_url_when_team_has_github_integration(self):
@@ -799,6 +826,12 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         self.assertIn("/installations/12345/repositories", verify_url)
         self.assertNotIn("/installations/999/repositories", verify_url)
 
+    @parameterized.expand(
+        [
+            ("posthog_code", "posthog_code", None, "/account-connected/github-integration"),
+            ("web_discover_returns_to_next", None, "/settings/project-integrations", "/settings/project-integrations"),
+        ]
+    )
     @override_settings(
         GITHUB_APP_CLIENT_ID="client_id",
         GITHUB_APP_CLIENT_SECRET="client_secret",
@@ -808,8 +841,15 @@ class TestUserIntegrationEndpoints(APIBaseTest):
     @patch("posthog.models.integration.github.GitHubIntegration.client_request")
     @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code")
     def test_github_link_oauth_discover_creates_user_integration_from_visible_installation(
-        self, mock_user_from_code, mock_client_request, mock_requests_get
-    ):
+        self,
+        _name: str,
+        connect_from: str | None,
+        next_url: str | None,
+        expected_location_path: str,
+        mock_user_from_code: MagicMock,
+        mock_client_request: MagicMock,
+        mock_requests_get: MagicMock,
+    ) -> None:
         mock_user_from_code.return_value = _authorization()
         mock_requests_get.return_value = MagicMock(
             status_code=200,
@@ -833,7 +873,8 @@ class TestUserIntegrationEndpoints(APIBaseTest):
                 token=state,
                 flow=FlowKind.OAUTH_DISCOVER,
                 user_id=self.user.id,
-                connect_from="posthog_code",
+                connect_from=connect_from,
+                next_url=next_url,
             ),
         )
 
@@ -843,13 +884,39 @@ class TestUserIntegrationEndpoints(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, 302)
-        self.assertIn("/account-connected/github-integration", response["Location"])
+        self.assertEqual(urlparse(response["Location"]).path, expected_location_path)
         mock_user_from_code.assert_called_once_with(
             "test_code", redirect_uri="https://us.posthog.com/complete/github-link/"
         )
 
         integration = UserIntegration.objects.get(user=self.user, kind="github")
         self.assertEqual(integration.integration_id, "12345")
+
+    @override_settings(
+        GITHUB_APP_CLIENT_ID="client_id",
+        GITHUB_APP_CLIENT_SECRET="client_secret",
+        SITE_URL="https://us.posthog.com",
+    )
+    @patch("posthog.models.integration.github.GitHubIntegration.github_user_from_code", return_value=None)
+    def test_github_link_oauth_discover_failure_returns_to_next_with_the_error(
+        self, _mock_user_from_code: MagicMock
+    ) -> None:
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token="tok_discover_fails",
+                flow=FlowKind.OAUTH_DISCOVER,
+                user_id=self.user.id,
+                connect_from="oauth_setup_step",
+                next_url="/account-connected/github-integration?provider=github&connect_from=oauth_setup_step",
+            ),
+        )
+
+        response = self.client.get("/complete/github-link/", {"code": "expired_code", "state": "tok_discover_fails"})
+
+        self.assertEqual(response.status_code, 302)
+        location = urlparse(response["Location"])
+        self.assertEqual(location.path, "/account-connected/github-integration")
+        self.assertEqual(parse_qs(location.query)["error"], ["exchange_failed"])
 
     @override_settings(
         GITHUB_APP_CLIENT_ID="client_id",
@@ -1637,6 +1704,20 @@ class TestUserGitHubIntegrationFromInstallation(APIBaseTest):
         )
 
         self.assertEqual(mock_report.call_count, 0)
+
+
+class TestUserGitHubLinkStartRequestSerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("absolute_url", "https://evil.example/settings"),
+            ("protocol_relative", "//evil.example/settings"),
+            ("backslash", "/\\evil.example/settings"),
+        ]
+    )
+    def test_next_off_this_site_is_invalid(self, _name: str, next_url: str) -> None:
+        serializer = UserGitHubLinkStartRequestSerializer(data={"discover": True, "next": next_url})
+        assert not serializer.is_valid()
+        assert "next" in serializer.errors
 
 
 class TestGithubOAuthAuthorizeUrl(SimpleTestCase):

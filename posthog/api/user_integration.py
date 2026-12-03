@@ -15,6 +15,8 @@ import os
 from typing import Any, cast
 from urllib.parse import urlencode
 
+from django.utils.http import url_has_allowed_host_and_scheme
+
 import structlog
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -83,6 +85,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import CodexConnectUserThrottle, UserAuthenticationThrottle
 from posthog.user_permissions import UserPermissions
+from posthog.utils import is_relative_url
 
 from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
 from products.slack_app.backend.services.slack_user_oauth import build_invite_url
@@ -174,6 +177,26 @@ class UserGitHubLinkStartRequestSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Optional client hint (e.g. posthog_code) for return routing after OAuth.",
     )
+    discover = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Sign in with GitHub and link the installations the account can already access, instead of opening "
+            "GitHub's install page. That page never returns to PostHog for an account that already has the App "
+            "installed. When the account can access no installation, the flow continues to the install page."
+        ),
+    )
+    next = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2048,
+        help_text="Relative path on this site to return to after linking. Only used with `discover`.",
+    )
+
+    def validate_next(self, value: str) -> str:
+        if value and not (is_relative_url(value) and url_has_allowed_host_and_scheme(value, allowed_hosts=None)):
+            raise serializers.ValidationError("next must be a relative path on this site.")
+        return value
 
 
 class UserGitHubLinkStartResponseSerializer(serializers.Serializer):
@@ -686,7 +709,11 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         ``connect_from`` is preserved for first-party clients so they return to
         the originating client immediately.
 
-        In both cases the response key is ``install_url`` for compatibility with callers.
+        **Discover:** with ``discover``, skip the install page. The user signs in
+        with GitHub, PostHog links every installation that account can access,
+        and the browser returns to ``next``.
+
+        In every case the response key is ``install_url`` for compatibility with callers.
         """
         from django.utils.crypto import get_random_string
 
@@ -695,22 +722,29 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         user = self._get_user()
         team = _resolve_team_for_github_start(user, self.request)
         connect_from = request.data.get("connect_from")
+        # team_id stays with _resolve_team_for_github_start, which accepts the empty string some callers send.
+        options = UserGitHubLinkStartRequestSerializer(
+            data={key: request.data[key] for key in ("discover", "next") if key in request.data}
+        )
+        options.is_valid(raise_exception=True)
 
         if fast_path_response := _attempt_app_oauth_fast_path(user, team, token, state, connect_from):
             return fast_path_response
 
-        if connect_from in APP_CONNECT_FROM_VALUES:
-            if _team_github_installation_id(team) is None:
-                github_callback_state.store_unified_authorize_state(
-                    GitHubAuthorizeState(
-                        token=token,
-                        flow=FlowKind.OAUTH_DISCOVER,
-                        user_id=user.id,
-                        connect_from=connect_from,
-                        originating_organization_id=team.organization_id if team else None,
-                    ),
-                )
-                return Response({"install_url": github_oauth_authorize_url(state), "connect_flow": "oauth_discover"})
+        if options.validated_data["discover"] or (
+            connect_from in APP_CONNECT_FROM_VALUES and _team_github_installation_id(team) is None
+        ):
+            github_callback_state.store_unified_authorize_state(
+                GitHubAuthorizeState(
+                    token=token,
+                    flow=FlowKind.OAUTH_DISCOVER,
+                    user_id=user.id,
+                    connect_from=str(connect_from) if connect_from else None,
+                    originating_organization_id=team.organization_id if team else None,
+                    next_url=options.validated_data.get("next") or None,
+                ),
+            )
+            return Response({"install_url": github_oauth_authorize_url(state), "connect_flow": "oauth_discover"})
 
         # If the user already has linked integrations, check whether there are
         # any GitHub App installations they haven't linked yet. If everything

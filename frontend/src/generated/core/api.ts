@@ -4096,7 +4096,11 @@ export const getUsersIntegrationsGithubStartCreateUrl = (uuid: string) => {
  * ``connect_from`` is preserved for first-party clients so they return to
  * the originating client immediately.
  *
- * In both cases the response key is ``install_url`` for compatibility with callers.
+ * **Discover:** with ``discover``, skip the install page. The user signs in
+ * with GitHub, PostHog links every installation that account can access,
+ * and the browser returns to ``next``.
+ *
+ * In every case the response key is ``install_url`` for compatibility with callers.
  * @summary Start GitHub personal integration linking
  */
 export const usersIntegrationsGithubStartCreate = async (

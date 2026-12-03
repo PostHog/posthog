@@ -45,10 +45,13 @@ def finish_personal(request: HttpRequest) -> FinishResult:
     """Complete personal GitHub App install or OAuth flows."""
     user = cast(User, request.user)
     connect_from_value: str | None = None
+    next_url_value: str | None = None
 
     def _error(reason: str) -> FinishResult:
         logger.warning("github_link: redirecting with error", reason=reason, user_id=user.id)
-        return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value, error=reason)
+        return FinishResult(
+            redirect_kind="personal_finish", connect_from=connect_from_value, next_url=next_url_value, error=reason
+        )
 
     code = request.GET.get("code")
     state_raw = request.GET.get("state")
@@ -88,6 +91,8 @@ def finish_personal(request: HttpRequest) -> FinishResult:
 
     connect_from_value = authorize_state.connect_from
     flow = authorize_state.flow
+    if not flow.creates_team_integration:
+        next_url_value = authorize_state.next_url
     installation_ids: list[str] = []
     redirect_uri = github_oauth_redirect_uri() if flow.is_oauth_redirect else None
 
@@ -115,6 +120,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     flow_id=authorize_state.flow_id,
                     user_id=user.id,
                     connect_from=connect_from_value,
+                    next_url=next_url_value,
                 ),
             )
             return FinishResult(redirect_kind="oauth_url", oauth_url=github_oauth_authorize_url(discover_state))
@@ -186,6 +192,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
                     flow_id=authorize_state.flow_id,
                     user_id=user.id,
                     connect_from=connect_from_value,
+                    next_url=next_url_value,
                 ),
             )
             return FinishResult(
@@ -262,7 +269,7 @@ def finish_personal(request: HttpRequest) -> FinishResult:
             integration_id=str(team_integration.id),
         )
 
-    return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value)
+    return FinishResult(redirect_kind="personal_finish", connect_from=connect_from_value, next_url=next_url_value)
 
 
 def finish_personal_setup_update(request: HttpRequest) -> FinishResult:

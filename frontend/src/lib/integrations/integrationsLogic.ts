@@ -23,6 +23,7 @@ import { fromParamsGivenUrl } from 'lib/utils/url'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { usersIntegrationsGithubStartCreate } from '~/generated/core/api'
 import { EmailIntegrationDomainGroupedType, IntegrationKind, IntegrationType } from '~/types'
 import type { TeamPublicType } from '~/types'
 
@@ -243,6 +244,9 @@ export interface integrationsLogicActions {
     }
     deleteIntegration: (id: number) => {
         id: number
+    }
+    findExistingGithubInstallation: () => {
+        value: true
     }
     handleOauthCallback: (
         kind: IntegrationKind,
@@ -709,6 +713,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
         invalidateGithubSuggestions: true,
         setGithubDisconnecting: (disconnecting: boolean) => ({ disconnecting }),
         loadGithubAvailableInstallations: true,
+        findExistingGithubInstallation: true,
         setGithubDiscovery: (
             response: GitHubAvailableInstallationsResponseApi | null,
             projectId: number | string,
@@ -1024,6 +1029,22 @@ export const integrationsLogic = kea<integrationsLogicType>([
         ],
     })),
     listeners(({ actions, values, cache }) => ({
+        findExistingGithubInstallation: async () => {
+            try {
+                const response = await usersIntegrationsGithubStartCreate('@me', {
+                    team_id: values.currentTeamId,
+                    discover: true,
+                    next: `${window.location.pathname}${window.location.search}`,
+                })
+                window.location.href = response.install_url
+            } catch (error) {
+                lemonToast.error(
+                    error instanceof ApiError && error.detail
+                        ? error.detail
+                        : "Couldn't open GitHub sign-in. Try again."
+                )
+            }
+        },
         loadCurrentTeamSuccess: () => {
             if (cache.githubProjectId === values.currentProjectId) {
                 return

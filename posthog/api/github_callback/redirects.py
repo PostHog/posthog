@@ -69,9 +69,10 @@ def redirect_from_finish_result(result: FinishResult) -> HttpResponseRedirect:
             if result.error:
                 app_params["error"] = result.error
             return _AppDeepLinkRedirect(f"{app_base_urls[result.connect_from]}?{urlencode(app_params)}")
-        if result.error:
-            return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_error={result.error}")
-        return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_success=1")
+        if not is_relative_url(result.next_url):
+            if result.error:
+                return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_error={result.error}")
+            return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_success=1")
 
     target = landing_url(result.next_url, result.team_id)
     params: dict[str, str] = {}

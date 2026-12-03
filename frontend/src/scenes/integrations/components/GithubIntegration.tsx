@@ -66,6 +66,7 @@ export function GithubIntegration({
     const {
         linkExistingGithubInstallation,
         loadGithubAvailableInstallations,
+        findExistingGithubInstallation,
         startPolling,
         stopPolling,
         subscribeGithubSuggestions,
@@ -168,6 +169,11 @@ export function GithubIntegration({
         onAuthorize?.(authorizationUrl)
     }
 
+    const findExisting = (): void => {
+        reportConnect(connectSurface === 'settings' ? 'settings_find_existing' : undefined)
+        findExistingGithubInstallation()
+    }
+
     const connectOrManage = (): void => {
         reportConnect(isConnected ? 'settings_manage' : undefined)
         onAuthorize?.(authorizationUrl)
@@ -198,6 +204,7 @@ export function GithubIntegration({
                 onPickerVisibilityChange={setPickerVisible}
                 onLinkInstallation={linkInstallation}
                 onRetryDiscovery={loadGithubAvailableInstallations}
+                onFindExisting={findExisting}
                 onConnect={connect}
                 onConnectOrManage={connectOrManage}
             />
@@ -335,9 +342,10 @@ export function GithubIntegration({
                 )}
                 {showPersonalHelp && (
                     <p className={cn('text-secondary text-xs mb-0', centered && 'text-center')}>
-                        Already installed the PostHog GitHub App but don't see it here? Connect your GitHub account
-                        under <Link to={urls.settings('user-personal-integrations')}>Personal integrations</Link> so
-                        PostHog can find it.
+                        <span>Already installed the PostHog GitHub App but don't see it here?</span>{' '}
+                        <Link onClick={findExisting} data-attr="github-find-existing-installation">
+                            Find your installation
+                        </Link>
                     </p>
                 )}
             </div>

@@ -43,20 +43,43 @@ describe('setupStepGitHubLogic', () => {
     let integrationProjectIds: string[]
     let installResponse: [number, Record<string, unknown>]
     let installRequests: { projectId: string; body: Record<string, unknown> }[]
+    let availableInstallations: Record<string, unknown>[]
+    let linkRequests: { projectId: string; body: Record<string, unknown> }[]
 
     beforeEach(() => {
         integrations = []
         integrationProjectIds = []
         installResponse = [201, STARTED_RUN]
         installRequests = []
+        availableInstallations = []
+        linkRequests = []
         useMocks({
             get: {
                 '/api/projects/:team_id/integrations/': ({ params }) => {
                     integrationProjectIds.push(String(params.team_id))
                     return [200, { results: integrations, next: null }]
                 },
+                '/api/projects/:team_id/integrations/github/available_installations/': () => [
+                    200,
+                    {
+                        installations: availableInstallations,
+                        personal_github_connected: true,
+                        personal_discovery_status: 'ok',
+                        personal_github_login: 'synthetic-user',
+                        discovery_id: '22222222-2222-4222-8222-222222222222',
+                        discovered_at: new Date().toISOString(),
+                    },
+                ],
             },
             post: {
+                '/api/projects/:team_id/integrations/github/link_existing/': async ({ params, request }) => {
+                    linkRequests.push({
+                        projectId: String(params.team_id),
+                        body: (await request.json()) as Record<string, unknown>,
+                    })
+                    integrations = [GITHUB_INTEGRATION]
+                    return [200, GITHUB_INTEGRATION]
+                },
                 '/api/projects/:team_id/wizard/installs/': async ({ params, request }) => {
                     installRequests.push({
                         projectId: String(params.team_id),
@@ -120,6 +143,9 @@ describe('setupStepGitHubLogic', () => {
         expect(logic.values.connectGitHubUrl).toBe(
             `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}`
         )
+        expect(logic.values.findGitHubInstallationUrl).toBe(
+            `/integrations/connect/github/?connect_from=oauth_setup_step&project_id=${GRANTED_PROJECT.id}&discover=1`
+        )
 
         integrations = [GITHUB_INTEGRATION]
         await expectLogic(logic, () => logic.actions.loadGitHubIntegrations()).toDispatchActions([
@@ -141,6 +167,39 @@ describe('setupStepGitHubLogic', () => {
             expect.objectContaining({ project_id: String(GRANTED_PROJECT.id), location: 'oauth_setup_step' }),
         ])
         expect(capturedProperties('oauth_setup_step_pull_request_started')).toHaveLength(1)
+    })
+
+    it('links an installation GitHub already has to the granted project, then moves on to picking a repository', async () => {
+        availableInstallations = [
+            {
+                installation_id: '777',
+                account_name: 'example',
+                account_type: 'Organization',
+                source_team_id: null,
+                source_team_name: null,
+            },
+        ]
+        logic = setupStepGitHubLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActionsInAnyOrder([
+            'loadGitHubIntegrationsSuccess',
+            'loadGitHubAvailableInstallationsSuccess',
+        ])
+        expect(logic.values.gitHubInstallationsToLink.map((installation) => installation.installation_id)).toEqual([
+            '777',
+        ])
+
+        await expectLogic(logic, () => logic.actions.linkGitHubInstallation('777'))
+            .toDispatchActions(['linkGitHubInstallationSuccess', 'loadGitHubIntegrationsSuccess', 'gitHubConnected'])
+            .toMatchValues({ panelState: 'pick_repository' })
+
+        expect(linkRequests).toEqual([
+            {
+                projectId: String(GRANTED_PROJECT.id),
+                body: { installation_id: '777', discovery_id: '22222222-2222-4222-8222-222222222222' },
+            },
+        ])
+        expect(capturedProperties('oauth_setup_step_github_connected')).toHaveLength(1)
     })
 
     it('loads the GitHub connection when the project list arrives after the step opened', async () => {

@@ -8,6 +8,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
 import { Link } from 'lib/lemon-ui/Link'
 import { Spinner } from 'lib/lemon-ui/Spinner'
+import { accountLabel } from 'scenes/integrations/components/githubInstallationLabels'
 
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
@@ -15,6 +16,9 @@ export function GitHubPullRequestPanel(): JSX.Element {
     const {
         setupProject,
         connectGitHubUrl,
+        findGitHubInstallationUrl,
+        gitHubInstallationsToLink,
+        linkedGitHubInstallationLoading,
         panelState,
         githubIntegration,
         githubIntegrationsLoading,
@@ -24,8 +28,15 @@ export function GitHubPullRequestPanel(): JSX.Element {
         pullRequestRunLoading,
         pullRequestError,
     } = useValues(setupStepGitHubLogic)
-    const { loadGitHubIntegrations, gitHubConnectOpened, setRepository, startPullRequest, retryPullRequest } =
-        useActions(setupStepGitHubLogic)
+    const {
+        loadGitHubIntegrations,
+        gitHubConnectOpened,
+        gitHubFindOpened,
+        linkGitHubInstallation,
+        setRepository,
+        startPullRequest,
+        retryPullRequest,
+    } = useActions(setupStepGitHubLogic)
 
     return (
         <>
@@ -92,6 +103,27 @@ export function GitHubPullRequestPanel(): JSX.Element {
             )}
             {panelState === 'connect' && connectGitHubUrl && (
                 <div className="flex flex-col gap-2 items-start">
+                    {gitHubInstallationsToLink.length > 0 && (
+                        <div className="flex flex-col gap-2">
+                            <span className="text-sm">
+                                PostHog is already installed on GitHub. Pick the account to use here.
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                                {gitHubInstallationsToLink.map((installation) => (
+                                    <LemonButton
+                                        key={installation.installation_id}
+                                        type="secondary"
+                                        icon={<IconGithub />}
+                                        onClick={() => linkGitHubInstallation(installation.installation_id)}
+                                        loading={linkedGitHubInstallationLoading}
+                                        data-attr="oauth-setup-step-use-github-installation"
+                                    >
+                                        {`Use ${accountLabel(installation)}`}
+                                    </LemonButton>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                     <LemonButton
                         type="secondary"
                         icon={<IconGithub />}
@@ -120,6 +152,20 @@ export function GitHubPullRequestPanel(): JSX.Element {
                         </div>
                     ) : (
                         <span className="text-xs text-secondary">GitHub opens in a new tab.</span>
+                    )}
+                    {gitHubInstallationsToLink.length === 0 && findGitHubInstallationUrl && (
+                        <span className="text-xs text-secondary">
+                            <span>Already installed the PostHog GitHub App?</span>{' '}
+                            <Link
+                                to={findGitHubInstallationUrl}
+                                target="_blank"
+                                disableClientSideRouting
+                                onClick={() => gitHubFindOpened()}
+                                data-attr="oauth-setup-step-find-github-installation"
+                            >
+                                Find your installation
+                            </Link>
+                        </span>
                     )}
                 </div>
             )}

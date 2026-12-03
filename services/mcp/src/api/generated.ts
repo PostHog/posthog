@@ -137419,6 +137419,13 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
+      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+      discover?: boolean;
+      /**
+         * Relative path on this site to return to after linking. Only used with `discover`.
+         * @maxLength 2048
+         */
+      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
