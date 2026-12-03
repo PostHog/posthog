@@ -15,7 +15,6 @@ from parameterized import parameterized
 from posthog.models import Tag
 from posthog.models.comment import Comment
 
-from products.conversations.backend.cache import get_person_distinct_ids
 from products.conversations.backend.models import (
     EmailChannel,
     EmailChannelConnectionStatus,
@@ -544,8 +543,8 @@ class TestIntercomImportBatchActivity(BaseTest):
 
     def test_unverified_lead_email_never_becomes_the_widget_access_identity(self) -> None:
         # A lead typed an email that is also a real user's distinct_id (apps often identify by email).
-        # The widget grants a ticket to any viewer whose distinct_ids contain the ticket's, so the
-        # import must not copy that email into distinct_id.
+        # The widget grants a ticket to a viewer whose verified distinct_id equals the ticket's, so
+        # the import must not copy that email into distinct_id.
         victim_distinct_id = "victim@example.com"
         lead = {"type": "lead", "id": "lead42", "name": "Attacker", "email": victim_distinct_id}
 
@@ -553,7 +552,6 @@ class TestIntercomImportBatchActivity(BaseTest):
 
         ticket = Ticket.objects.get(team_id=self.team.id, intercom_conversation_id="731")
         assert ticket.distinct_id == "intercom:lead42"
-        assert ticket.distinct_id not in get_person_distinct_ids(self.team.id, victim_distinct_id)
         assert ticket.identity_verified is False
 
     def test_oversized_streamed_downloads_count_against_the_conversation_budget(self) -> None:

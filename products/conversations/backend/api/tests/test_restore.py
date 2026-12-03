@@ -1,7 +1,7 @@
 import uuid
 from datetime import timedelta
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -10,6 +10,8 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.test import APIClient
+
+from posthog.test.persons import create_person
 
 from products.conversations.backend.models import ConversationRestoreToken, Ticket
 from products.conversations.backend.models.restore_token import hash_token
@@ -101,56 +103,6 @@ class TestRestoreService(BaseTest):
 
         tickets = RestoreService.find_tickets_by_email(self.team, "customer@example.com")
         self.assertEqual(len(tickets), 1)
-
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", return_value=["identified-user-1"])
-    def test_find_tickets_by_person_email(self, _mock):
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id=self.widget_session_id,
-            distinct_id="identified-user-1",
-            anonymous_traits={},
-        )
-
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].distinct_id, "identified-user-1")
-
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", return_value=["identified-user"])
-    def test_find_tickets_by_email_finds_both_anonymous_and_identified(self, _mock):
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id=self.widget_session_id,
-            distinct_id="anon-user",
-            anonymous_traits={"email": self.customer_email},
-        )
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id="other-session",
-            distinct_id="identified-user",
-            anonymous_traits={},
-        )
-
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 2)
-
-    @patch.object(RestoreService, "_find_distinct_ids_by_person_email", side_effect=Exception("ClickHouse error"))
-    def test_find_tickets_by_email_falls_back_on_person_lookup_failure(self, _mock):
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id=self.widget_session_id,
-            distinct_id="user-1",
-            anonymous_traits={"email": self.customer_email},
-        )
-        Ticket.objects.create_with_number(
-            team=self.team,
-            widget_session_id="other-session",
-            distinct_id="identified-user",
-            anonymous_traits={},
-        )
-
-        tickets = RestoreService.find_tickets_by_email(self.team, self.customer_email)
-        self.assertEqual(len(tickets), 1)
-        self.assertEqual(tickets[0].anonymous_traits["email"], self.customer_email)
 
     def test_request_restore_link_no_tickets(self):
         result = RestoreService.request_restore_link(
@@ -347,6 +299,20 @@ class TestRestoreService(BaseTest):
 
         self.assertEqual(result.status, "invalid")
         self.assertEqual(result.code, "token_invalid")
+
+
+class TestRestoreIgnoresPersonProperties(ClickhouseTestMixin, BaseTest):
+    def test_person_email_property_does_not_make_tickets_restorable(self):
+        email = "customer@example.com"
+        create_person(team=self.team, distinct_ids=["identified-user"], properties={"email": email})
+        Ticket.objects.create_with_number(
+            team=self.team,
+            widget_session_id=str(uuid.uuid4()),
+            distinct_id="identified-user",
+            anonymous_traits={},
+        )
+
+        self.assertEqual(RestoreService.find_tickets_by_email(self.team, email), [])
 
 
 class TestRestoreAPI(BaseTest):
