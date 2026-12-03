@@ -16,7 +16,7 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.constants import AvailableFeature
 from posthog.exceptions import ClickHouseAtCapacity
-from posthog.models import OrganizationMembership
+from posthog.models import OrganizationMembership, Team
 from posthog.test.persons import create_person
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -49,6 +49,7 @@ from products.data_catalog.backend.logic.relationships import (
     relationships_visible_to_user,
 )
 from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
+from products.data_catalog.backend.tasks.tasks import probe_join_candidates_task
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.catalog_hints import synced_source_tables
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
@@ -466,6 +467,27 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
         candidate.refresh_from_db()
         assert candidate.status == status
+
+    def test_one_project_runs_at_most_two_checks_at_the_same_time(self) -> None:
+        another_team_id = Team.objects.create(organization=self.organization).id
+        started: list[int] = []
+
+        def run(team_id: int) -> None:
+            # The last try of the task, so a refused check does not start again here.
+            args = [team_id, str(self.users.source_id), [], self.user.id]
+            probe_join_candidates_task.apply(args=args, retries=probe_join_candidates_task.max_retries, throw=False)
+
+        def check(team_id: int, *_args: Any, **_kwargs: Any) -> None:
+            started.append(team_id)
+            if len(started) <= 2:
+                run(self.team.id)
+            if len(started) == 2:
+                run(another_team_id)
+
+        with patch.object(join_probe, "probe_candidates", side_effect=check):
+            run(self.team.id)
+
+        assert started == [self.team.id, self.team.id, another_team_id]
 
     def test_match_counts_are_hidden_from_a_reader_without_table_access(self) -> None:
         self._send()

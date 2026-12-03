@@ -10,6 +10,7 @@ from uuid import UUID
 from celery import shared_task
 
 from posthog.celery_queues import CeleryQueue
+from posthog.clickhouse.client.limit import limit_concurrency
 from posthog.models.scoping import team_scope
 
 from ..logic.lineage import sync_metric_lineage
@@ -52,8 +53,10 @@ def refresh_metric_embedding_task(metric_id: str, team_id: int) -> None:
     queue=CeleryQueue.LONG_RUNNING.value,
     autoretry_for=(Exception,),
     retry_backoff=60,
-    max_retries=3,
+    max_retries=6,
 )
+# The agents of one setup send many batches at the same time, and no query limiter covers a Celery task.
+@limit_concurrency(2, key=lambda team_id, *args, **kwargs: team_id, limit_name="per_team")
 def probe_join_candidates_task(team_id: int, source_id: str, candidate_ids: list[str], user_id: int) -> None:
     from ..logic.join_probe import (  # noqa: PLC0415 -- keeps the HogQL query stack off the Celery import path
         probe_candidates,

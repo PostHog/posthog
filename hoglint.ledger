@@ -1305,8 +1305,8 @@ facade-signature	products.data_catalog.backend.facade.api	refresh_metric_from_in
 facade-signature	products.data_catalog.backend.facade.api	refresh_metric_from_insight	return	products.data_catalog.backend.models.metric.Metric	1
 facade-signature	products.data_catalog.backend.facade.api	reject_proposal	param:proposal	products.data_catalog.backend.models.relationship_proposal.RelationshipProposal	1
 facade-signature	products.data_catalog.backend.facade.api	reject_proposal	return	products.data_catalog.backend.models.relationship_proposal.RelationshipProposal	1
-facade-signature	products.data_catalog.backend.facade.api	relationships_for_team	return	django.db.models.query.QuerySet	1
-facade-signature	products.data_catalog.backend.facade.api	relationships_for_team	return	products.data_catalog.backend.models.relationship_proposal.RelationshipProposal	1
+facade-signature	products.data_catalog.backend.facade.api	relationships_visible_to_user	return	django.db.models.query.QuerySet	1
+facade-signature	products.data_catalog.backend.facade.api	relationships_visible_to_user	return	products.data_catalog.backend.models.relationship_proposal.RelationshipProposal	1
 facade-signature	products.data_catalog.backend.facade.api	revoke_certification	param:cert	products.data_catalog.backend.models.certification.TableCertification	1
 facade-signature	products.data_catalog.backend.facade.api	run_metric	param:metric	products.data_catalog.backend.models.metric.Metric	1
 facade-signature	products.data_catalog.backend.facade.api	run_metric	return	builtins.dict	1
