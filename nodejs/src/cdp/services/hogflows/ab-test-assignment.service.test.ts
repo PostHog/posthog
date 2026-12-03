@@ -38,24 +38,23 @@ describe('ABTestAssignmentService', () => {
         )
     })
 
-    it('returns no variant for a paused experiment without asking the flags service', async () => {
-        ;(postgres.query as jest.Mock).mockResolvedValueOnce({ rows: [{ ...flagRow, active: false }] })
-
-        await expect(new ABTestAssignmentService(postgres, 'http://flags').assign(1, 7, 'person')).resolves.toEqual({
-            flagKey: 'workflow-ab',
-            variant: null,
-        })
-        expect(mockInternalFetch).not.toHaveBeenCalled()
-    })
-
     it.each([
-        ['the variant the flags service evaluated', { flags: { 'workflow-ab': { variant: 'test' } } }, 'test'],
+        ['the variant the flags service evaluated', true, { flags: { 'workflow-ab': { variant: 'test' } } }, 'test'],
         [
             'the variant when another flag in the project failed',
+            true,
             { errorsWhileComputingFlags: true, flags: { 'workflow-ab': { variant: 'test' } } },
             'test',
         ],
-    ])('returns %s', async (_name, body, variant) => {
+        ['no variant for a paused experiment', false, { flags: {} }, null],
+        [
+            'the evaluated variant when the cached flag is stale and inactive',
+            false,
+            { flags: { 'workflow-ab': { variant: 'test' } } },
+            'test',
+        ],
+    ])('returns %s', async (_name, active, body, variant) => {
+        ;(postgres.query as jest.Mock).mockResolvedValueOnce({ rows: [{ ...flagRow, active }] })
         answer(body)
 
         await expect(new ABTestAssignmentService(postgres, 'http://flags').assign(1, 7, 'person')).resolves.toEqual({

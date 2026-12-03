@@ -29,10 +29,7 @@ export class ABTestAssignmentService {
         if (!flag) {
             throw new Error(`Experiment ${experimentId} has no feature flag in this project`)
         }
-        // A paused experiment's flag is inactive, so nobody is in the test.
-        if (!flag.active) {
-            return { flagKey: flag.flagKey, variant: null }
-        }
+        // Always ask, because the cached row can say inactive for minutes after a test resumes.
         const response = await internalFetch(`${this.flagsServiceUrl}/flags?v=2`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -52,8 +49,12 @@ export class ABTestAssignmentService {
         if (evaluated ? evaluated.failed : body.errorsWhileComputingFlags) {
             throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
         }
-        // An active flag can be missing after a stale cache, a quota limit or an IP block, so retry rather than take control.
         if (!evaluated) {
+            // A paused experiment's flag is inactive and left out, so nobody is in the test.
+            if (!flag.active) {
+                return { flagKey: flag.flagKey, variant: null }
+            }
+            // An active flag can be missing after a stale cache, a quota limit or an IP block, so retry rather than take control.
             throw new Error(`Flags service left out ${flag.flagKey}`)
         }
         return { flagKey: flag.flagKey, variant: evaluated.variant ?? null }
