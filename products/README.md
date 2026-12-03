@@ -166,18 +166,14 @@ bin/hogli product:lint your_product_name
 
 The lint command validates:
 
-- **Presence**: `backend:test` must exist
-- **Script content** (for `backend:test`):
-  - No `|| true` or `|| exit 0` — these swallow test failures in CI
-  - No no-op scripts (e.g., `echo 'No backend tests'`) when `backend/` contains actual test files
-  - Pytest paths referenced in the command must exist on disk and contain discoverable tests
+- **Test file coverage**: a test file in a subtree that `products/conftest.py` keeps out of the product run needs another workflow that runs it
 - **No `backend:contract-check`** in `package.json` or `turbo.json`: nothing reads it, and Hoglint derives the watched files
 
 The lint does not check the boundaries between products.
 Hoglint checks them: run `hoglint check`.
 Hoglint judges its Isolated level for every product, and nothing in a product marks it: a product that passes is isolated.
-turbo-discover then skips the full Django test suite for a change in that product that leaves its watched files untouched.
-A changed non-Python file of the product outside `frontend/` and test directories, other than Markdown, runs the suite too: Hoglint watches Python modules only, and the product's `package.json` and `turbo.json` change what Turbo selects.
+The backend CI plan (PostMono, `tools/postmono`) then skips the full Django test suite for a change in that product that leaves its watched files untouched.
+A changed non-Python file of the product outside `frontend/` and test directories, other than Markdown, runs the suite too, because Hoglint watches Python modules only.
 Hoglint derives the watched files from the tree; `hoglint watched --level isolated` prints them per product, with the reasons a product does not pass.
 
 > [!NOTE]
@@ -327,10 +323,7 @@ Extra arguments go to pytest only, and a folder without Python tests skips pytes
 hogli test products/visual_review
 ```
 
-Turbo still decides which products CI runs. Its dry run lists the products that have a `backend:test` script, and its affected query decides which of them a change reaches:
-
-```bash
-pnpm turbo run backend:test --dry-run=json
-```
+The backend CI plan (PostMono, `tools/postmono`) decides which products CI runs.
+It finds every product folder in the tree and runs its tests; no `package.json` script or Turbo task takes part.
 
 See [architecture.md](./architecture.md) for how selective testing works.

@@ -8,7 +8,7 @@ This document defines the future architectural direction for our Django monolith
 - Using **frozen dataclasses** as the stable interface between products
 - Introducing **facades** as the only public interface for products
 - Enforcing **isolation** between products to avoid accidental cross-product coupling
-- Enabling **selective testing** via Turbo (task caching) and Hoglint (boundary enforcement)
+- Enabling **selective testing** via the backend CI plan (PostMono, `tools/postmono`) and Hoglint (boundary enforcement)
 
 This is a forward-looking design document, not a migration guide.
 
@@ -18,7 +18,7 @@ Different tools use different names for the same concept:
 
 - **Product** — a self-contained feature area under `products/<name>/`. This is the unit of isolation, ownership, and selective testing.
 - **Django app** — the backend implementation of a product (`products/<name>/backend/`). Registered in `INSTALLED_APPS` via `AppConfig`.
-- **Turbo package** — the build/test unit defined by `package.json`. One product = one Turbo package.
+- **Test unit** — the product folder. The backend CI plan (PostMono) finds every product folder in the tree and runs its tests as one unit.
 - **Hoglint package** — the boundary unit in Hoglint's PostHog preset (`tools/hoglint/presets/posthog.toml`). Maps 1:1 to a product. Most code under `posthog/`, `ee/` and `common/` is the `core` package.
 
 This document uses **"product"** when talking about boundaries and architecture, and **"Django app"** only for Django-specific mechanics (models, migrations, `apps.py`).
@@ -32,7 +32,7 @@ As the codebase grows, running all tests for every change becomes expensive, and
 - **Prevent accidental cross-product imports**
 - **Preserve developer velocity as the system grows**
 
-Turbo provides task-level caching so that:
+The backend CI plan (PostMono, `tools/postmono`) selects tests so that:
 
 - Only tests affected by a change run
 - Contract files (frozen dataclasses, enums) determine whether downstream products need retesting
@@ -42,19 +42,19 @@ Existing violations are debt in the generated `hoglint.ledger`, and a change mus
 
 To benefit from selective testing, we must introduce architectural boundaries inside the Django monolith.
 
-# 2. Turbo + Hoglint (Initial Scope: Single Product)
+# 2. Selective testing + Hoglint (Initial Scope: Single Product)
 
 We will begin by wiring up **one product** to:
 
 - Validate the folder structure
-- Test contract-based selective testing with Turbo
+- Test contract-based selective testing
 - Verify boundary enforcement with Hoglint
 - Build the foundation for incremental test selection
 
 Focus:
 
-- One product = one Turbo package with `backend:test`
-- Hoglint judges its Isolated level for every product; `turbo-discover` reads the verdict and the product's watched set from `hoglint watched`, and skips the full Django test suite for a change that leaves the watched set alone
+- One product = one test unit, its folder
+- Hoglint judges its Isolated level for every product; the backend CI plan (PostMono) reads the verdict and the product's watched set from `hoglint watched`, and skips the full Django test suite for a change that leaves the watched set alone
 - Facade (`facade/api.py`) will define the **public interface**
 - Internal files will be private implementation details
 - Presentation layer (DRF) sits above the facade, outside the contract surface — but a product is only soundly skippable once that presentation is thin and reaches internals exclusively through the facade (see [What makes the skip sound](#what-makes-the-skip-sound)); an unsealed presentation that still holds business logic is not
@@ -269,7 +269,7 @@ A `facade/temporal.py` without `TEMPORAL` stops every worker at startup, and CI 
 **Validation.**
 Core validates every declaration before a worker starts and before schedules apply.
 It rejects a workflow without `@workflow.defn`, an activity without `@activity.defn`, a member that another product owns, two different implementations with one name on one queue, an unknown queue setting, and an interceptor that is not an `Interceptor` class.
-A product test calls the same validator (`validate_registration`), so a broken declaration fails in the product's own `backend:test`.
+A product test calls the same validator (`validate_registration`), so a broken declaration fails in the product's own tests.
 
 **Using another product's workflow.**
 The product that owns a workflow offers named functions for it:
@@ -283,7 +283,7 @@ Do not start, signal or query another boundary's workflow by a literal name.
 A literal name is correct in one case: a deleted workflow or activity that an open execution must still replay.
 
 **Tests.**
-A product's Temporal tests live in the product and run in its `backend:test`.
+A product's Temporal tests live in the product and run with its other tests.
 Core's Temporal tests use their own fixture workflows, not product workflows.
 A helper that other products' tests need goes in `facade/testing.py`.
 
@@ -713,10 +713,9 @@ A product that holds only a contract can meet these three points.
 If the later phase is dropped, fold the product back into its main caller.
 Making it a foundation product is a separate policy change.
 
-# 9. Turbo Tasks & Contract-Based Testing
+# 9. Contract-Based Testing
 
-Each product is a Turborepo package with tasks defined in its `package.json`.
-Turbo's affected query decides which products a change reaches.
+The backend CI plan (PostMono, `tools/postmono`) decides which products a change reaches.
 CI then runs each of those products as one pytest over its folder, from `products/<name>/`.
 
 ## Watched files vs. implementation files
@@ -729,7 +728,7 @@ Hoglint derives them for every product that passes its Isolated level, and `hogl
 - every module that core or another product runs without an import, such as models, receivers, settings-named modules and wiring locations (`wiring-watched`)
 - the package `__init__.py` files above those files
 
-**Implementation inputs** (used by `backend:test`):
+**Implementation inputs** (read by the product's own tests):
 
 - All `backend/**/*.py` files
 
@@ -756,7 +755,7 @@ visual_review impl           (logic.py, ...)
 
 **Scenario: Change `visual_review/logic.py`**
 
-- `visual_review backend:test` → reruns (impl files changed)
+- `visual_review` tests → rerun (impl files changed)
 - no watched file of `visual_review` changed → the full Django suite and the dependent products are skipped
 
 ## CI commands
@@ -778,7 +777,7 @@ This document outlines the **future direction** of our codebase:
 - Thin facades as the only public interface
 - Business logic isolated and testable
 - DRF presentation decoupled from core logic
-- Turbo for task caching and selective test execution
+- The backend CI plan (PostMono) for selective test execution
 - Hoglint for Python boundary enforcement
 
 This architecture reduces coupling, enables selective testing, and keeps the system maintainable as we grow.

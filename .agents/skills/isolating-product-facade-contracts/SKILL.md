@@ -41,7 +41,7 @@ Before changing code, get the baseline:
 
 ```bash
 hogli product:maturity <name>               # scores models and codegen
-hogli product:lint <name>                   # structural lint: product.yaml, root files, markers, backend:test
+hogli product:lint <name>                   # structural lint: product.yaml, root files, markers, test file coverage
 hogli product:isolate:scan <name>           # the recon: import map, coupling gate, preflight (see below)
 rg -F 'products.<name>.' hoglint.ledger     # the product's blocking boundary debt, one line per finding
 hoglint check --all --rule public-surface | rg -F 'products.<name>.'  # crossings into it (report only)
