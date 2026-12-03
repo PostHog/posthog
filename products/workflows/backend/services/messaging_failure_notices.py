@@ -10,7 +10,6 @@ import posthoganalytics
 from posthog.dataclasses import frozen
 from posthog.email import EmailMessage, is_email_available
 from posthog.models import OrganizationMembership, Team, User
-from posthog.user_permissions import UserPermissions
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
@@ -270,19 +269,14 @@ def _sender_notice_recipients(team: Team, workflow_id: str | None) -> list[User]
 
 
 def _project_admins(team: Team) -> list[User]:
-    memberships = OrganizationMembership.objects.select_related("user", "organization").filter(
-        organization_id=team.organization_id, user__is_active=True
-    )
-    admins = []
-    for membership in memberships:
-        level = (
-            UserPermissions(membership.user)
-            .team(team)
-            .effective_membership_level_for_parent_membership(membership.organization, membership)
-        )
-        if level is not None and level >= OrganizationMembership.Level.ADMIN:
-            admins.append(membership.user)
-    return admins
+    project = Resource(type=ResourceType.PROJECT, id=str(team.id))
+    members = User.objects.filter(organization_membership__organization_id=team.organization_id, is_active=True)
+    # Editing a project takes an effective project level of admin or above.
+    return [
+        user
+        for user in members
+        if authorization.check(resource=project, action=Action.EDIT, subject=Subject(user_id=user.pk))
+    ]
 
 
 def _queue_digest_entry(user: User, failure: MessagingFailure, episode: MessagingNoticeEpisode) -> None:
