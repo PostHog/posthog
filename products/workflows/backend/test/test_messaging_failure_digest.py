@@ -1,5 +1,7 @@
+import re
 import html
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -12,8 +14,10 @@ from django.utils import timezone
 import posthoganalytics
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.workflows.backend.facade.api import report_messaging_failure
 from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
@@ -46,8 +50,8 @@ class TestMessagingFailureDigest(BaseTest):
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
 
-    def report(self, name: str, team: Team | None = None) -> None:
-        flow = HogFlow.objects.create(team=team or self.team, name=name, actions=[])
+    def report(self, name: str, team: Team | None = None, creator: User | None = None) -> HogFlow:
+        flow = HogFlow.objects.create(team=team or self.team, name=name, actions=[], created_by=creator)
         report_messaging_failure(
             MessagingFailure(
                 team_id=flow.team_id,
@@ -59,19 +63,20 @@ class TestMessagingFailureDigest(BaseTest):
                 total=20,
                 window_hours=24,
                 fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{flow.id}/invocations",
-                creator_user_id=None,
+                creator_user_id=creator.id if creator else None,
             )
         )
+        return flow
 
-    def emails_to_admin(self) -> list[str]:
+    def emails_to_admin(self, local_part: str = "admin") -> list[str]:
         return [
             html.unescape(str(message.alternatives[0][0]))
             for message in mail.outbox
-            if any(address.startswith("admin@") for address in message.to)
+            if any(address.startswith(f"{local_part}@") for address in message.to)
         ]
 
     def test_one_email_a_day_bundles_the_failures_reported_before_the_cutoff(self) -> None:
-        self.report("Welcome")
+        welcome = self.report("Welcome")
         self.report("Nurture")
         send_due_digests(timezone.now())
         assert self.emails_to_admin() == []
@@ -85,10 +90,14 @@ class TestMessagingFailureDigest(BaseTest):
         assert "Workflow 'Welcome' is failing" in body
         assert "Workflow 'Nurture' is failing" in body
         assert "Reported after the cutoff" not in body
-        assert (
-            "/invocations?utm_source=posthog&utm_medium=email&utm_campaign=messaging_failure_digest&utm_content=workflow_failing"
-            in body
-        )
+        [link] = [urlsplit(href) for href in re.findall(r'href="([^"]+)"', body) if f"/workflows/{welcome.id}/" in href]
+        assert link.path == f"/project/{self.team.id}/workflows/{welcome.id}/invocations"
+        assert parse_qs(link.query) == {
+            "utm_source": ["posthog"],
+            "utm_medium": ["email"],
+            "utm_campaign": ["messaging_failure_digest"],
+            "utm_content": ["workflow_failing"],
+        }
 
     @parameterized.expand(
         [
@@ -130,6 +139,29 @@ class TestMessagingFailureDigest(BaseTest):
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
+
+    def test_a_creator_denied_the_workflow_in_its_environment_gets_no_email(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        creator = User.objects.create_and_join(
+            self.organization, "creator@example.com", "password", level=OrganizationMembership.Level.MEMBER
+        )
+        self.report("Welcome", team=environment, creator=creator)
+        create_access_control(
+            team_id=environment.id,
+            resource="hog_flow",
+            access_level="none",
+            organization_member_id=OrganizationMembership.objects.get(user=creator).id,
+        )
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        assert self.emails_to_admin("creator") == []
+        assert len(self.emails_to_admin()) == 1
 
     def test_a_workflow_name_with_a_line_break_still_sends_the_email(self) -> None:
         self.report("Welcome\nback")

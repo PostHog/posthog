@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from django.utils import timezone
+
 import structlog
 
 from posthog.schema import ProductKey
@@ -19,7 +21,7 @@ from products.workflows.backend.facade.enums import HogFlowState, MessagingFailu
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.messaging_notices import MessagingNoticeEpisode
 from products.workflows.backend.services.batch_run_outcome import RUN_LEVEL_INSTANCE_ID
-from products.workflows.backend.services.messaging_failure_notices import report_failure, report_recovered
+from products.workflows.backend.services.messaging_failure_notices import report_failure
 
 logger = structlog.get_logger(__name__)
 
@@ -65,29 +67,36 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
     failing = {key: runs for key, runs in live.items() if is_failing(runs)}
     failing_steps = _fetch_failing_steps(window, failing) if failing else {}
 
+    unreported = 0
     for key, runs in failing.items():
         try:
-            _report(flows[key], runs, failing_steps.get(key, {}))
+            _report(flows[key], runs, failing_steps.get(key, {}), now)
         except Exception:
             # One workflow's failed report must not hold back the others or the recoveries.
+            unreported += 1
             capture_exception()
             logger.exception("messaging_failure_sweep_report_failed", team_id=runs.team_id, flow_id=runs.flow_id)
 
     # Episodes live on the project's main team, while a flow can run in a child environment.
     still_failing_ids = {runs.flow_id for runs in live.values() if is_still_failing(runs)}
-    # An episode opened after this sweep started belongs to a newer sweep, which decides its recovery.
-    open_episodes = MessagingNoticeEpisode.objects.unscoped().filter(
-        kind=MessagingFailureKind.WORKFLOW_FAILING, closed_at__isnull=True, opened_at__lt=now
+    # One statement, so an episode a newer sweep opens after this one started is never closed here.
+    recovered = (
+        MessagingNoticeEpisode.objects.unscoped()
+        .filter(kind=MessagingFailureKind.WORKFLOW_FAILING, closed_at__isnull=True, opened_at__lt=now)
+        .exclude(resource_id__in=still_failing_ids)
+        .update(closed_at=timezone.now())
     )
-    recovered = 0
-    for team_id, resource_id in open_episodes.values_list("team_id", "resource_id"):
-        if resource_id not in still_failing_ids:
-            report_recovered(team_id, MessagingFailureKind.WORKFLOW_FAILING, resource_id)
-            recovered += 1
+    if unreported:
+        # Fails the task, so the error alerting sees workflows that go unreported.
+        raise SweepReportsFailed(f"{unreported} of {len(failing)} failing workflows were not reported")
     return SweepResult(failing=len(failing), recovered=recovered)
 
 
-def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int]) -> None:
+class SweepReportsFailed(Exception):
+    pass
+
+
+def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int], observed_at: datetime) -> None:
     report_failure(
         MessagingFailure(
             team_id=runs.team_id,
@@ -100,6 +109,7 @@ def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int]) -> No
             window_hours=int(WINDOW.total_seconds() // 3600),
             fix_url=absolute_uri(f"/project/{runs.team_id}/workflows/{runs.flow_id}/invocations"),
             creator_user_id=flow.created_by_id,
+            observed_at=observed_at,
         )
     )
 

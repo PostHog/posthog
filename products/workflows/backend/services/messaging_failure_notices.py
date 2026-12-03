@@ -109,7 +109,7 @@ def still_wanted(user: User, team: Team, workflow_id: str) -> bool:
     workflow = HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id).select_related("team").first()
     if workflow is None or not notices_enabled(workflow.team):
         return False
-    return bool(users_who_can_view_workflow(team, workflow_id, workflow.created_by_id, [user]))
+    return bool(users_who_can_view_workflow(workflow.team, workflow_id, workflow.created_by_id, [user]))
 
 
 def digest_date_for(moment: datetime) -> date:
