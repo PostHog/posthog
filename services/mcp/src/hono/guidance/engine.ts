@@ -239,11 +239,11 @@ export class GuidanceEngine {
         if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
             return notice
         }
-        const key = userShownKey(state, rule)
-        const reservation = this.redis.set(key, '1', 'EX', rule.oncePerUserDays * 24 * 60 * 60, 'NX')
-        const reserved = await productState.withinBudget('rule_user_cap', () => reservation)
+        const days = rule.oncePerUserDays
+        const reserved = await productState.withinBudget('rule_user_cap', () =>
+            this.redis.set(userShownKey(state, rule), '1', 'EX', days * 24 * 60 * 60, 'NX')
+        )
         if (reserved === undefined) {
-            void reservation.then((result) => (result === 'OK' ? this.redis.del(key) : 0)).catch(() => undefined)
             return undefined
         }
         return reserved === 'OK' ? notice : { ruleId: rule.id, outcome: 'already_shown' }

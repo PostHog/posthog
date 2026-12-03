@@ -656,32 +656,32 @@ describe('GuidanceEngine', () => {
             ])
         })
 
-        it('holds the result to the budget when the per-user write stalls, and keeps the hint for later', async () => {
+        it('holds the result to the budget when the per-user write stalls, and shows no hint after it', async () => {
             vi.useFakeTimers()
             try {
                 const redis = makeGuidanceRedis()
                 const write = redis.set.bind(redis)
-                let stalls = 1
-                vi.spyOn(redis, 'set').mockImplementation(async (key, value, ...options) => {
-                    if (key.startsWith('mcp:guidance:user-shown:') && stalls-- > 0) {
-                        await new Promise((resolve) => setTimeout(resolve, 400))
-                    }
+                vi.spyOn(redis, 'set').mockImplementationOnce(async (key, value, ...options) => {
+                    await new Promise((resolve) => setTimeout(resolve, 400))
                     return write(key, value, ...options)
                 })
                 const engine = new GuidanceEngine(redis, [messagingRule])
-                const onSession = (sessionId: string): ResolvedState => {
+                const inConversation = (id: string): ResolvedState => {
                     const state = messagingState('after_cohorts_create')
-                    return { ...state, requestContext: { ...state.requestContext, mcpSessionId: sessionId } }
+                    return {
+                        ...state,
+                        carriedContextHandle: true,
+                        requestContext: { ...state.requestContext, mcpConversationId: id },
+                    }
                 }
 
-                const stalled = engine.evaluate(onSession('sess-1'), cohortsCreate)
+                const stalled = engine.evaluate(inConversation('conv-1'), cohortsCreate)
                 await vi.advanceTimersByTimeAsync(310)
                 await expect(stalled).resolves.toBeUndefined()
-                await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
-                redis.advance(60 * 60)
+                await vi.advanceTimersByTimeAsync(1000)
 
-                await expect(run(engine, onSession('sess-2'), [cohortsCreate])).resolves.toEqual([
-                    'cohorts-create-messaging:shown',
+                await expect(run(engine, inConversation('conv-2'), [cohortsCreate])).resolves.toEqual([
+                    'cohorts-create-messaging:already_shown',
                 ])
             } finally {
                 vi.useRealTimers()
