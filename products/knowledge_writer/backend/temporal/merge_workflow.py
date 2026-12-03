@@ -37,6 +37,7 @@ from ..adapters.repo_merge import RepoMergeAdapter, pull_request_dedupe_id
 from ..facade.contracts import AdapterVerdict, MergeCheckReport
 from ..facade.enums import DocsRequestSource, MergeCheckFailure
 from ..facade.finished_check_hooks import FinishedDocsCheck, get_finished_docs_check_hooks
+from ..feature_flags import WriterFlagUnreadable
 from ..logic import intake
 from ..logic.pull_requests import GITHUB_READ_ERRORS, docs_github, github_app_login
 from ..settings import docs_source, writer_settings
@@ -190,7 +191,7 @@ def is_within_check_budget(team_id: int) -> bool:
 def check_merge(inputs: MergeCheckInputs, *, is_final_attempt: bool) -> FinishedDocsCheck:
     try:
         is_admitted = is_check_admitted(inputs)
-    except DatabaseError as error:
+    except (DatabaseError, WriterFlagUnreadable) as error:
         if not is_final_attempt:
             raise
         capture_exception(error, {"commit_sha": inputs.commit_sha})

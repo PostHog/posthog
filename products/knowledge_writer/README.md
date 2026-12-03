@@ -39,6 +39,7 @@ The checks are a second layer under the review, not a replacement for it.
 
 Every gate below fails closed without an error, so a missing one looks like a quiet day of merges rather than a failure.
 Check each one before reading silence as "no docs needed".
+The two flags of the first two stages are the exception: a queued request waits while a flag is missing or cannot be read, so no queued request is lost to a failed read, and a merge check whose flag read fails records `admission_lookup_failed`.
 
 Production needs, before any stage:
 

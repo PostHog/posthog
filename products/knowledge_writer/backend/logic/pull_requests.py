@@ -436,9 +436,7 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
                     stackable=stackable,
                     stacked_base_branch=None if node["baseRefName"] == default_branch else node["baseRefName"],
                     head_sha=node["headRefOid"],
-                    is_approved=any(
-                        review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in node["reviews"]["nodes"]
-                    ),
+                    is_approved=is_listed_approved(github, writer.docs_repository, node, writer_pull_request),
                     changed_paths=pull_request_paths.changed_paths,
                     has_unlisted_paths=pull_request_paths.has_unlisted_paths,
                 )
@@ -482,20 +480,30 @@ def open_pull_requests_page(github: GitHubIntegration, owner: str, name: str, af
 
 def is_complete_listing(listing: dict) -> bool:
     nodes = listing.get("nodes")
-    if nodes is None or None in nodes:
-        return False
-    return all(is_complete_node(node) for node in nodes)
-
-
-def is_complete_node(node: dict) -> bool:
-    return all(is_complete_connection(node.get(connection)) for connection in ("files", "reviews"))
+    return nodes is not None and None not in nodes
 
 
 def is_complete_connection(connection: dict | None) -> bool:
     return connection is not None and connection.get("nodes") is not None and None not in connection["nodes"]
 
 
+def is_listed_approved(
+    github: GitHubIntegration, docs_repository: str, node: dict, writer_pull_request: WriterPullRequest | None
+) -> bool:
+    if is_complete_connection(node.get("reviews")):
+        return any(review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in node["reviews"]["nodes"])
+    if writer_pull_request is None:
+        return False
+    try:
+        return bool(pull_request_approval_times(github, docs_repository, writer_pull_request.number))
+    except (WriterPullRequestFailed, *GITHUB_READ_ERRORS) as error:
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
+        raise OpenPullRequestsUnavailable(type(error).__name__) from error
+
+
 def changed_paths_of(github: GitHubIntegration, docs_repository: str, node: dict) -> PullRequestPaths | None:
+    if not is_complete_connection(node.get("files")):
+        return paths_of_unlisted_files(github, docs_repository, node["number"])
     changed_files = node["files"]["nodes"]
     is_every_file_listed = not node["files"]["pageInfo"]["hasNextPage"]
     if is_every_file_listed and not any(changed["changeType"] == "RENAMED" for changed in changed_files):
@@ -503,6 +511,14 @@ def changed_paths_of(github: GitHubIntegration, docs_repository: str, node: dict
             changed_paths=tuple(changed["path"] for changed in changed_files), has_unlisted_paths=False
         )
     return pull_request_paths(github, docs_repository, node["number"])
+
+
+def paths_of_unlisted_files(github: GitHubIntegration, docs_repository: str, number: int) -> PullRequestPaths:
+    unlisted_paths = pull_request_paths(github, docs_repository, number)
+    if unlisted_paths is None:
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type="partial_listing")
+        raise OpenPullRequestsUnavailable("partial_listing")
+    return unlisted_paths
 
 
 def pull_request_paths(github: GitHubIntegration, docs_repository: str, number: int) -> PullRequestPaths | None:

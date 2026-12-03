@@ -35,6 +35,7 @@ from products.knowledge_writer.backend.facade import finished_check_hooks
 from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
+from products.knowledge_writer.backend.feature_flags import WRITER_FLAG, WriterFlagUnreadable
 from products.knowledge_writer.backend.temporal.client import (
     docs_check_id,
     merge_check_workflow_id,
@@ -238,6 +239,15 @@ def test_a_redelivered_merged_pull_request_starts_one_merge_check(team, writer_e
             id="writer_disabled",
         ),
         pytest.param(
+            str(LINKED_INSTALLATION_ID),
+            PULL_REQUEST_NUMBER,
+            WriterFlagUnreadable(WRITER_FLAG),
+            False,
+            ("merge_check_failed", "admission_lookup_failed"),
+            DocsRequestSource.REPO_MERGE,
+            id="writer_flag_unreadable",
+        ),
+        pytest.param(
             None,
             PULL_REQUEST_NUMBER,
             False,
@@ -277,7 +287,7 @@ def test_a_merge_check_reads_github_only_for_a_numbered_pull_request_of_the_link
         origin=origin,
     )
     with (
-        patch(KNOWLEDGE_WRITER_ENABLED, return_value=is_writer_enabled),
+        patch(KNOWLEDGE_WRITER_ENABLED, side_effect=[is_writer_enabled]),
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=None) as docs_github,
         patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):

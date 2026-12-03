@@ -18,6 +18,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.utils import close_db_connections
 
+from ..feature_flags import WriterFlagUnreadable
 from ..logic.caps import in_flight_task_ids
 from ..logic.intake import (
     WriterLaunchDeferred,
@@ -93,7 +94,7 @@ async def launch_queued_requests_activity(inputs: LaunchQueuedInputs) -> Launche
             raise
         dedupe_ids = [waiting.dedupe_id for waiting in inputs.queued]
         capture_exception(error, {"team_id": inputs.team_id, "dedupe_ids": dedupe_ids})
-        if isinstance(error, WriterLaunchDeferred):
+        if isinstance(error, (WriterLaunchDeferred, WriterFlagUnreadable)):
             raise
         raise ApplicationError("the queued docs requests could not be launched", non_retryable=True) from error
     task_id = launched.outcome.task_id if launched.outcome.status == "started" else None

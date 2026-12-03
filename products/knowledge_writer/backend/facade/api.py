@@ -6,6 +6,7 @@ import structlog
 from posthog.github.installations import installation_id
 
 from ...merge_check.sources import LandedChange, merged_pull_request_change
+from ..feature_flags import WriterFlagUnreadable
 from ..logic.launch import HEAD_BRANCH_PREFIX
 from ..settings import configured_writer_team_id, docs_source, source_repositories, writer_settings
 from .contracts import DocsCommandRequest
@@ -14,7 +15,10 @@ logger = structlog.get_logger(__name__)
 
 
 def writer_team_id() -> int | None:
-    writer = writer_settings()
+    try:
+        writer = writer_settings()
+    except WriterFlagUnreadable:
+        return None
     return writer.team_id if writer else None
 
 

@@ -39,6 +39,8 @@ from products.knowledge_writer.backend.feature_flags import (
     AGENT_LAUNCH_FLAG,
     OPEN_PULL_REQUESTS_AUTHORS_FLAG,
     OPEN_PULL_REQUESTS_FLAG,
+    WRITER_FLAG,
+    WriterFlagUnreadable,
 )
 from products.knowledge_writer.backend.logic import caps, intake
 from products.knowledge_writer.backend.logic.docs_pages import (
@@ -324,6 +326,7 @@ class DocsGitHub:
         self.body_status_code = 200
         self.moved_branch_tip: str | None = None
         self.ref_update_status_code = 200
+        self.are_listing_connections_unreadable = False
         self.is_draft = False
         self.is_draft_change_refused = False
         self.updated_refs: list[dict] = []
@@ -534,6 +537,7 @@ class DocsGitHub:
     def open_pull_request_node(self, listed: dict) -> dict:
         login = listed["user"]["login"]
         changed_paths = self.changed_paths_by_number.get(listed["number"], ())
+        is_unreadable = self.are_listing_connections_unreadable or listed.get("is_unreadable", False)
         return {
             "number": listed["number"],
             "url": listed["html_url"],
@@ -547,14 +551,18 @@ class DocsGitHub:
                 "login": login.removesuffix("[bot]"),
             },
             "headRepository": {"nameWithOwner": listed["head"]["repo"]["full_name"]},
-            "files": {
+            "files": None
+            if is_unreadable
+            else {
                 "pageInfo": {"hasNextPage": len(changed_paths) > OPEN_PULL_REQUEST_FILES},
                 "nodes": [
                     {"path": changed_path, "changeType": self.change_type(changed_path)}
                     for changed_path in changed_paths[:OPEN_PULL_REQUEST_FILES]
                 ],
             },
-            "reviews": {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
+            "reviews": None
+            if is_unreadable
+            else {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
         }
 
     def change_type(self, changed_path: str) -> str:
@@ -1852,6 +1860,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("are_listing_connections_unreadable", [False, True])
 @pytest.mark.parametrize(
     "writer_pull_request_numbers, changed_paths, renamed_from_by_path, head_branch, approving_associations, expected_is_joined",
     [
@@ -1929,6 +1938,7 @@ def test_a_request_joins_only_a_writer_pull_request_it_can_take(
     head_branch: str,
     approving_associations: tuple[str, ...],
     expected_is_joined: bool,
+    are_listing_connections_unreadable: bool,
 ) -> None:
     docs_github = DocsGitHub(
         *((number, link_back_block([EARLIER_SOURCE_URL])) for number in writer_pull_request_numbers),
@@ -1938,6 +1948,7 @@ def test_a_request_joins_only_a_writer_pull_request_it_can_take(
         approving_associations=approving_associations,
         head_branch=head_branch,
     )
+    docs_github.are_listing_connections_unreadable = are_listing_connections_unreadable
     with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
         outcome = intake.submit(_verdict(suggested_page_urls=(RETENTION_PAGE,)), team_id=team.id)
 
@@ -2120,6 +2131,14 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
         pytest.param({}, (DOCS_PAGE_PATH,), None, PERSON_STACK, False, id="stacks_on_a_maintainer"),
         pytest.param({"author_association": "NONE"}, (DOCS_PAGE_PATH,), None, None, False, id="skips_an_outsider"),
         pytest.param(
+            {"author_association": "NONE", "is_unreadable": True},
+            (DOCS_PAGE_PATH,),
+            None,
+            None,
+            False,
+            id="skips_an_unreadable_outsider",
+        ),
+        pytest.param(
             {"head": {**PERSON_PULL_REQUEST["head"], "repo": {"full_name": "octo-person/posthog.com"}}},
             (DOCS_PAGE_PATH,),
             None,
@@ -2180,11 +2199,11 @@ PARTIAL_OPEN_PULL_REQUEST_LISTING = {
             "defaultBranchRef": {"name": "master"},
             "pullRequests": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
-                "nodes": [{"number": 9, "url": "", "body": "", "headRefName": "docs/retention", "files": None}],
+                "nodes": [None],
             },
         }
     },
-    "errors": [{"path": ["repository", "pullRequests", "nodes", 0, "files"], "message": "timeout"}],
+    "errors": [{"path": ["repository", "pullRequests", "nodes", 0], "message": "timeout"}],
 }
 NULL_OPEN_PULL_REQUEST_LISTING = {
     "data": {"repository": None},
@@ -2201,12 +2220,25 @@ NULL_OPEN_PULL_REQUEST_LISTING = {
         "open_pull_request_listing_partial",
         "open_pull_request_listing_null",
         "docs_base_read",
+        "unreadable_pull_request_files",
+        WRITER_FLAG,
+        AGENT_LAUNCH_FLAG,
     ],
 )
 def test_a_transient_lookup_failure_defers_the_queued_launch(team, writer_env, failing_listing) -> None:
     healthy_github = DocsGitHub()
+    is_flag_failure = failing_listing in (WRITER_FLAG, AGENT_LAUNCH_FLAG)
+    expected_error = WriterFlagUnreadable if is_flag_failure else intake.WriterLaunchDeferred
+
+    def failing_flag_check(flag: str, *args: object, **kwargs: object) -> bool | None:
+        return None if flag == failing_listing else True
+
+    if failing_listing == "unreadable_pull_request_files":
+        healthy_github.listed = [{**PERSON_PULL_REQUEST, "author_association": "MEMBER", "is_unreadable": True}]
 
     def failing_github(method: str, path: str, **kwargs: object) -> MagicMock:
+        if failing_listing == "unreadable_pull_request_files" and path.endswith("/files"):
+            return MagicMock(status_code=404, text="Not Found")
         is_listing = "pullRequests" in str(kwargs.get("json_body"))
         if failing_listing == "open_pull_request_listing" and is_listing:
             return MagicMock(status_code=502, text="unavailable")
@@ -2221,10 +2253,14 @@ def test_a_transient_lookup_failure_defers_the_queued_launch(team, writer_env, f
         return healthy_github(method, path, **kwargs)
 
     queued = [_queued_launch(_verdict())]
-    with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW) as start_workflow:
-        with patch(GITHUB_REQUEST, side_effect=failing_github), pytest.raises(intake.WriterLaunchDeferred):
+    with patch(START_WORKFLOW) as start_workflow:
+        with (
+            patch(FLAG_CHECK, side_effect=failing_flag_check),
+            patch(GITHUB_REQUEST, side_effect=failing_github),
+            pytest.raises(expected_error),
+        ):
             intake.launch_queued_requests(queued, team_id=team.id)
-        with patch(GITHUB_REQUEST, side_effect=healthy_github):
+        with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=healthy_github):
             launched = intake.launch_queued_requests(queued, team_id=team.id)
             repeated = intake.launch_queued_requests(queued, team_id=team.id)
             task_id = launched.outcome.task_id

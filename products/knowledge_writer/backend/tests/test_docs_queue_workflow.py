@@ -13,6 +13,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from products.knowledge_writer.backend.facade.contracts import IntakeOutcome
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource
+from products.knowledge_writer.backend.feature_flags import WriterFlagUnreadable
 from products.knowledge_writer.backend.logic.intake import (
     BatchLaunch,
     QueuedLaunch,
@@ -60,11 +61,13 @@ async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_rechec
     scripted_answers: list[bool | ConnectionError] = [True, *database_outage, False, False]
     in_flight_answers = iter(scripted_answers)
     first_launched = threading.Event()
-    outage_attempts = iter(range(docs_queue_workflow.LAUNCH_ATTEMPTS))
+    deferred_launches = [WriterLaunchDeferred("GitHub is down")] * docs_queue_workflow.LAUNCH_ATTEMPTS
+    outages = iter([*deferred_launches, WriterFlagUnreadable("knowledge-writer")])
 
     def launch_queued_requests(queued: list[QueuedLaunch], *, team_id: int) -> BatchLaunch:
-        if next(outage_attempts, None) is not None:
-            raise WriterLaunchDeferred("GitHub is down")
+        outage = next(outages, None)
+        if outage is not None:
+            raise outage
         dedupe_ids = [launch.request.dedupe_id.rsplit(":", 1)[1] for launch in queued]
         if "unlaunchable" in dedupe_ids:
             raise ValueError("a request no attempt can launch")
