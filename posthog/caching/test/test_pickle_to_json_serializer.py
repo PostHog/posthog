@@ -52,6 +52,7 @@ PROVISIONING_VALUES: list[tuple[str, Any]] = [
     ),
     ("deep_link", {"user_id": 1, "team_id": None, "purpose": "login", "path": None}),
     ("dedup_state", "pending_state_token"),
+    ("bearer_memo", False),
 ]
 
 

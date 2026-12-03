@@ -1,3 +1,5 @@
+import hashlib
+
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
@@ -11,12 +13,13 @@ from rest_framework.test import APIRequestFactory
 
 from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX
 from ee.api.agentic_provisioning.region_proxy import (
+    BEARER_EXISTS_CACHE_PREFIX,
     _proxy_to_region,
     _should_proxy_bearer_lookup,
     _should_proxy_body_region,
     _should_proxy_token_lookup,
 )
-from ee.api.agentic_provisioning.test.base import ProvisioningTestBase
+from ee.api.agentic_provisioning.test.base import ProvisioningTestBase, RunsCodeWhenLoaded, planted_redis_value
 from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
 
 factory = APIRequestFactory()
@@ -276,6 +279,16 @@ class TestBearerLookupDecoratorCoverage(ProvisioningTestBase):
             cache.clear()
             self._call(method, url, "totally_unknown_token")
             assert mock_proxy.called, f"{method} {url} should have proxied unknown bearer to other region"
+
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
+    def test_planted_bearer_memo_does_not_run_code(self, mock_proxy):
+        mock_proxy.return_value = JsonResponse({"error": "invalid_token"}, status=401)
+        token = "planted_bearer_token"
+        memo_key = f"{BEARER_EXISTS_CACHE_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}"
+        with planted_redis_value(memo_key, RunsCodeWhenLoaded()) as runs:
+            self._get_with_bearer(f"/api/agentic/provisioning/resources/{self.team.id}", token=token)
+        assert runs == []
 
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")

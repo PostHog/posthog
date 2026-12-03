@@ -1,4 +1,5 @@
 import json
+import hashlib
 from datetime import timedelta
 
 from unittest.mock import MagicMock, patch
@@ -7,6 +8,8 @@ from django.utils import timezone
 
 from django_redis.exceptions import ConnectionInterrupted
 
+from ee.api.agentic_provisioning.test.base import RunsCodeWhenLoaded, planted_redis_value
+from ee.partners.stripe.api.provisioning.region_proxy import BEARER_EXISTS_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
 
@@ -160,6 +163,18 @@ class TestRegionProxy(StripeProvisioningTestBase):
         assert res.json()["access_token"] == "pha_eu"
         proxied.assert_called_once()
 
+    def test_planted_bearer_memo_does_not_run_code(self):
+        token = "planted_bearer_token"
+        memo_key = f"{BEARER_EXISTS_CACHE_PREFIX}{hashlib.sha256(token.encode()).hexdigest()}"
+        other_region = _fake_upstream({"error": "invalid_token"}, status_code=401)
+        with (
+            patch("ee.partners.stripe.api.provisioning.region_proxy.get_instance_region", return_value="US"),
+            patch("ee.partners.stripe.api.provisioning.region_proxy.requests.request", return_value=other_region),
+            planted_redis_value(memo_key, RunsCodeWhenLoaded()) as runs,
+        ):
+            self._get_signed_with_bearer(f"{BASE_PATH}/provisioning/resources/{self.team.id}", token=token)
+        assert runs == []
+
     def test_unreachable_cache_falls_back_to_the_db_for_a_local_bearer(self):
         # A bearer that exists here must not be routed away on an outage: the
         # other region would reject it. The DB answers the same question.
@@ -167,7 +182,7 @@ class TestRegionProxy(StripeProvisioningTestBase):
 
         with (
             patch("ee.partners.stripe.api.provisioning.region_proxy.get_instance_region", return_value="US"),
-            patch("ee.partners.stripe.api.provisioning.region_proxy.cache", _unreachable_cache()),
+            patch("ee.partners.stripe.api.provisioning.region_proxy.provisioning_memo_cache", _unreachable_cache()),
             patch("ee.partners.stripe.api.provisioning.region_proxy.requests.request") as proxied,
         ):
             res = self._get_signed_with_bearer(f"{BASE_PATH}/provisioning/resources/{self.team.id}", token=token)

@@ -5,6 +5,8 @@ import base64
 import hashlib
 import secrets
 import dataclasses
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
@@ -37,7 +39,12 @@ from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PROVISIONING_CACHE_ALIAS, provisioning_cache
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    PROVISIONING_CACHE_ALIAS,
+    PROVISIONING_MEMO_CACHE_ALIAS,
+    provisioning_cache,
+)
 
 if TYPE_CHECKING:
     from unittest import TestCase
@@ -117,13 +124,60 @@ def patched_budget(view_cls, method: str, endpoint: str, budget, *, multipliers=
     return patch.dict(budgets, {endpoint: dataclasses.replace(budgets[endpoint], **changes)})
 
 
+DENY_ALL_SERIALIZER = f"{PickleToJSONSerializer.__module__}.{PickleToJSONSerializer.__qualname__}"
+PLANTED_RUNS: list[str] = []
+
+
+def _record_planted_run() -> None:
+    PLANTED_RUNS.append("ran")
+
+
+class RunsCodeWhenLoaded:
+    def __reduce__(self) -> tuple[Any, tuple[()]]:
+        return (_record_planted_run, ())
+
+
+@contextmanager
+def planted_redis_value(key: str, value: object) -> Iterator[list[str]]:
+    # The default cache unpickles anything, as in production, and both provisioning caches refuse classes.
+    redis_cache = {"BACKEND": "django_redis.cache.RedisCache", "LOCATION": settings.REDIS_URL}
+    redis_cache["KEY_PREFIX"] = unique_key_prefix("planted")
+    deny_all = {**redis_cache, "OPTIONS": {"SERIALIZER": DENY_ALL_SERIALIZER}}
+    PLANTED_RUNS.clear()
+    with override_settings(
+        CACHES={
+            **settings.CACHES,
+            "default": redis_cache,
+            PROVISIONING_CACHE_ALIAS: deny_all,
+            PROVISIONING_MEMO_CACHE_ALIAS: deny_all,
+        }
+    ):
+        default = caches["default"]
+        assert isinstance(default, RedisCache)
+        default.set(key, value)
+        try:
+            yield PLANTED_RUNS
+        finally:
+            default.delete_pattern("*")
+
+
 def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> None:
     # Call this after super().setUp(). APIBaseTest.setUp clears the default cache, and on Redis a clear flushes the
     # whole database.
     lagging = lagging_reader_caches(unique_key_prefix("provisioning"))
-    serializer = f"{PickleToJSONSerializer.__module__}.{PickleToJSONSerializer.__qualname__}"
-    primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL, "OPTIONS": {"SERIALIZER": serializer}}
-    test.enterContext(override_settings(CACHES={**settings.CACHES, **lagging, PROVISIONING_CACHE_ALIAS: primary_only}))
+    deny_all = {"OPTIONS": {"SERIALIZER": DENY_ALL_SERIALIZER}}
+    primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL, **deny_all}
+    memo = {**lagging["default"], **deny_all}
+    test.enterContext(
+        override_settings(
+            CACHES={
+                **settings.CACHES,
+                **lagging,
+                PROVISIONING_CACHE_ALIAS: primary_only,
+                PROVISIONING_MEMO_CACHE_ALIAS: memo,
+            }
+        )
+    )
     test.addCleanup(_delete_lagging_replica_keys)
     test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
     test.enterContext(patch(f"{region_proxy_module}.requests.request", side_effect=_other_region))
