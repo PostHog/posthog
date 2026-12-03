@@ -42,8 +42,7 @@ class ClusteringJob(UUIDModel):
         constraints = [
             models.UniqueConstraint(
                 fields=["team", "name"],
-                condition=~models.Q(analysis_level="evaluation"),
-                name="uniq_live_clustering_job_name",
+                name="unique_clustering_job_name_per_team",
             ),
         ]
 
