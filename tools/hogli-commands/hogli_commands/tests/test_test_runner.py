@@ -158,6 +158,20 @@ class TestDetectTestType:
         assert config.test_type == "vitest"
         assert config.command == ["pnpm", "--dir", "services/mcp", "exec", "vitest", "run", *args]
 
+    @parameterized.expand(
+        [
+            ("hog/src/core/paths.test.ts", ["./src/core/paths.test.ts"]),
+            ("hog/release/release.test.ts", ["./release/release.test.ts"]),
+            ("hog/src/core/paths.test.ts::resolves", ["./src/core/paths.test.ts", "-t", "resolves"]),
+            ("hog/src", ["./src"]),
+            ("hog", []),
+        ]
+    )
+    def test_bun_package_routes_to_its_bun_test_script(self, path: str, args: list[str]) -> None:
+        config = detect_test_type(path)
+        assert config.test_type == "bun"
+        assert config.command == ["pnpm", "--filter=hog", "run", "unit", *args]
+
     def test_desktop_node_id_adds_test_name_filter(self) -> None:
         config = detect_test_type("products/desktop/packages/core/src/archive/archiveListView.test.ts::renders rows")
         assert config.test_type == "vitest"
@@ -594,18 +608,29 @@ class TestRunGrouped:
                 "frontend/src/scenes/dashboard/Dashboard.test.tsx",
                 "services/stripe-mock/tests/test_endpoints.py",
                 "services/stripe-mock/tests/test_pagination.py",
+                "hog/src/core/paths.test.ts",
+                "hog/release/release.test.ts",
             ]
         )
         _run_grouped(detected, [])
-        assert mock_run.call_count == 3
-        runs = [(call[0][0], call[1]["cwd"]) for call in mock_run.call_args_list]
+        assert mock_run.call_count == 4
+        runs = [(call[0][0], call[1].get("cwd")) for call in mock_run.call_args_list]
         python_cmd = next(c for c, _ in runs if c[0] == "pytest")
-        jest_cmd = next(c for c, _ in runs if c[0] == "pnpm")
+        jest_cmd = next(c for c, _ in runs if "jest" in c)
         uv_cmd, uv_cwd = next((c, cwd) for c, cwd in runs if c[0] == "uv")
+        bun_cmd = next(c for c, _ in runs if "--filter=hog" in c)
         assert python_cmd[-1] == "posthog/api/test/test_user.py"
         assert "frontend/src/scenes/dashboard/Dashboard.test.tsx" in jest_cmd
         assert uv_cmd[-2:] == ["tests/test_endpoints.py", "tests/test_pagination.py"]
         assert uv_cwd == REPO_ROOT / "services/stripe-mock"
+        assert bun_cmd == [
+            "pnpm",
+            "--filter=hog",
+            "run",
+            "unit",
+            "./src/core/paths.test.ts",
+            "./release/release.test.ts",
+        ]
 
     @patch("hogli_commands.test_runner._run")
     def test_passes_extra_args(self, mock_run) -> None:
