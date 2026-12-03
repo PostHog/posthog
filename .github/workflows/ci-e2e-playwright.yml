@@ -1446,7 +1446,7 @@ jobs:
         needs: [changes, playwright]
         name: Playwright tests pass
         # Same runner choice as `changes`.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && (github.repository != 'PostHog/posthog' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/')))) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.repository != 'PostHog/posthog' || startsWith(github.head_ref, 'trunk-merge/'))) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

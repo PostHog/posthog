@@ -232,7 +232,7 @@ jobs:
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
-        timeout-minutes: 20
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
 
@@ -317,7 +317,7 @@ jobs:
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
-        timeout-minutes: 20
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
         env:
@@ -618,7 +618,7 @@ jobs:
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push' && contains(needs.affected.outputs.affected_crates, 'personhog-test-harness')
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
-        timeout-minutes: 35
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 35 || 60 }}
         permissions:
             contents: read
         env:
@@ -906,7 +906,7 @@ jobs:
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
         runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
-        timeout-minutes: 15
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 15 || 45 }}
         permissions:
             contents: read
 
