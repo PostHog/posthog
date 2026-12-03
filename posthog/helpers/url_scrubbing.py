@@ -30,6 +30,11 @@ _MAX_DEPTH = 6
 _SCHEMED_NAMES = frozenset({"authorization", "proxy-authorization"})
 _PROJECT_TOKEN_NAMES = frozenset({"token", "api_token"})
 _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-9_-]{4}|\*{8}")
+# A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
+_REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+_COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
+# A header holds several cookies, so the pairs after the first value go too.
+_COOKIE_PAIRS = re.compile(r"(?:;[ \t]*+[^\s;=,\"'<>\\]++=[^\s&#\"'<>\\,;]*+)*+")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
 _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
@@ -87,11 +92,18 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
+        if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0]) is not None:
+            continue
         authorization = name in _SCHEMED_NAMES
         scheme = value["scheme"] or ""
         parts.append((scheme if authorization else "") + REDACTED)
         custom_scheme = authorization and not scheme and value[0] != REDACTED
-        position = _second_word_end(text, value.end()) if custom_scheme else value.end()
+        if custom_scheme:
+            position = _second_word_end(text, value.end())
+        elif name in _COOKIE_NAMES:
+            position = _COOKIE_PAIRS.match(text, value.end()).end()
+        else:
+            position = value.end()
     parts.append(text[position:])
     return "".join(parts)
 
@@ -128,6 +140,8 @@ def _walk(key: object, value: object, depth: int) -> object:
 
 def _cannot_hold_credential(name: str, value: object) -> bool:
     if isinstance(value, str):
+        if name == "sessionid":
+            return _REPLAY_SESSION_ID.fullmatch(value) is not None
         return name in _PROJECT_TOKEN_NAMES and _PUBLIC_TOKEN_FORMS.fullmatch(value) is not None
     return value is None or isinstance(value, bool)
 

@@ -296,8 +296,13 @@
         ["Authorization: Api-Key fake0token0value0x1 retrying", "Authorization: [REDACTED] retrying"],
         ["Proxy-Authorization: Api-Key fake0token0value0x1 retrying", "Proxy-Authorization: [REDACTED] retrying"],
         [
-            "sent cookie=fake-session-1 for sessionId: 0190f00d-replay-1",
-            "sent cookie=[REDACTED] for sessionId: 0190f00d-replay-1"
+            "sent cookie=fake-session-1; ph_admin_verified=fake-verified-1 for sessionId: 0190f00d-0000-7000-8000-000000000001",
+            "sent cookie=[REDACTED] for sessionId: 0190f00d-0000-7000-8000-000000000001"
+        ],
+        ["Set-Cookie: sessionid=fakesessionkey0000000000000001; Path=/; HttpOnly", "Set-Cookie: [REDACTED]; HttpOnly"],
+        [
+            "login sessionid=fakesessionkey0000000000000001 expired, sessionId=0190F00D-0000-7000-8000-000000000001 kept",
+            "login sessionid=[REDACTED] expired, sessionId=0190F00D-0000-7000-8000-000000000001 kept"
         ],
         [
             "https://example.com/?secret_key=a&private_key=b&signing_key=c&passcode=d&aws_secret_access_key=e&django.secret_key=f&set-cookie=g&page=2",
@@ -409,14 +414,16 @@
         [
             {
                 "cookie": "fake-session-1",
-                "sessionId": "0190f00d-replay-1",
+                "sessionId": "0190f00d-0000-7000-8000-000000000001",
+                "sessionid": "fakesessionkey0000000000000001",
                 "private_key": { "pem": "fake" },
                 "db_secret_key": "fake",
                 "event": "signup"
             },
             {
                 "cookie": "[REDACTED]",
-                "sessionId": "0190f00d-replay-1",
+                "sessionId": "0190f00d-0000-7000-8000-000000000001",
+                "sessionid": "[REDACTED]",
                 "private_key": "[REDACTED]",
                 "db_secret_key": "[REDACTED]",
                 "event": "signup"
