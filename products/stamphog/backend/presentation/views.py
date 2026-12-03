@@ -42,7 +42,7 @@ from products.stamphog.backend.facade import (
     api as facade_api,
     contracts,
 )
-from products.stamphog.backend.facade.enums import ReviewRequestRefusal, ReviewTrigger
+from products.stamphog.backend.facade.enums import BroadcastRequestSource, ReviewRequestRefusal, ReviewTrigger
 
 from ..facade import review_requests
 from ..facade.github import (
@@ -54,11 +54,14 @@ from ..facade.github import (
 )
 from ..facade.tasks import create_trigger_label
 from .serializers import (
+    BROADCAST_CHANNEL_REQUIRED,
     CodeReviewApprovalAddRepositorySerializer,
     CodeReviewApprovalAvailableRepositoriesQuerySerializer,
     CodeReviewApprovalAvailableRepositoriesSerializer,
     CodeReviewApprovalInstallInfoSerializer,
     CodeReviewApprovalOwnersFileSerializer,
+    CodeReviewApprovalProjectSettingsSerializer,
+    CodeReviewApprovalProjectSettingsWriteSerializer,
     CodeReviewApprovalRepositorySerializer,
     CodeReviewApprovalRepositoryWriteSerializer,
     CodeReviewApprovalRoutingOwnersQuerySerializer,
@@ -91,7 +94,16 @@ REVIEW_POLICY_FIELDS = ("review_mode", "trigger_label")
 # pull requests with no reviewer at all, so both directions take manager. A fork label replaces a
 # team's review request on fork pull requests, so it decides who gets asked too.
 # The clean-review switch starts reviews outside review_mode, so it decides when reviews run as well.
-MANAGER_FIELDS = (*REVIEW_POLICY_FIELDS, "routing_mode", "routing_fork_labels", "review_on_clean_external_review")
+# Broadcast requests send pull requests to a Slack channel for people to review, so they decide who gets asked too.
+MANAGER_FIELDS = (
+    *REVIEW_POLICY_FIELDS,
+    "routing_mode",
+    "routing_fork_labels",
+    "review_on_clean_external_review",
+    "broadcast_enabled",
+    "broadcast_slack_channel_id",
+    "broadcast_slack_channel_name",
+)
 
 # How far back the owner list looks when the caller names no window.
 ROUTING_OWNERS_WINDOW = timedelta(days=90)
@@ -207,6 +219,29 @@ class _StamphogTeamScopedViewSet(TeamAndOrgViewSetMixin):
         access = self.user_access_control.access_level_for_resource("code_review_approval")
         return access.access_level if access else None
 
+    def _require_review_level(self, request: Request, level: ReviewLevel | None) -> None:
+        """Refuse a review-gating write below `level` on the stamphog resource.
+
+        Service credentials (project secret keys, team secret tokens) are synthetic users the RBAC
+        layer cannot resolve, so they are refused here rather than silently passed through by
+        AccessControlPermission's service-auth shortcut. A review decision needs a person.
+        """
+        if level is None:
+            return
+        if not is_service_auth(request) and self.user_access_control.check_access_level_for_resource(
+            "code_review_approval", level
+        ):
+            return
+        if level == "manager":
+            raise PermissionDenied(
+                "Only a manager of code review auto-approval can turn reviews off, change when they run, or change "
+                "who gets asked to review. "
+                "Ask an organization admin for manager access."
+            )
+        raise PermissionDenied(
+            "Only an editor of code review auto-approval can turn reviews on. Ask an organization admin for editor access."
+        )
+
     def get_serializer_context(self) -> dict[str, Any]:
         # The mixin sets context["team_id"] to the RAW url team, but a serializer validating a
         # team-scoped lookup reads it. stamphog rows canonicalize to the parent team on save, so
@@ -224,6 +259,53 @@ class _StamphogTeamScopedViewSet(TeamAndOrgViewSetMixin):
         return True
 
 
+class StamphogProjectSettingsViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
+    """Auto-approval settings that apply to every repository of the project."""
+
+    scope_object = "code_review_approval"
+    serializer_class = CodeReviewApprovalProjectSettingsSerializer
+    # One action serves a read and a write, so the scope follows the method.
+    request_dependent_scope_actions = frozenset({"project_settings"})
+
+    def dangerously_get_required_scopes(self, request: Request, view: APIView | None = None) -> list[str] | None:
+        if self.action != "project_settings":
+            return None
+        if request.method == "PATCH":
+            return ["code_review_approval:write"]
+        return ["code_review_approval:read"]
+
+    @extend_schema(
+        methods=["GET"],
+        responses={200: CodeReviewApprovalProjectSettingsSerializer},
+        description="The auto-approval settings that apply to every repository of the project.",
+    )
+    @extend_schema(
+        methods=["PATCH"],
+        request=CodeReviewApprovalProjectSettingsWriteSerializer,
+        responses={200: CodeReviewApprovalProjectSettingsSerializer},
+        description=(
+            "Change the project's auto-approval settings. Only the fields sent change. Needs the manager level, "
+            "because Broadcast decides who gets asked to review."
+        ),
+    )
+    @action(detail=False, methods=["GET", "PATCH"], url_path="project_settings")
+    def project_settings(self, request: Request, **kwargs) -> Response:
+        current = facade_api.get_project_settings(self.canonical_team_id)
+        if request.method != "PATCH":
+            return Response(self.get_serializer(current).data)
+        serializer = CodeReviewApprovalProjectSettingsWriteSerializer(
+            data=request.data, partial=True, current=current, context=self.get_serializer_context()
+        )
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data:
+            self._require_review_level(request, "manager")
+        try:
+            settings = facade_api.update_project_settings(self.canonical_team_id, **serializer.validated_data)
+        except contracts.BroadcastChannelRequiredError:
+            raise ValidationError({"broadcast_slack_channel_id": BROADCAST_CHANNEL_REQUIRED})
+        return Response(self.get_serializer(settings).data)
+
+
 class StamphogRepoConfigViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
     """Per-repository auto-approval settings: enable or disable review, GitHub App installation, policy overrides."""
 
@@ -236,28 +318,6 @@ class StamphogRepoConfigViewSet(_StamphogTeamScopedViewSet, viewsets.GenericView
         if config is None:
             raise NotFound()
         return config
-
-    def _require_review_level(self, request: Request, level: ReviewLevel | None) -> None:
-        """Refuse a review-gating write below `level` on the stamphog resource.
-
-        Service credentials (project secret keys, team secret tokens) are synthetic users the RBAC
-        layer cannot resolve, so they are refused here rather than silently passed through by
-        AccessControlPermission's service-auth shortcut. A review decision needs a person.
-        """
-        if level is None:
-            return
-        if not is_service_auth(request) and self.user_access_control.check_access_level_for_resource(
-            "code_review_approval", level
-        ):
-            return
-        if level == "manager":
-            raise PermissionDenied(
-                "Only a manager of code review auto-approval can turn reviews off, change when they run, or change reviewer requests. "
-                "Ask an organization admin for manager access."
-            )
-        raise PermissionDenied(
-            "Only an editor of code review auto-approval can turn reviews on. Ask an organization admin for editor access."
-        )
 
     def _queue_trigger_label_creation(self, config: contracts.RepoConfigDTO) -> None:
         # Both modes act on the trigger label: LABEL mode for every review, ALL mode for a re-review.
@@ -597,6 +657,7 @@ _REFUSAL_STATUS = {
     ReviewRequestRefusal.NOT_FOUND: 404,
     ReviewRequestRefusal.NOT_REVIEWABLE: 409,
     ReviewRequestRefusal.GITHUB_UNAVAILABLE: 503,
+    ReviewRequestRefusal.BROADCAST_OFF: 409,
 }
 
 
@@ -652,6 +713,9 @@ class ReviewRunViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
                 user_id=request.user.pk,
                 repository=serializer.validated_data["repository"],
                 pr_number=serializer.validated_data["pr_number"],
+                allow_broadcast=serializer.validated_data["allow_broadcast"],
+                note=serializer.validated_data["note"],
+                requested_via=BroadcastRequestSource.API,
             )
         except contracts.ReviewRequestRefusedError as error:
             raise ReviewRequestRefused(error)

@@ -578,7 +578,7 @@ def _run_query_runner(
     )
 
     # The worker rebuilds the runner, so enqueue-time labels can describe a different access snapshot.
-    labels = query_runner.query_status_labels() if query_status is not None else None
+    labels = query_runner.async_query_status_labels(user) if query_status is not None else None
     result = query_runner.run(
         execution_mode=execution_mode,
         user=user,

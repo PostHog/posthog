@@ -32,14 +32,15 @@ from products.workflows.backend.facade.contracts import (
     WorkflowReplayTarget,
     WorkflowSummary,
 )
-from products.workflows.backend.facade.enums import HogFlowScheduleStatus, WorkflowProposalStatus
-from products.workflows.backend.models.hog_flow.hog_flow import MESSAGING_ACTION_TYPES, HogFlow
+from products.workflows.backend.facade.enums import HogFlowScheduleStatus, WorkflowKind, WorkflowProposalStatus
+from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
 from products.workflows.backend.models.workflow_proposal import WorkflowProposal
 from products.workflows.backend.services.batch_jobs import annotate_latest_send, filter_by_broadcast_status
 from products.workflows.backend.services.hog_flow_schedules import list_schedules_oldest_first
 from products.workflows.backend.services.hog_flow_secrets import TemplateCache, mask_workflow_fields
 from products.workflows.backend.services.publish_impact import build_publish_impact
+from products.workflows.backend.services.workflow_classification import kind_q
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
@@ -294,7 +295,7 @@ def _list_queryset(
         queryset = queryset.filter(created_by__uuid=query.created_by_uuid)
 
     if query.types:
-        queryset = queryset.filter(workflow_type_q(set(query.types)))
+        queryset = queryset.filter(kind_q({WorkflowKind(value) for value in query.types}))
 
     if query.broadcast_eligible:
         queryset = annotate_broadcast_shape(queryset).filter(
@@ -433,36 +434,9 @@ def _to_workflow(
 # by surface in the UI (see WorkflowTypeTag), so returning it under `messaging` would contradict the
 # tag on the row. Accepting several lets a list say which surfaces it covers, which is how the
 # workflows page asks for everything except the ones that moved out.
-WORKFLOW_TYPES: Final[tuple[str, ...]] = (
-    "messaging",
-    "automation",
-    "loop",
-    "broadcast",
-    "transactional_email",
-    "transactional_push",
-)
-OWNED_WORKFLOW_TYPES: Final[dict[str, str]] = {
-    "loop": HogFlow.OriginProduct.LOOPS,
-    "broadcast": HogFlow.OriginProduct.BROADCASTS,
-    "transactional_email": HogFlow.OriginProduct.TRANSACTIONAL_EMAILS,
-    "transactional_push": HogFlow.OriginProduct.TRANSACTIONAL_PUSH,
-}
+WORKFLOW_TYPES: Final[tuple[str, ...]] = tuple(kind.value for kind in WorkflowKind)
+# A code send key's workflow belongs to its key, not to any list.
 HIDDEN_ORIGIN_PRODUCTS: Final[tuple[str, ...]] = (HogFlow.OriginProduct.TRANSACTIONAL_EMAIL_KEYS,)
-
-
-def workflow_type_q(requested: set[str]) -> Q:
-    owned = Q(origin_product__in=[OWNED_WORKFLOW_TYPES[t] for t in requested if t in OWNED_WORKFLOW_TYPES])
-    behavioural = requested - set(OWNED_WORKFLOW_TYPES)
-    if not behavioural:
-        return owned
-
-    messaging = Q()
-    for action_type in MESSAGING_ACTION_TYPES:
-        messaging |= Q(actions__contains=[{"type": action_type}])
-    unowned = ~Q(origin_product__in=[*OWNED_WORKFLOW_TYPES.values(), *HIDDEN_ORIGIN_PRODUCTS])
-    if behavioural == {"messaging", "automation"}:
-        return owned | unowned
-    return owned | (unowned & (messaging if behavioural == {"messaging"} else ~messaging))
 
 
 BROADCAST_TRIGGER_TYPE = "batch"

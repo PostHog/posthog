@@ -591,6 +591,38 @@ class TestRevisions:
         assert result.requests == []
 
 
+FORBIDDEN_CONTEXT_BODY = {
+    "code": "rest_forbidden_context",
+    "message": "Sorry, you are not allowed to edit posts in this post type.",
+    "data": {"status": 403},
+}
+
+
+class TestEditContext:
+    # A user without the edit capability gets an empty list from a view-context request, so the
+    # table would sync empty. With context=edit WordPress answers 403 and the run fails instead.
+    @pytest.mark.parametrize("endpoint", ["blocks", "block_revisions"])
+    def test_user_who_cannot_edit_fails_the_run(self, endpoint):
+        script = route({"/blocks": [_response(status_code=403, json_data=FORBIDDEN_CONTEXT_BODY)]})
+
+        result = _driver(**REVISIONS_SITE_KWARGS).run(endpoint, script)
+
+        assert result.queries[0]["context"] == ("edit",)
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.rows == []
+
+    # Edit context also returns each pattern's post password, so only the id-only probe may use it.
+    def test_blocks_lists_in_view_context_after_the_probe(self):
+        script = route({"/blocks": [_response(json_data=[{"id": 1}]), _response(json_data=[{"id": 1}, {"id": 2}])]})
+
+        result = _driver(**REVISIONS_SITE_KWARGS).run("blocks", script)
+
+        assert result.raised is None
+        assert result.queries[0] == {"context": ("edit",), "per_page": ("1",), "_fields": ("id",)}
+        assert "context" not in result.queries[1]
+        assert _ids(result) == [1, 2]
+
+
 class TestKeyedObjectEndpoints:
     @pytest.mark.parametrize("endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies")])
     def test_reads_one_object_keyed_by_slug_into_rows(self, endpoint, path):

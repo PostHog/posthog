@@ -166,7 +166,7 @@ REVIEW_NOTICE = (
 
 
 class ReviewFilterForm(forms.Form):
-    team = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team = forms.IntegerField(label="Project ID", required=False, min_value=1)
     days = forms.TypedChoiceField(
         label="Runs from the last",
         choices=[(7, "7 days"), (30, "30 days"), (90, "90 days")],
@@ -185,7 +185,7 @@ def preview_unlabeled_deletion(request: HttpRequest, form: forms.Form) -> Page:
                 items=(
                     Stat(label="Proposed cards", value=f"{counts.proposed:,}"),
                     Stat(label="Expired cards", value=f"{counts.expired:,}"),
-                    Stat(label="Teams", value=f"{counts.teams:,}"),
+                    Stat(label="Projects", value=f"{counts.teams:,}"),
                 )
             ),
         )
@@ -215,7 +215,7 @@ def label_suggestion(request: HttpRequest, form: forms.Form | None) -> HttpRespo
     if not label_card(
         cleaned["team"], cleaned["suggestion"], verdict=verdict, note=cleaned["note"], reviewer_id=reviewer_id
     ):
-        messages.error(request, "This team has no suggestion with this ID.")
+        messages.error(request, "This project has no suggestion with this ID.")
         return HttpResponse(status=404)
     # The console's operation log records the page's query, which names no card, so the label logs its target.
     logger.info(
@@ -309,7 +309,7 @@ def _labeled_table(filters: ReviewFilters) -> Table:
                     Cell(
                         text=card.headline,
                         href=f"{REVIEW_TOOL_URL}?{every_card.query(suggestion=str(card.id))}",
-                        detail=f"team {card.team_id}",
+                        detail=f"project {card.team_id}",
                     ),
                     _verdict(card.review_verdict),
                     Cell(text=card.review_note or "-", muted=not card.review_note),
@@ -340,7 +340,7 @@ def _decision(card: ReviewCard, position: int, count: int, filters: ReviewFilter
             )
             if part
         ),
-        detail=f"Card {position} of {count} · team {card.team_id} · {completed}, {card.trigger} · {card.status}{label}",
+        detail=f"Card {position} of {count} · project {card.team_id} · {completed}, {card.trigger} · {card.status}{label}",
         operation_key="label",
         field="verdict",
         choices=(
@@ -400,7 +400,7 @@ class EvalSuggestionReviewTool(ConsoleTool):
             # The labeled cards can name a card that the newest cards these filters load leave out.
             blocks.append(
                 Notice(
-                    text=f"That card is not among the {len(cards)} newest cards these filters show. Add its team ID "
+                    text=f"That card is not among the {len(cards)} newest cards these filters show. Add its project ID "
                     "or pick fewer days to open it. This is the newest card instead.",
                     tone=Tone.WARNING,
                 )
@@ -448,11 +448,11 @@ class EvalSuggestionReviewTool(ConsoleTool):
                 form_class=ReasonForm,
                 preview=preview_unlabeled_deletion,
                 description=(
-                    "Deletes every card without a label that is still proposed or has expired, across all teams. "
-                    "Customers stop seeing those cards until their team's next run. Labeled, accepted and dismissed "
+                    "Deletes every card without a label that is still proposed or has expired, across all projects. "
+                    "Customers stop seeing those cards until their project's next run. Labeled, accepted and dismissed "
                     "cards stay."
                 ),
-                undo_hint="This can't be undone. Each team's next run makes new cards.",
+                undo_hint="This can't be undone. Each project's next run makes new cards.",
                 pending_label="Deleting cards",
             ),
         ]

@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +10,8 @@ from products.metrics.backend.dashboard_import.grafana import GrafanaDashboardPa
 from products.metrics.backend.dashboard_import.grafana_variables import TemplateVariables
 from products.metrics.backend.dashboard_import.layout import RequestedBox, close_dropped_gaps, place_screenshot_boxes
 from products.metrics.backend.dashboard_import.promql_text import (
+    AGGREGATORS,
+    KEYWORDS,
     combine_targets,
     drop_match_all_matchers,
     metric_names,
@@ -159,6 +163,25 @@ def test_parses_panels_into_queries_displays_and_a_grid_without_overlaps() -> No
     assert panels["p6"].layout.y > panels["p5"].layout.y
     layouts = [panel.layout for panel in spec.panels]
     assert not any(_overlaps(a, b) for index, a in enumerate(layouts) for b in layouts[index + 1 :])
+
+
+def test_panels_with_odd_grafana_widths_stay_side_by_side() -> None:
+    dashboard = {
+        "title": "Odd widths",
+        "panels": [
+            {
+                "id": index,
+                "type": "text",
+                "title": f"Panel {index}",
+                "gridPos": {"x": 5 * index, "y": 0, "w": 5, "h": 8},
+            }
+            for index in range(3)
+        ],
+    }
+
+    layouts = [panel.layout for panel in GrafanaDashboardParser(dashboard).parse().panels]
+
+    assert [(layout.x, layout.y, layout.w) for layout in layouts] == [(0, 0, 3), (3, 0, 2), (5, 0, 3)]
 
 
 def test_legacy_rows_place_spans_side_by_side_under_a_title() -> None:
@@ -411,22 +434,18 @@ def test_maps_the_time_range_to_a_date_filter(grafana_from: str, expected: str |
     assert relative_date(grafana_from) == expected
 
 
-@pytest.mark.parametrize(
-    "expr, expected",
-    [
-        ('sum by (job) (rate(http_requests_total{job="api"}[5m]))', ["http_requests_total"]),
-        ("histogram_quantile(0.9, sum by (le) (rate(latency_seconds_bucket[5m])))", ["latency_seconds_bucket"]),
-        ("errors_total / on (instance) group_left (version) build_info", ["errors_total", "build_info"]),
-        ('{"http.server.duration", "http.route"="/"}', ["http.server.duration"]),
-        ('{__name__="up", job="api"}', ["up"]),
-        ("sum(up) without (instance) offset 5m", ["up"]),
-        ('count_values("version", build_info)', ["build_info"]),
-        ('label_replace(up, "dst", "$1", "src", "(.*)")', ["up"]),
-        ("max(node_load1) > bool 3", ["node_load1"]),
-    ],
-)
+# The browser importer's promqlText.test.ts reads the same file, so both importers find the same metric names.
+PROMQL_TEXT_GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "promql_text_golden.json").read_text())
+
+
+@pytest.mark.parametrize("expr, expected", [(case["query"], case["metrics"]) for case in PROMQL_TEXT_GOLDEN["cases"]])
 def test_finds_the_metric_names_of_an_expression(expr: str, expected: list[str]) -> None:
     assert metric_names(expr) == expected
+
+
+def test_reserved_words_match_the_golden_file() -> None:
+    assert sorted(AGGREGATORS) == PROMQL_TEXT_GOLDEN["aggregators"]
+    assert sorted(KEYWORDS) == PROMQL_TEXT_GOLDEN["keywords"]
 
 
 @pytest.mark.parametrize(
@@ -817,6 +836,23 @@ def test_screenshot_boxes_never_overlap(boxes: list[RequestedBox], expected: dic
             [GridLayout(x=6, y=0, w=6, h=3)],
             {"tall": GridLayout(x=0, y=0, w=6, h=6), "below": GridLayout(x=6, y=3, w=6, h=3)},
             id="a_tile_from_another_band_keeps_both_bands",
+        ),
+        pytest.param(
+            [_box("a", 0, 0, 4, 3), _box("b", 6, 0, 4, 3), _box("tall", 10, 0, 2, 6), _box("c", 0, 3, 4, 3)],
+            [GridLayout(x=4, y=0, w=2, h=3), GridLayout(x=4, y=3, w=6, h=3)],
+            {
+                "a": GridLayout(x=0, y=0, w=6, h=3),
+                "b": GridLayout(x=6, y=0, w=4, h=3),
+                "tall": GridLayout(x=10, y=0, w=2, h=6),
+                "c": GridLayout(x=0, y=3, w=10, h=3),
+            },
+            id="tiles_beside_a_taller_tile_still_fill_the_gaps",
+        ),
+        pytest.param(
+            [_box("a", 4, 0, 4, 3)],
+            [GridLayout(x=0, y=0, w=4, h=3)],
+            {"a": GridLayout(x=0, y=0, w=8, h=3)},
+            id="a_tile_widens_left_into_a_gap",
         ),
     ],
 )

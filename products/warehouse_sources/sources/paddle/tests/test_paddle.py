@@ -156,14 +156,24 @@ ENDPOINT_ROWS: dict[str, dict[str, Any]] = {
         "items": [{"price_id": "pri_01h8bx9mqw8z9k5f9v9v9v9v9v", "quantity": 1, "status": "active"}],
         "custom_data": None,
     },
+    "events": {
+        "event_id": "evt_01kq3vx0rkc4e8m2t6y9w1b5zp",
+        "event_type": "customer.updated",
+        "occurred_at": "2026-10-04T09:15:42.118204Z",
+        "data": {"id": "ctm_01kq3vwy7ddmz4f1p0k8s2r6ah", "status": "active", "email": "sam@example.com"},
+    },
 }
 
 
+ALL_STATUSES = {"status": "active,archived"}
+
 FANOUT_CASES = [
-    # (table, parent path, child path template, extra list params sent to parent and child)
-    ("customer_addresses", "/customers", "/customers/{}/addresses", {"status": "active,archived"}),
-    ("customer_businesses", "/customers", "/customers/{}/businesses", {"status": "active,archived"}),
-    ("subscription_history", "/subscriptions", "/subscriptions/{}/history", {}),
+    # (table, parent path, child path template, extra list params sent to the parent, and to the child)
+    ("customer_addresses", "/customers", "/customers/{}/addresses", ALL_STATUSES, ALL_STATUSES),
+    ("customer_businesses", "/customers", "/customers/{}/businesses", ALL_STATUSES, ALL_STATUSES),
+    ("subscription_history", "/subscriptions", "/subscriptions/{}/history", {}, {}),
+    # Payment methods take no status filter, but archived customers can still hold saved methods.
+    ("customer_payment_methods", "/customers", "/customers/{}/payment-methods", ALL_STATUSES, {}),
 ]
 
 
@@ -193,9 +203,14 @@ def _fanout_network(parent_path: str, child_template: str) -> Any:
 
 
 class TestFanout:
-    @pytest.mark.parametrize("table, parent_path, child_template, list_params", FANOUT_CASES)
+    @pytest.mark.parametrize("table, parent_path, child_template, parent_params, child_params", FANOUT_CASES)
     def test_walks_every_parent_and_child_page(
-        self, table: str, parent_path: str, child_template: str, list_params: dict[str, str]
+        self,
+        table: str,
+        parent_path: str,
+        child_template: str,
+        parent_params: dict[str, str],
+        child_params: dict[str, str],
     ) -> None:
         result = _driver().run(table, _fanout_network(parent_path, child_template))
 
@@ -208,14 +223,10 @@ class TestFanout:
             parent_path,
             child_template.format("p_2"),
         ]
-        first_requests = [result.requests[0], result.requests[1]]
-        for request in first_requests:
+        for request, list_params in [(result.requests[0], parent_params), (result.requests[1], child_params)]:
             assert request.param("per_page") == "200"
             assert request.param("order_by") == "id[ASC]"
-            for name, value in list_params.items():
-                assert request.param(name) == value
-            if not list_params:
-                assert request.param("status") is None
+            assert request.param("status") == list_params.get("status")
         assert result.response is not None
         assert result.response.sort_mode is None
 
@@ -245,6 +256,45 @@ class TestFanout:
         # Every child read stops at the sync start, so the watermark cannot pass entries written during the walk.
         assert [r.param("occurred_at[LTE]") for r in child_first_pages] == ["2026-11-25T12:00:00Z"] * 2
         assert all(r.param("occurred_at[GTE]") is None and r.param("occurred_at[LTE]") is None for r in parent_requests)
+
+    def test_credit_balances_read_each_customer_without_paging_params(self) -> None:
+        page_two = f"{PADDLE_BASE_URL}/customers?after=ctm_1"
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/customers":
+                if request.param("after") == "ctm_1":
+                    return _response([{"id": "ctm_2"}])
+                return _response([{"id": "ctm_1"}], next_url=page_two)
+            customer_id = request.path.split("/")[2]
+            balances = {
+                "ctm_1": [
+                    {"customer_id": "ctm_1", "currency_code": "USD", "balance": {"available": "550"}},
+                    {"customer_id": "ctm_1", "currency_code": "EUR", "balance": {"available": "0"}},
+                ],
+                "ctm_2": [],
+            }[customer_id]
+            # The endpoint is not paginated, so its meta carries no pagination block.
+            return ScriptedResponse(json={"data": balances, "meta": {"request_id": "req_1"}})
+
+        result = _driver().run("customer_credit_balances", respond)
+
+        assert result.raised is None
+        assert [(row["customer_id"], row["currency_code"]) for row in result.rows] == [
+            ("ctm_1", "USD"),
+            ("ctm_1", "EUR"),
+        ]
+        assert result.paths == [
+            "/customers",
+            "/customers/ctm_1/credit-balances",
+            "/customers",
+            "/customers/ctm_2/credit-balances",
+        ]
+        assert result.requests[0].param("per_page") == "200"
+        assert result.requests[0].param("status") == "active,archived"
+        child_requests = [r for r in result.requests if r.path.endswith("/credit-balances")]
+        assert all(r.query == {} for r in child_requests)
+        assert result.response is not None
+        assert set(result.response.primary_keys or []) == {"customer_id", "currency_code"}
 
     def test_resume_continues_the_saved_child_page(self) -> None:
         saved_child_url = f"{PADDLE_BASE_URL}/customers/p_1/addresses?after=c_1"
@@ -328,17 +378,58 @@ class TestDiscountGroups:
 
 
 class TestIncremental:
-    def test_incremental_field_adds_server_side_filter(self) -> None:
-        result = _driver().run(
-            "transactions",
-            [_response([{"id": "t_1"}])],
-            should_use_incremental_field=True,
-            db_incremental_field_last_value="2024-01-02T03:04:05Z",
-        )
+    @pytest.mark.parametrize(
+        "table, supports_append",
+        [
+            # These reads include the rows on the watermark again, so an append sync would store them twice.
+            ("events", False),
+            ("subscription_history", False),
+            ("transactions", True),
+        ],
+    )
+    def test_inclusive_watermark_tables_are_merge_only(self, table: str, supports_append: bool) -> None:
+        [schema] = PaddleSource().get_schemas(PaddleSourceConfig(paddle_api_key="key"), team_id=1, names=[table])
+
+        assert schema.supports_incremental is True
+        assert schema.supports_append is supports_append
+
+    @pytest.mark.parametrize(
+        "table, inputs, expected_order_by, expected_params, expected_sort_mode",
+        [
+            (
+                "transactions",
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": "2024-01-02T03:04:05Z"},
+                "billed_at[ASC]",
+                {"billed_at[GT]": "2024-01-02T03:04:05Z"},
+                "asc",
+            ),
+            # Events order only by id and filter on time with `from`, so the rows are not sorted on occurred_at.
+            (
+                "events",
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": "2026-10-04T11:15:42+02:00"},
+                "id[ASC]",
+                {"from": "2026-10-04T09:15:42Z", "occurred_at[GT]": None},
+                None,
+            ),
+            ("events", {}, "id[ASC]", {"from": None}, None),
+        ],
+    )
+    def test_incremental_field_adds_server_side_filter(
+        self,
+        table: str,
+        inputs: dict[str, Any],
+        expected_order_by: str,
+        expected_params: dict[str, str | None],
+        expected_sort_mode: str | None,
+    ) -> None:
+        result = _driver().run(table, [_response([{"id": "t_1"}])], **inputs)
 
         assert result.raised is None
-        assert result.requests[0].param("order_by") == "billed_at[ASC]"
-        assert result.requests[0].param("billed_at[GT]") == "2024-01-02T03:04:05Z"
+        assert result.requests[0].param("order_by") == expected_order_by
+        for name, value in expected_params.items():
+            assert result.requests[0].param(name) == value
+        assert result.response is not None
+        assert result.response.sort_mode == expected_sort_mode
 
 
 class TestExploreMetrics:
@@ -444,6 +535,9 @@ class TestValidateCredentials:
             ("customer_addresses", ["/customers", "/customers"]),
             ("customer_businesses", ["/customers", "/customers"]),
             ("subscription_history", ["/subscriptions", "/subscriptions"]),
+            ("events", ["/events"]),
+            ("customer_payment_methods", ["/customers", "/customers"]),
+            ("customer_credit_balances", ["/customers", "/customers"]),
         ],
     )
     def test_probed_paths(self, table_name: str | None, expected_paths: list[str]) -> None:
@@ -452,14 +546,19 @@ class TestValidateCredentials:
         assert [request.path for request in network.requests_log] == expected_paths
 
     @pytest.mark.parametrize(
-        "table_name, parent_path, child_path",
+        "table_name, parent_path, child_path, child_per_page",
         [
-            ("customer_addresses", "/customers", "/customers/p_1/addresses"),
-            ("customer_businesses", "/customers", "/customers/p_1/businesses"),
-            ("subscription_history", "/subscriptions", "/subscriptions/p_1/history"),
+            ("customer_addresses", "/customers", "/customers/p_1/addresses", "1"),
+            ("customer_businesses", "/customers", "/customers/p_1/businesses", "1"),
+            ("subscription_history", "/subscriptions", "/subscriptions/p_1/history", "1"),
+            ("customer_payment_methods", "/customers", "/customers/p_1/payment-methods", "1"),
+            # Credit balances are not paginated, so the check sends no page size.
+            ("customer_credit_balances", "/customers", "/customers/p_1/credit-balances", None),
         ],
     )
-    def test_fanout_check_reads_the_child_path(self, table_name: str, parent_path: str, child_path: str) -> None:
+    def test_fanout_check_reads_the_child_path(
+        self, table_name: str, parent_path: str, child_path: str, child_per_page: str | None
+    ) -> None:
         # The key can list parents, but the child endpoint has its own permission.
         script = [_response([{"id": "p_1"}]), ScriptedResponse(status=403)]
         with scripted_network(script) as network:
@@ -468,7 +567,7 @@ class TestValidateCredentials:
 
         assert [request.path for request in network.requests_log] == [parent_path, child_path]
         assert network.requests_log[0].param("per_page") == "1"
-        assert network.requests_log[1].param("per_page") == "1"
+        assert network.requests_log[1].param("per_page") == child_per_page
 
 
 class TestSourceValidateCredentials:

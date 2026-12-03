@@ -4,6 +4,7 @@ import json
 import random
 import dataclasses
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -697,3 +698,270 @@ def test_the_upsert_order_guard_refuses_a_null_order_value_before_any_commit(tmp
     with pytest.raises(deltalite.DeltaLiteError, match="null"):
         table.upsert(data, ["id"], order_column="ts")
     assert deltalake.DeltaTable(uri).version() == 0, "no nullability relax commit"
+
+
+T0 = datetime(2026, 1, 5, tzinfo=UTC)
+T1 = datetime(2026, 2, 7, tzinfo=UTC)
+T2 = datetime(2026, 3, 9, tzinfo=UTC)
+
+
+def close_missing(uri: str, keys: list[tuple[str | None, int | None]], close_at: datetime, **kwargs):
+    data = pa.table(
+        {"id": pa.array([k[0] for k in keys], pa.string()), "n": pa.array([k[1] for k in keys], pa.int64())}
+    )
+    return deltalite.DeltaLiteTable.open(uri).close_missing_keys(
+        data, ["id", "n"], "ts", "valid_to", "p", CURRENT, close_at, **kwargs
+    )
+
+
+def test_close_missing_keys_closes_absent_open_rows_into_the_close_month_once(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src("a", 1, T0, "a0", 1), Src("b", 1, T0, "b0", 1), Src("c", None, T0, "c0", 1)])
+
+    stats = close_missing(uri, [("a", 1)], T1)
+
+    assert (stats.committed, stats.rows_closed, stats.source_keys) == (True, 2, 1)
+    assert read(uri) == sorted(
+        [
+            Row(CURRENT, "a", 1, T0, None, "a0"),
+            Row(month(T1), "b", 1, T0, T1, "b0"),
+            Row(month(T1), "c", None, T0, T1, "c0"),
+        ],
+        key=_order,
+    )
+    version = deltalake.DeltaTable(uri).version()
+    again = close_missing(uri, [("a", 1)], T2)
+    assert (again.committed, again.rows_closed, again.version) == (False, 0, version)
+    assert deltalake.DeltaTable(uri).version() == version
+
+
+def test_close_missing_keys_with_every_key_present_makes_no_commit(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src("a", 1, T0, "a0", 1)])
+    version = deltalake.DeltaTable(uri).version()
+
+    stats = close_missing(uri, [("a", 1), ("zz", 9)], T1)
+
+    assert (stats.committed, stats.rows_closed) == (False, 0)
+    assert deltalake.DeltaTable(uri).version() == version
+
+
+def test_close_missing_keys_with_an_empty_source_closes_every_open_row(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src("a", 1, T0, "a0", 1), Src("b", 2, T0, "b0", 1)])
+
+    assert close_missing(uri, [], T1).rows_closed == 2
+    assert all(r.p == month(T1) for r in read(uri))
+
+
+def test_close_missing_keys_by_bucket_equals_one_call_and_closes_only_its_bucket(tmp_path):
+    keys = [(f"k{i}", i % 3) for i in range(40)]
+    present = keys[::3]
+    whole_uri, split_uri = create(tmp_path / "whole"), create(tmp_path / "split")
+    for uri in (whole_uri, split_uri):
+        history_upsert(uri, [Src(k[0], k[1], T0, f"{k[0]}-0", 1) for k in keys])
+    close_missing(whole_uri, present, T1)
+
+    n = 4
+    all_keys = pa.table({"id": [k[0] for k in keys], "n": pa.array([k[1] for k in keys], pa.int64())})
+    buckets = deltalite.DeltaLiteTable.open(split_uri).key_buckets(all_keys, ["id", "n"], n).to_pylist()
+    bucket_of = dict(zip(keys, buckets))
+    for bucket in range(n):
+        before = {(r.id, r.n) for r in read(split_uri) if r.p == CURRENT}
+        bucket_keys = [k for k in present if bucket_of[k] == bucket]
+        stats = close_missing(split_uri, bucket_keys, T1, bucket=bucket, n_buckets=n)
+        closed = before - {(r.id, r.n) for r in read(split_uri) if r.p == CURRENT}
+        assert stats.rows_closed == len(closed)
+        assert {bucket_of[k] for k in closed} <= {bucket}
+
+    assert read(split_uri) == read(whole_uri)
+
+
+def test_a_closed_key_that_reappears_opens_a_new_version(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src("a", 1, T0, "a0", 1), Src("b", 1, T0, "b0", 1)])
+    close_missing(uri, [("a", 1)], T1)
+
+    stats = history_upsert(uri, [Src("b", 1, T2, "b2", 2)])
+
+    assert (stats.versions_opened, stats.versions_closed) == (1, 0)
+    assert [r for r in read(uri) if r.id == "b"] == sorted(
+        [Row(month(T1), "b", 1, T0, T1, "b0"), Row(CURRENT, "b", 1, T2, None, "b2")], key=_order
+    )
+
+
+def test_close_missing_keys_refuses_bad_input_before_any_commit(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src("a", 1, T1, "a1", 1), Src("b", 1, T1, "b1", 1)])
+    version = deltalake.DeltaTable(uri).version()
+
+    with pytest.raises(deltalite.DeltaLiteError, match="null"):
+        close_missing(uri, [("a", None)], T2)
+    with pytest.raises(deltalite.DeltaLiteError, match="before"):
+        close_missing(uri, [("a", 1)], T0)
+    with pytest.raises(deltalite.DeltaLiteError, match="n_buckets"):
+        close_missing(uri, [("a", 1)], T2, bucket=0)
+    with pytest.raises(deltalite.DeltaLiteError, match="bucket"):
+        close_missing(uri, [("a", 1)], T2, bucket=4, n_buckets=4)
+    table = deltalite.DeltaLiteTable.open(uri)
+    null_in_dictionary = pa.DictionaryArray.from_arrays(pa.array([0], pa.int32()), pa.array([None], pa.string()))
+    with pytest.raises(deltalite.DeltaLiteError, match="null"):
+        table.close_missing_keys(
+            pa.table({"id": null_in_dictionary, "n": pa.array([1], pa.int64())}),
+            ["id", "n"],
+            "ts",
+            "valid_to",
+            "p",
+            CURRENT,
+            T2,
+        )
+    with pytest.raises(deltalite.DeltaLiteError, match="partition"):
+        table.close_missing_keys(
+            pa.table({"id": ["a"], "p": [CURRENT]}), ["id", "p"], "ts", "valid_to", "p", CURRENT, T2
+        )
+    with pytest.raises(deltalite.DeltaLiteError, match="cannot be a key column"):
+        table.close_missing_keys(
+            pa.table({"id": ["a"], "valid_to": [T2]}), ["id", "valid_to"], "ts", "valid_to", "p", CURRENT, T2
+        )
+    with pytest.raises(deltalite.DeltaLiteError, match="different columns"):
+        table.close_missing_keys(pa.table({"id": ["a"]}), ["id"], "valid_to", "valid_to", "p", CURRENT, T2)
+    assert deltalake.DeltaTable(uri).version() == version
+
+    unpartitioned = create(tmp_path / "flat", [])
+    with pytest.raises(deltalite.DeltaLiteUnsupportedTableError):
+        close_missing(unpartitioned, [("a", 1)], T2)
+
+
+def test_close_missing_keys_counts_the_rows_it_will_close_against_max_source_bytes(tmp_path):
+    uri = create(tmp_path)
+    history_upsert(uri, [Src(f"k{i}", 1, T0, "x", 1) for i in range(200)])
+    version = deltalake.DeltaTable(uri).version()
+
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError, match="^close_missing_keys is too large"):
+        close_missing(uri, [], T1, max_source_bytes=1024)
+    assert deltalake.DeltaTable(uri).version() == version
+    assert close_missing(uri, [], T1).rows_closed == 200
+
+
+CHECKED = ["f", "m", "at", "d", "s"]
+
+
+DECIMAL = pa.decimal128(10, 2)
+
+
+def snap_schema(at_type: pa.DataType = TS, d_type: pa.DataType = DECIMAL, source: bool = True):
+    fields = [
+        pa.field("id", pa.string()),
+        pa.field("ts", TS),
+        pa.field("f", pa.float64()),
+        pa.field("m", pa.map_(pa.string(), pa.int64())),
+        pa.field("at", at_type),
+        pa.field("d", d_type),
+        pa.field("s", pa.string()),
+    ]
+    if source:
+        return pa.schema([*fields, pa.field("seq", pa.int64())])
+    return pa.schema([*fields, pa.field("valid_to", TS), pa.field("p", pa.string(), nullable=False)])
+
+
+def snap_row(ts: datetime, s: str | None, **overrides) -> dict:
+    row = {
+        "id": "k",
+        "ts": ts,
+        "f": 1.5,
+        "m": [("a", 1), ("b", 2)],
+        "at": datetime(2026, 1, 1, 12, tzinfo=UTC),
+        "d": Decimal("1.50"),
+        "s": s,
+        "seq": 1,
+    }
+    return {**row, **overrides}
+
+
+def create_snap(tmp_path: Path) -> str:
+    uri = str(tmp_path / "snap")
+    deltalake.DeltaTable.create(uri, schema=snap_schema(source=False), partition_by=["p"])
+    return uri
+
+
+def snap_upsert(uri: str, rows: list[dict], schema: pa.Schema | None = None, **kwargs):
+    data = pa.Table.from_pylist(rows, schema=schema or snap_schema())
+    kwargs.setdefault("skip_unchanged", CHECKED)
+    return deltalite.DeltaLiteTable.open(uri).history_upsert(
+        data, ["id"], "ts", "ts", "valid_to", "p", CURRENT, "seq", **kwargs
+    )
+
+
+def snap_versions(uri: str) -> list[tuple]:
+    t = deltalake.DeltaTable(uri).to_pyarrow_table().sort_by("ts")
+    return [(r["ts"], r["valid_to"], r["s"]) for r in t.to_pylist()]
+
+
+def test_skip_unchanged_drops_rows_equal_to_the_open_row_and_versions_changes(tmp_path):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "A")])
+
+    same = snap_upsert(uri, [snap_row(T1, "A")])
+    assert (same.committed, same.rows_unchanged, same.versions_opened) == (False, 1, 0)
+
+    changed = snap_upsert(uri, [snap_row(T1, "B")])
+    back = snap_upsert(uri, [snap_row(T2, "A")])
+    assert (changed.rows_unchanged, changed.versions_closed, back.versions_closed) == (0, 1, 1)
+    assert snap_versions(uri) == [(T0, T1, "A"), (T1, T2, "B"), (T2, None, "A")]
+
+
+@pytest.mark.parametrize(
+    "stored, incoming, schema",
+    [
+        ({"f": float("nan")}, {"f": float("nan")}, None),
+        ({"f": 0.0}, {"f": -0.0}, None),
+        ({"d": None, "m": None}, {"d": None, "m": None}, None),
+        ({}, {"m": [("b", 2), ("a", 1)]}, None),
+        ({}, {}, snap_schema(at_type=pa.timestamp("ms", tz="America/New_York"))),
+        ({}, {"d": Decimal("1.500")}, snap_schema(d_type=pa.decimal128(12, 3))),
+    ],
+    ids=["nan", "signed_zero", "null", "map_order", "timezone", "decimal_scale"],
+)
+def test_skip_unchanged_compares_normalized_values(tmp_path, stored, incoming, schema):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "A", **stored)])
+
+    stats = snap_upsert(uri, [snap_row(T1, "A", **incoming)], schema)
+
+    assert (stats.rows_unchanged, stats.committed) == (1, False), stats
+
+
+def test_skip_unchanged_keeps_a_row_that_differs_inside_a_map(tmp_path):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "A")])
+
+    stats = snap_upsert(uri, [snap_row(T1, "A", m=[("a", 1), ("b", 3)])])
+
+    assert (stats.rows_unchanged, stats.versions_closed) == (0, 1)
+
+
+def test_skip_unchanged_compares_each_source_row_with_the_version_before_it(tmp_path):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "A")])
+
+    stats = snap_upsert(uri, [snap_row(T1, "B"), snap_row(T2, "A"), snap_row(datetime(2026, 4, 1, tzinfo=UTC), "A")])
+
+    assert stats.rows_unchanged == 1
+    assert snap_versions(uri) == [(T0, T1, "A"), (T1, T2, "B"), (T2, None, "A")]
+
+
+def test_skip_unchanged_refuses_closed_version_modes_and_unknown_columns(tmp_path):
+    uri = create_snap(tmp_path)
+    with pytest.raises(deltalite.DeltaLiteError, match="skip_unchanged"):
+        snap_upsert(uri, [snap_row(T0, "A")], late_rows="insert")
+    with pytest.raises(deltalite.DeltaLiteError, match="nope"):
+        snap_upsert(uri, [snap_row(T0, "A")], skip_unchanged=["nope"])
+
+
+def test_skip_unchanged_counts_the_open_rows_it_holds_against_max_source_bytes(tmp_path):
+    uri = create_snap(tmp_path)
+    snap_upsert(uri, [snap_row(T0, "x" * (2 << 20))])
+
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError, match="^history upsert is too large"):
+        snap_upsert(uri, [snap_row(T1, "y")], max_source_bytes=1 << 20)
+    assert snap_upsert(uri, [snap_row(T1, "y")]).versions_closed == 1
