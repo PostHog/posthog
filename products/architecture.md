@@ -204,6 +204,7 @@ Production code must not add one; the rule blocks a new one, like `model-crossin
 **The ratchet.**
 `hoglint.ledger` records the existing debt of the rules that block.
 `public-surface` keeps no ledger lines: it only reports.
+When one of its crossings goes away, the ledger keeps a `removed:` line, and the crossing may not come back.
 `model-crossings` and `get-model` lines record the existing uses of a model outside its product.
 `drives` lines record the tests outside a product that execute its wiring, read from test modules only.
 A new `drives` line is a new outside test that drives product code, and that test belongs in the product.
@@ -652,9 +653,13 @@ def process_artifact(artifact: Artifact) -> None:
 ### What Hoglint enforces
 
 Hoglint reads every Python file and checks the couplings between packages against the rules of the PostHog preset (`tools/hoglint/presets/posthog.toml`), which the root `hoglint.toml` extends.
+A fact about the repo, such as discovery, Django hooks or a registry, goes in `hoglint.toml`. A decision about what is allowed, such as fields, zones, exports, rules or levels, goes in the preset.
 The main boundary rules:
 
 - `public-surface`: code outside a product reaches only what the product exports, which is its facade and the registration modules core loads. Core production code may also reach a declared permanent interface (the preset's `permanent` assign).
+- `facade-bypass`: when a product's export hands out an object, code outside the product imports it from that export, not from the product's internals, a core re-export or another product's facade.
+- `core-internals`: core, its tests included, uses a product object only through what the product's export hands out. The fix is a facade function of the product, added in the same change.
+- `unjudged-imports`: code imports no migration, history module or excluded file, because no rule reads what those import.
 - `export-shape` and `facade-signature`: a facade hands out only contract types, never a model, manager, queryset or command.
 - `presentation-uses-facade`: `routes.py` and `presentation/` reach product code only through a facade, their own product's presentation, or an adapter that another product exports. Any new internal module (cache, helpers, etc.) is blocked automatically.
 - `facade-no-drf` and `contracts-no-django`: a facade, its `testing.py` included, imports no DRF, `django.http` or presentation, and importing a contracts module (`contracts.py`, `enums.py`, `types.py`) runs no Django.
@@ -663,6 +668,8 @@ The main boundary rules:
 
 `hoglint explain <rule>` prints the page of a rule.
 `public-surface` only reports: a new import past another product's export often needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.
+It still blocks two things: a crossing that the ledger records as removed comes back, and a package with no crossing gets its first one.
+Core reaching into a product is `core-internals`, and an import that goes around an export of the same object is `facade-bypass`. Both block.
 The other rules block. Their existing violations are debt in `hoglint.ledger`.
 The pre-commit hook runs `hoglint check --index` on the lines a commit changes, and CI runs `hoglint compare` against the parent commit, so a change cannot add new debt.
 Run `hoglint check` locally.

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import APIBaseTest
@@ -44,6 +44,19 @@ def unsynced_allowance(*, credit_limit: int | None = TEST_FREE_CREDITS, free_cre
 def snapshot_for(scanner: ReplayScanner) -> dict[str, Any]:
     """Build the same `scanner_snapshot` payload that `create_observation_activity` would persist."""
     return _build_scanner_snapshot(scanner)
+
+
+def mark_edited_and_swept(*scanners: ReplayScanner) -> datetime:
+    """Edit the scanners two days ago and sweep them an hour ago, so a missing observation reads as no matches."""
+    edited = timezone.now() - timedelta(days=2)
+    ids = [scanner.pk for scanner in scanners]
+    ReplayScanner.all_origins.filter(pk__in=ids).update(
+        created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
+    )
+    ReplayScannerSweepState.objects.unscoped().filter(pk__in=ids).update(
+        last_swept_at=timezone.now() - timedelta(hours=1)
+    )
+    return edited
 
 
 def make_scanner(team: Team | None = None, **overrides: Any) -> ReplayScanner:
