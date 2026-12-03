@@ -1636,6 +1636,15 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
                 "investigation_agent_enabled": True,
             },
         )
+        unknown_start = self._platform_alert(
+            name="firing before starts were recorded",
+            check_interval_minutes=1440,
+            owner="platform",
+            source_kind="insight",
+            source_config={"insight_id": insight.id},
+        )
+        with team_scope(self.team.pk):
+            alerts_platform_testing.start_firing_without_start(unknown_start, team_id=self.team.pk)
 
         hidden = Insight.objects.create(team=self.team, name="denied")
         AlertConfiguration.objects.create(team=self.team, insight=hidden, name="row on a denied insight")
@@ -1680,6 +1689,18 @@ class TestSystemAlertTablesReadPlatform(NonAtomicBaseTest):
                 False,
             ),
             str(native): ("native alert", insight.id, "Snoozed", "weekly", "0", None, "errored", 3, "llm", True),
+            str(unknown_start): (
+                "firing before starts were recorded",
+                insight.id,
+                "Firing",
+                "daily",
+                None,
+                None,
+                "ok",
+                0,
+                "threshold",
+                False,
+            ),
         }
 
     def test_alerts_read_instances_only_for_runtime_columns_and_only_their_source(self):

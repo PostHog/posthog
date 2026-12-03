@@ -703,7 +703,8 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
             description=(
                 "When the current firing began; for a grouped alert, the earliest start among its firing groups. "
                 "Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when "
-                "the alert is not firing, and for an alert the alerts platform does not evaluate."
+                "the alert is not firing, for an alert the alerts platform does not evaluate, and for a firing that "
+                "began before the alerts platform recorded firing starts."
             ),
         ),
         "check_status": StringDatabaseField(
@@ -731,7 +732,10 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         ),
         "investigation_agent_enabled": BooleanDatabaseField(
             name="investigation_agent_enabled",
-            description="Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+            description=(
+                "Whether each firing is sent to the investigation agent, which writes its findings to a notebook. "
+                "Never NULL."
+            ),
         ),
     },
 )
