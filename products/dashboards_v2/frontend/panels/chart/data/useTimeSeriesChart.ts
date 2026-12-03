@@ -100,7 +100,7 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
         (): BaseConfig => ({
             xAxis: { allDays: data.labels, timezone },
             yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: data.series.length > 1, position: 'top' },
+            legend: { show: data.series.length > 1, position: 'bottom' },
             tooltip: { placement: 'cursor', sortedByValue: true },
         }),
         [data, timezone]
