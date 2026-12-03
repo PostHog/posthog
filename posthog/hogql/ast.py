@@ -417,7 +417,9 @@ class SelectQueryType(Type):
         return field.resolve_constant_type(context)
 
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
-        # Used only for resolving the constant type of a `ast.Lambda` node or `SELECT 1` query
+        # Used for scalar subqueries (single-column SELECT) and ast.Lambda nodes.
+        if not self.is_lambda_type and len(self.columns) == 1:
+            return next(iter(self.columns.values())).resolve_constant_type(context)
         return UnknownType()
 
 
@@ -473,6 +475,12 @@ class SelectViewType(BaseTableType):
         return context.database.get_table(self.view_name)
 
     def resolve_column_constant_type(self, name: str, context: HogQLContext) -> ConstantType:
+        if name in self.select_query_type.columns or (
+            isinstance(self.select_query_type, SelectSetQueryType) and self.select_query_type.has_child(name, context)
+        ):
+            resolved = self.select_query_type.resolve_column_constant_type(name, context)
+            if not isinstance(resolved, UnknownType):
+                return resolved
         field = self.resolve_database_table(context).get_field(name)
         if isinstance(field, DatabaseField):
             return field.get_constant_type()
@@ -579,6 +587,11 @@ class StringJSONType(StringType):
 class StringArrayType(StringType):
     def print_type(self) -> str:
         return "Array"
+
+
+@dataclass(kw_only=True, slots=True)
+class EnumType(StringType):
+    """ClickHouse Enum value whose default 0 may not be a valid member."""
 
 
 @dataclass(kw_only=True, slots=True)
@@ -733,7 +746,7 @@ class FieldType(Type):
 
     def resolve_constant_type(self, context: HogQLContext) -> ConstantType:
         if not isinstance(self.table_type, BaseTableType) or isinstance(
-            self.table_type, (CTETableType, CTETableAliasType)
+            self.table_type, (CTETableType, CTETableAliasType, SelectViewType)
         ):
             return self.table_type.resolve_column_constant_type(self.name, context)
 
@@ -756,7 +769,9 @@ class FieldType(Type):
             # For non-BaseTableType (e.g. subquery aliases), check the constant type
             # to determine if this field supports property access (JSON / array).
             constant_type = self.resolve_constant_type(context)
-            if isinstance(constant_type, (StringJSONType, StringArrayType)):
+            if isinstance(constant_type, (StringJSONType, StringArrayType)) or (
+                isinstance(constant_type, ArrayType) and isinstance(constant_type.item_type, EnumType)
+            ):
                 return PropertyType(chain=[name], field_type=self)
             raise ResolutionError(f'Can not access property "{name}" on field "{self.name}".')
         if isinstance(database_field, StringJSONDatabaseField):

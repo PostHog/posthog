@@ -394,6 +394,8 @@ def runtime_type_from_constant_type(constant_type: ast.ConstantType) -> RuntimeT
         return RuntimeType(family="json", nullable=nullable)
     if isinstance(constant_type, ast.StringArrayType):
         return RuntimeType(family="array", nullable=nullable, item_type=STRING_RUNTIME_TYPE)
+    if isinstance(constant_type, ast.EnumType):
+        return RuntimeType(family="enum", nullable=nullable)
     if isinstance(constant_type, ast.StringType):
         return STRING_RUNTIME_TYPE.with_nullable(nullable)
     if isinstance(constant_type, ast.BooleanType):
@@ -449,7 +451,9 @@ def constant_type_from_runtime_type(runtime_type: RuntimeType) -> ast.ConstantTy
         return ast.FloatType(nullable=nullable)
     if runtime_type.family == "decimal":
         return ast.DecimalType(nullable=nullable)
-    if runtime_type.family in ("string", "fixed_string", "enum"):
+    if runtime_type.family == "enum":
+        return ast.EnumType(nullable=nullable)
+    if runtime_type.family in ("string", "fixed_string"):
         return ast.StringType(nullable=nullable)
     if runtime_type.family == "json":
         return ast.StringJSONType(nullable=nullable)
@@ -726,6 +730,7 @@ _SIMPLE_CONSTANT_TYPE_CLASSES = frozenset(
         ast.FloatType,
         ast.DecimalType,
         ast.StringType,
+        ast.EnumType,
         ast.StringJSONType,
         ast.StringArrayType,
         ast.DateType,
@@ -851,6 +856,8 @@ def least_common_runtime_type(runtime_types: list[RuntimeType], dialect: HogQLDi
         )
     if families == {"uuid"}:
         return RuntimeType(family="uuid", nullable=nullable, dialect=cast(RuntimeTypeDialect, dialect))
+    if families == {"enum"}:
+        return RuntimeType(family="enum", nullable=nullable, dialect=cast(RuntimeTypeDialect, dialect))
     if families <= {"string", "fixed_string", "enum", "uuid"}:
         return STRING_RUNTIME_TYPE.with_nullable(nullable)
     if families == {"json"}:
@@ -911,9 +918,13 @@ def comparison_compatibility(
     families = {left.family, right.family}
     if families <= {"integer", "float", "decimal", "boolean"}:
         return ComparisonCompatibility.CHEAP_CAST
+    if families <= {"string", "fixed_string", "enum"}:
+        return ComparisonCompatibility.DEFINITELY_COMPATIBLE
     if families <= {"date", "datetime"}:
         return ComparisonCompatibility.CHEAP_CAST
-    if "string" in families and (families & {"date", "datetime", "integer", "float", "decimal", "uuid"}):
+    if ("string" in families or "enum" in families) and (
+        families & {"date", "datetime", "integer", "float", "decimal", "uuid"}
+    ):
         return ComparisonCompatibility.EXPENSIVE_CAST
     return ComparisonCompatibility.INCOMPATIBLE
 

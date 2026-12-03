@@ -47,7 +47,6 @@ from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
-from posthog.hogql.printer.enum_arrays import DEFAULT_ITEM_ARRAY_POSITION, EnumArrayTracker, wrap_enum_array_as_strings
 from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
 from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
@@ -235,6 +234,24 @@ def _group_type_index_of_blob(column_name: str) -> int | None:
     return int(group_column_match.group(1)) if group_column_match else None
 
 
+# Functions that return the default array item when they find none, and the position of the array they return it from.
+_DEFAULT_ITEM_ARRAY_POSITION: dict[str, int] = {"arrayElement": 0, "arrayFirst": 1, "arrayLast": 1}
+
+
+def _enum_array_as_strings(array: ast.Expr, stack: Iterable[AST]) -> ast.Call:
+    used = {arg for node in stack if isinstance(node, ast.Lambda) for arg in node.args}
+    name = "enum_item"
+    suffix = 1
+    while name in used:
+        name = f"enum_item_{suffix}"
+        suffix += 1
+    item = ast.Field(chain=[name], type=ast.LambdaArgumentType(name=name))
+    return ast.Call(
+        name="arrayMap",
+        args=[ast.Lambda(args=[name], expr=ast.Call(name="toString", args=[item])), array],
+    )
+
+
 class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
@@ -247,11 +264,10 @@ class ClickHousePrinter(BasePrinter):
         settings: HogQLGlobalSettings | None = None,
         pretty: bool = False,
     ) -> None:
-        super().__init__(context=context, stack=stack, settings=settings, pretty=pretty)
+        super().__init__(context, stack, settings, pretty)
         # One entry per node being printed: the printed length of its children so far.
         self._printed_children_lengths: list[int] = []
         self._live_printed_length = 0
-        self._enum_arrays = EnumArrayTracker(context=context, stack=self.stack)
 
     def visit_cte(self, node: ast.CTE):
         if node.materialized is False:
@@ -569,10 +585,9 @@ class ClickHousePrinter(BasePrinter):
         if max(printed_length, self._live_printed_length) > MAX_PRINTED_SQL_LENGTH:
             raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
 
-    def visit(self, node: AST | None) -> str:
+    def visit(self, node: AST | None):
         if node is None:
             return ""
-        self._enum_arrays.register_query_node(node)
         with self._printed_frame():
             response = super().visit(node)
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
@@ -1241,22 +1256,24 @@ class ClickHousePrinter(BasePrinter):
         elif node.name == "defaultValueOfTypeName" and node.args:
             self._check_type_name_arg(node.name, "first", node.args[0])
 
-        position = DEFAULT_ITEM_ARRAY_POSITION.get(node.name)
-        if (
-            position is not None
-            and position < len(node.args)
-            and self._enum_arrays.is_enum_array_expr(node.args[position], self.stack)
-        ):
+        position = _DEFAULT_ITEM_ARRAY_POSITION.get(node.name)
+        if position is not None and position < len(node.args) and self._is_enum_array(node.args[position]):
             args = list(node.args)
-            args[position] = wrap_enum_array_as_strings(args[position], self.stack)
+            args[position] = _enum_array_as_strings(args[position], self.stack)
             node = dataclasses.replace(node, args=args)
 
         return super().visit_call(node)
 
     def visit_array_access(self, node: ast.ArrayAccess) -> str:
-        if self._enum_arrays.is_enum_array_expr(node.array, self.stack):
-            node = dataclasses.replace(node, array=wrap_enum_array_as_strings(node.array, self.stack))
+        if self._is_enum_array(node.array):
+            node = dataclasses.replace(node, array=_enum_array_as_strings(node.array, self.stack))
         return super().visit_array_access(node)
+
+    def _is_enum_array(self, expr: ast.Expr) -> bool:
+        if expr.type is None:
+            return False
+        resolved = expr.type.resolve_constant_type(self.context)
+        return isinstance(resolved, ast.ArrayType) and isinstance(resolved.item_type, ast.EnumType)
 
     def visit_array_slice(self, node: ast.ArraySlice):
         array_str = self.visit(node.array)
