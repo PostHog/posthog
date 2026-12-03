@@ -9,3 +9,4 @@ class AlphaVantageSourceConfig(config.Config):
     api_key: str
     symbols: str
     transcript_quarter: str | None = None
+    index_symbols: str | None = None

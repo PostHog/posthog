@@ -2,7 +2,9 @@ import pytest
 
 from parameterized import parameterized
 
+from products.engineering_analytics.backend.facade.contracts import CIEngine
 from products.engineering_analytics.backend.logic.cost import (
+    DEPOT_CI_RATE_USD_PER_VCPU_SECOND,
     REFERENCE_RATE_USD_PER_MIN,
     RunnerOS,
     RunnerProvider,
@@ -12,6 +14,8 @@ from products.engineering_analytics.backend.logic.cost import (
     classify_runner,
     estimate_job_cost_usd,
 )
+
+_GHA = CIEngine.GITHUB_ACTIONS
 
 
 class TestCostModel:
@@ -69,13 +73,20 @@ class TestCostModel:
 
     @parameterized.expand(
         [
-            ("depot_2cpu_10min", ["depot-ubuntu-latest"], 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 1),
-            ("depot_4cpu_10min", ["depot-ubuntu-latest-4"], 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 2),
-            ("depot_8cpu_10min", ["depot-ubuntu-latest-8"], 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 4),
+            ("depot_2cpu_10min", ["depot-ubuntu-latest"], _GHA, 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 1),
+            ("depot_4cpu_10min", ["depot-ubuntu-latest-4"], _GHA, 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 2),
+            ("depot_8cpu_10min", ["depot-ubuntu-latest-8"], _GHA, 600, 600 / 60 * REFERENCE_RATE_USD_PER_MIN * 4),
+            (
+                "depot_ci_default_sandbox_10min",
+                ["depot-ubuntu-24.04"],
+                CIEngine.DEPOT_CI,
+                600,
+                600 * 2 * DEPOT_CI_RATE_USD_PER_VCPU_SECOND,
+            ),
         ]
     )
-    def test_estimate_job_cost_for_depot_linux(self, _name, labels, elapsed, expected):
-        assert estimate_job_cost_usd(labels, elapsed) == pytest.approx(expected)
+    def test_estimate_job_cost_for_depot_linux(self, _name, labels, ci_engine, elapsed, expected):
+        assert estimate_job_cost_usd(labels, elapsed, ci_engine=ci_engine) == pytest.approx(expected)
 
     @parameterized.expand(
         [
@@ -87,7 +98,7 @@ class TestCostModel:
         ]
     )
     def test_estimate_job_cost_is_none_when_not_depot_billed(self, _name, labels, elapsed):
-        assert estimate_job_cost_usd(labels, elapsed) is None
+        assert estimate_job_cost_usd(labels, elapsed, ci_engine=_GHA) is None
 
     @parameterized.expand(
         [
@@ -105,19 +116,19 @@ class TestCostModel:
     def test_estimate_job_cost_uses_the_billed_elapsed(self):
         labels = ["depot-ubuntu-latest"]
         billed = billed_elapsed_seconds(600, 23)
-        cost_billed = estimate_job_cost_usd(labels, billed)
-        cost_wall_clock = estimate_job_cost_usd(labels, 600)
+        cost_billed = estimate_job_cost_usd(labels, billed, ci_engine=_GHA)
+        cost_wall_clock = estimate_job_cost_usd(labels, 600, ci_engine=_GHA)
         assert cost_billed is not None and cost_wall_clock is not None
         assert cost_billed == pytest.approx(577 / 60 * REFERENCE_RATE_USD_PER_MIN)
         assert cost_billed < cost_wall_clock
 
     def test_estimate_job_cost_is_none_for_a_rerun_copy(self):
-        assert estimate_job_cost_usd(["depot-ubuntu-latest"], 600) is not None
-        assert estimate_job_cost_usd(["depot-ubuntu-latest"], 600, is_rerun_copy=True) is None
+        assert estimate_job_cost_usd(["depot-ubuntu-latest"], 600, ci_engine=_GHA) is not None
+        assert estimate_job_cost_usd(["depot-ubuntu-latest"], 600, ci_engine=_GHA, is_rerun_copy=True) is None
 
     def test_estimate_job_cost_is_none_for_unknown_elapsed(self):
         # None and not 0.0, so that a consumer never shows a pending job as $0.00.
-        assert estimate_job_cost_usd(["depot-ubuntu-latest"], None) is None
+        assert estimate_job_cost_usd(["depot-ubuntu-latest"], None, ci_engine=_GHA) is None
 
     @parameterized.expand(
         [
@@ -126,4 +137,4 @@ class TestCostModel:
         ]
     )
     def test_estimate_job_cost_is_zero_for_non_positive_elapsed(self, _name, elapsed):
-        assert estimate_job_cost_usd(["depot-ubuntu-latest"], elapsed) == 0.0
+        assert estimate_job_cost_usd(["depot-ubuntu-latest"], elapsed, ci_engine=_GHA) == 0.0

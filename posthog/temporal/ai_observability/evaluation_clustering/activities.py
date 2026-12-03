@@ -57,7 +57,11 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
 )
 from posthog.temporal.common.heartbeat import Heartbeater
 
-from products.ai_observability.backend.facade.clustering_runtime import EVALUATION_LOOKBACK_DAYS, require_current_job
+from products.ai_observability.backend.facade.clustering_runtime import (
+    EVALUATION_LOOKBACK_DAYS,
+    NOISE_CLUSTER_ID,
+    require_current_job,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -491,19 +495,19 @@ def compute_item_labeling_metadata(compute_result: EvaluationClusteringComputeRe
 
     n_items = len(labels)
     unique_labels = np.unique(labels)
-    non_noise_ids = sorted([cid for cid in unique_labels if cid != trace_constants.NOISE_CLUSTER_ID])
+    non_noise_ids = sorted([cid for cid in unique_labels if cid != NOISE_CLUSTER_ID])
     cluster_to_col = {cid: idx for idx, cid in enumerate(non_noise_ids)}
 
     item_distances = np.zeros(n_items)
     for i, label in enumerate(labels):
-        if label == trace_constants.NOISE_CLUSTER_ID:
+        if label == NOISE_CLUSTER_ID:
             item_distances[i] = 0.0
         else:
             col = cluster_to_col.get(label, 0)
             if col < distances.shape[1]:
                 item_distances[i] = distances[i, col]
 
-    noise_mask = labels == trace_constants.NOISE_CLUSTER_ID
+    noise_mask = labels == NOISE_CLUSTER_ID
     if noise_mask.any() and coords_2d.size:
         noise_coords = coords_2d[noise_mask]
         noise_centroid = noise_coords.mean(axis=0)

@@ -263,6 +263,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("empty_audiences", "Empty audiences, not imported"),
                 ("opted_out", "People with a new opt-out"),
@@ -284,6 +285,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("hidden_groups", "Hidden group categories, not imported"),
                 ("opted_out", "People with a new group opt-out"),
@@ -707,7 +709,7 @@ def _fetch_audiences(
 def _save_left_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     audience = target.details["audience"]
     category = _audience_category(audience)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     category_id = result.ids_by_key.get(category.key)
     left: dict[str, list[str]] = {}
     invalid = 0
@@ -729,7 +731,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
     if first and target.details.get("first"):
         stats = _as_dict(audience.get("stats"))
         members = int(stats.get("member_count") or 0)
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         items_out = (
             ImportItem(
                 label=_audience_name(audience),
@@ -745,7 +747,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 @frozen
@@ -827,7 +829,9 @@ def _fetch_groups(
 def _save_group_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     groups: tuple[_Group, ...] = target.details["groups"]
     left = target.details["status"] in LEFT_STATUSES
-    result = import_categories(context.team_id, [group.category for group in groups], context.created_by_id)
+    result = import_categories(
+        context.team_id, [group.category for group in groups], context.created_by_id, context.category_matches
+    )
     opt_outs: dict[str, list[str]] = {}
     invalid = 0
     for item in items:
@@ -853,7 +857,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
     }
     items_out: tuple[ImportItem, ...] = ()
     if first and target.details.get("first"):
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         audience = _audience_name(target.details["audience"])
         names = ", ".join(group.name for group in groups[:_MAX_NOTED_ITEMS])
         more = f" and {len(groups) - _MAX_NOTED_ITEMS} more" if len(groups) > _MAX_NOTED_ITEMS else ""
@@ -869,7 +873,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:

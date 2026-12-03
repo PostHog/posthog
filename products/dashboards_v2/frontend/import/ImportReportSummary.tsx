@@ -1,5 +1,5 @@
-import type { ImportReport, ImportRequirements } from './importReport'
-import { tileCounts } from './importReport'
+import type { ImportReport, ImportRequirements } from './core/importReport'
+import { tileCounts } from './core/importReport'
 
 const SOURCE_NAMES: Record<ImportReport['source'], string> = {
     grafana: 'Grafana',
