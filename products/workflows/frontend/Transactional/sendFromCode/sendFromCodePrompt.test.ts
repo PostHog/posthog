@@ -17,6 +17,7 @@ describe('sendFromCodePrompt', () => {
         expect(prompt.includes('Leave out the from address.')).toBe(!named)
         expect(prompt.includes('AppHost: https://eu.posthog.com')).toBe(appHost !== null)
         expect(prompt).toContain('enableLocalEvaluation: false')
+        expect(prompt).toContain('Go: also feature_flag:read')
     })
 
     it('keeps a sender name with a line break on its own line', () => {

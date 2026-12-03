@@ -1,7 +1,7 @@
 export const SEND_FROM_CODE_DOCS_URL = 'https://posthog.com/docs/workflows/transactional-emails'
 
 export const SECRET_KEY_FACT =
-    '- Secret API key: env var POSTHOG_PROJECT_SECRET_API_KEY, scope transactional_email:write.'
+    '- Secret API key: env var POSTHOG_PROJECT_SECRET_API_KEY, scope transactional_email:write (Go: also feature_flag:read).'
 
 const LOCAL_HTTP_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 
@@ -34,7 +34,7 @@ export const INSTALL_SDK_STEP = `Install posthog-node@6, posthog~=8.0 (Python) o
 export const CREATE_CLIENT_STEP =
     'Create the client with token, host and secret key; call emails.send (Emails().Send in Go) with, in SDK field names:'
 
-export const NODE_LOCAL_EVALUATION_NOTE = 'Node.js: also enableLocalEvaluation: false (the key cannot read flags).'
+export const NODE_LOCAL_EVALUATION_NOTE = 'Node.js: also enableLocalEvaluation: false.'
 
 export const IDEMPOTENCY_KEY_FIELD =
     'a new idempotency key per email (max 255 characters), such as welcome:<sign-up id>'

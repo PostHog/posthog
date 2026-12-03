@@ -241,6 +241,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             'Content-Type: application/json',
             'Idempotency-Key',
             'AllowInsecureAppHost: true',
+            'Go: also feature_flag:read',
         ]) {
             expect(notice).toContain(fact)
         }
@@ -372,6 +373,7 @@ describe('the send-from-code notice after an MCP test send', () => {
                 'Deno or Supabase Edge',
                 'Authorization: Bearer <key>, Idempotency-Key',
                 'posthog-go',
+                'Go: also feature_flag:read',
                 'Keep it out of git, browsers and this chat',
                 ...kept,
             ]) {
