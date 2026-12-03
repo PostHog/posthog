@@ -59,14 +59,11 @@ class Stack:
     open_ports: set[int] = field(default_factory=lambda: {28011, 28012})
     box: dict[str, str] | None = None
     boxes: list[tuple[str, str | None]] = field(default_factory=list)
-    modal_toml: str | None = None
     platform: str = "linux"
     tailscale_dns: str | None = _DNS
     funnel_allowed: set[str] | None = field(default_factory=lambda: {f"{_DNS}:443", f"{_DNS}:10000"})
 
     def run(self, *args: str) -> Result:
-        if self.modal_toml is not None:
-            (self.root / "modal.toml").write_text(self.modal_toml)
         (self.root / ".env").write_text(_text(self.env))
         (self.root / ".env.local").write_text("".join(f"{line}\n" for line in self.local_lines) + _text(self.env_local))
         self.monkeypatch.setattr(doctor.sys, "platform", self.platform)
@@ -117,7 +114,6 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(doctor, "worker_environ", lambda pid: stack.worker_environ)
     monkeypatch.setattr(_shared, "port_open", lambda port: port in stack.open_ports)
     monkeypatch.setattr(doctor, "_box_results", box_results)
-    monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     monkeypatch.setattr(_shared, "resolve_devbox", lambda target: "box" if target == "label" else target)
     monkeypatch.setattr(doctor, "_tailscale_dns", lambda: stack.tailscale_dns)
     monkeypatch.setattr(doctor, "funnel_allowed", lambda: stack.funnel_allowed)
@@ -208,16 +204,6 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("modal", _set(), "pass", None),
         ("modal", _attr("modal", "rejected"), "fail", doctor.MODAL_FIX),
         ("modal", _attr("modal", "unreachable"), "warn", None),
-        (
-            "modal",
-            _all(
-                _drop("MODAL_TOKEN_ID"),
-                _drop("MODAL_TOKEN_SECRET"),
-                _attr("modal_toml", '[default]\ntoken_id = "ak-toml1"\ntoken_secret = "as-toml2"\nactive = true\n'),
-            ),
-            "pass",
-            None,
-        ),
         ("modal", _drop("MODAL_TOKEN_SECRET"), "fail", doctor.MODAL_FIX),
         ("modal", _set(MODAL_TOKEN_SECRET=_REFERENCE), "skip", None),
         ("gateway_url", _set(), "pass", None),
@@ -429,17 +415,6 @@ def test_on_a_devbox_fixes_name_where_they_run(
     stack.shell["CODER_WORKSPACE_NAME"] = "jonathan-box"
     mutate(stack)
     assert stack.check(name)["fix"] == fix
-
-
-def test_modal_checks_the_pair_the_sdk_would_use(stack: Stack, monkeypatch: pytest.MonkeyPatch) -> None:
-    verified: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        doctor, "modal_verify", lambda token_id, secret: verified.append((token_id, secret)) or "accepted"
-    )
-    del stack.env_local["MODAL_TOKEN_SECRET"]
-    stack.modal_toml = '[default]\ntoken_id = "ak-toml1"\ntoken_secret = "as-toml2"\nactive = true\n'
-    stack.run()
-    assert verified == [(_MODAL_ID, "as-toml2")]
 
 
 @pytest.mark.parametrize("args", [(), ("--json",)])

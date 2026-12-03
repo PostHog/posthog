@@ -366,16 +366,12 @@ def check_modal(env: Env) -> CheckResult:
         return CheckResult("modal", CheckStatus.SKIP, "1Password ref")
     id_key, secret_key = MODAL_KEYS
     token_id, secret = env.get(id_key), env.get(secret_key)
-    toml_token = None if token_id and secret else _shared.modal_toml_token(_shared.MODAL_TOML_PATH)
-    if toml_token is not None:
-        token_id, secret = token_id or toml_token.token_id, secret or toml_token.secret
     if not token_id or not secret:
         return CheckResult("modal", CheckStatus.ERROR, "unset", MODAL_FIX)
-    source = "" if toml_token is None else f", {_shared.MODAL_TOML_PATH.name}"
     verdict = modal_verify(token_id, secret)
     masked = _shared.mask_secret(token_id)
     if verdict == "accepted":
-        return CheckResult("modal", CheckStatus.OK, f"accepted ({masked}{source})")
+        return CheckResult("modal", CheckStatus.OK, f"accepted ({masked})")
     if verdict == "rejected":
         return CheckResult("modal", CheckStatus.ERROR, f"rejected ({masked})", MODAL_FIX)
     if verdict == "missing":
