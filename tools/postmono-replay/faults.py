@@ -26,7 +26,7 @@ Stale evidence here means a file in another format version, or one stamped with 
 that describes another revision cannot be told apart from current evidence by the planner.
 
     uv run --no-project tools/postmono-replay/faults.py --config postmono.toml --cases tools/postmono-replay/cases \
-        --cases ../devex-ci-corpus/postmono/oracle --cases ../devex-ci-corpus/postmono/recorded
+        --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 
 It reads cases and snapshots the way replay.py does.
 """

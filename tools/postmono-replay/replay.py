@@ -33,14 +33,14 @@ it did not, `generated` cases from running turbo-discover.js on a generated diff
 are written by hand from reading turbo-discover.js. Only `original` cases come from real CI runs; `generated` cases
 compare every stage and both full-pass values, and `simulated` ones show rule coverage only.
 
-The repo keeps only the hand-written cases, in cases/. The generated and recorded cases live in the private
-PostHog/devex-ci-corpus repo, under postmono/oracle/ and postmono/recorded/. A case's graph snapshot (snapshots.py)
-is read from the `snapshots/` folder beside its --cases folder, or from this tool's snapshots/ when there is none
-there. The full gate, with that repo cloned beside this one:
+The repo keeps only the hand-written cases, in cases/. The generated and recorded cases live in a corpus checkout
+outside this repo, under postmono/oracle/ and postmono/recorded/ ($CORPUS below). A case's graph snapshot
+(snapshots.py) is read from the `snapshots/` folder beside its --cases folder, or from this tool's snapshots/ when
+there is none there. The full gate:
 
     uv run --no-project tools/postmono-replay/replay.py --config postmono.toml \
         --cases tools/postmono-replay/cases \
-        --cases ../devex-ci-corpus/postmono/oracle --cases ../devex-ci-corpus/postmono/recorded
+        --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 """
 
 import sys

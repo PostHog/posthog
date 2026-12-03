@@ -22,8 +22,8 @@ Recorded cases keep their evidence inline. A case written by oracle.py, simulate
 pack a generated one into the snapshots folder beside its case folder before it is committed, which for the corpus
 repo is:
 
-    uv run --no-project tools/postmono-replay/snapshots.py pack --snapshots ../devex-ci-corpus/postmono/snapshots \
-        ../devex-ci-corpus/postmono/oracle/new_case.json
+    uv run --no-project tools/postmono-replay/snapshots.py pack --snapshots $CORPUS/postmono/snapshots \
+        $CORPUS/postmono/oracle/new_case.json
 
 replay.py reads a case folder's snapshots from the `snapshots/` folder beside it, so both must stay siblings.
 """
