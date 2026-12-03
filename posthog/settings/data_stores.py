@@ -933,6 +933,10 @@ CACHES["aeo_prompt_suggestions"] = {
 CACHES["provisioning"] = {
     **CACHES["default"],
     "LOCATION": REDIS_URL,
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+    },
 }
 
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from

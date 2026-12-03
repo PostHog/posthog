@@ -27,6 +27,7 @@ from posthog.api.oauth.client_assertion import (
     CLIENT_ASSERTION_TYPE_JWT_BEARER,
     expected_assertion_audiences,
 )
+from posthog.caching.plain_data_pickle_serializer import PlainDataPickleSerializer
 from posthog.constants import AvailableFeature
 from posthog.models.oauth import CIMDVerificationToken, normalize_cimd_url
 from posthog.models.organization import OrganizationMembership
@@ -120,7 +121,8 @@ def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> Non
     # Call this after super().setUp(). APIBaseTest.setUp clears the default cache, and on Redis a clear flushes the
     # whole database.
     lagging = lagging_reader_caches(unique_key_prefix("provisioning"))
-    primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL}
+    serializer = f"{PlainDataPickleSerializer.__module__}.{PlainDataPickleSerializer.__qualname__}"
+    primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL, "OPTIONS": {"SERIALIZER": serializer}}
     test.enterContext(override_settings(CACHES={**settings.CACHES, **lagging, PROVISIONING_CACHE_ALIAS: primary_only}))
     test.addCleanup(_delete_lagging_replica_keys)
     test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
