@@ -24,6 +24,7 @@ from parameterized import parameterized
 from rest_framework.exceptions import NotAuthenticated
 
 from posthog.cloud_utils import TEST_clear_instance_license_cache
+from posthog.llm.gateway_internal_client import read_signed_message
 from posthog.models.events_plan_deletion import cleanup_date, next_pass_on
 from posthog.models.events_retention_config import TeamEventsRetentionConfig
 from posthog.models.oauth import OAuthApplication
@@ -2634,6 +2635,20 @@ class TestAICreditRelayToBilling(BaseTest):
             valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
         )
 
+    WITHDRAWAL_ANSWER = {
+        "body": json.dumps(
+            {
+                "type": "ai_withdrawal_answered",
+                "organization_id": "0190b3a1-1111-7000-8000-000000000001",
+                "operation_id": "ai_refund:re_1",
+                "result": "approved",
+            }
+        ),
+        "signed_at": "2026-11-23T18:04:05Z",
+        "key_id": "ai-gateway-us-1",
+        "signature": "7d8e9f",
+    }
+
     def _assert_service_token(self, call_args: Any, service_action: str) -> None:
         assert "Idempotency-Key" not in call_args[1]["headers"]
         token = call_args[1]["headers"]["Authorization"].removeprefix("Bearer ")
@@ -2654,6 +2669,18 @@ class TestAICreditRelayToBilling(BaseTest):
         assert call_args[1]["json"] == self.ENVELOPE
         self._assert_service_token(call_args, "ai_credit_reload")
 
+    def test_puts_the_withdrawal_answer_unchanged_at_its_operation_id(self):
+        answer = read_signed_message(self.WITHDRAWAL_ANSWER)
+        with patch(
+            "ee.billing.billing_manager.http_session.put", return_value=MagicMock(status_code=200)
+        ) as billing_put_request_mock:
+            BillingManager(self._license()).send_ai_withdrawal_answer(self.organization, answer)
+
+        call_args = billing_put_request_mock.call_args
+        assert call_args[0][0].endswith("/api/ai-credits/withdrawals/ai_refund%3Are_1")
+        assert call_args[1]["json"] == self.WITHDRAWAL_ANSWER
+        self._assert_service_token(call_args, "ai_credit_withdrawal")
+
     @parameterized.expand(
         [
             ("answered_synchronously", 200, {"detail": "nope"}),
@@ -2671,6 +2698,22 @@ class TestAICreditRelayToBilling(BaseTest):
         with patch("ee.billing.billing_manager.http_session.post", return_value=response):
             with self.assertRaises(BillingServiceResponseError) as context:
                 BillingManager(self._license()).reload_ai_balance(self.organization, self.ENVELOPE)
+        assert context.exception.status_code == status_code
+
+    @parameterized.expand(
+        [
+            ("bad_signature", 400),
+            ("auth_failure", 401),
+            ("not_deployed", 404),
+            ("unavailable", 503),
+        ]
+    )
+    def test_a_withdrawal_answer_raises_on_any_answer_but_success(self, _name, status_code):
+        response = MagicMock(status_code=status_code, json=MagicMock(return_value={"detail": "nope"}), ok=False)
+        answer = read_signed_message(self.WITHDRAWAL_ANSWER)
+        with patch("ee.billing.billing_manager.http_session.put", return_value=response):
+            with self.assertRaises(BillingServiceResponseError) as context:
+                BillingManager(self._license()).send_ai_withdrawal_answer(self.organization, answer)
         assert context.exception.status_code == status_code
 
 
