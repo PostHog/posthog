@@ -378,6 +378,7 @@ export-shape	products.access_control.backend.facade.user_access_control.UserAcce
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.notebooks.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.product_analytics.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.replay_vision.backend.facade.api	export-shape(class)	1
+export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.session_replay.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.subscriptions.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.surveys.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.warehouse_sources.backend.facade.api	export-shape(class)	1
@@ -2312,7 +2313,6 @@ level:isolated	product_analytics	1
 level:isolated	release	1
 level:isolated	review_hog	1
 level:isolated	security	1
-level:isolated	session_replay	1
 level:isolated	stamphog	1
 level:isolated	streamlit_apps	1
 level:isolated	subscriptions	1
@@ -2501,7 +2501,6 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.res
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.resource_transfer.visitors.feature_flag	passed-as-class(build_edges_for_ids)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.resource_transfer.visitors.insight	passed-as-class(build_edges_for_ids)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.models.resource_transfer.visitors.survey	passed-as-class(build_edges_for_ids)	1
-model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.session_recordings.queries.sub_queries.cohort_subquery	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-many(exclude)	3
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-many(filter)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	posthog.tasks.calculate_cohort	instance-single	5
@@ -2526,6 +2525,7 @@ model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_a
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_analytics.backend.hogql_queries.funnels.utils	instance-many(name)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.product_analytics.backend.hogql_queries.trends.trends_query_runner	instance-many(name)	2
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.replay_vision.backend.impact	write(create,delete,delete)	1
+model-crossings	products.cohorts.backend.models.cohort.Cohort	products.session_replay.backend.queries.sub_queries.cohort_subquery	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.signals.backend.scout_harness.profile.builders	instance-many(filter)	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.slack_app.backend.slack_link_unfurl	instance-single	1
 model-crossings	products.cohorts.backend.models.cohort.Cohort	products.workflows.backend.services.batch_audience_cohorts	instance-single	3
@@ -2785,7 +2785,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	ee.
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.api.advanced_activity_logs.viewset	write(create)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.api.sharing	instance-many(filter)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.api.sharing	isinstance	8
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.session_recordings.synthetic_playlists	instance-many(exclude)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.tasks.exporter	other(Attribute:objects_including_ttl_deleted)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.tasks.tasks	other(Attribute:delete_expired_assets)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.event_screenshots.activities	write(acreate)	1
@@ -2802,6 +2801,7 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pro
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(aupdate)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(update)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.upload_video_to_gemini	instance-many(aget)	1
+model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.synthetic_playlists	instance-many(exclude)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	construct	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	other(Attribute:compute_expires_after)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	write(bulk_create)	1
@@ -2995,6 +2995,8 @@ model-crossings	products.product_analytics.backend.models.insight.Insight	produc
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.temporal.snapshot_activities	instance-many(only)	1
 model-crossings	products.product_analytics.backend.models.insight.Insight	products.surveys.backend.api.survey	instance-single	1
 model-crossings	products.product_tours.backend.models.ProductTour	posthog.management.commands.generate_random_product_tours	write(create)	1
+model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	other(Attribute:get_or_build)	1
+model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	write(get_or_create)	1
 model-crossings	products.signals.backend.models.SignalReport	products.tasks.backend.facade.api	instance-many(all)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.fingerprint	instance-many(filter)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	instance-many(exclude)	1
@@ -3350,6 +3352,7 @@ no-new-package-cycles	notebooks	dashboards	1
 no-new-package-cycles	notebooks	tasks	1
 no-new-package-cycles	posthog_ai	error_tracking	1
 no-new-package-cycles	posthog_ai	logs	1
+no-new-package-cycles	posthog_ai	session_replay	1
 no-new-package-cycles	posthog_ai	signals	1
 no-new-package-cycles	posthog_ai	tasks	1
 no-new-package-cycles	product_analytics	actions	1
@@ -3384,6 +3387,9 @@ no-new-package-cycles	review_hog	signals	1
 no-new-package-cycles	review_hog	skills	1
 no-new-package-cycles	review_hog	stamphog	1
 no-new-package-cycles	review_hog	tasks	1
+no-new-package-cycles	session_replay	actions	1
+no-new-package-cycles	session_replay	cohorts	1
+no-new-package-cycles	session_replay	experiments	1
 no-new-package-cycles	signals	actions	1
 no-new-package-cycles	signals	alerts	1
 no-new-package-cycles	signals	business_knowledge	1
@@ -3543,6 +3549,7 @@ no-product-lists-in-core	posthog.hogql_queries.query_runner	products.product_ana
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.product_analytics.backend.hogql_queries.trends.calendar_heatmap_trends_query_runner	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.product_analytics.backend.hogql_queries.trends.slope_graph_trends_query_runner	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.product_analytics.backend.hogql_queries.trends.trends_query_runner	1
+no-product-lists-in-core	posthog.hogql_queries.query_runner	products.session_replay.backend.queries.recordings_query_runner	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.signals.backend.queries.inbox_usage_query_runner	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.tracing.backend.logic	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.web_analytics.backend.hogql_queries.external_clicks	1
@@ -3705,6 +3712,7 @@ presentation-uses-facade	products.dashboards.backend.presentation.views.dashboar
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_tile	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_widget	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.product_analytics.backend.presentation.insight	1
+presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.session_replay.backend.presentation.session_recording_api	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.serializers	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.views	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.managed_warehouse.backend.presentation.views	1
@@ -3807,6 +3815,27 @@ presentation-uses-facade	products.pulse.backend.routes	products.pulse.backend.ap
 presentation-uses-facade	products.reminders.backend.routes	products.reminders.backend.api.reminder	1
 presentation-uses-facade	products.replay_vision.backend.routes	products.replay_vision.backend.api	1
 presentation-uses-facade	products.revenue_analytics.backend.routes	products.revenue_analytics.backend.api	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.ai_data.ai_regex_prompts	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.ai_data.ai_regex_schema	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.models.session_recording	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.models.session_recording_event	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.combine_session_ids_for_filtering	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.console_logs	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.session_recording_list_from_query	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.session_replay_events	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.sub_queries.events_subquery	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.errors	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.recording_api_client	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.replay_blocks_jwt	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.replay_proxy_jwt	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.session_recording_v2_service	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.utils	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_external_reference_api	products.session_replay.backend.models.session_recording	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_external_reference_api	products.session_replay.backend.models.session_recording_external_reference	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.data_retention	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.models	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.models.session_recording_playlist	1
+presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.synthetic_playlists	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_chat	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_harness.views	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_suggestions_api	1
@@ -3845,8 +3874,8 @@ prod-imports-test	posthog.migrations.0114_fix_team_event_names	?	1
 prod-imports-test	posthog.models.person.util	posthog.test.persons	1
 prod-imports-test	products.cdp.backend.templates.helpers	posthog.test.base	1
 prod-imports-test	products.cohorts.backend.models.cohort	posthog.test.base	1
-prod-imports-test	products.demo.backend.logic.legacy.data_generator	posthog.session_recordings.queries.test.session_replay_sql	1
-prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	posthog.session_recordings.queries.test.session_replay_sql	1
+prod-imports-test	products.demo.backend.logic.legacy.data_generator	products.session_replay.backend.queries.test.session_replay_sql	1
+prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	products.session_replay.backend.queries.test.session_replay_sql	1
 prod-imports-test	products.marketing_analytics.backend.demo.warehouse	products.warehouse_sources.backend.test.utils	1
 prod-imports-test	products.signals.backend.facade.scout_access	?	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.client	1
@@ -4035,7 +4064,7 @@ receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.a
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
-reverse-accessor	posthog.models.integration.model.Integration	posthog.session_recordings.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
+reverse-accessor	posthog.models.integration.model.Integration	products.session_replay.backend.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackSettings	default_integration	slack_settings_as_default	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackThreadTaskMapping	integration	slack_thread_task_mappings	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackUserProfileCache	integration	slack_user_profile_cache	1
@@ -4055,11 +4084,6 @@ reverse-accessor	posthog.models.organization.Organization	products.managed_wareh
 reverse-accessor	posthog.models.organization.OrganizationMembership	products.access_control.backend.models.access_control.AccessControl	organization_member	access_controls	1
 reverse-accessor	posthog.models.organization.OrganizationMembership	products.access_control.backend.models.property_access_control.PropertyAccessControl	organization_member	property_access_controls	1
 reverse-accessor	posthog.models.organization.OrganizationMembership	products.access_control.backend.models.role.RoleMembership	organization_member	role_memberships	1
-reverse-accessor	posthog.models.team.team.Team	posthog.session_recordings.models.session_recording.SessionRecording	team	sessionrecording_set	1
-reverse-accessor	posthog.models.team.team.Team	posthog.session_recordings.models.session_recording_event.SessionRecordingEvent	team	sessionrecordingevent_set	1
-reverse-accessor	posthog.models.team.team.Team	posthog.session_recordings.models.session_recording_event.SessionRecordingViewed	team	sessionrecordingviewed_set	1
-reverse-accessor	posthog.models.team.team.Team	posthog.session_recordings.models.session_recording_playlist.SessionRecordingPlaylist	team	sessionrecordingplaylist_set	1
-reverse-accessor	posthog.models.team.team.Team	posthog.session_recordings.models.session_recording_playlist.SessionRecordingPlaylistViewed	team	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.team.team.Team	products.access_control.backend.models.access_control.AccessControl	team	access_controls	1
 reverse-accessor	posthog.models.team.team.Team	products.access_control.backend.models.property_access_control.PropertyAccessControl	team	property_access_controls	1
 reverse-accessor	posthog.models.team.team.Team	products.ai_observability.backend.models.clustering_config.ClusteringConfig	team	clustering_config	1
@@ -4111,6 +4135,11 @@ reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Opp
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ProductBrief	team	productbrief_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ResourceLink	team	resourcelink_set	1
 reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording.SessionRecording	team	sessionrecording_set	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_event.SessionRecordingEvent	team	sessionrecordingevent_set	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	team	sessionrecordingviewed_set	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	team	sessionrecordingplaylist_set	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylistViewed	team	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalProjectProfile	team	signal_project_profiles	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalRepositoryAreaActivity	team	signal_repo_area_activities	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalScoutConfig	team	signal_scout_configs	1
@@ -4123,10 +4152,6 @@ reverse-accessor	posthog.models.team.team.Team	products.slack_app.backend.models
 reverse-accessor	posthog.models.team.team.Team	products.surveys.backend.models.Survey	team	surveys	1
 reverse-accessor	posthog.models.team.team.Team	products.surveys.backend.models.SurveyResponseArchive	team	survey_response_archives	1
 reverse-accessor	posthog.models.team.team.Team	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	team	externaldataschema_set	1
-reverse-accessor	posthog.models.user.User	posthog.session_recordings.models.session_recording_event.SessionRecordingViewed	user	sessionrecordingviewed_set	1
-reverse-accessor	posthog.models.user.User	posthog.session_recordings.models.session_recording_playlist.SessionRecordingPlaylist	created_by	sessionrecordingplaylist_set	1
-reverse-accessor	posthog.models.user.User	posthog.session_recordings.models.session_recording_playlist.SessionRecordingPlaylist	last_modified_by	modified_playlists	1
-reverse-accessor	posthog.models.user.User	posthog.session_recordings.models.session_recording_playlist.SessionRecordingPlaylistViewed	user	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.user.User	products.access_control.backend.models.access_control.AccessControl	created_by	accesscontrol_set	1
 reverse-accessor	posthog.models.user.User	products.access_control.backend.models.organization_resource_access.OrganizationResourceAccess	created_by	organizationresourceaccess_set	1
 reverse-accessor	posthog.models.user.User	products.access_control.backend.models.role.Role	created_by	roles	1
@@ -4210,6 +4235,10 @@ reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ProductB
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ResourceLink	created_by	resourcelink_set	1
 reverse-accessor	posthog.models.user.User	products.reminders.backend.models.reminder.Reminder	created_by	reminder_set	1
 reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	user	sessionrecordingviewed_set	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	created_by	sessionrecordingplaylist_set	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	last_modified_by	modified_playlists	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylistViewed	user	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.user.User	products.signals.backend.models.SignalUserAutonomyConfig	user	signal_autonomy_config	1
 reverse-accessor	posthog.models.user.User	products.slack_app.backend.models.SlackChannel	approved_by	approved_slack_channels	1
 reverse-accessor	posthog.models.user.User	products.surveys.backend.models.Survey	created_by	surveys	1
@@ -4224,7 +4253,6 @@ reverse-accessor	posthog.models.user.User	products.warehouse_sources.backend.mod
 reverse-accessor	posthog.models.user.User	products.warehouse_sources.backend.models.pending_source_credential.PendingSourceCredential	created_by	pendingsourcecredential_set	1
 reverse-accessor	posthog.models.user.User	products.warehouse_sources.backend.models.table.DataWarehouseTable	created_by	datawarehousetable_set	1
 reverse-accessor	posthog.models.user.User	products.web_analytics.backend.models.web_analytics_filter_preset.WebAnalyticsFilterPreset	last_modified_by	modified_web_analytics_filter_presets	1
-reverse-accessor	posthog.session_recordings.models.session_recording.SessionRecording	posthog.models.sharing_configuration.SharingConfiguration	recording	sharing_configurations	1
 reverse-accessor	products.access_control.backend.models.role.Role	posthog.models.organization.Organization	default_role	default_for_organizations	1
 reverse-accessor	products.access_control.backend.models.role.Role	products.approvals.backend.models.ApprovalPolicy	bypass_roles	bypass_policies	1
 reverse-accessor	products.actions.backend.models.action.Action	products.cdp.backend.models.plugin.PluginConfig	match_action	plugin_configs	1
@@ -4255,6 +4283,7 @@ reverse-accessor	products.product_analytics.backend.models.insight.Insight	produ
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.exports.backend.models.exported_asset.ExportedAsset	insight	exportedasset_set	1
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.models.subscription.Subscription	dashboard_export_insights	subscriptions_dashboard_export	1
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.surveys.backend.models.Survey	linked_insight	surveys_linked_insight	1
+reverse-accessor	products.session_replay.backend.models.session_recording.SessionRecording	posthog.models.sharing_configuration.SharingConfiguration	recording	sharing_configurations	1
 reverse-accessor	products.signals.backend.models.SignalReport	products.tasks.backend.models.Task	signal_report	task	1
 reverse-accessor	products.surveys.backend.models.Survey	products.product_tours.backend.models.ProductTour	linked_surveys	product_tours	1
 reverse-accessor	products.tasks.backend.models.Task	products.signals.backend.models.SignalReportTask	task	signal_report_tasks	1
