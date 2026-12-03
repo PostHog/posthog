@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from posthog.models.event.util import bulk_create_events
 
+from products.ai_observability.backend.logic.clustering import latest_run_queries
 from products.ai_observability.backend.logic.clustering.eligibility_queries import (
     _skip_list_cache,
     eligible_clustering_team_ids,
@@ -126,6 +127,31 @@ class TestLoadJobRuns(ClickhouseTestMixin, BaseTest):
             rows, [ClusteringJobRow(id=JOB, name="Support traces", enabled=True, created_at=self.now)]
         )
         assert newest is not None and newest.uuid == SCHEDULED
+
+    def test_another_jobs_newer_runs_do_not_push_a_jobs_run_out_of_the_read(self) -> None:
+        bulk_create_events(
+            [
+                self._run(SCHEDULED, 5, f"1_trace_20260829_030000_{JOB}"),
+                *(
+                    self._run(
+                        f"00000000-0000-0000-0000-0000000c730{day}",
+                        day,
+                        f"1_trace_2026090{day}_030000_{OTHER_JOB}",
+                        job_id=OTHER_JOB,
+                    )
+                    for day in range(1, 4)
+                ),
+            ]
+        )
+
+        with patch.object(latest_run_queries, "JOB_RUNS_PER_JOB_LIMIT", 2):
+            rows = load_job_runs(self.team, None, [JOB, OTHER_JOB])
+
+        assert sorted((row.job_id, row.uuid) for row in rows) == [
+            (JOB, SCHEDULED),
+            (OTHER_JOB, "00000000-0000-0000-0000-0000000c7301"),
+            (OTHER_JOB, "00000000-0000-0000-0000-0000000c7302"),
+        ]
 
     def test_lookback_is_ninety_days(self) -> None:
         inside = "00000000-0000-0000-0000-0000000c7201"
