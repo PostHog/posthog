@@ -37,6 +37,8 @@ from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.util.null_sentinels import null_if_sentinels
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
+from posthog.dataclasses import frozen
+
 if TYPE_CHECKING:
     from posthog.hogql.transforms.projection_pushdown import ProjectionPushdownOptimizer, SubqueryNode
 
@@ -140,6 +142,17 @@ class _FunctionColumnFinder(TraversingVisitor):
                 inside.add(id(node))
 
 
+@frozen
+class _FunctionColumn:
+    """A select column that is an unaliased function call, with the alias the printer gives it before any rewrite and
+    the ids of the key reads and exporting selects inside it."""
+
+    select: ast.SelectQuery
+    position: int
+    alias: str
+    inside: set[int]
+
+
 class _ExportedPropertiesNarrower:
     def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode") -> None:
         self.optimizer = optimizer
@@ -150,7 +163,7 @@ class _ExportedPropertiesNarrower:
         self._rewritten: set[int] = set()
 
     def run(self) -> None:
-        function_columns: list[tuple[ast.SelectQuery, int, str, set[int]]] | None = None
+        function_columns: list[_FunctionColumn] | None = None
         for group in self._column_groups():
             if not all(self._allows_map(node, name) for node, name in group):
                 continue
@@ -160,17 +173,20 @@ class _ExportedPropertiesNarrower:
                 self._rewrite_reads(node, name)
                 if isinstance(node, ast.SelectQuery) and self._events_source(node, name) is not None:
                     self._rewrite_export(node, name)
-        for select, position, alias, inside in function_columns or []:
-            if inside.isdisjoint(self._rewritten):
+        for function_column in function_columns or []:
+            if function_column.inside.isdisjoint(self._rewritten):
                 continue
-            column = select.select[position]
-            select.select[position] = ast.Alias(
-                alias=alias, expr=column, type=ast.FieldAliasType(alias=alias, type=column.type or ast.UnknownType())
+            columns = function_column.select.select
+            expr = columns[function_column.position]
+            columns[function_column.position] = ast.Alias(
+                alias=function_column.alias,
+                expr=expr,
+                type=ast.FieldAliasType(alias=function_column.alias, type=expr.type or ast.UnknownType()),
             )
 
-    def _function_columns(self) -> list[tuple[ast.SelectQuery, int, str, set[int]]]:
-        """The function columns whose text a rewrite can change, each with its select, its position, the alias the
-        printer gives it as the query stands, and the ids of the key reads and exporting selects inside it.
+    def _function_columns(self) -> list[_FunctionColumn]:
+        """The function columns whose text a rewrite can change, each with the alias the printer gives it as the query
+        stands.
 
         The printer names an unaliased function column after its HogQL text, and an enclosing query refers to the
         column by that name. A rewritten read or export inside the column changes the text, so `run` gives the
@@ -186,7 +202,7 @@ class _ExportedPropertiesNarrower:
         finder.visit(self.root)
         printer = ClickHousePrinter(context=self.context)
         aliases: dict[int, dict[int, tuple[int, str | None]]] = {}
-        function_columns: list[tuple[ast.SelectQuery, int, str, set[int]]] = []
+        function_columns: list[_FunctionColumn] = []
         for select, column, inside in finder.found:
             if id(select) not in aliases:
                 printed = printer.select_column_aliases(select.select)
@@ -195,7 +211,7 @@ class _ExportedPropertiesNarrower:
                 }
             position, alias = aliases[id(select)][id(column)]
             if alias is not None:
-                function_columns.append((select, position, alias, inside))
+                function_columns.append(_FunctionColumn(select=select, position=position, alias=alias, inside=inside))
         return function_columns
 
     def _column_groups(self) -> list[list[tuple["SubqueryNode", str]]]:
