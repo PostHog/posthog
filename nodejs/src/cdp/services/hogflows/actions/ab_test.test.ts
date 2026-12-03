@@ -41,7 +41,7 @@ describe('ABTestHandler', () => {
     })
 
     const run = async (assignments: FakeAssignments, isTest = false) => {
-        const result = createInvocationResult(invocation)
+        const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation)
         const handled = await new ABTestHandler(assignments as unknown as ABTestAssignmentService).execute({
             invocation,
             action,
