@@ -1,12 +1,15 @@
 """Who may export a session recording, and view its export, as exports asks through its source access declaration."""
 
 from collections.abc import Collection, Mapping
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
-from django.db.models import Model
-
+from posthog.models import User
 from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.facade.contracts import SourceAccess
 
 if TYPE_CHECKING:
@@ -26,10 +29,24 @@ def resolve_recording_access(
         )
         if (row.team_id, row.session_id) in wanted
     ]
-    user_access_control.preload_object_access_controls(cast(list[Model], rows))
+    if not rows:
+        return {}
+    user = user_access_control.user
+    # A synthetic principal has no user id; the SDK then reads the current request's principal.
+    subject = Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
+    with authorization.authorization_session():
+        authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=resource_for_object(row, team=user_access_control.team),
+                    action=Action.VIEW,
+                    subject=subject,
+                )
+                for row in rows
+            ]
+        )
     return {
-        (row.team_id, row.session_id): SourceAccess.ALLOWED
-        if user_access_control.check_access_level_for_object(row, required_level="viewer")
-        else SourceAccess.DENIED
-        for row in rows
+        (row.team_id, row.session_id): SourceAccess.ALLOWED if ok else SourceAccess.DENIED
+        for row, ok in zip(rows, allowed, strict=True)
     }

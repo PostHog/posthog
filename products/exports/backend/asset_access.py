@@ -26,6 +26,10 @@ def is_logs_query(source: object) -> bool:
 
 def can_view_logs(user_access_control: "UserAccessControl") -> bool:
     """Whether the user of `user_access_control` may view logs in its team."""
+    return _can_view_resource(user_access_control, ResourceType.LOGS)
+
+
+def _can_view_resource(user_access_control: "UserAccessControl", resource_type: ResourceType) -> bool:
     team = user_access_control.team
     if team is None:
         return False
@@ -35,7 +39,7 @@ def can_view_logs(user_access_control: "UserAccessControl") -> bool:
     with authorization.authorization_session():
         authorization.reuse_current_rules(user_access_control)
         return authorization.check(
-            resource=Resource(type=ResourceType.LOGS, project_id=team.pk), action=Action.VIEW, subject=subject
+            resource=Resource(type=resource_type, project_id=team.pk), action=Action.VIEW, subject=subject
         )
 
 
@@ -116,9 +120,7 @@ def denied_source(
         else:
             access = registration.resolve([key], user_access_control).get(key, SourceAccess.UNKNOWN)
         if access == SourceAccess.UNKNOWN:
-            allowed = allow_unknown or user_access_control.check_access_level_for_resource(
-                registration.resource, required_level="viewer"
-            )
+            allowed = allow_unknown or _can_view_resource(user_access_control, ResourceType(registration.resource))
         else:
             allowed = access == SourceAccess.ALLOWED
         if not allowed:
