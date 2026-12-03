@@ -17,7 +17,6 @@ from __future__ import annotations
 from typing import Any
 
 from django.contrib.auth import login as auth_login
-from django.core.cache import cache
 from django.http import HttpResponseBase, HttpResponseRedirect
 from django.utils.http import urlencode
 
@@ -30,6 +29,7 @@ from posthog.helpers.normal_login import normal_login_required_reason, normal_lo
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON
@@ -118,7 +118,7 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 
     try:
-        link_data = cache.get(cache_key)
+        link_data = provisioning_cache.get(cache_key)
     except Exception:
         capture_exception(additional_properties={"cache_key": cache_key})
         return HttpResponseRedirect("/?error=service_unavailable")
@@ -129,7 +129,7 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     # Atomic delete: if another request already consumed this token, reject.
-    if not cache.delete(cache_key):
+    if not provisioning_cache.delete(cache_key):
         _capture("expired_or_invalid_token")
         logger.warning("stripe_provisioning.login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")

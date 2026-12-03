@@ -23,7 +23,6 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from django.conf import settings
-from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 
 import requests
@@ -34,6 +33,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_token
 from posthog.utils import get_instance_region
 
+from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_region_proxy_event
 
@@ -175,7 +175,7 @@ def _cache_get(key: str) -> Any:
     for its own check instead.
     """
     try:
-        return cache.get(key)
+        return provisioning_cache.get(key)
     except Exception:
         logger.warning("stripe_provisioning.proxy.cache_unavailable", operation="get")
         return _CACHE_UNAVAILABLE
@@ -184,7 +184,7 @@ def _cache_get(key: str) -> Any:
 def _cache_set(key: str, value: Any, timeout: int) -> None:
     """Best-effort memo: losing it costs the next request a DB lookup, nothing more."""
     try:
-        cache.set(key, value, timeout=timeout)
+        provisioning_cache.set(key, value, timeout=timeout)
     except Exception:
         logger.warning("stripe_provisioning.proxy.cache_unavailable", operation="set")
 

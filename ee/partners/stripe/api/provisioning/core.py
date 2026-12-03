@@ -13,7 +13,6 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import IntegrityError, router, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -49,6 +48,7 @@ from posthog.tasks.email import send_provisioning_welcome
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
+from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.billing.billing_manager import BillingManager
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
@@ -196,7 +196,7 @@ def mint_auth_code(
     Stripe is a fixed, partner-less identity.
     """
     code = secrets.token_urlsafe(32)
-    cache.set(
+    provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
             "issued_at": timezone.now().isoformat(),

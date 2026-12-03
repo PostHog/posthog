@@ -1,13 +1,19 @@
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
+from django.test import override_settings
 from django.utils import timezone
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthApplication
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.test.base import TEST_PARTNER_JWKS_URI, ProvisioningTestBase, provisioning_config
+from ee.api.agentic_provisioning.test.base import (
+    TEST_PARTNER_JWKS_URI,
+    ProvisioningTestBase,
+    lagging_replica_caches,
+    provisioning_config,
+)
 
 TOKEN_URL = "/api/agentic/oauth/token"
 
@@ -201,3 +207,8 @@ class TestE2EProvisioningFlow(ProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["status"] == "complete"
         assert "api_key" in res.json()["complete"]["access_configuration"]
+
+
+@override_settings(CACHES=lagging_replica_caches())
+class TestE2EProvisioningFlowWithLaggingRedisReplica(TestE2EProvisioningFlow):
+    pass

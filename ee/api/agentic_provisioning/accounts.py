@@ -7,7 +7,6 @@ import secrets
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.http import HttpRequest
 from django.utils import timezone
@@ -39,6 +38,7 @@ from ee.api.agentic_provisioning.constants import (
     PENDING_AUTH_CACHE_PREFIX,
     PENDING_AUTH_TTL_SECONDS,
     WILDCARD_DNS_EMAIL_DOMAINS,
+    provisioning_cache,
 )
 from ee.api.agentic_provisioning.exceptions import ProvisioningError
 from ee.api.agentic_provisioning.regions import region_to_host
@@ -92,7 +92,7 @@ def mint_auth_code(
 ) -> str:
     """Mint a single-use authorization code in the cache and return it."""
     code = secrets.token_urlsafe(32)
-    cache.set(
+    provisioning_cache.set(
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
             "issued_at": timezone.now().isoformat(),
@@ -195,15 +195,15 @@ def require_user_consent(
     # Dedup: overwrite any prior pending state for same partner+email so
     # retries don't leave multiple live consent URLs.
     dedup_key = f"pending_auth_state:{partner.id}:{user.email}"
-    old_state = cache.get(dedup_key)
+    old_state = provisioning_cache.get(dedup_key)
     if old_state:
-        cache.delete(f"{PENDING_AUTH_CACHE_PREFIX}{old_state}")
+        provisioning_cache.delete(f"{PENDING_AUTH_CACHE_PREFIX}{old_state}")
 
     state = secrets.token_urlsafe(32)
-    cache.set(dedup_key, state, timeout=PENDING_AUTH_TTL_SECONDS)
+    provisioning_cache.set(dedup_key, state, timeout=PENDING_AUTH_TTL_SECONDS)
 
     pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-    cache.set(
+    provisioning_cache.set(
         pending_key,
         {
             "email": user.email,

@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import re
 
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
+
+PROVISIONING_CACHE_ALIAS = "provisioning"
+provisioning_cache = ConnectionProxy(caches, PROVISIONING_CACHE_ALIAS)
+
 AUTH_CODE_CACHE_PREFIX = "provisioning_auth_code:"
 PENDING_AUTH_CACHE_PREFIX = "provisioning_pending_auth:"
 DEEP_LINK_CACHE_PREFIX = "provisioning_deep_link:"

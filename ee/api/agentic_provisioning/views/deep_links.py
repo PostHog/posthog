@@ -8,7 +8,6 @@ from datetime import timedelta
 from typing import Any, cast
 
 from django.contrib.auth import login as auth_login
-from django.core.cache import cache
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 from django.utils import timezone
@@ -34,6 +33,7 @@ from ee.api.agentic_provisioning.constants import (
     DEEP_LINK_MAX_PATH_LENGTH,
     DEEP_LINK_TTL_SECONDS,
     VERIFY_EMAIL_REASON,
+    provisioning_cache,
 )
 from ee.api.agentic_provisioning.exceptions import ProvisioningError
 from ee.api.agentic_provisioning.ratelimits import BLOCKED, rate_limited
@@ -105,7 +105,7 @@ class DeepLinksView(BearerResourceAPIView):
 
         token = secrets.token_urlsafe(32)
         cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
-        cache.set(
+        provisioning_cache.set(
             cache_key,
             {
                 "user_id": access_token.user_id,
@@ -146,7 +146,7 @@ def agentic_login(request: Any) -> HttpResponseBase:
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 
     try:
-        link_data = cache.get(cache_key)
+        link_data = provisioning_cache.get(cache_key)
     except Exception:
         capture_exception(additional_properties={"cache_key": cache_key})
         return HttpResponseRedirect("/?error=service_unavailable")
@@ -157,7 +157,7 @@ def agentic_login(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     # Atomic delete — if another request already consumed this token, reject
-    if not cache.delete(cache_key):
+    if not provisioning_cache.delete(cache_key):
         capture_deep_link_event("expired_or_invalid_token")
         logger.warning("agentic_login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")

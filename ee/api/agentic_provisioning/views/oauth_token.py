@@ -11,7 +11,6 @@ import base64
 import hashlib
 from datetime import datetime, timedelta
 
-from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -42,7 +41,11 @@ from posthog.models.utils import generate_random_oauth_access_token, generate_ra
 from posthog.scopes.ceilings import narrow_scopes_to_ceiling, scopes_within_ceiling
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PARTNER_TOKEN_EXPIRY_SECONDS
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    PARTNER_TOKEN_EXPIRY_SECONDS,
+    provisioning_cache,
+)
 from ee.api.agentic_provisioning.exceptions import ProvisioningError
 from ee.api.agentic_provisioning.ratelimits import Budget, rate_limited
 from ee.api.agentic_provisioning.tokens import (
@@ -165,7 +168,7 @@ class OAuthTokenView(ProvisioningAPIView):
             raise ProvisioningError("invalid_request", "code is required")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = cache.get(cache_key)
+        code_data = provisioning_cache.get(cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "Invalid or expired authorization code")
@@ -211,7 +214,7 @@ class OAuthTokenView(ProvisioningAPIView):
         # to burn the partner's bucket. Auth codes are single-use by spec, so the
         # tradeoff (rate-limited client loses the code) is acceptable — clients can
         # re-initiate the OAuth flow if rate-limited.
-        cache.delete(cache_key)
+        provisioning_cache.delete(cache_key)
 
         self.charge_rate_limit(request, oauth_app, endpoint="token_exchanges")
 

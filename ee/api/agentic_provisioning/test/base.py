@@ -6,12 +6,12 @@ import hashlib
 import secrets
 import dataclasses
 from typing import TYPE_CHECKING
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.core.cache import cache
+from django.conf import settings
 from django.utils import timezone
 
 import jwt
@@ -31,7 +31,7 @@ from posthog.models.utils import hash_key_value, mask_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PROVISIONING_CACHE_ALIAS, provisioning_cache
 
 if TYPE_CHECKING:
     from rest_framework.response import _MonkeyPatchedResponse
@@ -107,6 +107,20 @@ def patched_budget(view_cls, method: str, endpoint: str, budget, *, multipliers=
     if multipliers is not None:
         changes["multipliers"] = multipliers
     return patch.dict(budgets, {endpoint: dataclasses.replace(budgets[endpoint], **changes)})
+
+
+def lagging_replica_caches() -> dict[str, dict]:
+    redis_url = urlparse(settings.REDIS_URL)
+    primary_db = int(redis_url.path.strip("/") or 0)
+    # The test writes only to the primary database, so a read of a key it wrote misses on this one, as it does on a
+    # replica that is behind the primary.
+    replica_url = f"{redis_url.scheme}://{redis_url.netloc}/{(primary_db + 1) % 16}"
+    redis_cache = {"BACKEND": "django_redis.cache.RedisCache", "KEY_PREFIX": "posthog"}
+    return {
+        **settings.CACHES,
+        "default": {**redis_cache, "LOCATION": [settings.REDIS_URL, replica_url]},
+        PROVISIONING_CACHE_ALIAS: {**redis_cache, "LOCATION": settings.REDIS_URL},
+    }
 
 
 class ProvisioningTestBase(APIBaseTest):
@@ -224,7 +238,7 @@ class ProvisioningTestBase(APIBaseTest):
         partner = partner or self.partner
         verifier, challenge = self._pkce_pair()
         code = secrets.token_urlsafe(16)
-        cache.set(
+        provisioning_cache.set(
             f"{AUTH_CODE_CACHE_PREFIX}{code}",
             {
                 "issued_at": timezone.now().isoformat(),

@@ -928,6 +928,14 @@ CACHES["aeo_prompt_suggestions"] = {
     "LOCATION": REDIS_URL,
 }
 
+# A provisioning partner redeems an auth code, a consent state or a deep link in its next request, often within a
+# second of the mint. A lagging replica reports the new value as missing, which turns a valid code into invalid_grant
+# or forwards the request to the other region, so read from the writer.
+CACHES["provisioning"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see
@@ -1045,6 +1053,7 @@ if TEST:
     CACHES["aeo_prompt_suggestions"] = CACHES["default"]
     CACHES["signup_throttle"] = CACHES["default"]
     CACHES["throttle_history"] = CACHES["default"]
+    CACHES["provisioning"] = CACHES["default"]
     CACHES["admin_console_results"] = CACHES["default"]
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]

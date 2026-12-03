@@ -227,7 +227,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
 
         with (
             view_lookup_misses_user,
-            patch("ee.partners.stripe.api.provisioning.core.cache") as auth_code_cache,
+            patch("ee.partners.stripe.api.provisioning.core.provisioning_cache") as auth_code_cache,
             patch(CAPTURE) as capture,
         ):
             res = self._post_signed(URL, data=_account_request(self.user.email, kyc=kyc))

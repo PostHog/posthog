@@ -24,7 +24,6 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, ClassVar, cast
 
-from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 
@@ -43,6 +42,7 @@ from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_access_token, generate_random_oauth_refresh_token
 from posthog.utils import get_instance_region
 
+from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
@@ -303,7 +303,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
             raise SpecError("invalid_request", "code is required")
 
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        code_data = cache.get(cache_key)
+        code_data = provisioning_cache.get(cache_key)
         if code_data is None:
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
@@ -336,7 +336,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # to burn the bucket. Auth codes are single-use by spec, so the tradeoff
         # (rate-limited client loses the code) is acceptable - clients can
         # re-initiate the OAuth flow if rate-limited.
-        cache.delete(cache_key)
+        provisioning_cache.delete(cache_key)
 
         enforce_stripe_rate_limit(TokenExchangesThrottle, request, self)
 
@@ -1023,7 +1023,7 @@ class DeepLinksView(StripeResourceAPIView):
         host = region_to_host(region)
 
         token = secrets.token_urlsafe(32)
-        cache.set(
+        provisioning_cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,

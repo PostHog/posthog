@@ -16,7 +16,6 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
@@ -41,7 +40,7 @@ from ee.api.agentic_provisioning.accounts import (
     resolve_pending_partner,
 )
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
-from ee.api.agentic_provisioning.constants import PENDING_AUTH_CACHE_PREFIX, SAFE_STATE_RE
+from ee.api.agentic_provisioning.constants import PENDING_AUTH_CACHE_PREFIX, SAFE_STATE_RE, provisioning_cache
 from ee.api.agentic_provisioning.teams import ProjectCreationRefusedError, assert_user_can_create_project
 from ee.api.agentic_provisioning.tokens import user_can_access_team
 
@@ -51,7 +50,7 @@ def _sanitize_state(state: str) -> str:
 
 
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
-    cache.delete(pending_key)
+    provisioning_cache.delete(pending_key)
     capture_provisioning_event("authorize", "partner_deactivated")
     return HttpResponseRedirect(f"{settings.SITE_URL}?error=partner_deactivated")
 
@@ -124,7 +123,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_state")
 
     pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-    pending = cache.get(pending_key)
+    pending = provisioning_cache.get(pending_key)
     if pending is None:
         capture_provisioning_event("authorize", "expired_state")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
@@ -183,7 +182,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
 
         code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(organization.id), team_id=team.id)
-        cache.delete(pending_key)
+        provisioning_cache.delete(pending_key)
 
         capture_provisioning_event("authorize", "auto_redirect", team_id=team.id)
 
@@ -207,7 +206,7 @@ class AuthorizePendingView(APIView):
         if not state or not SAFE_STATE_RE.match(state):
             return Response({"error": "invalid_state"}, status=400)
 
-        pending = cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}")
+        pending = provisioning_cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}")
         if pending is None:
             return Response({"error": "expired_or_invalid_state"}, status=400)
 
@@ -240,7 +239,7 @@ class AuthorizeConfirmView(APIView):
             return Response({"error": "state and team_id are required"}, status=400)
 
         pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-        pending = cache.get(pending_key)
+        pending = provisioning_cache.get(pending_key)
         if pending is None:
             capture_provisioning_event("authorize_confirm", "expired_state")
             return Response({"error": "expired_or_invalid_state"}, status=400)
@@ -288,7 +287,7 @@ class AuthorizeConfirmView(APIView):
             )
 
         if confirm_partner is not None and not confirm_partner.provisioning_allowed:
-            cache.delete(pending_key)
+            provisioning_cache.delete(pending_key)
             capture_provisioning_event("authorize_confirm", "partner_deactivated", partner=confirm_partner)
             return Response({"error": "partner_deactivated"}, status=403)
 
@@ -317,7 +316,7 @@ class AuthorizeConfirmView(APIView):
         # Mint the auth code BEFORE deleting pending state so a cache hiccup
         # between the two doesn't leave the user with no recovery path.
         code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(team.organization_id), team_id=team.id)
-        cache.delete(pending_key)
+        provisioning_cache.delete(pending_key)
 
         params = urlencode({"code": code, "state": _sanitize_state(state)})
         redirect_url = f"{callback_url}?{params}"
