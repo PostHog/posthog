@@ -35407,6 +35407,15 @@ export namespace Schemas {
       description?: string;
     }
 
+    export interface CreateFullAccessLoginRequest {
+      /**
+         * Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.
+         * @maxLength 63
+         * @pattern ^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$
+         */
+      username: string;
+    }
+
     export interface CreateGroup {
       /**
          * @minimum -2147483648
@@ -78329,6 +78338,8 @@ export namespace Schemas {
       state: string;
       /** Warehouse username that ran the query. Blank when it cannot be resolved. */
       user: string;
+      /** Label of the login that ran the query, the same as the principal in query history. Falls back to the user when the control plane does not report one. */
+      principal?: string;
       /** Client-reported source of the query, such as a tool name. Blank when not set. */
       source: string;
       /** SQL text with literal values replaced by ? and comments removed. A placeholder when unavailable. */
@@ -112854,6 +112865,8 @@ export namespace Schemas {
       cpu_seconds: number | null;
       /** SQL text of the query. */
       query: string;
+      /** True for a query PostHog ran itself to list tables. */
+      internal: boolean;
       /**
          * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
          * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
@@ -138196,7 +138209,7 @@ export namespace Schemas {
     export interface WarehouseLogin {
       /** Trino user name of the login. */
       username: string;
-      /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+      /** Whether this is the root login, a project login, or another login. Every login except root can be changed.
        *
        * * `root` - Root
        * * `project_reader` - Project, read only
@@ -138232,6 +138245,8 @@ export namespace Schemas {
          * @nullable
          */
       billable_bytes_30d: number | null;
+      /** Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet. */
+      works_with_trino: boolean;
     }
 
     export interface WarehouseLoginCredential {
@@ -157503,6 +157518,10 @@ export namespace Schemas {
      * Only queries created at or after this time.
      */
     from?: string;
+    /**
+     * Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.
+     */
+    include_internal?: boolean;
     /**
      * Page size.
      * @minimum 1
