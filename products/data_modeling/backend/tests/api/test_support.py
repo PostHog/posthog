@@ -60,7 +60,7 @@ class TestMaterializationEligibilitySupportAPI(APIBaseTest):
     def test_staff_check_views_of_a_project_they_are_not_a_member_of(self, _name: str, encode) -> None:
         unknown = uuid4()
 
-        response = self._get(saved_query_ids=encode([str(self.view.id), str(unknown)]))
+        response = self._get(saved_query_ids=encode([str(self.view.id), str(unknown), str(unknown)]))
 
         assert response.status_code == status.HTTP_200_OK, response.content
         body = response.json()
@@ -92,6 +92,11 @@ class TestMaterializationEligibilitySupportAPI(APIBaseTest):
         response = self._get(token)
 
         assert response.status_code == expected, response.content
+
+    def test_an_unknown_project_is_not_found(self) -> None:
+        response = self.client.get(URL, {"team_id": self.customer_team.pk + 10_000})
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
     def test_non_staff_session_is_refused(self) -> None:
         self.user.is_staff = False

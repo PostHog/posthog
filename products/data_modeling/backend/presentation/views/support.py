@@ -1,13 +1,15 @@
 from typing import cast
 
 import structlog
-from drf_spectacular.utils import OpenApiResponse, extend_schema_serializer
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_serializer
 from rest_framework import request, response, serializers, viewsets
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 
 from posthog.api.fields import JSONTolerantListField, RepeatedOrCommaSeparatedListField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
+from posthog.models import Team
 from posthog.paging import PageRequest
 from posthog.permissions import (
     APIScopePermission,
@@ -91,6 +93,9 @@ class MaterializationEligibilityResponseSerializer(serializers.Serializer):
     )
 
 
+# The MCP tool sits beside the other view tools in products/data_warehouse/mcp/tools.yaml, and the MCP codegen
+# reads only operations whose x-product names that product. data_modeling stays first so the frontend client stays here.
+@extend_schema(extensions={"x-product": ["data_modeling", "data_warehouse"]})
 class MaterializationEligibilitySupportViewSet(viewsets.ViewSet):
     """
     Staff-only, cross-team dry run of the materialization rules for a project's saved views.
@@ -122,7 +127,10 @@ class MaterializationEligibilitySupportViewSet(viewsets.ViewSet):
 
     @validated_request(
         query_serializer=MaterializationEligibilityQuerySerializer,
-        responses={200: OpenApiResponse(response=MaterializationEligibilityResponseSerializer)},
+        responses={
+            200: OpenApiResponse(response=MaterializationEligibilityResponseSerializer),
+            404: OpenApiResponse(description="No project has this ID."),
+        },
         summary="Check which views of a project can be materialized (PostHog staff only)",
         description=(
             "For each saved view of a project, whether it can be materialized with a full refresh and with "
@@ -133,7 +141,7 @@ class MaterializationEligibilitySupportViewSet(viewsets.ViewSet):
     def list(self, request: ValidatedRequest) -> response.Response:
         query = request.validated_query_data
         team_id: int = query["team_id"]
-        saved_query_ids = tuple(query["saved_query_ids"])
+        saved_query_ids = tuple(dict.fromkeys(query["saved_query_ids"]))
         logger.info(
             "data_modeling_materialization_eligibility_api_request",
             staff_user_id=cast(int, request.user.pk),
@@ -142,6 +150,8 @@ class MaterializationEligibilitySupportViewSet(viewsets.ViewSet):
             limit=query["limit"],
             offset=query["offset"],
         )
+        if not Team.objects.filter(pk=team_id).exists():
+            raise NotFound(f"No project has the ID {team_id}.")
         page = diagnose_materialization_eligibility(
             team_id, PageRequest(limit=query["limit"], offset=query["offset"]), saved_query_ids
         )

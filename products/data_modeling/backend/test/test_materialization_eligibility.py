@@ -20,6 +20,7 @@ from products.data_modeling.backend.logic.materialization_eligibility import (
     NO_COLUMN_TYPES_UNCHECKED,
     NO_CONFIG_UNCHECKED,
     NO_DAG_NODE_UNCHECKED,
+    QUERY_UNRESOLVED_UNCHECKED,
     STANDARD_CHECK_FAILED_UNCHECKED,
 )
 from products.data_modeling.backend.models.dag import DAG
@@ -167,17 +168,36 @@ class TestDiagnoseMaterializationEligibility(BaseTest):
         assert build.call_count == 1
         assert {result.standard.status for result in results.values()} == {ELIGIBLE}
 
-    def test_a_failing_cadence_check_leaves_the_view_not_fully_checked(self) -> None:
+    def test_a_failing_graph_build_runs_and_is_reported_once_per_page(self) -> None:
         self._view("first", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+        self._view("second", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
 
         with (
-            patch.object(materialization_eligibility, "build_frequency_graph", side_effect=RuntimeError("broken")),
+            patch.object(
+                materialization_eligibility, "build_frequency_graph", side_effect=RuntimeError("broken")
+            ) as build,
             patch.object(materialization_eligibility, "capture_exception") as capture,
         ):
-            standard = self._diagnose()["first"].standard
+            results = self._diagnose()
 
-        assert (standard.status, standard.unchecked) == (NOT_FULLY_CHECKED, (STANDARD_CHECK_FAILED_UNCHECKED,))
-        assert capture.call_count == 1
+        assert (build.call_count, capture.call_count) == (1, 1)
+        assert {(result.standard.status, result.standard.unchecked) for result in results.values()} == {
+            (NOT_FULLY_CHECKED, (STANDARD_CHECK_FAILED_UNCHECKED,))
+        }
+
+    def test_a_query_that_does_not_match_the_project_tables_is_not_fully_checked(self) -> None:
+        self._view("orphan", {"kind": "HogQLQuery", "query": "SELECT day, c FROM no_such_table"})
+
+        incremental = self._diagnose()["orphan"].incremental
+
+        assert (incremental.status, incremental.unchecked) == (NOT_FULLY_CHECKED, (QUERY_UNRESOLVED_UNCHECKED,))
+
+    def test_a_materialized_view_is_not_told_to_materialize(self) -> None:
+        view = self._view("daily", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+        view.is_materialized = True
+        view.save()
+
+        assert self._diagnose()["daily"].standard.next_step.startswith("It is materialized. It can refresh")
 
     def test_a_failing_schema_build_runs_and_is_reported_once_per_page(self) -> None:
         self._view("first", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)

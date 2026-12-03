@@ -1,6 +1,6 @@
 """Contract-shaped reads of saved queries for consumers outside this product."""
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING
@@ -69,7 +69,12 @@ def get_saved_query_columns(team_id: int, saved_query_id: UUID | str) -> dict[st
         .values_list("columns", flat=True)
         .first()
     )
-    return {name: type_ for name, entry in (stored or {}).items() if (type_ := _clickhouse_type(entry)) is not None}
+    return clickhouse_column_types(stored)
+
+
+def clickhouse_column_types(columns: Mapping[str, object] | None) -> dict[str, str]:
+    """`get_saved_query_columns` for a `columns` map the caller already loaded."""
+    return {name: type_ for name, entry in (columns or {}).items() if (type_ := _clickhouse_type(entry)) is not None}
 
 
 def get_saved_query_summary(team_id: int, saved_query_id: UUID | str) -> SavedQuerySummary | None:

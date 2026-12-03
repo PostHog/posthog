@@ -34,7 +34,7 @@ class TestMaterializationEligibilityTool(BaseTest):
         content = response.content.decode()
         assert "daily_counts" in content
         assert "Not fully checked" in content
-        assert "Next step: Materialize it at a cadence" in content
+        assert "Next step: Materialize it. It can refresh" in content
         assert "match no view" not in content
 
     def test_a_project_id_opens_the_page_under_that_project(self) -> None:

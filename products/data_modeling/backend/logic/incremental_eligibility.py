@@ -368,6 +368,19 @@ def _unique(messages: list[str]) -> list[str]:
     return list(dict.fromkeys(messages))
 
 
+def query_resolves(query: str, database: Database) -> bool:
+    """Whether the query parses and resolves against the team's schema.
+
+    `check_incremental_eligibility` falls back to the unresolved query when it does not, so a caller
+    that must not read that fallback as a pass asks here first.
+    """
+    try:
+        node = parse_model_query(query)
+    except (ExposedHogQLError, ValueError):
+        return False
+    return _resolved_selects(node, database) is not None
+
+
 def _resolved_selects(
     node: ast.SelectQuery | ast.SelectSetQuery, database: Optional[Database]
 ) -> Optional[list[ast.SelectQuery]]:

@@ -27,10 +27,11 @@ from products.data_modeling.backend.logic.incremental_eligibility import (
     check_incremental_eligibility,
     definition_database,
     propose_incremental_config,
+    query_resolves,
 )
 from products.data_modeling.backend.logic.node_frequency import FrequencyGraph, build_frequency_graph
 from products.data_modeling.backend.logic.saved_query_materialization import MANAGED_VIEWSET_REFUSAL
-from products.data_modeling.backend.logic.saved_query_reads import get_saved_query_columns
+from products.data_modeling.backend.logic.saved_query_reads import clickhouse_column_types
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node
 
@@ -43,6 +44,9 @@ INCREMENTAL_CHECK_FAILED_UNCHECKED = (
     "Incremental checks: the check failed with an error. The error went to error tracking."
 )
 STANDARD_CHECK_FAILED_UNCHECKED = "Cadence limits: the check failed with an error. The error went to error tracking."
+QUERY_UNRESOLVED_UNCHECKED = (
+    "Incremental checks: the query does not match the project's tables, so its output columns are unknown."
+)
 
 
 class _SchemaUnavailable(Exception):
@@ -74,15 +78,22 @@ class _TeamDatabase:
         return self._database
 
 
+class _LineageUnavailable(Exception):
+    """A DAG's frequency graph failed to build. The build error already went to error tracking."""
+
+
 class _PageLineage:
-    """The DAG nodes of a page's views, with each DAG's frequency graph built at most once per page."""
+    """The DAG nodes of a page's views, with each DAG's frequency graph built at most once per page.
+
+    A failed build is not retried, so a broken DAG is built and reported once per page, not once per view.
+    """
 
     def __init__(self, team_id: int, saved_query_ids: Sequence[UUID]) -> None:
         self._nodes: dict[UUID, list[Node]] = {}
         for node in Node.objects.filter(team_id=team_id, saved_query_id__in=saved_query_ids).select_related("dag"):
             if node.saved_query_id is not None:
                 self._nodes.setdefault(node.saved_query_id, []).append(node)
-        self._graphs: dict[str, FrequencyGraph] = {}
+        self._graphs: dict[str, FrequencyGraph | None] = {}
 
     def allowed_cadences(self, saved_query_id: UUID) -> tuple[timedelta, ...] | None:
         """The cadences `saved_query_target_bounds` allows, without its freshness previews. None when no node holds the view."""
@@ -91,11 +102,22 @@ class _PageLineage:
             return None
         per_dag = []
         for node in nodes:
-            dag_key = str(node.dag_id)
-            if dag_key not in self._graphs:
-                self._graphs[dag_key] = build_frequency_graph(node.dag)
-            per_dag.append(self._graphs[dag_key].target_bounds(str(node.id)))
+            per_dag.append(self._graph(node).target_bounds(str(node.id)))
         return intersect_target_bounds(per_dag).allowed
+
+    def _graph(self, node: Node) -> FrequencyGraph:
+        dag_key = str(node.dag_id)
+        if dag_key not in self._graphs:
+            try:
+                self._graphs[dag_key] = build_frequency_graph(node.dag)
+            except Exception as error:
+                self._graphs[dag_key] = None
+                capture_exception(error, {"team_id": node.team_id, "dag_id": dag_key})
+                raise _LineageUnavailable from error
+        graph = self._graphs[dag_key]
+        if graph is None:
+            raise _LineageUnavailable
+        return graph
 
 
 def diagnose_materialization_eligibility(
@@ -130,6 +152,8 @@ def _diagnose(
     config = parse_incremental_config(view.incremental_config)
     try:
         standard = _standard(view, lineage)
+    except _LineageUnavailable:
+        standard = ModeEligibility(unchecked=(STANDARD_CHECK_FAILED_UNCHECKED,))
     except Exception as error:
         capture_exception(error, {"team_id": view.team_id, "saved_query_id": str(view.id)})
         standard = ModeEligibility(unchecked=(STANDARD_CHECK_FAILED_UNCHECKED,))
@@ -164,8 +188,10 @@ def _standard(view: DataWarehouseSavedQuery, lineage: _PageLineage) -> ModeEligi
     if not allowed:
         return ModeEligibility(blockers=(NO_CADENCE_BLOCKER,))
     fastest, slowest = humanize_cadence(allowed[0]), humanize_cadence(allowed[-1])
-    cadences = fastest if fastest == slowest else f"from every {fastest} to every {slowest}"
-    return ModeEligibility(next_step=f"Materialize it at a cadence {cadences}.")
+    cadences = f"every {fastest}" if fastest == slowest else f"from every {fastest} to every {slowest}"
+    if view.is_materialized:
+        return ModeEligibility(next_step=f"It is materialized. It can refresh {cadences}.")
+    return ModeEligibility(next_step=f"Materialize it. It can refresh {cadences}.")
 
 
 def _incremental(
@@ -191,11 +217,19 @@ def _incremental(
 def _incremental_rules(
     view: DataWarehouseSavedQuery, config: IncrementalConfig | None, database: _TeamDatabase
 ) -> ModeEligibility:
-    column_types = get_saved_query_columns(view.team_id, view.id)
+    column_types = clickhouse_column_types(view.columns)
     sql = (view.query or {}).get("query") or ""
-    result = check_incremental_eligibility(sql, config, column_types=column_types or None, database=database.get())
+    schema = database.get()
+    result = check_incremental_eligibility(sql, config, column_types=column_types or None, database=schema)
     blockers = tuple(result.blockers)
     warnings = tuple(result.warnings)
+    if not blockers and not query_resolves(sql, schema):
+        # The checks above fell back to the unresolved query, so finding no blocker there is not a pass.
+        return ModeEligibility(
+            warnings=warnings,
+            unchecked=(QUERY_UNRESOLVED_UNCHECKED,),
+            next_step="Fix the query so it runs against the project's tables, then check again.",
+        )
 
     if config is not None:
         unchecked = () if column_types else (NO_COLUMN_TYPES_UNCHECKED,)
