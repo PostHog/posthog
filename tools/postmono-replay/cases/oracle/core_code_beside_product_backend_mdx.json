@@ -4,6 +4,7 @@
     "description": "A core module beside a new .mdx under a product's backend: with the core change, the product still runs for the .mdx",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/hogql/constants.py" },
             { "kind": "add", "path": "products/surveys/backend/api/notes.mdx" }

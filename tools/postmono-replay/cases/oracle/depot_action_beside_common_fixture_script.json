@@ -4,6 +4,7 @@
     "description": "a .depot action other than setup-uv beside the common/fixtures Python script every product's backend:test takes as a Turbo input",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": ".depot/actions/pnpm-install/action.yml" },
             { "kind": "modify", "path": "common/fixtures/ai-multimodal/record_fixture.py" }

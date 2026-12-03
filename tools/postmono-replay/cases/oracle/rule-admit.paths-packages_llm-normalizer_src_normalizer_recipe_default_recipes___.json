@@ -4,6 +4,7 @@
     "description": "admit.paths glob packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
     "source": {
         "base": "78574929e76d815d46716a86170b1d5ed1cfc2da",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "packages/llm-normalizer/src/normalizer/recipe/default_recipes/anthropic.yaml" }
         ],

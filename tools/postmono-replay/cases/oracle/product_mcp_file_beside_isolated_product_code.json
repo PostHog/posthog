@@ -4,6 +4,7 @@
     "description": "An isolated product's mcp manifest beside another isolated product's internal module: the manifest joins the run and counts as a contract change of its product",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/actions/backend/logic/details.py" },
             { "kind": "modify", "path": "products/annotations/mcp/tools.yaml" }

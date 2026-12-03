@@ -4,6 +4,7 @@
     "description": "a new owners-yaml conformance case file named owners.yaml (a Turbo input of the lib package)",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "add", "path": "packages/owners-yaml/conformance/cases/owners.yaml" }],
         "selector": "ok",
         "hoglint": "base"

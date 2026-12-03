@@ -15,6 +15,9 @@ over the parsed JSON, so a formatter pass over the file does not change it. Load
 missing, no longer matches its digest, or keeps a watched list, so an edited snapshot cannot change what the replay
 plans.
 
+A generated case's `source.base` is public master plus the PostMono tooling, and `source.master` names that master
+commit, so every case points at a commit in public history.
+
 Recorded cases keep their evidence inline. A case written by oracle.py, simulate.py or record.py embeds the graph too;
 pack it before it goes into the repo:
 

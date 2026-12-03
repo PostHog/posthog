@@ -4,6 +4,7 @@
     "description": "A snapshot of non-isolated access_control alone, with a full-run request, which runs in full until a full pass waives it",
     "source": {
         "base": "f7f0862bc5907312106e0bdca11ac0694b28cee4",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/access_control/backend/tests/__snapshots__/test_access_control.ambr" }
         ],

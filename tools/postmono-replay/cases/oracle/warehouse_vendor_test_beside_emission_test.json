@@ -4,6 +4,7 @@
     "description": "A warehouse source vendor test beside a signals emission test: a draft runs no Django, since nothing in the legacy filter changed",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/warehouse_sources/sources/roark/tests/test_roark.py" },
             { "kind": "modify", "path": "products/signals/backend/emission/tests/test_common.py" }

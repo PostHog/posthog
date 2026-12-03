@@ -4,6 +4,7 @@
     "description": "tasks' backend/owners.yaml alone: the backend filter starts the jobs, and turbo-discover.js counts it as an input of non-isolated tasks",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "modify", "path": "products/tasks/backend/owners.yaml" }],
         "selector": "ok",
         "hoglint": "base"

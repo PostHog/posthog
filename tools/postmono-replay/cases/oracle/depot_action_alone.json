@@ -4,6 +4,7 @@
     "description": "The pnpm-install .depot action alone: it starts the backend jobs, which then test nothing",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "modify", "path": ".depot/actions/pnpm-install/action.yml" }],
         "selector": "ok",
         "hoglint": "base"

@@ -4,6 +4,7 @@
     "description": "vendor test module deleted beside a non-isolated product's backend module",
     "source": {
         "base": "02a8265187d65b72a15ffa078a145b6eab5d058d",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "delete", "path": "products/warehouse_sources/sources/amazon_s3/tests/test_amazon_s3_source.py" },
             { "kind": "modify", "path": "products/surveys/backend/admin.py" }

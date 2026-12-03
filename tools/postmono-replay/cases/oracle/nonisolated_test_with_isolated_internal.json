@@ -4,6 +4,7 @@
     "description": "A test module of non-isolated conversations plus data_modeling's backend/admin.py, which Hoglint lists in the isolated product's watched set",
     "source": {
         "base": "984df9b387d8d54d60523d256f7086af62e3e8b6",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/conversations/backend/ai/test_evidence.py" },
             { "kind": "modify", "path": "products/data_modeling/backend/admin.py" }

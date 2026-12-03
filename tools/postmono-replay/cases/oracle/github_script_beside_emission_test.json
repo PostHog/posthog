@@ -4,6 +4,7 @@
     "description": "turbo-discover.js beside a signals emission test, which the selector puts in the temporal segment: a draft runs no Django, since nothing in the legacy filter changed",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": ".github/scripts/turbo-discover.js" },
             { "kind": "modify", "path": "products/signals/backend/emission/tests/test_common.py" }

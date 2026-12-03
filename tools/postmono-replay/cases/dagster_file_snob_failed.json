@@ -2,7 +2,7 @@
     "id": "dagster_file_snob_failed",
     "tier": "simulated",
     "description": "A Dagster edit selects no Django test while Snob failed. turbo-discover.js grants the Dagster exemption only when Snob succeeded, so the empty selection falls back to the full run on both matrices.",
-    "source": "Derived by reading turbo-discover.js at 78574929e76d and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
+    "source": "Derived by reading turbo-discover.js at 57951a028fc1 and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
     "units": [
         "context_layer",
         "llm_analytics",

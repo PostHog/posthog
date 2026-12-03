@@ -4,6 +4,7 @@
     "description": "Shrunk from mixed diff 34 of seed 11: a core settings file and an isolated product's unwatched module. turbo-discover.js walks every transitive dependent of the products Turbo saw change on a diff that edits core (legacyMustRunProducts), isolated or not; PostMono walked only a contract change.",
     "source": {
         "base": "3a6510e4f938d2f47f8a6440fc5d2e4836c9418d",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/settings/experiments.py" },
             { "kind": "modify", "path": "products/commands/backend/commands_projection.py" }

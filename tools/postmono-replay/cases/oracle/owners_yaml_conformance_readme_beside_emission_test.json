@@ -4,6 +4,7 @@
     "description": "owners-yaml's conformance README, a libs trigger core imports, beside a signals emission test",
     "source": {
         "base": "33473d4b1b61b890818b2ee8d169c10e2ef577bb",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "packages/owners-yaml/conformance/README.md" },
             { "kind": "modify", "path": "products/signals/backend/emission/tests/test_common.py" }

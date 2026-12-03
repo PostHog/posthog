@@ -4,6 +4,7 @@
     "description": "admit.paths glob common/migration_utils/**",
     "source": {
         "base": "78574929e76d815d46716a86170b1d5ed1cfc2da",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "modify", "path": "common/migration_utils/__init__.py" }],
         "selector": "ok",
         "hoglint": "base"

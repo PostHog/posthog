@@ -4,6 +4,7 @@
     "description": "hogli.yaml beside ai_observability's shared crosslang README, a Turbo input of its backend:test",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "hogli.yaml" },
             { "kind": "modify", "path": "products/ai_observability/shared/crosslang/README.md" }

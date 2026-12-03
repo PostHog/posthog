@@ -4,6 +4,7 @@
     "description": "posthog/owners.yaml alone: it starts the backend jobs, which then run nothing",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "modify", "path": "posthog/owners.yaml" }],
         "selector": "ok",
         "hoglint": "base"

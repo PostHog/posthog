@@ -4,6 +4,7 @@
     "description": "one_product, 10 files, selector absent",
     "source": {
         "base": "859575306c157953e8b0e4ad2757d0a90fb6154f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/data_quality/backend/logic/staged_audit.py" },
             { "kind": "modify", "path": "products/data_quality/backend/tests/test_metric_checks.py" },

@@ -4,6 +4,7 @@
     "description": "hogli.yaml, which only starts the backend jobs, beside a new owners file at a product's root that joins the run",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "hogli.yaml" },
             { "kind": "add", "path": "products/surveys/owners.yaml" }

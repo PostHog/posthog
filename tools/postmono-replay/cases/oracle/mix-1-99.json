@@ -4,6 +4,7 @@
     "description": "one_product, 11 files, selector absent",
     "source": {
         "base": "859575306c157953e8b0e4ad2757d0a90fb6154f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             {
                 "kind": "add",

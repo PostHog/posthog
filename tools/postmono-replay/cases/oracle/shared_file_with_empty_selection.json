@@ -4,6 +4,7 @@
     "description": "Shrunk from mixed diff 2 of seed 7: a core template and a skills script. The selector is trusted but selects no core test, so turbo-discover.js falls back to its full run on both matrices; PostMono widened only Django and deferred every unit at ready.",
     "source": {
         "base": "3a6510e4f938d2f47f8a6440fc5d2e4836c9418d",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/templates/email/agent_transcript_approved_with_code.html" },
             { "kind": "modify", "path": "products/experiments/skills/debugging-experiments/scripts/srm_check.py" }

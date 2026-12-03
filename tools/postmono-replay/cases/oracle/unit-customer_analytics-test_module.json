@@ -4,6 +4,7 @@
     "description": "test_module of customer_analytics",
     "source": {
         "base": "0c645cd5f9a514f0f6edfc675727d3a0314365f8",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             {
                 "kind": "modify",

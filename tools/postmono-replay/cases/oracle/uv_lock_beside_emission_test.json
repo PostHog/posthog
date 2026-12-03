@@ -4,6 +4,7 @@
     "description": "uv.lock (legacy filter, not [shared]) beside a signals emission test",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "uv.lock" },
             { "kind": "modify", "path": "products/signals/backend/emission/tests/test_common.py" }

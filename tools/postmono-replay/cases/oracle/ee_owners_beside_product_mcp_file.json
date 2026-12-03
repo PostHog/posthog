@@ -4,6 +4,7 @@
     "description": "ee/owners.yaml, which only starts the backend jobs, beside an isolated product's mcp manifest that joins the run",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "ee/owners.yaml" },
             { "kind": "modify", "path": "products/annotations/mcp/tools.yaml" }

@@ -4,6 +4,7 @@
     "description": "a knowledge_writer eval .jsonl (join) beside a core module and a surveys snapshot",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/hogql/constants.py" },
             { "kind": "modify", "path": "products/knowledge_writer/merge_check/evals/needs_docs.jsonl" },

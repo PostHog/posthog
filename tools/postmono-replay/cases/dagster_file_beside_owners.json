@@ -2,7 +2,7 @@
     "id": "dagster_file_beside_owners",
     "tier": "simulated",
     "description": "A Dagster edit with an owners.yaml edit beside it selects no Django test. turbo-discover.js grants the Dagster exemption only when every other file is under products/ or documentation, so the empty selection falls back to the full run on both matrices.",
-    "source": "Derived by reading turbo-discover.js at 78574929e76d and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
+    "source": "Derived by reading turbo-discover.js at 57951a028fc1 and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
     "units": [
         "context_layer",
         "llm_analytics",

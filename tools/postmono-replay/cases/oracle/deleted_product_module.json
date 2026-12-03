@@ -4,6 +4,7 @@
     "description": "Targeted case: deleting an isolated product's package module. turbo-discover.js widens to every product because the head tree's import map has no edge to a deleted file; PostMono ran only the owner's importers.",
     "source": {
         "base": "3a6510e4f938d2f47f8a6440fc5d2e4836c9418d",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [{ "kind": "delete", "path": "products/groups/__init__.py" }],
         "selector": "ok",
         "hoglint": "head"

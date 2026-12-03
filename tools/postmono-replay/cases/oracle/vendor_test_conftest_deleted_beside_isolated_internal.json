@@ -4,6 +4,7 @@
     "description": "vendor test conftest deleted beside an isolated product's unwatched module",
     "source": {
         "base": "02a8265187d65b72a15ffa078a145b6eab5d058d",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "delete", "path": "products/warehouse_sources/sources/acculynx/tests/conftest.py" },
             {

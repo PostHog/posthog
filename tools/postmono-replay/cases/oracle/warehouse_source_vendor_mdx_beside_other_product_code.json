@@ -4,6 +4,7 @@
     "description": "A warehouse_sources vendor .mdx beside agent_transcripts code",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/warehouse_sources/sources/automox/docs/automox.mdx" },
             { "kind": "modify", "path": "products/agent_transcripts/backend/logic/storage.py" }

@@ -2,7 +2,7 @@
     "id": "dagster_file_deleted",
     "tier": "simulated",
     "description": "Deleting a Dagster file selects no Django test. turbo-discover.js grants the Dagster exemption only while every Dagster file still exists, so the empty selection falls back to the full run on both matrices.",
-    "source": "Derived by reading turbo-discover.js at 78574929e76d and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
+    "source": "Derived by reading turbo-discover.js at 57951a028fc1 and checked by calling its decideSelection and isDagsterOnlyLegacyEdit; not recorded from a run.",
     "units": [
         "context_layer",
         "llm_analytics",

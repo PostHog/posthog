@@ -4,6 +4,7 @@
     "description": "A new owners.yaml at the surveys product root beside agent_transcripts code: it starts no job, but counts toward surveys once another file starts them",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "add", "path": "products/surveys/owners.yaml" },
             { "kind": "modify", "path": "products/agent_transcripts/backend/logic/storage.py" }

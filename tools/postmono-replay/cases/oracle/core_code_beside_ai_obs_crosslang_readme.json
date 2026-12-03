@@ -4,6 +4,7 @@
     "description": "a core module beside ai_observability's shared crosslang README, a Turbo input of its backend:test",
     "source": {
         "base": "cfda3443dfd9146fdc069bae6ff963ecfe9b9537",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/hogql/constants.py" },
             { "kind": "modify", "path": "products/ai_observability/shared/crosslang/README.md" }

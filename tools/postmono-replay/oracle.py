@@ -42,6 +42,8 @@ WORKFLOW = ".depot/workflows/ci-backend.yml"
 FORCE_LABEL = "run-ci-backend"
 QUEUE_HEAD = "trunk-merge/pr-1/simulated"
 STAGE_SOURCE = "generated"
+# A case's base commit carries the unpushed PostMono tooling, so the case also names where that base left master.
+PUBLIC_MASTER = "origin/master"
 # Mutations after which Hoglint's answer for the base tree may no longer hold for the head tree.
 GRAPH_CHANGING = ("add", "delete", "rename", "add_import", "drop_import", "delete_unit")
 SCHEMA_JSON = "frontend/src/queries/schema.json"
@@ -922,6 +924,7 @@ class CaseBuilder:
             "description": description,
             "source": {
                 "base": base,
+                "master": run(["git", "merge-base", base, PUBLIC_MASTER], cwd=REPO_ROOT).strip(),
                 "mutations": [mutation.as_json() for mutation in mutations],
                 "selector": scenario.name,
                 "hoglint": "head" if hoglint == self.hoglint.head_dir else "base",

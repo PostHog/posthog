@@ -29,7 +29,9 @@ mutation at a time, to a smaller diff that still shows the same failure: the sam
 planner error classes. The shrunk case is written next to it and names the original in its source.
 
 Each case is built by oracle.py on a scratch worktree, so both planners see the same tree, diff, facts and
-evidence, for every stage and both full-pass values. The replay then compares them. A case that misses an old
+evidence, for every stage and both full-pass values. The base commit is public master plus the PostMono tooling,
+which is not on master, so a case names both: `source.base` is the commit the tree was built from, and
+`source.master` is its merge-base with origin/master, a commit anyone can check out. The replay then compares them. A case that misses an old
 item or breaks the safety floor is written to --failures as a permanent replay case. Every extra item is listed with the
 obligation that made PostMono run it.
 

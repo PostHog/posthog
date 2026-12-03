@@ -4,6 +4,7 @@
     "description": "A core module beside the AGENTS.md a signals CLAUDE.md link points at: the core change trusts the selector, so the link's unit runs and the rest defers at ready",
     "source": {
         "base": "e4ef08ffcdf39cee41d9d817f3782009a2cf962f",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "posthog/hogql/constants.py" },
             { "kind": "modify", "path": "products/signals/backend/emission/AGENTS.md" }

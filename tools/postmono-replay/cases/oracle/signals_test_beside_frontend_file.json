@@ -4,6 +4,7 @@
     "description": "A test module of non-isolated signals beside a frontend file, which keeps the test cascade trusted",
     "source": {
         "base": "984df9b387d8d54d60523d256f7086af62e3e8b6",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/signals/backend/test/test_activity_summary_api.py" },
             { "kind": "modify", "path": "frontend/src/lib/KeaDevTools.tsx" }

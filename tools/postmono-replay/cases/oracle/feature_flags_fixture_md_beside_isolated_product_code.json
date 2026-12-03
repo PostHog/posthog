@@ -4,6 +4,7 @@
     "description": "a new Markdown file in feature_flags' backend test fixtures, a Turbo input of its backend:test, beside an isolated product's internal module",
     "source": {
         "base": "8f968b5914b3afe9bffe343b4a287b1a584aee83",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/actions/backend/logic/details.py" },
             { "kind": "add", "path": "products/feature_flags/backend/test/fixtures/README.md" }

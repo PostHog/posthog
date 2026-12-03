@@ -4,6 +4,7 @@
     "description": "A signals emission test module beside the pnpm-install .depot action, which the legacy filter does not list. The selection is the one tools/snob_backend_test_selection_shadow.py writes, with the emission tests in the temporal segment",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/signals/backend/emission/tests/test_common.py" },
             { "kind": "modify", "path": ".depot/actions/pnpm-install/action.yml" }

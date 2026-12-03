@@ -4,6 +4,7 @@
     "description": "A warehouse_sources vendor file beside agent_transcripts' tests/__init__.py (mix-2-55 shrunk): the vendor file starts no backend job, but counts toward warehouse_sources once another file starts them",
     "source": {
         "base": "c3bf12d2b625e020e5e6422af211bdec3f0720d5",
+        "master": "6eb6026e48f32b307f2ab0c28178140b65eac927",
         "mutations": [
             { "kind": "modify", "path": "products/agent_transcripts/backend/tests/__init__.py" },
             { "kind": "modify", "path": "products/warehouse_sources/sources/akeneo/__init__.py" }
