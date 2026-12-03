@@ -12,11 +12,10 @@ from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.utils import close_db_connections
 
-from ..logic.pull_requests import settle_pull_request
+from ..logic.pull_requests import STALE_AFTER, settle_pull_request
 
 logger = structlog.get_logger(__name__)
 
-STALE_AFTER = timedelta(days=7)
 WINDOWS_PER_RUN = 10
 CLOSED_SIGNAL = "closed"
 SETTLE_RETRY_POLICY = RetryPolicy(
