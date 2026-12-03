@@ -154,6 +154,14 @@ sleep 5
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
 
+# The plugins image can be older than this checkout, because an upgrade pulls the image tag while
+# git brings the script. Run the copy tool from the checkout, so it always has --skip-existing.
+COPY_TOOL="$(pwd)/posthog/nodejs/bin/migrate-minio-to-seaweedfs.js"
+if [ ! -f "$COPY_TOOL" ]; then
+    echo "❌ $COPY_TOOL is missing. Run this from the directory that holds the posthog checkout." >&2
+    exit 1
+fi
+
 for service in general-storage ai-blobs; do
     "${COMPOSE[@]}" run --rm --no-deps -T \
         -e NODE_ENV=development \
@@ -163,6 +171,7 @@ for service in general-storage ai-blobs; do
         -e SESSION_RECORDING_V2_S3_ENDPOINT="http://objectstorage:19000" \
         -e SESSION_RECORDING_V2_S3_ACCESS_KEY_ID \
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
+        -v "$COPY_TOOL:/code/nodejs/bin/migrate-minio-to-seaweedfs.js:ro" \
         plugins \
         node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --skip-existing
 done
@@ -173,6 +182,8 @@ trap - EXIT
 printf '\n%s=done\n' "$MARKER" >> .env
 echo ""
 echo "✅ Object storage now runs on one server."
+echo "Session recordings now need this install's keys. A PostHog version from before this change"
+echo "cannot read them, so do not roll back past it."
 echo "The old copy is still on disk. Once your exports, media and source maps look right in"
 echo "PostHog, free the space with:"
 echo ""

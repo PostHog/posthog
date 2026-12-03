@@ -67,6 +67,9 @@ Hobby now runs only `objectstorage`, and every service signs its requests with t
 - `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it after the stack starts.
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
 - At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
+- The merge runs the copy tool from the `posthog` checkout, because the plugins image an upgrade pulls can be older than the checkout.
+- Do not roll back past this change. The old `seaweedfs` server signs with `any`/`any`, and the volume now requires the install's keys, so it cannot read the recordings.
+- Start the stack with `--remove-orphans`, as `bin/upgrade-hobby` and the installer do. A plain `docker compose up -d` leaves the old `seaweedfs-main` container, and Compose then refuses to start `objectstorage` under that name.
 
 ## Upgrade rendering checks
 
