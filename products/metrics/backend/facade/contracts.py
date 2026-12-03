@@ -57,28 +57,24 @@ class MetricQueryTooManyRowsError(ValueError):
     """
 
 
-# Private-alpha gate. Every read surface (viewset, query runner, MCP tools)
-# must check the same flag, or one of them becomes a bypass.
-METRICS_FEATURE_FLAG = "metrics"
-
-# Extra gate for the error-spike overlay PoC, layered on top of METRICS_FEATURE_FLAG.
+# Gate for the error-spike overlay PoC.
 # Staff-only while it is a proof of concept.
 METRICS_ERROR_OVERLAYS_FEATURE_FLAG = "metrics-error-overlays"
 
-# Gates the Grafana and screenshot dashboard import, on top of METRICS_FEATURE_FLAG.
+# Gates the Grafana and screenshot dashboard import.
 METRICS_DASHBOARD_IMPORT_FEATURE_FLAG = "metrics-dashboard-import"
 
 # Gates the suggested dashboards menu, and the background analysis and AI generation for a team.
 METRICS_SUGGESTED_DASHBOARDS_FEATURE_FLAG = "metrics-suggested-dashboards"
 
-# Gates recording rules, on top of METRICS_FEATURE_FLAG. It gates both the API and the evaluation, so turning it
+# Gates recording rules. It gates both the API and the evaluation, so turning it
 # off for a project also stops the rules that project already has.
 METRICS_RECORDING_RULES_FEATURE_FLAG = "metrics-recording-rules"
 
 # Each rule runs one PromQL query a minute, one after another inside the team's evaluation budget.
 MAX_RECORDING_RULES_PER_TEAM = 20
 
-# Gates the metrics that the query computes from spans and logs, on top of METRICS_FEATURE_FLAG.
+# Gates the metrics that the query computes from spans and logs.
 METRICS_DERIVED_SERIES_FEATURE_FLAG = "metrics-derived-series"
 
 # Names under this prefix are computed from spans and logs at query time, never ingested.

@@ -264,6 +264,8 @@ class CodeEmail:
     bcc: tuple[str, ...] = ()
     attachments: tuple[EmailAttachment, ...] = ()
     reply_headers: ReplyHeaders | None = None
+    headers: tuple[tuple[str, str], ...] = ()
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 class DeliveryUnavailable(Exception):
@@ -407,6 +409,13 @@ class EmailStatus:
     reason: str | None = None
 
 
+@frozen
+class SentMessageMatch:
+    # The Message-ID as the reply named it, which SES set on the wire in place of ours.
+    wire_message_id: str
+    send_id: str
+
+
 class EmailLogEventKind(LabeledStrEnum):
     QUEUED = "queued", "Queued"
     FAILED = "failed", "Failed"
@@ -544,7 +553,21 @@ class TransactionalEmailImpact:
     after_click: TransactionalEmailConversions | None
     without_click: TransactionalEmailConversions | None
     sessions: int | None
+    sessions_capped_at: int | None
     link_tagging_enabled: bool
+
+
+@frozen
+class TransactionalEmailImpactSession:
+    session_id: str
+    message_id: str
+    first_pageview_at: datetime
+
+
+@frozen
+class TransactionalEmailImpactSessions:
+    sessions: tuple[TransactionalEmailImpactSession, ...]
+    has_more: bool
 
 
 class CodeEmailSourceOrigin(LabeledStrEnum):
@@ -635,6 +658,19 @@ class TransactionalEmailActivity:
     has_more_before: bool
     has_more_after: bool
     sessions: list[TransactionalEmailActivitySession]
+
+
+@frozen
+class TransactionalEmailClick:
+    at: datetime
+    link_url: str | None
+
+
+@frozen
+class TransactionalEmailSendActivity:
+    recipient: TransactionalEmailActivity
+    clicks: list[TransactionalEmailClick]
+    has_more_clicks: bool
 
 
 @frozen

@@ -1,13 +1,11 @@
 import { useActions } from 'kea'
 
-import { resolveFilterTestAccounts } from 'scenes/experiments/exposureContract'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
-
 import type { ExperimentExposureCriteria, ExperimentMetric } from '~/queries/schema/schema-general'
 import { isExperimentMetric } from '~/queries/utils'
 import { ExposureCriteriaModal } from '~/scenes/experiments/ExperimentView/ExposureCriteria'
 import type { Experiment } from '~/types'
 
+import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import { ExperimentMetricModal } from 'products/experiments/frontend/modals/ExperimentMetricModal/ExperimentMetricModal'
 import {
     METRIC_CONTEXTS,
@@ -17,6 +15,7 @@ import {
 import { MetricSourceModal } from 'products/experiments/frontend/modals/MetricSourceModal/MetricSourceModal'
 import { SharedMetricModal } from 'products/experiments/frontend/modals/SharedMetricModal/SharedMetricModal'
 import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/SharedMetricModal/sharedMetricModalLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 import type { MetricDataSources } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import { EmptyMetricsPanel } from './EmptyMetricsPanel'

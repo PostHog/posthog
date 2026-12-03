@@ -8,6 +8,7 @@ from email.utils import parseaddr
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from django.core.cache import cache
 from django.core.exceptions import (
     RequestDataTooBig,
     ValidationError as DjangoValidationError,
@@ -34,6 +35,7 @@ from rest_framework.exceptions import ErrorDetail, NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.fields import OmittableBooleanField
@@ -41,19 +43,24 @@ from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ResponseDeclaration, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
-from posthog.auth import ProjectSecretAPIKeyAuthentication, ProjectSecretAPIKeyUser
+from posthog.auth import ProjectSecretAPIKeyAuthentication, ProjectSecretAPIKeyUser, SessionAuthentication
 from posthog.event_usage import get_event_source, get_mcp_properties, groups, report_user_action, sanitize_header_value
+from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models import ProjectSecretAPIKey, User
-from posthog.models.instance_setting import get_instance_setting
 from posthog.models.tag import tagify
 from posthog.permissions import (
     is_authenticated_via_project_secret_api_key,
     legacy_scope_object_used,
     scopes_caller_lacks,
 )
-from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
-from posthog.settings.utils import get_list
+from posthog.rate_limit import (
+    RATE_LIMIT_EXCEEDED_COUNTER,
+    get_route_from_path,
+    is_rate_limit_enabled,
+    team_is_allowed_to_bypass_throttle,
+)
+from posthog.token_bucket import BucketUnavailable, Budget, consume
 
 from products.cdp.backend.presentation.hog_functions import build_html_wrap_design, html_wrap_design_needs_refresh
 from products.messaging.backend.facade.api import (
@@ -70,6 +77,7 @@ from products.messaging.backend.facade.templates import (
     MessageTemplateMissing,
     MessageTemplateRow,
     create_template,
+    drop_stale_email_document,
     edit_template_content,
     get_template,
     list_basic_templates,
@@ -112,6 +120,8 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     UPLOAD_ROUTE,
     AddressListField,
     AttachmentListField,
+    CustomHeadersField,
+    EmailTagsField,
     EmailTrackingField,
     NullableOmittableBooleanField,
     attachment_size,
@@ -121,6 +131,7 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     validate_pipeline_address,
     with_code_send_reason,
 )
+from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
 from products.messaging.backend.presentation.views.refusals import (
     ExplainedRefusal,
     RequestBodyCapMixin,
@@ -128,8 +139,13 @@ from products.messaging.backend.presentation.views.refusals import (
 )
 from products.messaging.backend.presentation.views.serializers import DesignOperationSerializer
 from products.notifications.backend.facade.api import publish_resource_edited
-from products.workflows.backend.facade.api import WorkflowAccessDenied, WorkflowNotFound
-from products.workflows.backend.facade.transactional_emails import EMAIL_FROM_CODE_FLAG
+from products.workflows.backend.facade.api import (
+    WorkflowAccessDenied,
+    WorkflowNotFound,
+    get_email_sending_tier_limits,
+    get_enforced_email_sending_daily_cap,
+    max_email_sending_tier,
+)
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
 if TYPE_CHECKING:
@@ -443,7 +459,9 @@ class MessageTemplateSerializer(serializers.Serializer):
         required=False,
         help_text="For emails that carry login codes, reset links or other secrets. PostHog keeps no copy of each sent "
         "email's body or filled-in subject, turns click tracking off by default, and records only the site address "
-        "when click tracking is on. Can change at any time.",
+        "when click tracking is on. With click tracking and the project's workflow link tagging on, a link to the "
+        "sender's domain without a query can also get the workflow run tag, so its clicks can count as sessions. "
+        "PostHog adds no run tag to a link with a query. Can change at any time.",
     )
     click_tracking_enabled = NullableOmittableBooleanField(
         required=False,
@@ -499,6 +517,10 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        if email and email.get("design"):
+            stored_email = (getattr(self.instance, "content", None) or {}).get("email")
+            previous_email = stored_email if isinstance(stored_email, dict) else None
+            drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -592,12 +614,11 @@ IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
     location=OpenApiParameter.HEADER,
     required=False,
     description="A unique key for this email, 1 to 255 visible ASCII characters. Retrying with the same key and "
-    "the same request within 24 hours sends nothing new and returns the first send's `message_id`. Reusing a key "
+    "the same request within 7 days sends nothing new and returns the first send's `message_id`. Reusing a key "
     "for a different request returns a 422.",
 )
 
 
-TRANSACTIONAL_EMAIL_API_FLAG = "workflows-transactional-email-api"
 TRANSACTIONAL_PUSH_API_FLAG = "workflows-transactional-push-api"
 EMAIL_SCHEDULED_SENDS_FLAG = "workflows-email-scheduled-sends"
 SCHEDULED_SEND_MAX_LEAD = timedelta(days=7)
@@ -646,11 +667,7 @@ class SendTransactionalEmailSerializer(TransactionalEmailMessageSerializer):
             )
         if isinstance(data, Mapping) and data.get("scheduled_at") is not None:
             team = self.context.get("team")
-            if (
-                team is not None
-                and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG)
-                and _flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG)
-            ):
+            if team is not None and _flag_enabled(team, EMAIL_SCHEDULED_SENDS_FLAG):
                 route = f"/api/projects/{team.id}/messaging/send/email/"
                 fix = f"To schedule it, send it with `template_id` on `{route}`, or leave out"
             else:
@@ -839,10 +856,28 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a "
         "non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass "
         "`tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or "
-        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with "
+        "`tracking: { clicks: false }` to keep links direct even if its matched template opted in. Click tracking "
+        "on a sensitive email, with the project's workflow link tagging on, can also put the workflow run tag on its "
+        "links to the sender's domain without a query. A link with "
         "`data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open "
         "tracking. A project whose admin turned engagement capture off captures nothing, whatever the send "
         "says. The object form needs a JSON body.",
+    )
+    headers = CustomHeadersField(
+        required=False,
+        allow_null=True,
+        help_text="Extra headers for the email your code rendered, as an object of name and value: up to 8 of "
+        "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
+        "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself keeps PostHog's value.",
+    )
+    tags = EmailTagsField(
+        required=False,
+        allow_null=True,
+        help_text="Tags for the email your code rendered, as an object of name and value, such as "
+        '`{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, '
+        "with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to "
+        "the email's sent, delivered, opened, clicked and bounced events. Break down by one with "
+        "`properties.$email_tags.plan`.",
     )
     scheduled_at = ScheduledAtField(
         required=False,
@@ -859,7 +894,10 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         help_text="Mark the email as sensitive when it carries login links, reset tokens, or codes. Sensitive emails "
         "leave the subject off engagement events, turn click tracking off by default (unless the matched sensitive "
         "template opted in or `tracking` enables clicks), record only the site address of a clicked link when click "
-        "tracking is on, and keep the content out of logs. Pass `tracking: { clicks: false }` to keep links direct "
+        "tracking is on, and keep the content out of logs. With click tracking and the project's workflow link "
+        "tagging on, a link to the sender's domain without a query can also get the workflow run tag, so its clicks "
+        "can count as sessions, and PostHog adds no run tag to a link with a query. Pass `tracking: { clicks: false }` to keep "
+        "links direct "
         "even on a sensitive template that opted in. Defaults to the matched template's setting, or true when no "
         "template matches. It can't be false when the matched template is sensitive.",
     )
@@ -1061,39 +1099,83 @@ class TransactionalEmailUnavailable(exceptions.APIException):
 def unconfirmed_email_send() -> ExplainedRefusal:
     return ExplainedRefusal(
         "The email pipeline did not confirm the send, so the email may still go out. To retry, send it again "
-        "within 24 hours with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
+        "within 7 days with the same Idempotency-Key, so it goes out once. A retry without that key, or after "
         "that time, may send it twice.",
         code="delivery_unavailable",
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         why="PostHog's email pipeline or its file storage didn't confirm that the email was queued.",
-        fix="Send it again within 24 hours with the same `Idempotency-Key`, so it goes out once.",
+        fix="Send it again within 7 days with the same `Idempotency-Key`, so it goes out once.",
     )
 
 
-class TransactionalEmailBurstThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
-    scope = "transactional_email_burst"
-    reads_history_from_primary = True
-    rate = "600/minute"
+# The tier's daily cap divided down, but never below the limits every team had before tiers.
+TRANSACTIONAL_EMAIL_SEND_FLOOR = Budget(burst=600, per_hour=20_000)
 
 
-class TransactionalEmailSustainedThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
-    scope = "transactional_email_sustained"
-    reads_history_from_primary = True
-    rate = "20000/hour"
+def transactional_email_send_budget(team_id: int) -> Budget:
+    key = f"transactional_email_send_daily_cap:{team_id}"
+    try:
+        daily_cap = cache.get(key)
+    except Exception as e:
+        capture_exception(e)
+        daily_cap = None
+    if daily_cap is None:
+        daily_cap = get_enforced_email_sending_daily_cap(team_id)
+        if daily_cap is None:
+            # A failed lookup gets the top tier, uncached: still bounded, and never smaller than the stored balance.
+            return transactional_email_tier_budget(get_email_sending_tier_limits(max_email_sending_tier()).per_day)
+        try:
+            cache.add(key, daily_cap, 60)
+        except Exception as e:
+            capture_exception(e)
+    return transactional_email_tier_budget(daily_cap)
 
 
-class TransactionalEmailTeamBurstThrottle(ProjectSecretApiKeyTeamRateThrottle):
-    """Per-team aggregate across all of a project's secret API keys."""
+def transactional_email_tier_budget(daily_cap: int) -> Budget:
+    return Budget(
+        burst=max(TRANSACTIONAL_EMAIL_SEND_FLOOR.burst, daily_cap // 100),
+        per_hour=max(TRANSACTIONAL_EMAIL_SEND_FLOOR.per_hour, daily_cap // 10),
+    )
 
-    scope = "transactional_email_psak_team_burst"
-    reads_history_from_primary = True
-    rate = "600/minute"
 
+class TransactionalEmailSendThrottle(BaseThrottle):
+    """One bucket per team that both send routes spend from, sized from the team's email sending tier."""
 
-class TransactionalEmailTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle):
-    scope = "transactional_email_psak_team_sustained"
-    reads_history_from_primary = True
-    rate = "20000/hour"
+    def __init__(self, team_id: int) -> None:
+        self.team_id = team_id
+        self.retry_after: int | None = None
+
+    def allow_request(self, request: Request, view: Any) -> bool:
+        # Only a person signed in to the app is exempt, so a new credential type is limited by default.
+        if isinstance(request.successful_authenticator, SessionAuthentication):
+            return True
+        return self.allow_units(request, 1)
+
+    def allow_units(self, request: Request, units: int) -> bool:
+        if not is_rate_limit_enabled(round(time.time() / 60)):
+            return True
+        # One bucket per team, so a tier change keeps the spent balance and a demotion clips it.
+        decision = consume(
+            f"transactional_email_send:{self.team_id}", transactional_email_send_budget(self.team_id), cost=units
+        )
+        if isinstance(decision, BucketUnavailable) or decision.allowed:
+            return True
+        try:
+            if team_is_allowed_to_bypass_throttle(self.team_id):
+                return True
+        except Exception as e:
+            # Matches the other API throttles: a failed bypass lookup lets the send through.
+            capture_exception(e)
+            return True
+        route = get_route_from_path(request.path)
+        RATE_LIMIT_EXCEEDED_COUNTER.labels(
+            team_id=self.team_id, scope="transactional_email_send", path=route, route=route
+        ).inc()
+        self.retry_after = decision.retry_after
+        return False
+
+    def wait(self) -> int | None:
+        return self.retry_after
 
 
 # LEGACY_SCOPE_FALLBACKS lets a `hog_flow` key satisfy these scopes too.
@@ -1103,10 +1185,6 @@ TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
 
 def transactional_email_authorized_by(request: Any, required_scope: str) -> str:
     return legacy_scope_object_used(request, required_scope) or "transactional_email"
-
-
-def require_transactional_email_api(team: Any) -> None:
-    _require_flag(team, TRANSACTIONAL_EMAIL_API_FLAG)
 
 
 def require_email_batch_sends(team: Any) -> None:
@@ -1119,15 +1197,6 @@ def require_transactional_push_api(team: Any) -> None:
 
 def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
-
-
-def require_email_from_code(team: Any) -> None:
-    _require_flag(team, EMAIL_FROM_CODE_FLAG)
-
-
-def require_email_status_read(team: Any) -> None:
-    if not (_flag_enabled(team, TRANSACTIONAL_EMAIL_API_FLAG) or _flag_enabled(team, EMAIL_FROM_CODE_FLAG)):
-        raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:
@@ -1145,20 +1214,6 @@ def _flag_enabled(team: Any, flag: str) -> bool:
             send_feature_flag_events=False,
         )
     )
-
-
-def transactional_email_throttles(
-    team_id: int,
-) -> list[PersonalOrProjectSecretApiKeyRateThrottle | ProjectSecretApiKeyTeamRateThrottle]:
-    if str(team_id) in get_list(str(get_instance_setting("TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS"))):
-        return []
-    # Both send routes share these scopes, so a caller can't double its rate by using both.
-    return [
-        TransactionalEmailBurstThrottle(),
-        TransactionalEmailSustainedThrottle(),
-        TransactionalEmailTeamBurstThrottle(),
-        TransactionalEmailTeamSustainedThrottle(),
-    ]
 
 
 SEND_RESPONSES: dict[int, ResponseDeclaration] = {
@@ -1325,9 +1380,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             observe_transactional_email_stage("validation", time.monotonic() - self._validation_started_at)
         self._validation_started_at = None
 
-    def _require_transactional_email_flag(self) -> None:
-        require_transactional_email_api(self.team)
-
     def _queue_transactional_email(self, request: Any, template: MessageTemplateRow) -> Response:
         with transactional_email_stage("workflow_access"):
             if template.transactional_hog_flow_id:
@@ -1422,9 +1474,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         key = request.user.project_secret_api_key
         if key.created_by_id is None:
             return
-        # A code send passed this flag before it went out, so only a send by template id checks it here.
-        if addressed_by != "template_key" and not _flag_enabled(self.team, EMAIL_FROM_CODE_FLAG):
-            return
         transaction.on_commit(lambda: self._report_first_code_send(key, addressed_by))
 
     def _report_first_code_send(self, key: ProjectSecretAPIKey, addressed_by: str) -> None:
@@ -1475,6 +1524,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             logger.warning("Failed to capture transactional email usage event", error=str(e))
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_templates"})
 @extend_schema_view(
     retrieve=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
     update=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
@@ -1511,7 +1561,7 @@ class MessageTemplatesViewSet(
 
     def get_throttles(self):
         if self.action == "send":
-            return transactional_email_throttles(self.team_id)
+            return [TransactionalEmailSendThrottle(self.team_id)]
         return super().get_throttles()
 
     def read_object(self) -> MessageTemplateRow | None:
@@ -1692,8 +1742,6 @@ class MessageTemplatesViewSet(
                 )
 
             new_design = apply_design_operations(design, operations)
-            # The new email editor's document describes the design from before these edits.
-            new_design.pop("emailDocument", None)
             for warning in validate_design(new_design):
                 logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 
@@ -1739,8 +1787,6 @@ class MessageTemplatesViewSet(
     @action(detail=True, methods=["POST"], pagination_class=None, required_scopes=[TRANSACTIONAL_EMAIL_SEND_SCOPE])
     def send(self, request: Any, *args: Any, **kwargs: Any) -> Response:
         self._end_request_validation()
-        with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
         return self._queue_transactional_email(request, template)
@@ -1780,8 +1826,6 @@ class MessageTemplatesViewSet(
             )
         if template.type == "push":
             require_transactional_push_api(self.team)
-        else:
-            self._require_transactional_email_flag()
         was_transactional = template.transactional_hog_flow_id is not None
         # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
         # when the linked workflow was deleted.
@@ -1818,7 +1862,9 @@ class MessageTemplatesViewSet(
         return Response(data)
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    schema_docs_order = MessagingDocsOrder.SEND
     scope_object = "hog_flow"
     permission_classes = [IsAuthenticated]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
@@ -1829,7 +1875,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
     records_have_object_access_rules = False
 
     def get_throttles(self):
-        return transactional_email_throttles(self.team_id)
+        return [TransactionalEmailSendThrottle(self.team_id)]
 
     def read_object(self) -> MessageTemplateRow | None:
         # The `email` action names its template in the request body, not in the URL.
@@ -1865,7 +1911,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         if "template_key" in request.validated_data:
             return self._send_code_email(request)
         with transactional_email_stage("feature_flag"):
-            self._require_transactional_email_flag()
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
         with transactional_email_stage("template_lookup"):
             template = self.get_object()
@@ -1873,7 +1918,6 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
 
     def _send_code_email(self, request: Any) -> Response:
         with transactional_email_stage("feature_flag"):
-            require_email_from_code(self.team)
             self._check_scheduled_at(request.validated_data.get("scheduled_at"))
         data = request.validated_data
         self._require_code_email_access(data["template_key"])
@@ -1917,6 +1961,8 @@ def code_email(data: Mapping[str, Any]) -> CodeEmail:
         cc=tuple(data.get("cc") or ()),
         bcc=tuple(data.get("bcc") or ()),
         attachments=tuple(EmailAttachment(**attachment) for attachment in data.get("attachments") or ()),
+        headers=tuple((data.get("headers") or {}).items()),
+        tags=tuple((data.get("tags") or {}).items()),
     )
 
 

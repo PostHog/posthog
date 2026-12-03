@@ -37,6 +37,17 @@ export const DataModelingJobRunModeEnumApi = {
     Incremental: 'incremental',
 } as const
 
+export type MaterializationRunTriggerEnumApi =
+    (typeof MaterializationRunTriggerEnumApi)[keyof typeof MaterializationRunTriggerEnumApi]
+
+export const MaterializationRunTriggerEnumApi = {
+    Manual: 'manual',
+    Scheduled: 'scheduled',
+    Endpoint: 'endpoint',
+    PropertySync: 'property_sync',
+    Unknown: 'unknown',
+} as const
+
 export interface DataModelingJobApi {
     readonly id: string
     /** @nullable */
@@ -64,6 +75,8 @@ export interface DataModelingJobApi {
      * @nullable
      */
     readonly full_refresh_reason: string | null
+    /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+    readonly trigger: MaterializationRunTriggerEnumApi | null
     readonly rows_materialized: number
     /** @nullable */
     readonly error: string | null
@@ -430,6 +443,24 @@ export const DatasetEnumApi = {
     Persons: 'persons',
 } as const
 
+/**
+ * * `in_sync` - in_sync
+ * * `behind` - behind
+ * * `failing` - failing
+ * * `not_in_warehouse` - not_in_warehouse
+ * * `paused` - paused
+ */
+export type ManagedWarehouseLandingStateEnumApi =
+    (typeof ManagedWarehouseLandingStateEnumApi)[keyof typeof ManagedWarehouseLandingStateEnumApi]
+
+export const ManagedWarehouseLandingStateEnumApi = {
+    InSync: 'in_sync',
+    Behind: 'behind',
+    Failing: 'failing',
+    NotInWarehouse: 'not_in_warehouse',
+    Paused: 'paused',
+} as const
+
 export interface ManagedWarehouseDatasetStatusApi {
     /** Warehouse dataset represented by this status.
      *
@@ -464,6 +495,44 @@ export interface ManagedWarehouseDatasetStatusApi {
      * @nullable
      */
     last_updated_at: string | null
+    /** Whether this dataset's data has landed in the warehouse: in_sync, behind, failing or not_in_warehouse.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /** Number of backfill partitions whose latest run failed. */
+    failed_partitions: number
+    /**
+     * Error from the failed partition named in current_partition, when one failed.
+     * @nullable
+     */
+    last_error: string | null
+    /**
+     * When a backfill partition most recently completed, or null if none completed.
+     * @nullable
+     */
+    last_completed_at: string | null
+    /**
+     * Most recent day covered by a completed daily backfill partition, or null if none completed.
+     * @nullable
+     */
+    latest_day_loaded: string | null
+}
+
+export interface ManagedWarehouseLandingCountsApi {
+    /** Schemas whose latest import is applied to the warehouse. */
+    in_sync: number
+    /** Schemas with an import waiting or being applied. */
+    behind: number
+    /** Schemas whose latest warehouse workflow failed. */
+    failing: number
+    /** Schemas never applied to the warehouse. */
+    not_in_warehouse: number
+    /** Schemas with sync paused. */
+    paused: number
 }
 
 export interface ManagedWarehouseSourceSummaryApi {
@@ -498,6 +567,23 @@ export interface ManagedWarehouseSourceSummaryApi {
      * @nullable
      */
     last_synced_at: string | null
+    /** Rolled-up landing state across this source's schemas, worst first: failing, behind, not_in_warehouse, in_sync, paused.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /** Number of this source's schemas in each landing state. */
+    landing_counts: ManagedWarehouseLandingCountsApi
+    /**
+     * Oldest time an upstream import started waiting for the warehouse, or null if nothing is waiting.
+     * @nullable
+     */
+    pending_since: string | null
+    /** Number of active schemas whose upstream source sync is currently failing. */
+    sync_failed_schemas: number
 }
 
 export interface ManagedWarehouseSourcesStatusApi {
@@ -534,6 +620,26 @@ export interface ManagedWarehouseDataStatusResponseApi {
     sources: ManagedWarehouseSourcesStatusApi
     /** When this status snapshot was generated. */
     generated_at: string
+}
+
+export interface ManagedWarehouseLandingHistoryBucketApi {
+    /** Calendar day in the project timezone. */
+    date: string
+    /** Copy or register workflow attempts for imported sources that completed on this day. */
+    source_succeeded: number
+    /** Copy or register workflow attempts for imported sources that failed on this day. */
+    source_failed: number
+    /** Events and persons backfill partitions whose latest outcome was completed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+    backfill_succeeded: number
+    /** Events and persons backfill partitions whose latest outcome was failed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+    backfill_failed: number
+}
+
+export interface ManagedWarehouseLandingHistoryResponseApi {
+    /** Number of days covered by the buckets. */
+    days: number
+    /** One bucket per calendar day, oldest first, zero filled. */
+    buckets: ManagedWarehouseLandingHistoryBucketApi[]
 }
 
 export interface ManagedWarehouseMonitoringWarehouseApi {
@@ -832,6 +938,44 @@ export interface ManagedWarehouseSourceTableStatusApi {
      * @nullable
      */
     last_synced_at: string | null
+    /** Whether the latest upstream import has landed in the warehouse: in_sync, behind, failing, not_in_warehouse or paused.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /**
+     * When an upstream import started waiting for the warehouse to apply it, or null if nothing is waiting.
+     * @nullable
+     */
+    pending_since: string | null
+    /**
+     * When the latest copy or register workflow finished, or null if it has not.
+     * @nullable
+     */
+    workflow_finished_at: string | null
+    /**
+     * Error from the latest copy or register workflow, only when that workflow failed.
+     * @nullable
+     */
+    workflow_error: string | null
+    /**
+     * Status of the upstream source sync for this table.
+     * @nullable
+     */
+    sync_status: string | null
+    /**
+     * Error from the upstream source sync, only when that sync is failing.
+     * @nullable
+     */
+    sync_error: string | null
+    /**
+     * Rows imported by the most recent completed upstream sync, or null if none.
+     * @nullable
+     */
+    last_sync_rows: number | null
 }
 
 export interface ManagedWarehouseSourceSchemasResponseApi {
@@ -1079,12 +1223,8 @@ export interface PipelineRowsStatsResponseApi {
      * @nullable
      */
     billing_period_end: string | null
-    /** Rows synced in the billing period, billed and not yet billed. */
+    /** Billable rows this project synced in the billing period. Other projects in the organization are not counted. */
     total_rows: number
-    /** Rows billing has already counted. */
-    tracked_billing_rows: number
-    /** Rows synced since billing last counted. */
-    pending_billing_rows: number
     /** Rows written by materialized view runs in the billing period. */
     materialized_rows_in_billing_period: number
     /** Rows synced in the billing period, keyed by source id. */
@@ -1392,6 +1532,483 @@ export interface DataWarehouseManagedViewSetUpdateResponseApi {
     kind: DataWarehouseManagedViewSetKindEnumApi
 }
 
+/**
+ * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+ * @nullable
+ */
+export type QueryEstimateRequestApiVariables = { [key: string]: unknown } | null
+
+/**
+ * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+ * @nullable
+ */
+export type QueryEstimateRequestApiFilters = { [key: string]: unknown } | null
+
+export interface QueryEstimateRequestApi {
+    /**
+     * The SQL editor query to estimate, HogQL or raw Trino SQL.
+     * @maxLength 100000
+     */
+    query: string
+    /** True when the query is raw Trino SQL. False when it is HogQL. */
+    send_raw_query?: boolean
+    /**
+     * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+     * @nullable
+     */
+    variables?: QueryEstimateRequestApiVariables
+    /**
+     * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+     * @nullable
+     */
+    filters?: QueryEstimateRequestApiFilters
+}
+
+export interface QueryEstimateTableApi {
+    /** Trino catalog the query reads. */
+    catalog: string
+    /** Schema the table lives in. */
+    schema: string
+    /** Table name. */
+    table: string
+    /**
+     * Bytes of live data files, or null when the table is not in the storage listing.
+     * @nullable
+     */
+    size_bytes: number | null
+    /** Whether the query limits at least one column of this table. */
+    has_filter: boolean
+}
+
+/**
+ * * `no_filter_on_large_table` - No filter on a large table
+ * * `exceeds_cap` - Exceeds the per-query cap
+ * * `size_unknown` - Size unknown
+ */
+export type QueryEstimateWarningEnumApi = (typeof QueryEstimateWarningEnumApi)[keyof typeof QueryEstimateWarningEnumApi]
+
+export const QueryEstimateWarningEnumApi = {
+    NoFilterOnLargeTable: 'no_filter_on_large_table',
+    ExceedsCap: 'exceeds_cap',
+    SizeUnknown: 'size_unknown',
+} as const
+
+export interface QueryEstimateResponseApi {
+    /** Tables the query reads. */
+    tables: QueryEstimateTableApi[]
+    /**
+     * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
+     * @nullable
+     */
+    upper_bound_bytes: number | null
+    /**
+     * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
+     * @nullable
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    estimated_cost_usd: string | null
+    /**
+     * The organization's per-query scan cap, or null for no cap.
+     * @nullable
+     */
+    cap_bytes: number | null
+    /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
+    exceeds_cap: boolean
+    /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
+    complete: boolean
+    /** Things to check before running the query. */
+    warnings: QueryEstimateWarningEnumApi[]
+}
+
+export interface ConsoleErrorApi {
+    /** What went wrong and what to do next. */
+    error: string
+}
+
+/**
+ * * `root` - Root
+ * * `project_reader` - Project, read only
+ * * `project_user` - Project, read and write
+ * * `other` - Other
+ */
+export type LoginKindEnumApi = (typeof LoginKindEnumApi)[keyof typeof LoginKindEnumApi]
+
+export const LoginKindEnumApi = {
+    Root: 'root',
+    ProjectReader: 'project_reader',
+    ProjectUser: 'project_user',
+    Other: 'other',
+} as const
+
+export interface WarehouseLoginApi {
+    /** Trino user name of the login. */
+    username: string
+    /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+     *
+     * * `root` - Root
+     * * `project_reader` - Project, read only
+     * * `project_user` - Project, read and write
+     * * `other` - Other */
+    kind: LoginKindEnumApi
+    /**
+     * Project a project login is limited to.
+     * @nullable
+     */
+    team_id: number | null
+    /** What the login can do, for example Read only · Project name. */
+    scope_label: string
+    /** Whether the login is switched off. */
+    disabled: boolean
+    /**
+     * When the login was created.
+     * @nullable
+     */
+    created_at: string | null
+    /**
+     * When the login last changed.
+     * @nullable
+     */
+    updated_at: string | null
+    /**
+     * Queries the login ran in the last 30 days. Null when the activity is unknown.
+     * @nullable
+     */
+    queries_30d: number | null
+    /**
+     * Bytes billed to the login in the last 30 days. Null when the activity is unknown.
+     * @nullable
+     */
+    billable_bytes_30d: number | null
+}
+
+export interface WarehouseLoginListApi {
+    /** Every login of the warehouse, by name. */
+    logins: WarehouseLoginApi[]
+}
+
+/**
+ * * `reader` - Read only
+ * * `user` - Read and write
+ */
+export type LoginModeEnumApi = (typeof LoginModeEnumApi)[keyof typeof LoginModeEnumApi]
+
+export const LoginModeEnumApi = {
+    Reader: 'reader',
+    User: 'user',
+} as const
+
+export interface CreateLoginRequestApi {
+    /**
+     * Project the login is limited to.
+     * @minimum 1
+     */
+    team_id: number
+    /** reader can only read the project's data. user can also write to it.
+     *
+     * * `reader` - Read only
+     * * `user` - Read and write */
+    mode: LoginModeEnumApi
+}
+
+export interface WarehouseLoginCredentialApi {
+    /** The login. */
+    login: WarehouseLoginApi
+    /** The new password. It is shown once and PostHog does not keep it, so copy it now. */
+    password: string
+}
+
+export interface PatchedUpdateLoginRequestApi {
+    /** True switches the login off. False switches it back on. */
+    disabled?: boolean
+}
+
+/**
+ * * `FINISHED` - Finished
+ * * `FAILED` - Failed
+ */
+export type QueryHistoryStateEnumApi = (typeof QueryHistoryStateEnumApi)[keyof typeof QueryHistoryStateEnumApi]
+
+export const QueryHistoryStateEnumApi = {
+    Finished: 'FINISHED',
+    Failed: 'FAILED',
+} as const
+
+export interface QueryHistoryRowApi {
+    /** Row id, used as the page cursor. */
+    id: number
+    /** Trino query id. */
+    query_id: string
+    /** Trino user that ran the query. */
+    principal: string
+    /** Readable name for the principal. */
+    principal_label: string
+    /**
+     * Project the query ran for, when known.
+     * @nullable
+     */
+    team_id: number | null
+    /** Client source that sent the query. */
+    source: string
+    /** Readable name for the source. */
+    source_label: string
+    /** Final Trino state.
+     *
+     * * `FINISHED` - Finished
+     * * `FAILED` - Failed */
+    state: QueryHistoryStateEnumApi
+    /**
+     * Trino error code of a failed query.
+     * @nullable
+     */
+    error_code: string | null
+    /**
+     * Trino error type of a failed query.
+     * @nullable
+     */
+    error_type: string | null
+    /**
+     * When the query was created.
+     * @nullable
+     */
+    created_at: string | null
+    /**
+     * When the query completed.
+     * @nullable
+     */
+    completed_at: string | null
+    /**
+     * Wall time in milliseconds.
+     * @nullable
+     */
+    elapsed_ms: number | null
+    /**
+     * Time spent queued in milliseconds.
+     * @nullable
+     */
+    queued_ms: number | null
+    /** Logical bytes the query scanned. */
+    logical_bytes_scanned: number
+    /** Whether the query counts toward billing. */
+    billable: boolean
+    /** Bytes billed for the query: the scanned bytes when billable, else 0. */
+    billable_bytes: number
+    /**
+     * CPU seconds the query used.
+     * @nullable
+     */
+    cpu_seconds: number | null
+    /** SQL text of the query. */
+    query: string
+    /**
+     * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    estimated_cost_usd: string
+}
+
+export interface QueryHistoryResponseApi {
+    /** Queries, newest first. */
+    queries: QueryHistoryRowApi[]
+    /**
+     * Pass as cursor to get the next page. Null on the last page.
+     * @nullable
+     */
+    next_cursor: string | null
+}
+
+export interface CancelQueryRequestApi {
+    /** The principal the caller saw on the query. Members who are not organization admins may only cancel queries of their own SQL editor principal. */
+    principal?: string
+}
+
+export interface CancelQueryResponseApi {
+    /** Always cancel_requested. Trino stops the query shortly after. */
+    status: string
+}
+
+export interface ConsoleSettingsApi {
+    /**
+     * Largest number of bytes a single SQL editor query may scan, or null for no cap.
+     * @nullable
+     */
+    max_scan_bytes_per_query: number | null
+    /**
+     * Monthly budget in USD, or null for none.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_budget_usd: string | null
+}
+
+export interface PatchedConsoleSettingsUpdateApi {
+    /**
+     * Largest number of bytes a single SQL editor query may scan, at least 1 GiB. Null removes the cap.
+     * @minimum 1073741824
+     * @maximum 2147483647
+     * @nullable
+     */
+    max_scan_bytes_per_query?: number | null
+    /**
+     * Monthly budget in USD, more than 0. Null removes the budget.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_budget_usd?: string | null
+}
+
+/**
+ * Maintenance status as the control plane reports it. Null when it could not be read.
+ * @nullable
+ */
+export type StorageResponseApiMaintenance = { [key: string]: unknown } | null
+
+export interface StorageTableApi {
+    /** Schema the table lives in. */
+    schema: string
+    /** Table name. */
+    table: string
+    /** Bytes of live data files. */
+    data_bytes: number
+    /** Bytes of delete files not yet compacted away. */
+    delete_bytes: number
+    /** Number of data files. */
+    file_count: number
+    /** Number of rows. */
+    row_count: number
+    /**
+     * When the table last changed.
+     * @nullable
+     */
+    last_modified_at: string | null
+}
+
+export interface StorageResponseApi {
+    /** Storage per table. */
+    tables: StorageTableApi[]
+    /** Bytes stored across all tables. */
+    total_bytes: number
+    /** Files waiting to be deleted from object storage. */
+    pending_deletion_files: number
+    /**
+     * When the catalog was read.
+     * @nullable
+     */
+    read_at: string | null
+    /**
+     * Maintenance status as the control plane reports it. Null when it could not be read.
+     * @nullable
+     */
+    maintenance: StorageResponseApiMaintenance
+}
+
+export interface UsageComputeApi {
+    /** Bytes billed for compute this period, failed queries included. */
+    billable_bytes: number
+    /** The part of the billed bytes that failed or was canceled. */
+    failed_billable_bytes: number
+    /** Logical bytes scanned this period. */
+    logical_bytes: number
+    /** Number of queries run this period. */
+    queries: number
+    /** Billable bytes included free each month. */
+    free_bytes: number
+    /**
+     * Estimated compute cost in USD after the free tier.
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    estimated_cost_usd: string
+}
+
+export interface UsageStorageApi {
+    /**
+     * Storage used this period, in GiB-months.
+     * @pattern ^-?\d{0,18}(?:\.\d{0,6})?$
+     */
+    gib_months: string
+    /** Average bytes stored over the period. */
+    average_bytes: number
+    /**
+     * GiB-months of storage included free each month.
+     * @pattern ^-?\d{0,18}(?:\.\d{0,6})?$
+     */
+    free_gib_months: string
+    /**
+     * Estimated storage cost in USD after the free tier.
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    estimated_cost_usd: string
+}
+
+export interface UsageDailyApi {
+    /** UTC day. */
+    date: string
+    /** Bytes billed for compute that day. */
+    billable_bytes: number
+    /** Number of queries run that day. */
+    queries: number
+    /** Average bytes stored that day. */
+    storage_average_bytes: number
+}
+
+export interface UsageBreakdownApi {
+    /** Raw group key: a client source, a Trino principal, or a project id. */
+    key: string
+    /** Readable name for the key. */
+    label: string
+    /** Number of queries in the group. */
+    queries: number
+    /** Bytes billed for compute in the group. */
+    billable_bytes: number
+    /**
+     * The group's share of the compute cost after the free tier, in proportion to billable bytes.
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    estimated_cost_share_usd: string
+}
+
+export interface UsageBudgetApi {
+    /**
+     * Monthly budget in USD, or null when none is set.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_budget_usd: string | null
+    /**
+     * Estimated spend divided by the budget (1 is the whole budget), or null without a budget.
+     * @nullable
+     * @pattern ^-?\d{0,16}(?:\.\d{0,4})?$
+     */
+    share_used: string | null
+}
+
+export interface UsageSummaryApi {
+    /** First day of the period. */
+    period_start: string
+    /** First day after the period. */
+    period_end: string
+    /** Compute usage and estimated cost. */
+    compute: UsageComputeApi
+    /** Storage usage and estimated cost. */
+    storage: UsageStorageApi
+    /**
+     * Estimated compute plus storage cost so far this period, in USD.
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    total_estimated_cost_usd: string
+    /**
+     * Estimated cost for the whole month at the current pace. Null unless the period is the current month.
+     * @nullable
+     * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+     */
+    forecast_total_usd: string | null
+    /** One entry for every day of the period up to today. */
+    daily: UsageDailyApi[]
+    /** The 20 biggest groups, plus an Other row for the rest. */
+    breakdown: UsageBreakdownApi[]
+    /** Spend against the monthly budget. */
+    budget: UsageBudgetApi
+}
+
 export interface QueryTabStateApi {
     readonly id: string
     /**
@@ -1580,6 +2197,17 @@ export interface PatchedWarehouseColumnAnnotationApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -1623,6 +2251,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -2418,6 +3051,72 @@ export interface SavedQueryMaterializeApi {
      * * `7day` - 7day
      * * `30day` - 30day */
     sync_frequency?: MaterializeSyncFrequencyEnumApi
+}
+
+/**
+ * Body of the `rename` action.
+ */
+export interface SavedQueryRenameRequestApi {
+    /** The model's new name. */
+    name: string
+    /** The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made. */
+    plan_token: string
+}
+
+/**
+ * Body of the `rename_plan` action.
+ */
+export interface SavedQueryRenamePlanRequestApi {
+    /** The model's new name. */
+    name: string
+}
+
+export interface SavedQueryRenameRewriteApi {
+    /** Id of the model whose query the rename updates. */
+    id: string
+    /** Name of that model. */
+    name: string
+    /** The model's SQL now. */
+    before: string
+    /** The model's SQL after the rename. Only the references change. */
+    after: string
+}
+
+export interface SavedQueryRenameBlockedApi {
+    /** Id of the model whose query cannot be updated. */
+    id: string
+    /** Name of that model. */
+    name: string
+    /** Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, or the updated SQL could not be proven equivalent to the original. */
+    reason: string
+}
+
+export interface SavedQueryRenameJoinApi {
+    /** Id of the saved join the rename updates. */
+    id: string
+    /** Name of the join field on the source table. */
+    field_name: string
+    /** The join's source table now. */
+    source_table_name_before: string
+    /** The join's source table after the rename. */
+    source_table_name_after: string
+    /** The table the join joins now. */
+    joining_table_name_before: string
+    /** The table the join joins after the rename. */
+    joining_table_name_after: string
+}
+
+export interface SavedQueryRenamePlanApi {
+    /** The name the model is stored under after the rename. */
+    name: string
+    /** The models that read this model, with their SQL before and after. */
+    dependents: SavedQueryRenameRewriteApi[]
+    /** The models that read this model and whose SQL cannot be updated. The rename is refused while any model is blocked. */
+    blocked: SavedQueryRenameBlockedApi[]
+    /** The saved joins that name this model as their source or joining table. The rename changes that name to the new one. */
+    joins: SavedQueryRenameJoinApi[]
+    /** Send this back to the `rename` action to apply this plan. */
+    plan_token: string
 }
 
 /**
@@ -3287,6 +3986,24 @@ export const DataWarehouseJobStatsRetrieveDays = {
     Number30: 30,
 } as const
 
+export type DataWarehouseManagedWarehouseLandingHistoryRetrieveParams = {
+    /**
+     * Number of calendar days to return, ending today in the project timezone.
+     *
+     * * `7` - 7
+     * * `30` - 30
+     */
+    days?: DataWarehouseManagedWarehouseLandingHistoryRetrieveDays
+}
+
+export type DataWarehouseManagedWarehouseLandingHistoryRetrieveDays =
+    (typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays)[keyof typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays]
+
+export const DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = {
+    Number7: 7,
+    Number30: 30,
+} as const
+
 export type DataWarehouseManagedWarehouseMonitoringTimeseriesRetrieveParams = {
     /**
      * Allow-listed managed warehouse metric to retrieve.
@@ -3454,6 +4171,95 @@ export type InsightVariablesListParams = {
      */
     page?: number
 }
+
+export type ManagedWarehouseConsoleQueriesRetrieveParams = {
+    /**
+     * Cursor for the next page. Use next_cursor of the previous page.
+     * @minLength 1
+     */
+    cursor?: string
+    /**
+     * Only queries created at or after this time.
+     */
+    from?: string
+    /**
+     * Page size.
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number
+    /**
+     * Only queries run by this Trino principal.
+     * @minLength 1
+     */
+    principal?: string
+    /**
+     * Only queries from this client source.
+     * @minLength 1
+     */
+    source?: string
+    /**
+     * Only queries that finished or failed.
+     *
+     * * `FINISHED` - Finished
+     * * `FAILED` - Failed
+     * @minLength 1
+     */
+    state?: ManagedWarehouseConsoleQueriesRetrieveState
+    /**
+     * Only queries run for this project.
+     */
+    team_id?: number
+    /**
+     * Only queries created before this time.
+     */
+    to?: string
+}
+
+export type ManagedWarehouseConsoleQueriesRetrieveState =
+    (typeof ManagedWarehouseConsoleQueriesRetrieveState)[keyof typeof ManagedWarehouseConsoleQueriesRetrieveState]
+
+export const ManagedWarehouseConsoleQueriesRetrieveState = {
+    Finished: 'FINISHED',
+    Failed: 'FAILED',
+} as const
+
+export type ManagedWarehouseConsoleUsageRetrieveParams = {
+    /**
+     * How to break the compute spend down.
+     *
+     * * `source` - Source
+     * * `principal` - Principal
+     * * `team` - Project
+     * @minLength 1
+     */
+    group_by?: ManagedWarehouseConsoleUsageRetrieveGroupBy
+    /**
+     * UTC calendar month to report.
+     *
+     * * `current_month` - Current month
+     * * `last_month` - Last month
+     * @minLength 1
+     */
+    period?: ManagedWarehouseConsoleUsageRetrievePeriod
+}
+
+export type ManagedWarehouseConsoleUsageRetrieveGroupBy =
+    (typeof ManagedWarehouseConsoleUsageRetrieveGroupBy)[keyof typeof ManagedWarehouseConsoleUsageRetrieveGroupBy]
+
+export const ManagedWarehouseConsoleUsageRetrieveGroupBy = {
+    Source: 'source',
+    Principal: 'principal',
+    Team: 'team',
+} as const
+
+export type ManagedWarehouseConsoleUsageRetrievePeriod =
+    (typeof ManagedWarehouseConsoleUsageRetrievePeriod)[keyof typeof ManagedWarehouseConsoleUsageRetrievePeriod]
+
+export const ManagedWarehouseConsoleUsageRetrievePeriod = {
+    CurrentMonth: 'current_month',
+    LastMonth: 'last_month',
+} as const
 
 export type QueryTabStateListParams = {
     /**

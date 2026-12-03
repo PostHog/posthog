@@ -1,7 +1,10 @@
 import { dayjs } from 'lib/dayjs'
 import posthog from 'lib/posthog-typed'
-import type { ExperimentWarning, ExperimentWarningKey } from 'scenes/experiments/experimentLogic'
-import { isLegacyExperiment } from 'scenes/experiments/utils'
+import type {
+    ExperimentHealthLoadTrigger,
+    ExperimentWarning,
+    ExperimentWarningKey,
+} from 'scenes/experiments/experimentLogic'
 
 import type {
     ExperimentExposureCriteria,
@@ -10,6 +13,8 @@ import type {
     ExperimentExposureQueryResponse,
 } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
+
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from '../constants'
 import { getExperimentStatus } from '../experimentStatus'
@@ -55,6 +60,7 @@ export type ExperimentHealthFindingCode =
     | 'result_ready'
     | 'flag_shared'
     | 'stale_experiment'
+    | 'exposure_rows_left_out'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
@@ -82,6 +88,10 @@ export type ExperimentHealthFindingActionKind =
     | 'end_experiment'
     | 'freeze_exposure'
     | 'move_start_date'
+    | 'show_setup_code'
+
+// pinned: `rating` property values, for the same reason as the codes above.
+export type ExperimentHealthFindingRating = 'up' | 'down'
 
 const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentHealthFindingCode> = {
     running_but_flag_disabled: 'flag_off_while_running',
@@ -96,7 +106,7 @@ const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new S
 )
 
 // pinned: `opened_from` property values of `experiment health checks opened`.
-export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab'
+export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab' | 'exposures_card'
 
 // pinned: `health_ui` property values. Insights compare the server's findings with the separate warnings on them.
 // 'panel' means the page shows the server's findings: in the health tab, with a count of the issues in the chip
@@ -224,6 +234,34 @@ export function captureExperimentHealthFindingActedOn(
     })
 }
 
+export function captureExperimentHealthFindingRated(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    rating: ExperimentHealthFindingRating
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding rated', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        rating,
+    })
+}
+
+/** The note a reader adds to a thumbs down. The `rated` event already counts the rating, so this one adds only the why. */
+export function captureExperimentHealthFindingNoteSent(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    note: string
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding note sent', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        // The reader's own words. It is the only free text on the finding events, and the reader chose to send it.
+        note,
+    })
+}
+
 export function captureExperimentHealthChecksOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
@@ -315,6 +353,7 @@ export function captureExperimentHealthChecked(
         health_findings: findings?.map(trackedHealthFinding) ?? null,
         health_finding_count: findings?.length ?? null,
         health_checks: trackedHealthChecks(health?.checks),
+        oldest_check_data_age_hours: oldestCheckDataAgeHours(health?.checks),
         flag_state_browser: browserWarning?.key ?? null,
         // The server sends the warning key as the subcode. A finding without one still differs from no finding.
         flag_state_server: flagStateFinding ? (flagStateFinding.subcode ?? flagStateFinding.code) : null,
@@ -323,12 +362,22 @@ export function captureExperimentHealthChecked(
     })
 }
 
+/** How many hours before now the oldest data that a check read ends. Null without checks. */
+function oldestCheckDataAgeHours(checks: ExperimentHealthCheckResultApi[] | undefined): number | null {
+    if (!checks?.length) {
+        return null
+    }
+    const oldest = Math.min(...checks.map(({ as_of }) => dayjs(as_of).valueOf()))
+    return Math.round(dayjs().diff(oldest, 'hour', true))
+}
+
 export function captureExperimentHealthRechecked(
     experiment: Experiment,
     before: ExperimentHealthApi | null,
     after: ExperimentHealthApi | null,
     healthUi: ExperimentHealthUi,
-    changedInputs: string[] | null
+    changedInputs: string[] | null,
+    trigger: ExperimentHealthLoadTrigger
 ): void {
     const keysBefore = before ? healthFindingKeys(before) : null
     const keysAfter = after ? healthFindingKeys(after) : null
@@ -338,6 +387,7 @@ export function captureExperimentHealthRechecked(
         experiment_status: getExperimentStatus(experiment),
         health_ui: healthUi,
         request_failed: after === null,
+        trigger,
         changed_inputs: changedInputs,
         health_findings: after?.findings.map(trackedHealthFinding) ?? null,
         resolved_findings: keysBefore && keysAfter ? keysBefore.filter((key) => !keysAfter.includes(key)) : null,

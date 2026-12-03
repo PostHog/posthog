@@ -305,6 +305,15 @@ class TestSendGridImport(BaseTest):
         assert any("A/B test" in note for note in items["From a design"]["notes"])
         assert any("example.com/leave" in note for note in items["From a design"]["notes"])
 
+    @parameterized.expand([("with_groups_step", ["suppression_groups", "single_sends"]), ("alone", ["single_sends"])])
+    def test_a_single_send_takes_the_category_its_group_reuses(self, _name: str, steps: list[str]) -> None:
+        existing = MessageCategory.objects.create(team_id=self.team.id, key="own_updates", name="product  Updates")
+
+        self._run(steps)
+
+        scheduled = MessageTemplate.objects.get(team_id=self.team.id, name="November news")
+        assert str(scheduled.message_category_id) == str(existing.id)
+
     def test_a_single_send_takes_its_own_sender_not_the_first_one_listed(self) -> None:
         self.state.account["single_sends"][0]["email_config"]["sender_id"] = 8
 
@@ -380,6 +389,8 @@ class TestSendGridImport(BaseTest):
         assert run.status == "completed"
         for step in ("single_sends", "lists"):
             assert run.progress[step]["warnings"] == [NO_MARKETING_CAMPAIGNS_NOTE]
+            assert run.progress[step]["skipped"] is True
+        assert "skipped" not in run.progress["templates"]
         assert not any(path.startswith("/v3/marketing/") for path in self._paths())
         assert len(self._suppressions()) == 6
         assert MessageTemplate.objects.filter(team_id=self.team.id).exists()
@@ -609,7 +620,10 @@ class TestSendGridImport(BaseTest):
         assert run.progress["templates"]["counts"]["already_present"] == 4
         assert run.status == "completed"
 
-    def test_an_empty_account_completes_with_nothing_imported(self) -> None:
+    @parameterized.expand([("empty_lists", False), ("null_results", True)])
+    def test_an_empty_account_completes_with_nothing_imported(self, _name: str, null_when_empty: bool) -> None:
+        self.state.null_when_empty = null_when_empty
+
         run = self._run(api_key=EMPTY_ACCOUNT_KEY)
 
         assert run.status == "completed"
@@ -902,7 +916,8 @@ class TestSendGridContacts(ClickhouseTestMixin, BaseTest):
         runs.run_step(self.team.id, run.id, "contacts", attempt=1)
 
         assert "Newsletter (from SendGrid)" in self._cohorts(run)
-        assert "Empty list wasn't imported" in run.progress["contacts"]["warnings"][0]
+        assert run.progress["contacts"]["warnings"][0].startswith("Empty list wasn't imported")
+        assert run.progress["contacts"]["warnings"][0].endswith("The list is empty in SendGrid.")
 
     def test_an_account_without_contacts_keeps_every_cohort(self) -> None:
         self.state.account["contact_count"] = {"contact_count": 0}
@@ -1172,7 +1187,9 @@ class TestSendGridContacts(ClickhouseTestMixin, BaseTest):
             runs.run_step(self.team.id, run.id, step, attempt=1)
 
         run.refresh_from_db()
-        assert run.progress["contacts"]["warnings"] == [NO_MARKETING_CAMPAIGNS_NOTE]
+        for step in ("contacts", "new_people"):
+            assert run.progress[step]["warnings"] == [NO_MARKETING_CAMPAIGNS_NOTE]
+            assert run.progress[step]["skipped"] is True
         assert not self.people.stored
         assert not self._export_requests()
 

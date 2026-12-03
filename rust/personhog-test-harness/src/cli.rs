@@ -183,6 +183,21 @@ pub struct GateArgs {
     #[arg(long, default_value_t = 1)]
     pub routers: u32,
 
+    /// SIGKILL one follower this long into the traffic phase and start it again at once,
+    /// the way a crashed pod comes back.
+    #[arg(long, value_parser = humantime::parse_duration)]
+    pub follower_crash_after: Option<Duration>,
+
+    /// Keep a writer paused by `--writer-pause-after` paused until the followed reads are
+    /// verified, so they are checked while Postgres does not hold the acked writes.
+    #[arg(long, default_value_t = false)]
+    pub verify_followers_before_writer_resume: bool,
+
+    /// Number of changelog followers to spawn. With any, the run also verifies that
+    /// every acked write is visible through a followed read.
+    #[arg(long, default_value_t = 0)]
+    pub followers: u32,
+
     /// Number of partitions (ignored with --external-router-url).
     #[arg(long, default_value_t = 4)]
     pub partitions: u32,
@@ -507,6 +522,11 @@ pub struct StackArgs {
     #[arg(long, default_value = "personhog_person_tmp")]
     pub pg_target_table: String,
 
+    /// Number of changelog followers to spawn. The stack's router then reads people
+    /// through them. Needs --pg-target-table posthog_person, as on the gate.
+    #[arg(long, default_value_t = 0)]
+    pub followers: u32,
+
     #[arg(long, default_value = "127.0.0.1:9092")]
     pub kafka_hosts: String,
 
@@ -556,6 +576,12 @@ pub struct TrafficArgs {
     /// Router serving the personhog stack under continuous test.
     #[arg(long, env = "TRAFFIC_ROUTER_URL")]
     pub router_url: String,
+
+    /// A router that reads people through changelog followers. With it set, every probe
+    /// write is read back there as a flag context: the reads are counted by who answered,
+    /// and a follower that was confirmed current after the ack must show the write.
+    #[arg(long, env = "TRAFFIC_FOLLOWER_ROUTER_URL")]
+    pub follower_router_url: Option<String>,
 
     /// Identity service under test: the epoch pool is created through
     /// get-or-create and rotated through the lifecycle delete saga, both

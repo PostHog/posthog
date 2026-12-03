@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 29 enabled ops
+ * PostHog API - MCP 30 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -67,6 +67,30 @@ export const FeatureFlagsCopyFlagsDependencyRequirementsCreateBody = () => zod.o
 })
 
 /**
+ * Delete the flag with a given key from several projects.
+ *
+ * Each project is independent: a failure in one does not stop or undo the others.
+ */
+export const OrgFeatureFlagsDeleteInProjectsParams = () => zod.object({
+    organization_id: zod
+        .string()
+        .describe(
+            "ID of the organization you're trying to access. To find the ID of the organization, make a call to \/api\/organizations\/."
+        ),
+})
+
+export const orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax = 50
+
+export const OrgFeatureFlagsDeleteInProjectsBody = () => zod.object({
+    feature_flag_key: zod.string().describe('Key of the feature flag to delete'),
+    project_ids: zod
+        .array(zod.number())
+        .min(1)
+        .max(orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax)
+        .describe('IDs of the projects to delete the flag from. All of them must belong to this organization.'),
+})
+
+/**
  * Create, read, update and delete feature flags. [See docs](https://posthog.com/docs/feature-flags) for more information on feature flags.
  *
  * If you're looking to use feature flags on your application, you can either use our JavaScript Library or our dedicated endpoint to check if feature flags are enabled for a given user.
@@ -106,7 +130,7 @@ export const FeatureFlagsListQueryParams = () => zod.object({
         .enum(['true'])
         .optional()
         .describe(
-            "When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored."
+            "When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored."
         ),
     evaluation_runtime: zod
         .enum(['all', 'client', 'server'])
