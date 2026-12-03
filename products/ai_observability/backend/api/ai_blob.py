@@ -1,6 +1,7 @@
 import re
 import threading
-from collections import deque
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
@@ -122,24 +123,36 @@ def _blob_headers(stored_content_type: str | None, content_length: int | None, e
 class _StreamSlots:
     def __init__(self) -> None:
         self.active = 0
+        self.active_by_team: Counter[int] = Counter()
         self.lock = threading.Lock()
-        # Releases from `_StreamSlot.__del__` that found the lock taken. The next reservation applies them.
-        self.deferred_releases: deque[None] = deque()
+        # Team ids of releases from `_StreamSlot.__del__` that found the lock taken. The next
+        # reservation applies them.
+        self.deferred_releases: deque[int] = deque()
 
-    def try_reserve(self) -> "_StreamSlot | None":
+    def try_reserve(self, team_id: int) -> "_StreamSlot | None":
         with self.lock:
             while self.deferred_releases:
-                self.deferred_releases.popleft()
-                self.active -= 1
-            if self.active >= settings.AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS:
+                self.free_while_locked(self.deferred_releases.popleft())
+            if (
+                self.active >= settings.AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS
+                or self.active_by_team[team_id] >= settings.AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT
+            ):
                 return None
             self.active += 1
-        return _StreamSlot(self)
+            self.active_by_team[team_id] += 1
+        return _StreamSlot(self, team_id)
+
+    def free_while_locked(self, team_id: int) -> None:
+        self.active -= 1
+        self.active_by_team[team_id] -= 1
+        if self.active_by_team[team_id] <= 0:
+            del self.active_by_team[team_id]
 
 
 class _StreamSlot:
-    def __init__(self, slots: _StreamSlots) -> None:
+    def __init__(self, slots: _StreamSlots, team_id: int) -> None:
         self._slots = slots
+        self._team_id = team_id
         self._released = False
 
     def release(self) -> None:
@@ -147,7 +160,7 @@ class _StreamSlot:
             if self._released:
                 return
             self._released = True
-            self._slots.active -= 1
+            self._slots.free_while_locked(self._team_id)
 
     def __del__(self) -> None:
         # Django's ASGI handler can drop a response without closing it, for example when the client
@@ -158,14 +171,15 @@ class _StreamSlot:
         self._released = True
         if self._slots.lock.acquire(blocking=False):
             try:
-                self._slots.active -= 1
+                self._slots.free_while_locked(self._team_id)
             finally:
                 self._slots.lock.release()
         else:
-            self._slots.deferred_releases.append(None)
+            self._slots.deferred_releases.append(self._team_id)
 
 
 _stream_slots = _StreamSlots()
+_blob_io_executor = ThreadPoolExecutor(max_workers=settings.AI_BLOB_STREAM_THREADS, thread_name_prefix="ai-blob-io")
 
 
 class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -215,13 +229,16 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self._content_is_restricted(request):
             raise PermissionDenied("You do not have access to AI content properties.")
         etag = f'"{hash}"'
+        key = blob_key(self.team_id, hash)
         precondition = _precondition_response(request, etag)
         if precondition is not None:
+            # A 304 would keep a deleted blob alive in the client's cache.
+            if precondition.status_code == 304 and not self._blob_exists(key):
+                return _bodiless_response(404)
             return precondition
-        key = blob_key(self.team_id, hash)
         if request.method == "HEAD":
             return self._head_response(key, etag)
-        slot = _stream_slots.try_reserve()
+        slot = _stream_slots.try_reserve(self.team_id)
         if slot is None:
             return _bodiless_response(503, {"Retry-After": STREAM_RETRY_AFTER_SECONDS})
         try:
@@ -256,12 +273,15 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             finally:
                 slot.release()
 
-        body = ClosableAsyncStream(stream.chunks, close=close)
+        body = ClosableAsyncStream(stream.chunks, close=close, executor=_blob_io_executor)
         try:
             return self._blob_response(stream, body, etag)
         except BaseException:
             body.close()
             raise
+
+    def _blob_exists(self, key: str) -> bool:
+        return object_storage.head_object_strict(key, bucket=settings.AI_BLOB_S3_BUCKET) is not None
 
     def _head_response(self, key: str, etag: str) -> HttpResponse:
         metadata = object_storage.head_object_strict(key, bucket=settings.AI_BLOB_S3_BUCKET)
