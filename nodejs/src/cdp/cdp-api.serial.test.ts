@@ -6172,6 +6172,11 @@ describe('CDP API', () => {
                         .mockImplementation(
                             (ids) => new Promise((resolve) => (answerLookup = () => resolve(ids.map(() => null))))
                         )
+                    const podProduce = jest.spyOn(pod['emailStatusService']['outputs'], 'produce')
+                    const podRows = () =>
+                        podProduce.mock.calls
+                            .filter(([output]) => output === 'email_status')
+                            .map(([, message]) => parseJSON(message.value!.toString()))
                     const releaseLogSlot = pod['transactionalEmailRefusalLogCapacity'].admit(team.id)!
                     const unlogged = recipient(`bo-${new UUIDT().toString()}@example.com`)
                     const logged = recipient(`ada-${new UUIDT().toString()}@example.com`)
@@ -6185,7 +6190,7 @@ describe('CDP API', () => {
                     expect(lookup).toHaveBeenCalledTimes(1)
                     await waitForExpect(() =>
                         expect(
-                            emailStatusRows()
+                            podRows()
                                 .filter((row) => row.recipient === logged.to)
                                 .map((row) => [row.status, row.reason])
                         ).toEqual([
@@ -6193,7 +6198,7 @@ describe('CDP API', () => {
                             ['failed', 'transactional_email_paused'],
                         ])
                     )
-                    expect(emailStatusRows().filter((row) => row.recipient === unlogged.to)).toEqual([])
+                    expect(podRows().filter((row) => row.recipient === unlogged.to)).toEqual([])
                 })
 
                 it.each([
