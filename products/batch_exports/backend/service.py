@@ -27,6 +27,7 @@ from temporalio.client import (
 )
 
 from posthog.dataclasses import frozen
+from posthog.storage.customer_s3 import AWSCredentials
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.schedule import (
     a_pause_schedule,
@@ -37,7 +38,6 @@ from posthog.temporal.common.schedule import (
     update_schedule,
 )
 
-from products.batch_exports.backend.facade.contracts import AWSCredentials
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
