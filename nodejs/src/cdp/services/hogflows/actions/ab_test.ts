@@ -55,7 +55,10 @@ export class ABTestHandler implements ActionHandler {
 
         const event = invocation.state.event
         // A trigger that matches the assignment event would otherwise enroll the person again, forever.
-        const ownAssignment = event.event === ASSIGNED_EVENT && event.properties?.$workflow_id === invocation.hogFlow.id
+        const ownAssignment =
+            event.event === ASSIGNED_EVENT &&
+            event.properties?.$workflow_id === invocation.hogFlow.id &&
+            event.properties?.$workflow_action_id === action.id
         const givenCount = event.properties?.$hog_function_execution_count
         // Anyone can capture this property, so a negative seed would otherwise outlast the cap.
         const captureChain =

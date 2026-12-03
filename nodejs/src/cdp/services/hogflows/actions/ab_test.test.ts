@@ -98,7 +98,6 @@ describe('ABTestHandler', () => {
 
     it.each([
         ['a variant added in the flag editor', 'third', null, 'control_step'],
-        ['a run its own assignment event triggered', 'test', { $workflow_id: 'own' }, 'test_step'],
         [
             'the tenth hop of workflows triggering on each other',
             'test',
@@ -108,11 +107,7 @@ describe('ABTestHandler', () => {
     ])('records no assignment for %s', async (_name, variant, triggerProperties, step) => {
         if (triggerProperties) {
             invocation.state.event.event = '$workflows_ab_test_assigned'
-            invocation.state.event.properties = {
-                ...triggerProperties,
-                $workflow_id:
-                    triggerProperties.$workflow_id === 'own' ? invocation.hogFlow.id : triggerProperties.$workflow_id,
-            }
+            invocation.state.event.properties = triggerProperties
         }
         const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant }))
 
@@ -121,6 +116,39 @@ describe('ABTestHandler', () => {
         expect(handled.nextAction?.id).toBe(step)
         expect(events).toEqual([])
     })
+
+    it.each([
+        ['records', 'ab_test_a', 1],
+        ['records no', 'ab_test_b', 0],
+    ])(
+        '%s assignment at step ab_test_b for a run that the assignment event of %s triggered',
+        async (_verb, triggerStep, recorded) => {
+            const hogFlow = new FixtureHogFlowBuilder()
+                .withWorkflow({
+                    actions: {
+                        ab_test_a: { type: 'ab_test', config: { experiment_id: 7 } },
+                        ab_test_b: { type: 'ab_test', config: { experiment_id: 8 } },
+                        end: { type: 'delay', config: { delay_duration: '2h' } },
+                    },
+                    edges: [
+                        { from: 'ab_test_a', to: 'ab_test_b', type: 'branch', index: 0 },
+                        { from: 'ab_test_a', to: 'ab_test_b', type: 'branch', index: 1 },
+                        { from: 'ab_test_b', to: 'end', type: 'branch', index: 0 },
+                        { from: 'ab_test_b', to: 'end', type: 'branch', index: 1 },
+                    ],
+                })
+                .build()
+            action = hogFlow.actions.find((a) => a.id === 'ab_test_b') as typeof action
+            invocation = createExampleHogFlowInvocation(hogFlow, {}, { distinct_id: 'person-distinct-id' })
+            invocation.state.currentAction = { id: action.id, startedAtTimestamp: Date.now() }
+            invocation.state.event.event = '$workflows_ab_test_assigned'
+            invocation.state.event.properties = { $workflow_id: hogFlow.id, $workflow_action_id: triggerStep }
+
+            const { events } = await run(new FakeAssignments(() => ({ flagKey: 'workflow-ab-b', variant: 'test' })))
+
+            expect(events).toHaveLength(recorded)
+        }
+    )
 
     it('retries a failed call after 10s and 60s, then fails the step', async () => {
         const assignments = new FakeAssignments(() => {

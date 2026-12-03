@@ -50,9 +50,10 @@ export class ABTestAssignmentService {
             throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
         }
         if (!evaluated) {
-            // The cached experiment row can be minutes stale, so read the flag's state fresh.
+            // The cached experiment row can be minutes stale, so read the flag's state fresh from the primary,
+            // since a lagging replica can still call a just-resumed flag inactive.
             const { rows } = await this.postgres.query<{ active: boolean }>(
-                PostgresUse.COMMON_READ,
+                PostgresUse.COMMON_WRITE,
                 `SELECT f.active FROM posthog_featureflag f
                  JOIN posthog_experiment e ON e.feature_flag_id = f.id
                  WHERE e.id = $1 AND e.team_id = $2`,

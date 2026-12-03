@@ -1,6 +1,6 @@
 import { mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
-import { PostgresRouter } from '~/common/utils/db/postgres'
+import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { FetchResponse } from '~/common/utils/request'
 
 import { ABTestAssignmentService } from './ab-test-assignment.service'
@@ -9,9 +9,13 @@ describe('ABTestAssignmentService', () => {
     const flagRow = { id: 7, team_id: 1, key: 'workflow-ab', api_token: 'phc_test' }
     const postgres = { query: jest.fn() } as unknown as PostgresRouter
     const flagIs = (cached: boolean, fresh: boolean) =>
-        (postgres.query as jest.Mock).mockImplementation((_use, _sql, _params, name) =>
+        // A lagging replica still answers with the cached state; only the primary has the fresh one.
+        (postgres.query as jest.Mock).mockImplementation((use, _sql, _params, name) =>
             Promise.resolve({
-                rows: name === 'fetchABTestExperimentFlags' ? [{ ...flagRow, active: cached }] : [{ active: fresh }],
+                rows:
+                    name === 'fetchABTestExperimentFlags'
+                        ? [{ ...flagRow, active: cached }]
+                        : [{ active: use === PostgresUse.COMMON_WRITE ? fresh : cached }],
             })
         )
 
