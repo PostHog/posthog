@@ -20,7 +20,7 @@ import {
     ProjectSecretAPIKeyScopePreset,
     scopeMatchesSearch,
 } from 'lib/scopes'
-import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { pathFromWindowToRoutes } from 'lib/utils/kea-router'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -458,8 +458,9 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
         openPresetFromUrl: () => {
             const { preset: presetValue, ...searchParams } = router.values.searchParams
             const onKeysPage =
-                removeProjectIdIfPresent(router.values.location.pathname) === urls.settings('project-secret-api-keys')
-            if (!presetValue || !onKeysPage || !values.keysLoaded) {
+                pathFromWindowToRoutes(decodeURI(router.values.location.pathname)) ===
+                urls.settings('project-secret-api-keys')
+            if (presetValue === undefined || !onKeysPage || !values.keysLoaded) {
                 return
             }
             router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)

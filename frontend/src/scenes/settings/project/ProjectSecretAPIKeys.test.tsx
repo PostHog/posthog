@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
@@ -187,9 +187,12 @@ describe('<ProjectSecretAPIKeys />', () => {
         }
     })
 
+    const keysUrl = urls.settings('project-secret-api-keys')
+
     it.each([
         {
             description: 'opens the create dialog on a known preset for an admin',
+            path: keysUrl,
             preset: 'transactional_email',
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
@@ -198,6 +201,7 @@ describe('<ProjectSecretAPIKeys />', () => {
         },
         {
             description: 'ignores an unknown preset',
+            path: keysUrl,
             preset: 'not_a_preset',
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
@@ -206,6 +210,7 @@ describe('<ProjectSecretAPIKeys />', () => {
         },
         {
             description: 'leaves the page as it is for a member',
+            path: keysUrl,
             preset: 'transactional_email',
             level: OrganizationMembershipLevel.Member,
             keyCount: 0,
@@ -214,6 +219,7 @@ describe('<ProjectSecretAPIKeys />', () => {
         },
         {
             description: 'leaves the page as it is at the key limit',
+            path: keysUrl,
             preset: 'transactional_email',
             level: OrganizationMembershipLevel.Admin,
             keyCount: MAX_PROJECT_API_KEYS_PER_PROJECT,
@@ -222,38 +228,65 @@ describe('<ProjectSecretAPIKeys />', () => {
         },
         {
             description: 'stays closed once the admin left the link before the keys loaded',
+            path: keysUrl,
             preset: 'transactional_email',
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: urls.settings('project'),
             expectsDialog: false,
         },
-    ])('$description from a ?preset= link', async ({ preset, level, keyCount, visitBeforeKeysLoad, expectsDialog }) => {
-        logic.unmount()
-        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
-        jest.spyOn(api.projectSecretApiKeys, 'list').mockResolvedValue(createKeys(keyCount))
-        jest.spyOn(api.projectSecretApiKeys, 'create').mockImplementation(async ({ label, scopes }) => ({
-            ...createKeys(1)[0],
-            id: 'created',
-            label,
-            scopes,
-        }))
-        router.actions.push(urls.settings('project-secret-api-keys'), { preset })
-        logic.mount()
-        if (visitBeforeKeysLoad) {
-            router.actions.push(visitBeforeKeysLoad)
-        }
-        render(<ProjectSecretAPIKeys />)
-        await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
+        {
+            description: 'opens the create dialog on a percent-encoded path for an admin',
+            path: keysUrl.replace('keys', '%6Beys'),
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            expectsDialog: true,
+        },
+        {
+            description: 'ignores an empty preset',
+            path: keysUrl,
+            preset: '',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            expectsDialog: false,
+        },
+    ])(
+        '$description from a ?preset= link',
+        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, expectsDialog }) => {
+            logic.unmount()
+            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
+            jest.spyOn(api.projectSecretApiKeys, 'list').mockResolvedValue(createKeys(keyCount))
+            jest.spyOn(api.projectSecretApiKeys, 'create').mockImplementation(async ({ label, scopes }) => ({
+                ...createKeys(1)[0],
+                id: 'created',
+                label,
+                scopes,
+            }))
+            router.actions.push(path, { preset })
+            logic.mount()
+            if (visitBeforeKeysLoad) {
+                router.actions.push(visitBeforeKeysLoad)
+            }
+            render(<ProjectSecretAPIKeys />)
+            await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
 
-        expect(router.values.searchParams).not.toHaveProperty('preset')
-        if (expectsDialog) {
-            expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
-            expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
-            fireEvent.click(screen.getByText('Create key'))
-            expect(await screen.findByText('transactional_email:write')).toBeInTheDocument()
-        } else {
-            expect(screen.queryByText('Create project secret API key', { selector: 'h3' })).not.toBeInTheDocument()
+            expect(router.values.searchParams).not.toHaveProperty('preset')
+            if (expectsDialog) {
+                expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
+                expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
+                fireEvent.click(screen.getByText('Create key'))
+                const createdRow = (await screen.findByText('transactional_email:write')).closest('tr')!
+                expect(
+                    within(createdRow)
+                        .getAllByText(/^[a-z_]+:(read|write)$/)
+                        .map((tag) => tag.textContent)
+                ).toEqual(['transactional_email:write'])
+            } else {
+                expect(screen.queryByText('Create project secret API key', { selector: 'h3' })).not.toBeInTheDocument()
+            }
         }
-    })
+    )
 })
