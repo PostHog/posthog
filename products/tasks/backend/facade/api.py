@@ -3683,7 +3683,7 @@ def _sync_task_options_after_state_patch(
         and not TaskOptions.is_waiting_warm_run(run.state)
         and TaskOptions.settings_of(old_state) != TaskOptions.settings_of(run.state)
     ):
-        transaction.on_commit(partial(Task.sync_options_from_latest_run, run.task_id))
+        transaction.on_commit(partial(Task.sync_options_from_latest_run, run.task_id), robust=True)
 
 
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
