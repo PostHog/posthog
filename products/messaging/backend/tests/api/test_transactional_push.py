@@ -462,16 +462,9 @@ class TestTransactionalPushSend(APIBaseTest):
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_token}")
         return client
 
-    @parameterized.expand(
-        [
-            ("push_scope", ["messaging:write"], "messaging", False),
-            ("workflow_scope", ["hog_flow:write"], "hog_flow", False),
-            ("personal_key_workflow_scope", ["hog_flow:write"], "hog_flow", True),
-        ]
-    )
-    def test_queues_the_push_for_the_person(
-        self, mock_post, _flag, capture, _name, scopes, authorized_by, personal_key
-    ):
+    @parameterized.expand([("project_secret_key", False), ("personal_key", True)])
+    def test_queues_the_push_for_the_person(self, mock_post, _flag, capture, _name, personal_key):
+        scopes = ["messaging:write"]
         mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
         if personal_key:
             client = APIClient()
@@ -500,16 +493,24 @@ class TestTransactionalPushSend(APIBaseTest):
             hashlib.sha256(b"user-1").hexdigest(),
         )
         properties = capture.call_args.kwargs["properties"]
-        assert (properties["outcome"], properties["authorized_by"]) == ("queued", authorized_by)
+        assert (properties["outcome"], properties["authorized_by"]) == ("queued", "messaging")
 
     @parameterized.expand(
         [
-            ("email_send_scope", ["transactional_email:write"]),
-            ("read_only_workflow_scope", ["hog_flow:read"]),
+            ("email_send_scope", ["transactional_email:write"], False),
+            ("read_only_workflow_scope", ["hog_flow:read"], False),
+            ("workflow_scope", ["hog_flow:write"], False),
+            ("personal_key_workflow_scope", ["hog_flow:write"], True),
         ]
     )
-    def test_a_key_without_the_push_scope_cannot_send(self, mock_post, _flag, _capture, _name, scopes):
-        response = self._psak_client(scopes).post(self.url, self.body, format="json")
+    def test_a_key_without_the_push_scope_cannot_send(self, mock_post, _flag, _capture, _name, scopes, personal_key):
+        if personal_key:
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.create_personal_api_key_with_scopes(scopes)}")
+        else:
+            client = self._psak_client(scopes)
+
+        response = client.post(self.url, self.body, format="json")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         mock_post.assert_not_called()
