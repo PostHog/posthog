@@ -36,6 +36,8 @@
         "selection.postmono.json": {
             "format": 1,
             "status": "ok",
+            "full_run": [],
+            "units": [],
             "sees_cascades": true,
             "subset": { "core": ["posthog/api/test/test_llm_analytics.py"] }
         },

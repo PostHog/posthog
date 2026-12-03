@@ -295,6 +295,13 @@ class ObligationBuilder:
         self.importers_walked = True
         for unit in self.inventory.ids:
             self.obligations.add(unit, "outside_selector", files)
+        graph = self.evidence.graph
+        if not graph.usable():
+            # The planner this policy replaced narrows a [shared] diff's units to the ones its import graph reaches, and
+            # keeps every unit when that graph is unavailable. So without a usable graph no unit may defer here either.
+            witness = f"no usable graph names the units a [shared] change reaches: {graph.reason}"
+            for unit in self.inventory.ids:
+                self.obligations.add(unit, "uncertain", [witness])
         for suite in self.config.suites:
             self.obligations.add(suite.id, "outside_selector", files)
             selector = self._selector(suite.subset_from)

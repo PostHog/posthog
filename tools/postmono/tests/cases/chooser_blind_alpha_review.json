@@ -5,6 +5,8 @@
         "chooser.json": {
             "format": 1,
             "status": "ok",
+            "full_run": [],
+            "units": [],
             "sees_cascades": false,
             "subset": {
                 "fast": ["shared/test_core.py"]

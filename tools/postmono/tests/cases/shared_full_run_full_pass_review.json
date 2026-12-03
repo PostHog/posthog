@@ -10,6 +10,7 @@
         "chooser.json": {
             "format": 1,
             "status": "ok",
+            "units": [],
             "sees_cascades": true,
             "full_run": ["shared/core.py is a high fan-out file"],
             "subset": {

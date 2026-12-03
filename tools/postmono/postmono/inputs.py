@@ -304,6 +304,12 @@ class EvidenceFields:
             raise MalformedEvidence(f"{self.where} {key} is not a list of strings")
         return value
 
+    def flag(self, key: str) -> bool:
+        value = self.data.get(key)
+        if not isinstance(value, bool):
+            raise MalformedEvidence(f"{self.where} {key} is not true or false")
+        return value
+
     def table(self, key: str) -> dict[str, Any]:
         value = self.data.get(key, {})
         if not isinstance(value, dict):
@@ -371,10 +377,15 @@ class EvidenceReader:
         complete = data.get("complete") is True
         try:
             fields = EvidenceFields(data, file)
+            # A non-isolated unit's test change cascades as `test_cascade`, which a stage can defer, where a watched or
+            # deleted test of an isolated unit is a contract change. So a missing units table or isolated flag would
+            # read an isolated unit as non-isolated and narrow the plan. A unit the table leaves out still counts as
+            # non-isolated, so a producer must list every unit that can be isolated.
+            fields.require("units")
             units = {
                 unit: EvidenceFields(entry, f"{file} unit {unit}") for unit, entry in fields.table("units").items()
             }
-            isolated = frozenset(unit for unit, entry in units.items() if entry.data.get("isolated") is True)
+            isolated = frozenset(unit for unit, entry in units.items() if entry.flag("isolated"))
             # An empty watched list hides an isolated unit's contract changes, an empty imports table hides every
             # importer, and empty covers hide deleted unit files, so each narrows the plan. A missing one is unknown,
             # not empty. A unit that imports nothing may still be left out of the imports table.
@@ -413,6 +424,12 @@ class EvidenceReader:
             return SelectorEvidence(True, "disabled", str(data.get("reason", "")), (), False, {}, frozenset())
         try:
             fields = EvidenceFields(data, file)
+            if status == "ok":
+                # A trusted answer without a subset selects no test, without full_run requests no full run, and without
+                # units names no unit, so each would narrow the plan. A missing one is unknown, not empty.
+                fields.require("subset")
+                fields.require("full_run")
+                fields.require("units")
             subset = {variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()}
             # No suite runs the tests listed under a variant it does not configure. Trusting such an answer would let
             # its files stand in for a cascade while every configured variant defers, so the suite would run nothing.
@@ -454,7 +471,10 @@ class EvidenceReader:
         data, reason = self._load(file)
         if data is None:
             return LinksEvidence(False, reason, ())
-        entries = data.get("links", [])
+        # A file without a links field would read as "no links", which drops every linked change.
+        if "links" not in data:
+            return LinksEvidence(False, f"malformed: {file} has no links", ())
+        entries = data["links"]
         if not isinstance(entries, list):
             return LinksEvidence(False, f"malformed: {file} links is not a list", ())
         pairs: list[tuple[str, str]] = []

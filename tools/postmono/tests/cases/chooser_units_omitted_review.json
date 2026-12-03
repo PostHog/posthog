@@ -1,0 +1,15 @@
+{
+    "stage": "review",
+    "diff": ["M\tshared/core.py"],
+    "evidence": {
+        "chooser.json": {
+            "format": 1,
+            "status": "ok",
+            "full_run": [],
+            "sees_cascades": true,
+            "subset": {
+                "fast": ["shared/test_core.py"]
+            }
+        }
+    }
+}

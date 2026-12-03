@@ -34,8 +34,10 @@ DEFAULT_EVIDENCE: dict[str, Any] = {
     "chooser.json": {
         "format": 1,
         "status": "ok",
+        "full_run": [],
         "sees_cascades": True,
         "subset": {"fast": ["shared/test_core.py"]},
+        "units": [],
     },
     "links.json": {"format": 1, "links": []},
 }

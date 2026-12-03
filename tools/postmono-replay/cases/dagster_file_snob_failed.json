@@ -33,7 +33,14 @@
         "watched": { "surveys": ["products/surveys/backend/facade/api.py"] }
     },
     "evidence": {
-        "selection.postmono.json": { "format": 1, "status": "ok", "sees_cascades": false, "subset": {} },
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "full_run": [],
+            "units": [],
+            "sees_cascades": false,
+            "subset": {}
+        },
         "links.json": { "format": 1, "links": [] }
     },
     "old": {

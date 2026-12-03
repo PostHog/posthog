@@ -48,6 +48,7 @@ The caller then runs everything.
    A changed path that a links evidence pair names as a target, or a path under one or a directory above one, also counts as a change at the link's path (`link` plus the part under the target), whether or not it is admitted.
    That path is placed like an admitted file, except that `[units] data` does not stop its cascade, and a link inside an isolated unit makes the unit `changed` and nothing more, unless the graph evidence names the link's path in the unit's `watched` list, which makes it a contract change.
    When a `[shared]` file changed too, any changed file of an isolated unit reaches its importers, contract or not.
+   A `[shared]` file makes every unit `uncertain` when the graph is missing, malformed or incomplete, since only the graph can say which units the change reaches.
    A `[shared]` file whose trusted selector selects no test for a suite is `uncertain` for every target, unless the suite's `empty_ok` explains the empty answer: every changed `empty_ok` file still exists, the selector sees cascades, and every other changed file belongs to a unit or matches the suite's `empty_ok_beside` without being admitted.
 
 3. **Trust.** A selector that failed, or whose file is missing, turns `selected` and every kind its subset narrows into `uncertain`.
@@ -93,8 +94,8 @@ With `--root`, it also refuses an `[[inputs]]` row that names a unit with no dir
 }
 ```
 
-A unit the graph does not list counts as non-isolated.
-Every isolated unit needs a `watched` list, and the file needs `covers` and an `imports` table, which may leave out a unit that imports nothing.
+A unit the graph does not list counts as non-isolated, so a producer must list every unit that can be isolated.
+The file needs a `units` table with `isolated` true or false on every entry, a `watched` list on every isolated unit, `covers`, and an `imports` table, which may leave out a unit that imports nothing.
 Without them the graph reads as malformed, which widens the plan.
 
 **Selector evidence** (`kind = "selector"`):
@@ -117,6 +118,7 @@ A selector that cannot answer, for example because its test durations are missin
 An answer blind to cascades or with a full-run request is not `not_run` either: the producer writes it as it is (`sees_cascades: false`, or the `full_run` reasons) or as `failed`.
 A producer writes `disabled` when the selector is switched off for the run, so it gave no answer. The planner reads it like `failed`: untrusted, and blind to cascades.
 A missing file reads as `not_run` too, but stays untrusted: the planner runs in full what the subset would have narrowed.
+An `ok` answer needs `subset`, `full_run` and `units`, each empty when it names nothing. Without one the file reads as malformed, since a missing field would otherwise read as an empty answer. `subset` may leave out a variant it selects no test for.
 
 A list field that is not a list of strings makes the whole file unknown, so the plan widens as if it were missing.
 So does a `subset` key that is no variant of a suite whose `subset_from` names this selector.
@@ -135,7 +137,7 @@ A suite counts only the files under its own variants, so a selector that several
 ```
 
 A producer leaves out a link that sits where no test runs, so a change that reaches only that link plans nothing.
-A missing or malformed links file makes every target `uncertain`, since any changed path could be a link's target.
+A missing or malformed links file, one without a `links` list included, makes every target `uncertain`, since any changed path could be a link's target.
 
 **plan.json** lists every unit and suite with a verdict: `run`, `deferred` (with `later` stages), `skipped` (with the facts' reason) or `unaffected`.
 Each entry carries its obligations and the ids of the rows that removed any of them, and `decisions` explains each row.

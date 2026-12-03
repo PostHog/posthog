@@ -36,6 +36,7 @@
         "selection.postmono.json": {
             "format": 1,
             "status": "ok",
+            "full_run": [],
             "sees_cascades": true,
             "units": ["posthog_ai"],
             "subset": {
