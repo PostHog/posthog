@@ -586,52 +586,58 @@ class RedshiftClient(PostgreSQLClient):
                 if secret
             ]
 
-        async with self.connection.transaction():
-            async with psycopg.AsyncCursor(self.connection) as cursor:
-                try:
-                    with TRACER.start_as_current_span(
-                        "COPY",
-                        kind=trace.SpanKind.CLIENT,
-                        attributes={
-                            "db.system": "redshift",
-                            "db.operation": "COPY",
-                            "db.name": self.database,
-                            "db.user": self.user,
-                            "net.peer.name": self.host,
-                            "net.peer.port": self.port,
-                        },
-                        record_exception=False,
-                        set_status_on_exception=False,
-                    ) as span:
-                        try:
-                            await cursor.execute(copy_query)
-                        except BaseException as err:
-                            span.set_status(trace.StatusCode.ERROR, type(err).__name__)
-                            if isinstance(err, psycopg.Error):
-                                if err.diag.statement_position:
-                                    parts = [
-                                        err.diag.message_primary,
-                                        err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
-                                        err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
-                                    ]
-                                    err.args = ("\n".join(part for part in parts if part), *err.args[1:])
-                                err.args = (_redact(str(err), secrets), *err.args[1:])
-                            raise
-                except psycopg.errors.InternalError_ as err:
-                    msg_detail = err.diag.message_detail
-                    # This error is generic, and not well parsed by psycopg
-                    # so we have to do some awkward substring check.
-                    if msg_detail is not None and all(
-                        s in msg_detail
-                        for s in (
-                            "Spectrum Scan Error",
-                            "length of the data column",
-                            "longer than the length defined in the table",
-                        )
-                    ):
-                        column = _string_limit_column(msg_detail, parquet_fields)
-                        raise StringLimitExceededError(column, table_name, schema_name)
-                    raise
+        # Closing the cursor or committing the transaction can also raise, so the redaction covers both.
+        try:
+            async with self.connection.transaction():
+                async with psycopg.AsyncCursor(self.connection) as cursor:
+                    try:
+                        with TRACER.start_as_current_span(
+                            "COPY",
+                            kind=trace.SpanKind.CLIENT,
+                            attributes={
+                                "db.system": "redshift",
+                                "db.operation": "COPY",
+                                "db.name": self.database,
+                                "db.user": self.user,
+                                "net.peer.name": self.host,
+                                "net.peer.port": self.port,
+                            },
+                            record_exception=False,
+                            set_status_on_exception=False,
+                        ) as span:
+                            try:
+                                await cursor.execute(copy_query)
+                            except BaseException as err:
+                                span.set_status(trace.StatusCode.ERROR, type(err).__name__)
+                                if isinstance(err, psycopg.Error):
+                                    if err.diag.statement_position:
+                                        parts = [
+                                            err.diag.message_primary,
+                                            err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
+                                            err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
+                                        ]
+                                        err.args = ("\n".join(part for part in parts if part), *err.args[1:])
+                                    err.args = (_redact(str(err), secrets), *err.args[1:])
+                                raise
+                    except psycopg.errors.InternalError_ as err:
+                        msg_detail = err.diag.message_detail
+                        # This error is generic, and not well parsed by psycopg
+                        # so we have to do some awkward substring check.
+                        if msg_detail is not None and all(
+                            s in msg_detail
+                            for s in (
+                                "Spectrum Scan Error",
+                                "length of the data column",
+                                "longer than the length defined in the table",
+                            )
+                        ):
+                            column = _string_limit_column(msg_detail, parquet_fields)
+                            raise StringLimitExceededError(column, table_name, schema_name)
+                        raise
+
+        except psycopg.Error as err:
+            err.args = (_redact(str(err), secrets), *err.args[1:])
+            raise
 
 
 def _string_limit_column(msg_detail: str, parquet_fields: list[str]) -> str | None:

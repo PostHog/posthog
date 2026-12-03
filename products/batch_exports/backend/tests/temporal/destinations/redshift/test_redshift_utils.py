@@ -1,5 +1,6 @@
 import json
 import uuid
+import contextlib
 from typing import Any
 
 import pytest
@@ -540,6 +541,7 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
         assert session_token not in exported
 
 
+@pytest.mark.parametrize("fails_on", ["execute", "commit"])
 @pytest.mark.parametrize(
     "key_id,secret,session_token,echoed_secret",
     [
@@ -548,7 +550,7 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
     ],
 )
 async def test_copy_redacts_aws_keys_echoed_in_error_message(
-    redshift_config, setup_postgres_test_db, key_id, secret, session_token, echoed_secret
+    redshift_config, setup_postgres_test_db, key_id, secret, session_token, echoed_secret, fails_on
 ):
     client = RedshiftClient(
         user=redshift_config["user"],
@@ -559,9 +561,18 @@ async def test_copy_redacts_aws_keys_echoed_in_error_message(
         ssl_mode="prefer",
     )
     echoed = psycopg.errors.InternalError_(f"S3 error, context: {key_id} {echoed_secret} {session_token}")
+    real_exit = psycopg.AsyncTransaction.__aexit__
+
+    async def exit_then_raise(self, *exc_info):
+        await real_exit(self, *exc_info)
+        raise echoed
+
     async with client.connect():
         with (
-            mock.patch.object(psycopg.AsyncCursor, "execute", side_effect=echoed),
+            mock.patch.object(psycopg.AsyncCursor, "execute", side_effect=echoed if fails_on == "execute" else None),
+            mock.patch.object(psycopg.AsyncTransaction, "__aexit__", exit_then_raise)
+            if fails_on == "commit"
+            else contextlib.nullcontext(),
             pytest.raises(psycopg.Error) as exc_info,
         ):
             await client.acopy_from_s3_bucket(
