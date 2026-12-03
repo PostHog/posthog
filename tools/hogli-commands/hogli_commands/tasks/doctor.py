@@ -5,7 +5,6 @@ import re
 import sys
 import json
 import socket
-import tomllib
 import ipaddress
 import contextlib
 import subprocess
@@ -87,7 +86,6 @@ ORG_LIMIT = 50
 DATABASE_URL_DEFAULT = "postgres://posthog:posthog@127.0.0.1:5432/posthog"
 MODAL_REJECTED_EXIT_CODE = 3
 MODAL_MISSING_EXIT_CODE = 4
-MODAL_TOML_PATH = Path.home() / ".modal.toml"
 
 MODAL_VERIFY_SCRIPT = f"""
 import os, sys
@@ -137,12 +135,6 @@ class FunnelProbe:
     expected: int
     ungated: tuple[int, ...]
     upstream: bool
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class ModalToken:
-    token_id: str
-    secret: str
 
 
 FunnelCheck = Literal["funnel_api", "funnel_mcp"]
@@ -389,12 +381,12 @@ def check_modal(env: Env) -> CheckResult:
         return CheckResult("modal", CheckStatus.SKIP, "1Password ref")
     id_key, secret_key = MODAL_KEYS
     token_id, secret = env.get(id_key), env.get(secret_key)
-    toml_token = None if token_id and secret else modal_toml_token(MODAL_TOML_PATH)
+    toml_token = None if token_id and secret else _shared.modal_toml_token(_shared.MODAL_TOML_PATH)
     if toml_token is not None:
         token_id, secret = token_id or toml_token.token_id, secret or toml_token.secret
     if not token_id or not secret:
         return CheckResult("modal", CheckStatus.ERROR, "unset", MODAL_FIX)
-    source = "" if toml_token is None else f", {MODAL_TOML_PATH.name}"
+    source = "" if toml_token is None else f", {_shared.MODAL_TOML_PATH.name}"
     verdict = modal_verify(token_id, secret)
     masked = _shared.mask_secret(token_id)
     if verdict == "accepted":
@@ -404,19 +396,6 @@ def check_modal(env: Env) -> CheckResult:
     if verdict == "missing":
         return CheckResult("modal", CheckStatus.WARNING, "modal package missing, unchecked")
     return CheckResult("modal", CheckStatus.WARNING, "Modal unreachable, unchecked")
-
-
-def modal_toml_token(path: Path) -> ModalToken | None:
-    try:
-        profiles = tomllib.loads(path.read_text())
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    candidates = [profile for profile in profiles.values() if isinstance(profile, dict)]
-    active = [profile for profile in candidates if profile.get("active")]
-    chosen = active[0] if active else candidates[0] if len(candidates) == 1 else None
-    if chosen is None or not chosen.get("token_id") or not chosen.get("token_secret"):
-        return None
-    return ModalToken(token_id=str(chosen["token_id"]), secret=str(chosen["token_secret"]))
 
 
 def modal_verify(token_id: str, secret: str) -> ModalVerdict:
