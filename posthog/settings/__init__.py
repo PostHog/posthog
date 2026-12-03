@@ -149,7 +149,6 @@ EVENTS_DATA_RETENTION_ENFORCED: bool | None = get_from_env(
     "EVENTS_DATA_RETENTION_ENFORCED", optional=True, type_cast=str_to_bool
 )
 
-# Team 2 on US Cloud is PostHog's own project. No retention period or flag deletes its events.
 EVENTS_DELETION_EXEMPT_TEAM_IDS: list[int] = [2] if CLOUD_DEPLOYMENT == "US" else []
 
 # Support creating multiple organizations in a single instance. Requires a premium license.
