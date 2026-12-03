@@ -372,10 +372,10 @@ def enrolled_kinds() -> list[str]:
     """
     named = flag_payload_kinds()
     if named is not None:
-        kinds = set(named - {ALL_KINDS})
+        named_kinds = set(named - {ALL_KINDS})
         if ALL_KINDS in named:
-            kinds |= _kinds_with_rows()
-        return sorted(kinds)
+            named_kinds |= _kinds_with_rows()
+        return sorted(named_kinds)
     kinds_by_team: defaultdict[int, set[str]] = defaultdict(set)
     pairs = Integration._base_manager.using(DEFAULT_DB_ALIAS).order_by().values_list("team_id", "kind").distinct()
     for team_id, kind in pairs:
