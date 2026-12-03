@@ -2,7 +2,7 @@ import type { StorybookConfig } from '@storybook/react-vite'
 import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import * as path from 'path'
-import { mergeConfig, type Rollup } from 'vite'
+import { mergeConfig, type Rolldown } from 'vite'
 
 import { zodJitlessPlugin } from '../../../frontend/plugins/vite-zod-jitless-plugin.ts'
 import { frontendResolvePlugin } from './plugins/vite-frontend-resolve-plugin.ts'
@@ -153,19 +153,17 @@ const config: StorybookConfig = {
             build: {
                 // The preload helper's cost grows with the square of the chunk count.
                 modulePreload: false,
-                rollupOptions: {
-                    onwarn(warning: Rollup.RollupLog, defaultHandler: (warning: Rollup.RollupLog) => void) {
-                        // "use client" directives from RSC-oriented deps (framer-motion, radix)
-                        // are meaningless here, and barrel-file re-export cycles are endemic to
-                        // the app's index.ts files. Together they bury real warnings in ~1000
-                        // lines of noise per CI build.
-                        if (
-                            warning.code === 'MODULE_LEVEL_DIRECTIVE' ||
-                            warning.code === 'CYCLIC_CROSS_CHUNK_REEXPORT'
-                        ) {
-                            return
+                rolldownOptions: {
+                    onLog(
+                        level: Rolldown.LogLevel,
+                        log: Rolldown.RolldownLog,
+                        defaultHandler: Rolldown.LogOrStringHandler
+                    ) {
+                        // "use client" directives from RSC-oriented deps (framer-motion, radix) are
+                        // meaningless here and bury real warnings in ~1000 lines of noise per CI build.
+                        if (log.code !== 'MODULE_LEVEL_DIRECTIVE') {
+                            defaultHandler(level, log)
                         }
-                        defaultHandler(warning)
                     },
                 },
             },

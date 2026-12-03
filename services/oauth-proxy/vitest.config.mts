@@ -1,6 +1,5 @@
 import { readFileSync } from 'fs'
 import type { Plugin } from 'vite'
-import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 // Mirrors the Data rule in wrangler.jsonc, so tests see the same ArrayBuffer the Worker gets.
@@ -34,7 +33,8 @@ function htmlRawPlugin(): Plugin {
 }
 
 export default defineConfig({
-    plugins: [tsconfigPaths(), htmlRawPlugin(), binaryRawPlugin()],
+    resolve: { tsconfigPaths: true },
+    plugins: [htmlRawPlugin(), binaryRawPlugin()],
     test: {
         environment: 'node',
     },

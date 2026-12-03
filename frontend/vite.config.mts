@@ -122,7 +122,7 @@ export default defineConfig(({ mode }) => {
             // Generate manifest for backend integration
             manifest: true,
             outDir: 'dist',
-            rollupOptions: {
+            rolldownOptions: {
                 input: {
                     index: resolve(__dirname, 'src/index.tsx'),
                     exporter: resolve(__dirname, 'src/exporter/index.tsx'),
@@ -140,7 +140,7 @@ export default defineConfig(({ mode }) => {
         worker: {
             format: 'es', // Use ES modules to support WASM imports
             plugins: () => [react(), zodJitlessPlugin()],
-            rollupOptions: {
+            rolldownOptions: {
                 output: {
                     entryFileNames: isDev ? '[name].js' : '[name]-[hash].js',
                 },

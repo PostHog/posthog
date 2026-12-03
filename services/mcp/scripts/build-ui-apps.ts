@@ -5,7 +5,7 @@
  * Auto-discovers UI apps from src/ui-apps/apps/ and builds each one
  * as separate JS + CSS files served via Workers Static Assets.
  * Apps are built in parallel for speed, each in its own Vite process
- * with inlineDynamicImports to prevent shared chunks.
+ * with code splitting off to prevent shared chunks.
  *
  * Usage:
  *   pnpm run build:ui-apps         # Build all apps
@@ -42,8 +42,9 @@ function buildAppAsync(appName: string): Promise<void> {
     }
 
     return new Promise((resolve, reject) => {
+        // Every app builds from the same config and root, which Vite's per-project process lock rejects.
         // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
-        const child = exec('vite build --config vite.ui-apps.config.ts', {
+        const child = exec('vite build --config vite.ui-apps.config.ts --bypass-lock', {
             cwd: MCP_ROOT_DIR,
             env: {
                 ...process.env,

@@ -26,8 +26,8 @@ import dts from 'vite-plugin-dts'
 export default defineConfig({
     plugins: [
         dts({
-            tsconfigPath: resolve(__dirname, 'tsconfig.build.json'),
-            // Same reason as the rollup `external` list below: the type
+            tsconfigPath: resolve(import.meta.dirname, 'tsconfig.build.json'),
+            // Same reason as the `external` list below: the type
             // definitions re-exported from the private sub-packages have
             // to be inlined into dist/index.d.ts, otherwise consumers get
             // TypeScript resolution errors trying to find types in
@@ -43,11 +43,11 @@ export default defineConfig({
     ],
     build: {
         lib: {
-            entry: resolve(__dirname, 'src/index.ts'),
+            entry: resolve(import.meta.dirname, 'src/index.ts'),
             formats: ['es', 'cjs'],
             fileName: (format) => `index.${format === 'es' ? 'js' : 'cjs'}`,
         },
-        rollupOptions: {
+        rolldownOptions: {
             external: [
                 'react',
                 'react-dom',
