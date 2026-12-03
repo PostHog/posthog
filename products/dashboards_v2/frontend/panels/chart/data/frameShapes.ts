@@ -278,11 +278,8 @@ const COUNTRY_CODE = /^[A-Z]{2}$/
 export type CountryValue = { value: number; labels?: Record<string, string> }
 
 /**
- * The value of each country, keyed by its ISO 3166-1 alpha-2 code. A frame names its country in its `breakdown_value`
- * label, as a trends query broken down by `$geoip_country_code` returns it. A row or frame without that label names
- * it in its category label, as a SQL query grouped by country returns it. Previous-period frames are left out, so a
- * comparison does not count a country twice. A value that is not a country code, such as the "other" bucket, is left
- * out too. A country named twice adds up, and keeps the labels it had first, so a click still filters on it.
+ * The value of each ISO 3166-1 alpha-2 country, from a trends frame's `breakdown_value` label or else a category label,
+ * such as a SQL row. Previous-period frames are left out, so a comparison does not count a country twice.
  */
 export function countryValuesFromFrames(frames: DataFrame[]): Map<string, CountryValue> {
     const countries = new Map<string, CountryValue>()
