@@ -171,12 +171,7 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     if _try_cached_admission(scanner.pk, cost, period):
         return None
     locked = (
-        # Serializes refreshes, so only one of them can create the budget row.
-        # A contended refresh times out into the OperationalError handler below and retries on the
-        # activity's backoff, and the retry usually lands on the winner's warm cache. By-pk via
-        # all_origins, so a capped inline scanner locks its row rather than skipping enforcement.
-        # NO KEY UPDATE, so an insert's foreign-key check on this row does not wait behind it while that
-        # insert's transaction holds the org row this refresh waits for next.
+        # NO KEY UPDATE, so refreshes serialize without blocking an insert's foreign-key check on this row.
         ReplayScanner.all_origins.select_for_update(of=("self",), no_key=True)
         .filter(pk=scanner.pk)
         .only("pk", "credit_limit")
