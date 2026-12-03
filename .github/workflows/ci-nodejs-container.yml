@@ -4,6 +4,7 @@ on:
     workflow_dispatch:
     # paths mirror the changes job's dorny filter, which still gates push events.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - 'nodejs/**'
             - 'common/hogvm/typescript/**'
@@ -33,14 +34,18 @@ concurrency:
 
 jobs:
     changes:
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         permissions:
             contents: read
             pull-requests: read
         timeout-minutes: 5
         # Skipped on trunk-merge/** branches: merge-queue PRs are ephemeral, nothing
         # pulls images pushed for them, and each constituent PR already built its own.
-        if: github.repository_owner == 'PostHog' && !startsWith(github.head_ref, 'trunk-merge/')
+        if: >-
+            github.repository_owner == 'PostHog' && !startsWith(github.head_ref, 'trunk-merge/') && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            )
         name: Determine need to run node Docker build
         outputs:
             node_files: ${{ steps.filter.outputs.node_files }}
@@ -293,7 +298,7 @@ jobs:
         # take Freight from it. Mirrors the posthog_build alias job in container-images-cd.yml.
         # Best effort: a missing alias delays that service's Freight and never fails the deploy.
         if: ${{ needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true' }}
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 12
         continue-on-error: true
         permissions:

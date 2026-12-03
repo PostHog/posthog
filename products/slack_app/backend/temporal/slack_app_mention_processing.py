@@ -328,6 +328,8 @@ def _project_route_input(
         user_id=inputs.user_id,
         slack_user_id=slack_user_id,
         thread_ts=thread_ts,
+        channel=inputs.event.get("channel"),
+        automatic_untagged_question=inputs.untagged_question and not inputs.untagged_question_confirmed,
     )
 
 

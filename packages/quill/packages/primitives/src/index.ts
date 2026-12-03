@@ -25,6 +25,7 @@ export {
     AutocompleteItem,
     AutocompleteLabel,
     AutocompleteList,
+    AutocompleteRow,
     AutocompleteSeparator,
     AutocompleteStatus,
     AutocompleteTrigger,
@@ -100,6 +101,11 @@ export {
     ThreadItemRepliesLabel,
     ThreadItemRepliesMeta,
 } from './chat/thread-item'
+export {
+    THREAD_ITEM_CONTINUATION_WINDOW_MS,
+    isThreadItemContinuation,
+    type ThreadItemContinuationEntry,
+} from './chat/thread-item-grouping'
 export { ButtonGroup, ButtonGroupSeparator, ButtonGroupText, buttonGroupVariants } from './button-group'
 export {
     Callout,
@@ -370,6 +376,7 @@ export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
 export { Text, textVariants } from './text'
 export { Textarea } from './textarea'
 export { Toggle, toggleVariants } from './toggle'
+export { Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator, type ToolbarButtonProps } from './toolbar'
 export { ToggleGroup, ToggleGroupItem } from './toggle-group'
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, createTooltipHandle } from './tooltip'
 export { ThemeProvider, useTheme, type Theme } from './theme-provider'

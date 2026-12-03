@@ -36,6 +36,7 @@ export function makeToolListPage(keys: string[], overrides: Partial<ToolListApi>
         results: keys.map((key) => makeToolListItem({ key })),
         counts: { total: keys.length, failing: 0, maxCalls: 0 },
         bucketStarts: [],
+        lastBucketPartial: false,
         nothingCaptured: false,
         order: 'calls',
         ...overrides,
@@ -50,6 +51,7 @@ export function makeToolDetail(overrides: Partial<ToolListItemApi> = {}): ToolGr
     return {
         item: makeToolListItem(overrides),
         bucketStarts: Array.from({ length: 7 }, (_, day) => `2026-09-0${day + 1}T00:00:00Z`),
+        lastBucketPartial: false,
         previousSeries: [140, 150, 150, 170, 160, 180, 175],
     }
 }

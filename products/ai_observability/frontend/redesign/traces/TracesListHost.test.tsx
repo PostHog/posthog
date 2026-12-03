@@ -36,9 +36,8 @@ const PAGE: TraceListApi = {
         makeTraceListItem({ id: 'trace-a', name: 'answer-billing-question' }),
         makeTraceListItem({ id: 'trace-b', name: 'summarize-ticket' }),
     ],
-    counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 9 },
+    counts: { total: 2, errors: 1, feedback: 3, needsReview: 9 },
     nextCursor: null,
-    slowAfterMs: 10000,
 }
 
 type Answer = [number, TraceListApi | { detail: string }]
@@ -111,28 +110,26 @@ describe('TracesListHost', () => {
         expect(requests).toEqual([FIRST_PAGE_PARAMS])
     })
 
-    it('renders the slow and needs review chips with their counts', async () => {
-        const view = renderHost()
+    it('opens a link to the removed slow view as the whole list, with no slow chip', async () => {
+        const view = renderHost({ url: `${LIST_PATH}?view=slow` })
         await view.findByText('summarize-ticket')
 
-        expect(attr(view, 'ai-observability-traces-list-quick-filter-slow').textContent).toBe('Slow4')
+        expect(requests).toEqual([FIRST_PAGE_PARAMS])
+        expect(view.container.querySelector('[data-attr="ai-observability-traces-list-quick-filter-slow"]')).toBeNull()
         expect(attr(view, 'ai-observability-traces-list-quick-filter-needs_review').textContent).toBe('Needs review9')
     })
 
-    it.each([
-        ['slow', 'Traces that took 10s or longer'],
-        ['needs_review', 'Traces that errored or took 10s or longer and have not been reviewed'],
-    ])('the %s chip says what it holds, with the threshold the server sent', async (chipId, tooltip) => {
+    it('the needs review chip says what it holds', async () => {
         const host = renderHost()
         await host.findByText('summarize-ticket')
 
-        const chip = attr(host, `ai-observability-traces-list-quick-filter-${chipId}`)
+        const chip = attr(host, 'ai-observability-traces-list-quick-filter-needs_review')
         fireEvent.pointerEnter(chip, { pointerType: 'mouse' })
         fireEvent.mouseEnter(chip)
         fireEvent.pointerMove(chip, { pointerType: 'mouse' })
         fireEvent.mouseMove(chip)
 
-        expect(await host.findByText(tooltip)).toBeTruthy()
+        expect(await host.findByText('Traces that errored and have not been reviewed')).toBeTruthy()
     })
 
     it('opens a clicked row in the drawer without reloading the list or moving its full page link', async () => {
@@ -162,10 +159,7 @@ describe('TracesListHost', () => {
     it('keeps the drawer on its place and its previous and next when a review is saved under it', async () => {
         renderHost({ url: `${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z` })
         await waitFor(() => expect(drawerRows().map((row) => row.traceId)).toEqual(['trace-a', 'trace-b']))
-        answer = [
-            200,
-            makeTraceListPage(['trace-b'], { counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 8 } }),
-        ]
+        answer = [200, makeTraceListPage(['trace-b'], { counts: { total: 2, errors: 1, feedback: 3, needsReview: 8 } })]
 
         traceReviewChangesLogic.actions.reviewChanged('trace-a')
         await settled()
