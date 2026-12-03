@@ -24,6 +24,9 @@ def create_session_id():
     return str(uuid7(random=session_id_counter))
 
 
+PAGEVIEW_SESSION_VALUES = ("ExampleBrowser", "/landing", "/landing", "ad")
+
+
 class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
     def select_by_session_id(self, session_id):
         return query_with_columns(
@@ -337,51 +340,34 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            (f"{name}_{source}", source, events, *expected)
+            (f"{name}_{source}", source, events, expected)
             for source in ("mv", "backfill")
             for name, events, expected in [
-                (
-                    "flag_call_before_pageview",
-                    ["flag_call", "pageview"],
-                    ("ExampleBrowser", "/landing", "/landing", "ad"),
-                ),
-                (
-                    "flag_call_after_pageview",
-                    ["pageview", "flag_call"],
-                    ("ExampleBrowser", "/landing", "/landing", "ad"),
-                ),
-                ("only_flag_calls", ["flag_call"], ("", "", "", "")),
+                ("flag_call_before_pageview", ["$feature_flag_called", "$pageview"], PAGEVIEW_SESSION_VALUES),
+                ("flag_call_after_pageview", ["$pageview", "$feature_flag_called"], PAGEVIEW_SESSION_VALUES),
+                ("only_flag_calls", ["$feature_flag_called"], ("", "", "", "")),
             ]
         ]
     )
-    def test_minimal_flag_call_does_not_set_session_values(
-        self, _name, source, events, expected_browser, expected_entry_url, expected_end_url, expected_utm_source
-    ):
+    def test_minimal_flag_call_does_not_set_session_values(self, _name, source, events, expected):
         distinct_id = create_distinct_id()
         session_id = create_session_id()
-        timestamps = ["2024-03-08T00:00:00Z", "2024-03-08T00:00:01Z"]
+        properties = {
+            "$feature_flag_called": {"$feature_flag": "flag", "$feature_flag_response": True},
+            "$pageview": {"$browser": "ExampleBrowser", "$current_url": "/landing", "utm_source": "ad"},
+        }
+        timestamps = [
+            datetime.datetime(2024, 3, 8, 0, 0, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2024, 3, 8, 0, 0, 1, tzinfo=datetime.UTC),
+        ][: len(events)]
         for event, timestamp in zip(events, timestamps):
-            if event == "flag_call":
-                _create_event(
-                    team=self.team,
-                    event="$feature_flag_called",
-                    distinct_id=distinct_id,
-                    properties={"$session_id": session_id, "$feature_flag": "flag", "$feature_flag_response": True},
-                    timestamp=timestamp,
-                )
-            else:
-                _create_event(
-                    team=self.team,
-                    event="$pageview",
-                    distinct_id=distinct_id,
-                    properties={
-                        "$session_id": session_id,
-                        "$browser": "ExampleBrowser",
-                        "$current_url": "/landing",
-                        "utm_source": "ad",
-                    },
-                    timestamp=timestamp,
-                )
+            _create_event(
+                team=self.team,
+                event=event,
+                distinct_id=distinct_id,
+                properties={"$session_id": session_id, **properties[event]},
+                timestamp=timestamp,
+            )
 
         if source == "mv":
             responses = self.select_by_session_id(session_id)
@@ -410,15 +396,9 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
                 session["end_url"],
                 session["initial_utm_source"],
             ),
-            (expected_browser, expected_entry_url, expected_end_url, expected_utm_source),
+            expected,
         )
-        self.assertEqual(
-            (session["min_timestamp"], session["max_timestamp"]),
-            (
-                datetime.datetime(2024, 3, 8, tzinfo=datetime.UTC),
-                datetime.datetime(2024, 3, 8, 0, 0, len(events) - 1, tzinfo=datetime.UTC),
-            ),
-        )
+        self.assertEqual((session["min_timestamp"], session["max_timestamp"]), (timestamps[0], timestamps[-1]))
 
     @parameterized.expand([None, "sharded_events"])
     def test_backfill_sql(self, events_table: str | None) -> None:

@@ -200,13 +200,16 @@ def source_nullable_float_column(column_name: str, use_new: bool = False) -> str
 
 
 # SDKs can send a minimal $feature_flag_called event that drops device, URL and attribution properties.
-# That event often arrives before the first $pageview. v2 stores a missing property as '' and argMin does not skip ''.
-# The initial values should come from the earliest event that is not a flag call, and from the earliest flag call
-# only when the session has nothing else. Sorting on (is_flag_call, timestamp) says that directly, but it would change
-# the type of every stored argMin state. Shifting flag calls by a year gives the same order in the existing type, as
-# long as no session spans a year. end_url uses the mirrored shift.
-INITIAL_VALUE_TIMESTAMP_SQL = "if(event = '$feature_flag_called', timestamp + toIntervalYear(1), timestamp)"
-END_VALUE_TIMESTAMP_SQL = "if(event = '$feature_flag_called', timestamp - toIntervalYear(1), timestamp)"
+# That event often arrives before the first $pageview.
+# v2 stores a missing property as '', and argMin does not skip ''.
+# These keys sort flag calls after every other event for initial values, and before every other event for end_url.
+# A session that has only flag calls still takes its values from them.
+# Sorting on (is_flag_call, timestamp) would change the type of every stored argMin state.
+# A one-year shift gives the same order in the existing type, like the pageview priority keys in sessions_v3.
+# It assumes that no session spans a year.
+SESSION_VALUE_TIMESTAMPS_SQL = """WITH
+    if(event = '$feature_flag_called', timestamp + toIntervalYear(1), timestamp) AS initial_value_timestamp,
+    if(event = '$feature_flag_called', timestamp - toIntervalYear(1), timestamp) AS end_value_timestamp"""
 
 
 def RAW_SESSION_TABLE_BACKFILL_SELECT_SQL(
@@ -221,9 +224,7 @@ def RAW_SESSION_TABLE_BACKFILL_SELECT_SQL(
     events_table = events_table or events_read_table(use_new)
 
     return """
-WITH
-    {initial_value_timestamp} AS initial_value_timestamp,
-    {end_value_timestamp} AS end_value_timestamp
+{session_value_timestamps}
 SELECT
     team_id,
     toUInt128(toUUID({session_id})) as session_id_v7,
@@ -303,8 +304,7 @@ WHERE bitAnd(bitShiftRight(toUInt128(accurateCastOrNull({session_id}, 'UUID')), 
 """.format(
         database=settings.CLICKHOUSE_DATABASE,
         events_table=events_table,
-        initial_value_timestamp=INITIAL_VALUE_TIMESTAMP_SQL,
-        end_value_timestamp=END_VALUE_TIMESTAMP_SQL,
+        session_value_timestamps=SESSION_VALUE_TIMESTAMPS_SQL,
         session_id=session_id_expr,
         current_url=source_url_column("$current_url", use_new),
         current_url_string=source_string_column("$current_url", use_new),
@@ -350,9 +350,7 @@ WHERE bitAnd(bitShiftRight(toUInt128(accurateCastOrNull({session_id}, 'UUID')), 
 
 
 RAW_SESSION_TABLE_MV_SELECT_SQL = lambda: """
-WITH
-    {initial_value_timestamp} AS initial_value_timestamp,
-    {end_value_timestamp} AS end_value_timestamp
+{session_value_timestamps}
 SELECT
     team_id,
     toUInt128(toUUID(`$session_id`)) as session_id_v7,
@@ -436,8 +434,7 @@ GROUP BY
     session_id_v7
 """.format(
     database=settings.CLICKHOUSE_DATABASE,
-    initial_value_timestamp=INITIAL_VALUE_TIMESTAMP_SQL,
-    end_value_timestamp=END_VALUE_TIMESTAMP_SQL,
+    session_value_timestamps=SESSION_VALUE_TIMESTAMPS_SQL,
     current_url=source_url_column("$current_url"),
     current_url_string=source_string_column("$current_url"),
     external_click_url=source_string_column("$external_click_url"),
