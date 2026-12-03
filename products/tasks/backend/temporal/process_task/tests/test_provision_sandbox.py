@@ -137,7 +137,7 @@ def test_build_sandbox_tags_drops_none_values():
     assert all(isinstance(value, str) for value in tags.values())
 
 
-@override_settings(DEBUG=False)
+@override_settings(DEBUG=False, SITE_URL="http://localhost:8010")
 @pytest.mark.parametrize(
     "allowed_domains, expected",
     [

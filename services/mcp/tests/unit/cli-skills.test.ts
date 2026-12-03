@@ -12,7 +12,7 @@ vi.mock('@/resources/internals', () => ({
     loadManifestFromArchive: vi.fn(),
 }))
 
-import { installSkill } from '@/cli/skills'
+import { installSkill, listSkills } from '@/cli/skills'
 import { fetchContextMillResources, loadManifestFromArchive } from '@/resources/internals'
 
 const skillZip = zipSync({
@@ -59,6 +59,17 @@ describe('CLI skill installer', () => {
             fileCount: 1,
         })
         await expect(fs.readFile(path.join(result.directory, 'SKILL.md'), 'utf-8')).resolves.toBe('# Test skill\n')
+    })
+
+    it("installs a skill's former id as the skill, and lists only the skill", async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'posthog-cli-skills-'))
+        mockSkillArchive([skillEntry('test-skill'), { ...skillEntry('old-skill'), aliasOf: 'test-skill' }])
+
+        const result = await installSkill('old-skill', { cwd: dir })
+        const listed = await listSkills()
+
+        expect(result.directory).toBe(path.join(dir, '.agents', 'skills', 'test-skill'))
+        expect(listed.map((skill) => skill.id)).toEqual(['test-skill'])
     })
 
     it('rejects skill IDs that escape .agents/skills', async () => {
