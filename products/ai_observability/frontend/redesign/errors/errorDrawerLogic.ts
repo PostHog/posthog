@@ -144,12 +144,12 @@ export interface errorDrawerLogicMeta {
         ) => TraceListItemApi[] | null
         openTracesFailed: (
             recentTracesFailed: boolean,
-            lastTracesRequest: any,
+            lastTracesRequest: ErrorTracesRequest | null,
             tracesRequest: ErrorTracesRequest | null
         ) => boolean
         recentTracesLoad: (
             openRecentTraces: TraceListItemApi[] | null,
-            openTracesFailed: any,
+            openTracesFailed: boolean,
             openMessage: string | null,
             detailFailure: LoadFailure | null
         ) => TraceCellLoad<TraceListItemApi[]>
