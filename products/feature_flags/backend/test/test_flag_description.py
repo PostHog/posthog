@@ -15,6 +15,7 @@ FULL_PERSON_FLAG = FlagDescription(
     enrollment=False,
     multivariate=False,
     early_exit=False,
+    remote_configuration=False,
     evaluation_runtime="all",
     conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None),),
     variants=(),
@@ -70,6 +71,7 @@ class TestDescribeFlag(SimpleTestCase):
             enrollment=True,
             multivariate=True,
             early_exit=True,
+            remote_configuration=False,
             evaluation_runtime="all",
             conditions=(
                 ConditionShape(rollout=30.0, has_properties=True, aggregation=1),
@@ -118,6 +120,7 @@ class TestDescribeFlag(SimpleTestCase):
             ("disabled", {"active": False}, {"active": False}),
             ("blank_runtime", {"evaluation_runtime": ""}, {"evaluation_runtime": None}),
             ("server_runtime", {"evaluation_runtime": "server"}, {"evaluation_runtime": "server"}),
+            ("remote_configuration", {"is_remote_configuration": True}, {"remote_configuration": True}),
         ]
     )
     def test_flag_state(self, _name: str, fields: dict[str, Any], expected: dict[str, Any]):

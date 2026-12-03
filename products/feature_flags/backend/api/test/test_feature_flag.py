@@ -17311,6 +17311,7 @@ def _shape(rollout: float) -> dict[str, Any]:
         "enrollment": False,
         "multivariate": False,
         "early_exit": False,
+        "remote_configuration": False,
         "evaluation_runtime": "all",
         "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None}],
         "variants": [],

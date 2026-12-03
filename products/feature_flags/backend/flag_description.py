@@ -22,6 +22,7 @@ class FlagDescription:
     enrollment: bool
     multivariate: bool
     early_exit: bool
+    remote_configuration: bool
     evaluation_runtime: str | None
     conditions: tuple[ConditionShape, ...]
     variants: tuple[float | None, ...]
@@ -53,6 +54,7 @@ def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
         enrollment=flag.has_feature_enrollment,
         multivariate=bool(variants),
         early_exit=flag.early_exit,
+        remote_configuration=bool(flag.is_remote_configuration),
         evaluation_runtime=runtime if runtime in dict(flag.EVALUATION_RUNTIME_CHOICES) else None,
         conditions=conditions,
         variants=tuple(parse_percentage(variant.get("rollout_percentage")) for variant in variants),
