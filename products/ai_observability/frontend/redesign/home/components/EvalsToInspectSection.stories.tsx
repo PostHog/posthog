@@ -18,6 +18,7 @@ const meta: Meta<typeof EvalsToInspectSection> = {
         onRetry: () => {},
         viewAllHref: '/ai-evals/evaluations?date_from=2026-11-12&date_to=2026-11-18',
         createHref: '/ai-evals/evaluations/templates',
+        docsUrl: 'https://posthog.com/docs/ai-evals/evaluations',
         rowHref: (id) => `/ai-evals/evaluations/${id}`,
         ...EVALS_PAGE_PIECES,
     },

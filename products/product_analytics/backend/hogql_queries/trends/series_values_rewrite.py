@@ -382,21 +382,33 @@ class SeriesValuesRewrite:
     # A `time.monotonic()` value. No build starts after it, and no INSERT of a build runs past it.
     deadline: float | None = None
     settled_until: datetime = field(default_factory=lambda: _settled_until(datetime.now(UTC)))
+    trusted: frozenset[Feature] | None = None
+    settled_seconds: float | None = None
+    build_on_miss: bool = True
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
+    raised: bool = False
+
+    @property
+    def reads_stored_values(self) -> bool:
+        return bool(self.built)
 
     def rewrite(
         self, node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rewriter = _Rewriter(self, context)
-        rewritten = rewriter.visit(node)
-        if self.mode == "stored_only":
-            reads = _EventsReads()
-            reads.visit(rewritten)
-            if reads.found or not rewriter.count_queries:
-                raise _Declined(Blocker.NO_COUNT_QUERY)
+        try:
+            rewriter = _Rewriter(self, context)
+            rewritten = rewriter.visit(node)
+            if self.mode == "stored_only":
+                reads = _EventsReads()
+                reads.visit(rewritten)
+                if reads.found or not rewriter.count_queries:
+                    raise _Declined(Blocker.NO_COUNT_QUERY)
+        except Exception:
+            self.raised = True
+            raise
         return rewritten
 
 
@@ -436,6 +448,9 @@ class _Rewriter(CloningVisitor):
         return node
 
     def _blocker(self, query: _CountQuery, team: Team, stored_until: datetime) -> Blocker | None:
+        trusted = self.request.trusted
+        if trusted is not None and not (query.features and query.features <= trusted):
+            return Blocker.NOT_TRUSTED
         modifiers = self.context.modifiers
         # Stored rows are UTC hours, so they only add up into local hours and days in a zone that is a
         # whole hour from UTC.
@@ -501,7 +516,7 @@ class _Rewriter(CloningVisitor):
             # The first call only looks for stored values, so a query that finds them all builds no
             # database, and a build makes one database for all of its windows.
             result = ensure(run_inserts=False)
-            if not result.ready:
+            if not result.ready and self.request.build_on_miss:
                 result = ensure(run_inserts=True, database=_insert_database(team))
         finally:
             hogql_select_rewrite.reset(hook)
@@ -514,6 +529,9 @@ class _Rewriter(CloningVisitor):
         # read as zero.
         if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
             return Blocker.NOT_READY
+        settled_seconds = self.request.settled_seconds
+        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
+            return Blocker.NOT_SETTLED
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
@@ -522,11 +540,18 @@ class _Rewriter(CloningVisitor):
 
 @contextmanager
 def rewriting_series_values(
-    mode: RewriteMode, *, wait_timeout_seconds: float | None = None
+    mode: RewriteMode,
+    *,
+    wait_timeout_seconds: float | None = None,
+    trusted: frozenset[Feature] | None = None,
+    settled_seconds: float | None = None,
+    build_on_miss: bool = True,
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
-    request = SeriesValuesRewrite(mode=mode, deadline=deadline)
+    request = SeriesValuesRewrite(
+        mode=mode, deadline=deadline, trusted=trusted, settled_seconds=settled_seconds, build_on_miss=build_on_miss
+    )
     token = hogql_select_rewrite.set(request.rewrite)
     try:
         yield request
@@ -640,6 +665,13 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
             return False
         covered_until = max(covered_until, window.end)
     return covered_until >= jobs.end
+
+
+def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
+    return all(
+        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
+        for window in windows
+    )
 
 
 def _insert_database(team: Team) -> Database:

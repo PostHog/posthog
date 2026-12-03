@@ -18,6 +18,7 @@ from posthog.temporal.cleanup_property_definitions.types import (
 from posthog.temporal.common.clickhouse import get_client
 from posthog.temporal.common.logger import get_write_only_logger
 
+from products.event_definitions.backend.facade.api import delete_retained_ee_rows
 from products.event_definitions.backend.models import (
     PropertyDefinition,
     effective_project_id_expr,
@@ -87,9 +88,9 @@ async def delete_property_definitions_from_postgres(
             return {"property_definitions_deleted": 0, "event_properties_deleted": 0}
 
         with transaction.atomic():
-            property_definitions_deleted, _ = (
-                _project_definitions(project_id, input.property_type).filter(name__in=batch_names).delete()
-            )
+            batch = _project_definitions(project_id, input.property_type).filter(name__in=batch_names)
+            delete_retained_ee_rows("property", list(batch.values_list("id", flat=True)))
+            property_definitions_deleted, _ = batch.delete()
 
             event_properties_deleted, _ = EventProperty.objects.filter(
                 team_id=input.team_id,

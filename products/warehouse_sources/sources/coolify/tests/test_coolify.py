@@ -97,6 +97,7 @@ class TestCoolifyClientConfig:
             pytest.param("preview_deployments", True, id="application_secrets_in_the_walk"),
             pytest.param("service_applications", True, id="service_compose_in_the_walk"),
             pytest.param("service_databases", True, id="service_compose_in_the_walk_for_databases"),
+            pytest.param("docker_cleanup_executions", True, id="log_drain_keys_in_the_walk"),
             pytest.param("projects", False, id="nothing_to_withhold"),
             pytest.param("project_environments", False, id="environments_nothing_to_withhold"),
         ],
@@ -115,16 +116,43 @@ class TestCoolifyClientConfig:
 
 
 class TestCoolifyFlatEndpoints:
-    def test_reads_the_bare_array_from_the_versioned_path(self) -> None:
-        # Coolify list endpoints answer a bare JSON array under /api/v1; a wrong data_selector or
-        # a doubled/missing API prefix would sync zero rows without erroring.
-        result = _driver(base_url=f"{BASE_URL}/api/v1").run(
-            "servers", [ScriptedResponse(json=[{"uuid": "srv-1", "name": "hetzner-1"}])]
-        )
+    @pytest.mark.parametrize(
+        "endpoint,body,expected_rows,expected_path",
+        [
+            pytest.param(
+                "servers",
+                [{"uuid": "srv-1", "name": "hetzner-1"}],
+                [{"uuid": "srv-1", "name": "hetzner-1"}],
+                "/servers",
+                id="bare_array",
+            ),
+            pytest.param(
+                "vulnerabilities",
+                {
+                    "resources": [
+                        {"uuid": "app-1", "type": "application", "security": {"status": "update_now"}},
+                        {"uuid": "db-1", "type": "database", "security": {"status": "ok"}},
+                    ]
+                },
+                [
+                    {"uuid": "app-1", "type": "application", "security": {"status": "update_now"}},
+                    {"uuid": "db-1", "type": "database", "security": {"status": "ok"}},
+                ],
+                "/vulnerabilities",
+                id="wrapped_under_resources",
+            ),
+        ],
+    )
+    def test_reads_the_records_from_the_versioned_path(
+        self, endpoint: str, body: object, expected_rows: list[dict], expected_path: str
+    ) -> None:
+        # Most Coolify list endpoints answer a bare JSON array under /api/v1, but some wrap it; a
+        # wrong data_selector or a doubled/missing API prefix would sync zero rows without erroring.
+        result = _driver(base_url=f"{BASE_URL}/api/v1").run(endpoint, [ScriptedResponse(json=body)])
 
         assert result.raised is None
-        assert result.rows == [{"uuid": "srv-1", "name": "hetzner-1"}]
-        assert result.urls == [f"{API_BASE}/servers"]
+        assert result.rows == expected_rows
+        assert result.urls == [f"{API_BASE}{expected_path}"]
 
 
 class TestCoolifyDeploymentsFanout:
@@ -331,6 +359,23 @@ class TestCoolifyNestedFanout:
                 ],
                 [{"uuid": "sd-1", "name": "mysql", "is_public": False, "service_uuid": "svc-1"}],
                 id="service_databases",
+            ),
+            pytest.param(
+                "docker_cleanup_executions",
+                [
+                    ScriptedResponse(
+                        json=[{"uuid": "srv-gone"}, {"uuid": "srv-1", "logdrain_custom_config": "secret"}]
+                    ),
+                    ScriptedResponse(status=404, json={}),
+                    ScriptedResponse(json=[{"uuid": "dce-1", "status": "success", "message": "Saved 12% disk space."}]),
+                ],
+                [
+                    "/api/v1/servers",
+                    "/api/v1/servers/srv-gone/docker-cleanup/executions",
+                    "/api/v1/servers/srv-1/docker-cleanup/executions",
+                ],
+                [{"uuid": "dce-1", "status": "success", "message": "Saved 12% disk space.", "server_uuid": "srv-1"}],
+                id="docker_cleanup_executions",
             ),
         ],
     )

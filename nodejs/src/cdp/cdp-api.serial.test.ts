@@ -33,7 +33,6 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { APP_METRICS_OUTPUT } from '~/common/outputs'
 import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
 import { deleteKeysWithPrefix } from '~/common/redis/_tests/redis'
 import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -46,7 +45,13 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 import { createCdpConsumerDeps } from '../../tests/helpers/cdp'
 import { setTeamQuotaLimited } from '../../tests/helpers/quota-limits'
 import { forSnapshot } from '../../tests/helpers/snapshots'
-import { createTeam, getFirstTeam, resetTestDatabase } from '../../tests/helpers/sql'
+import {
+    createTeam,
+    fetchPostgresPersonByDistinctId,
+    getFirstTeam,
+    insertRow,
+    resetTestDatabase,
+} from '../../tests/helpers/sql'
 import { Hub, Team } from '../types'
 import { FixtureHogFlowBuilder, SimpleHogFlowRepresentation } from './_tests/builders/hogflow.builder'
 import {
@@ -111,6 +116,7 @@ import {
 } from './services/monitoring/hog-function-monitoring.service'
 import { BASE_REDIS_KEY, HogWatcherState } from './services/monitoring/hog-watcher.service'
 import { template as emailTemplate } from './templates/_destinations/email/email.template'
+import { template as slackDmTeamMemberTemplate } from './templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from './templates/compiler'
 import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals, HogFunctionType } from './types'
 import { EMAIL_BODY_TAG_LIMIT, LIQUID_RENDER_LIMIT_MS } from './utils/liquid'
@@ -1549,6 +1555,85 @@ describe('CDP API', () => {
 
         expect(res.status).toEqual(200)
         expect(res.body).toMatchObject({ errors: [], request_origins: expectedOrigins })
+    })
+
+    describe('message team member on Slack in the step test panel', () => {
+        const runStepTest = async (recipient: string): Promise<supertest.Response> => {
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: slackDmTeamMemberTemplate.id,
+                name: slackDmTeamMemberTemplate.name,
+                code: slackDmTeamMemberTemplate.code,
+                inputs_schema: slackDmTeamMemberTemplate.inputs_schema,
+            })
+            const slack = await insertIntegration(hub.postgres, team.id, {
+                kind: 'slack',
+                config: {},
+                sensitive_config: { access_token: 'xoxb-test' },
+            })
+
+            return await supertest(app)
+                .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+                .send({
+                    globals,
+                    mock_async_functions: true,
+                    current_action_id: 'dm_node',
+                    configuration: {
+                        name: 'Flow that messages a team member',
+                        actions: [
+                            {
+                                id: 'trigger_node',
+                                name: 'Trigger',
+                                type: 'trigger',
+                                config: { type: 'event', filters: {} },
+                            },
+                            {
+                                id: 'dm_node',
+                                name: 'Message team member',
+                                type: 'function',
+                                config: {
+                                    template_id: slackDmTeamMemberTemplate.id,
+                                    inputs: {
+                                        slack_workspace: { value: slack.id },
+                                        recipient: { value: recipient },
+                                        text: { value: 'Ticket needs you' },
+                                    },
+                                },
+                            },
+                            { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                        ],
+                        edges: [
+                            { from: 'trigger_node', to: 'dm_node', type: 'continue' },
+                            { from: 'dm_node', to: 'exit_node', type: 'continue' },
+                        ],
+                    },
+                })
+        }
+
+        it('reports a mocked send and says nobody got a message', async () => {
+            const res = await runStepTest('ada@example.com')
+
+            expect(res.status).toEqual(200)
+            expect(JSON.stringify(res.body.logs)).toContain(
+                'Message team member on Slack was mocked. Nobody was sent a message.'
+            )
+            expect(res.body.execResult).toEqual({
+                outcome: 'sent',
+                detail: 'Mocked: no message was sent.',
+                slack_user_id: 'U0MOCK',
+            })
+        })
+
+        it('reports the skip result Django gives for an empty recipient', async () => {
+            const res = await runStepTest('  ')
+
+            expect(res.status).toEqual(200)
+            expect(JSON.stringify(res.body.logs)).toContain('The recipient is empty, so no Slack message was sent.')
+            expect(res.body.execResult).toEqual({
+                outcome: 'skipped',
+                detail: 'The recipient is empty, so no Slack message was sent.',
+                slack_user_id: null,
+            })
+        })
     })
 
     describe('batch hogflow invocations', () => {
@@ -3208,20 +3293,6 @@ describe('CDP API', () => {
             ])
         })
 
-        it.each([
-            ['transactional', 0],
-            ['marketing', 1],
-        ])('queues a %s code send on its email lane', async (type, queuePriority) => {
-            const res = await sendAccepted(hogFlow.id, {
-                ...body,
-                send: { ...codeSend, category: { id: 'news', type } },
-            })
-
-            expect(res.status).toEqual(202)
-            const [invocation] = mockQueueInvocations.mock.calls[0][0]
-            expect(invocation).toMatchObject({ queue: 'email', queuePriority })
-        })
-
         describe('with an idempotency key', () => {
             let keyed: Record<string, unknown>
             const sendKeyed = (payload: Record<string, unknown> = keyed) =>
@@ -3254,18 +3325,6 @@ describe('CDP API', () => {
                     'transactional_email/send',
                     { ...body, send: addresslessSend },
                     { ...body, send: { ...addresslessSend, from: { integrationId: otherSenderId } } },
-                ],
-                [
-                    'a code send after its category changed type',
-                    'transactional_email/send',
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'transactional' } } },
-                ],
-                [
-                    'a code send after its category was archived',
-                    'transactional_email/send',
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing', archived: true } } },
                 ],
             ] as const)(
                 'returns the first send for a retry of %s and queues nothing new',
@@ -3332,17 +3391,6 @@ describe('CDP API', () => {
                     'a changed cc',
                     ['transactional_email/send', { ...body, send: { ...codeSend, cc: ['manager@example.com'] } }],
                     ['transactional_email/send', { ...body, send: { ...codeSend, cc: ['someone-else@example.com'] } }],
-                ],
-                [
-                    'another category',
-                    [
-                        'transactional_email/send',
-                        { ...body, send: { ...codeSend, category: { id: 'news', type: 'marketing' } } },
-                    ],
-                    [
-                        'transactional_email/send',
-                        { ...body, send: { ...codeSend, category: { id: 'tips', type: 'marketing' } } },
-                    ],
                 ],
             ] as const)(
                 'rejects the key for a request with %s',
@@ -3743,20 +3791,13 @@ describe('CDP API', () => {
                     'more than 10 cc addresses',
                     { ...codeSend, cc: Array.from({ length: 11 }, (_, i) => `copy-${i}@example.com`) },
                 ],
-                [
-                    'a marketing category and cc',
-                    { ...codeSend, category: { id: 'news', type: 'marketing' }, cc: ['copy@example.com'] },
-                ],
-                [
-                    'a marketing category and bcc',
-                    { ...codeSend, category: { id: 'news', type: 'marketing' }, bcc: ['hidden@example.com'] },
-                ],
                 ['a header PostHog sets itself', { ...codeSend, headers: { 'X-PostHog-Tracking-Code': 'forged' } }],
                 ['a header outside the list', { ...codeSend, headers: { Sender: 'someone@example.com' } }],
                 ['a header too long for SES once encoded', { ...codeSend, headers: { 'X-Note': 'é'.repeat(101) } }],
                 ['a tag SES would refuse', { ...codeSend, tags: { plan: 'pro plan' } }],
                 ['a List-Id with non-ASCII text', { ...codeSend, headers: { 'List-Id': 'Café <news.example.com>' } }],
                 ['a header value with a line break', { ...codeSend, headers: { 'X-Note': 'a\r\nBcc: b@example.com' } }],
+                ['a message category', { ...codeSend, category: { id: 'news', type: 'marketing' } }],
             ])('refuses a code send with %s', async (_desc, acceptedSend) => {
                 const invalidBefore = await outcomeCount('invalid_request')
 
@@ -3792,16 +3833,6 @@ describe('CDP API', () => {
                 } finally {
                     api['callerEmailFieldsTeams'] = allowlist
                 }
-            })
-
-            it('refuses a send in an archived category that is no retry of an accepted send', async () => {
-                const archived = { ...codeSend, category: { id: 'news', type: 'marketing', archived: true } }
-
-                const res = await sendAccepted(hogFlow.id, { ...body, send: archived })
-
-                expect(res.status).toEqual(400)
-                expect(res.body).toEqual({ error: 'category_not_found' })
-                expect(await queuedSends(hogFlow.id)).toEqual([])
             })
         })
 
@@ -3873,14 +3904,21 @@ describe('CDP API', () => {
             let receipt: StoredFile
             let large: StoredFile
 
-            const personsReadFrom = (persons: PostgresPersonRepository): PersonReadRepository => ({
-                fetchPerson: (teamId, distinctId, callerTag) => persons.fetchPerson(teamId, distinctId, { callerTag }),
-                fetchPersonsByDistinctIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByDistinctIds(teamPersons, true, callerTag),
-                fetchPersonsByPersonIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByPersonIds(teamPersons, true, callerTag),
-                fetchDistinctIdsForPersons: (teamId, personIntIds, options) =>
-                    persons.fetchDistinctIdsForPersons(teamId, personIntIds, options),
+            const notReadHere = (): Promise<never> =>
+                Promise.reject(new Error('These tests look persons up by distinct id only'))
+            const personsReadFrom = (postgres: PostgresRouter): PersonReadRepository => ({
+                fetchPerson: (teamId, distinctId) => fetchPostgresPersonByDistinctId(postgres, teamId, distinctId),
+                fetchPersonsByDistinctIds: async (teamPersons) => {
+                    const found = await Promise.all(
+                        teamPersons.map(async ({ teamId, distinctId }) => {
+                            const person = await fetchPostgresPersonByDistinctId(postgres, teamId, distinctId)
+                            return person ? [{ ...person, distinct_id: distinctId }] : []
+                        })
+                    )
+                    return found.flat()
+                },
+                fetchPersonsByPersonIds: notReadHere,
+                fetchDistinctIdsForPersons: notReadHere,
             })
             const apisOfOneTest: { cdpApi: CdpApi; server: Server }[] = []
             const buildFilesApi = async (settings: Partial<Hub> = {}): Promise<CdpApi> => {
@@ -3897,7 +3935,7 @@ describe('CDP API', () => {
                     {
                         ...cdpDeps,
                         postgres: router,
-                        personRepository: personsReadFrom(new PostgresPersonRepository(router)),
+                        personRepository: personsReadFrom(router),
                         emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub),
                     },
                     { hogQueue: createMockJobQueue(), hogflowQueue: producer }
@@ -4567,15 +4605,20 @@ describe('CDP API', () => {
             })
             const aPersonWithTheDistinctId = async (): Promise<string> => {
                 const distinctId = `person-${randomUUID()}`
-                await hub.personRepository.createPerson(
-                    DateTime.now(),
-                    {},
-                    team.id,
-                    null,
-                    true,
-                    new UUIDT().toString(),
-                    { distinctId }
-                )
+                const person = await insertRow(hub.postgres, 'posthog_person', {
+                    created_at: new Date().toISOString(),
+                    properties: {},
+                    team_id: team.id,
+                    is_identified: true,
+                    uuid: new UUIDT().toString(),
+                    version: 0,
+                })
+                await insertRow(hub.postgres, 'posthog_persondistinctid', {
+                    distinct_id: distinctId,
+                    person_id: person.id,
+                    team_id: team.id,
+                    version: 0,
+                })
                 return distinctId
             }
 
@@ -5796,6 +5839,14 @@ describe('CDP API', () => {
                         recipients: [recipient('ada@example.com')],
                     }),
                 ],
+                [
+                    'a message category on its send',
+                    CODE,
+                    () => ({
+                        send: { ...codeSend, category: { id: 'news', type: 'marketing' } },
+                        recipients: [recipient('ada@example.com')],
+                    }),
+                ],
             ])(
                 'refuses a whole batch carrying %s and sends to none of its recipients',
                 async (_case, route, payload) => {
@@ -5944,15 +5995,6 @@ describe('CDP API', () => {
                     .send(`{"variables":${variables},"recipients":${recipients}}`)
 
                 expect([res.status, res.body]).toEqual([413, { error: 'too_large' }])
-                expect(intakeRecords()).toEqual([])
-            })
-
-            it('refuses a code send batch in an archived category and publishes nothing', async () => {
-                const archived = { ...codeSend, category: { id: 'news', type: 'transactional', archived: true } }
-
-                const res = await sendBatch(CODE, { send: archived, recipients: [recipient('ada@example.com')] })
-
-                expect([res.status, res.body]).toEqual([400, { error: 'category_not_found' }])
                 expect(intakeRecords()).toEqual([])
             })
 

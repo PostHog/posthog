@@ -248,7 +248,6 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     const callStack: CallFrame[] = vmState
         ? vmState.callStack.map((v) => ({ ...v, closure: convertJSToHog(v.closure) }))
         : []
-    const throwStack: ThrowFrame[] = vmState ? vmState.throwStack : []
     const declaredFunctions: Record<string, [number, number]> = vmState ? vmState.declaredFunctions : {}
     let memUsed = memStack.reduce((acc, val) => acc + val, 0)
     let maxMemUsed = Math.max(vmState ? vmState.maxMemUsed : 0, memUsed)
@@ -278,6 +277,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
             ),
         } satisfies CallFrame)
     }
+    const throwStack: ThrowFrame[] = vmState ? vmState.throwStack.filter((t) => t.callStackLen <= callStack.length) : []
     let frame: CallFrame = callStack[callStack.length - 1]
     let chunkBytecode: any[] = rootBytecode
     let chunkGlobals = rootGlobals
@@ -381,6 +381,12 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         }
         memUsed -= memStack.splice(count).reduce((acc, val) => acc + val, 0)
         return stack.splice(count)
+    }
+
+    function unwindThrowStack(): void {
+        while (throwStack.length > 0 && throwStack[throwStack.length - 1].callStackLen > callStack.length) {
+            throwStack.pop()
+        }
     }
 
     function next(): any {
@@ -506,6 +512,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
             // Return or jump back to the previous call frame if ran out of bytecode to execute in this one
             if (frame.ip >= chunkBytecode.length) {
                 const lastCallFrame = callStack.pop()
+                unwindThrowStack()
                 // Also ran out of call frames. We're done.
                 if (!lastCallFrame || callStack.length === 0) {
                     return {
@@ -705,6 +712,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                 case Operation.RETURN: {
                     const result = popStack()
                     const lastCallFrame = callStack.pop()
+                    unwindThrowStack()
                     if (callStack.length === 0 || !lastCallFrame) {
                         return {
                             result,

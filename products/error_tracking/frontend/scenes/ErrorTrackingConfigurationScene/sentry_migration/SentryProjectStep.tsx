@@ -8,11 +8,18 @@ import { sentryMigrationLogic } from './sentryMigrationLogic'
 import { SentryMigrationProjectPicker } from './SentryMigrationProjectPicker'
 
 export function SentryProjectStep(): JSX.Element {
-    const { projects, selectedProjectKey, selectedProject, items, itemsLoading, previewFailed, omittedFilterNames } =
-        useValues(sentryMigrationLogic)
+    const {
+        projects,
+        selectedProjectKey,
+        items,
+        itemsLoading,
+        previewFailed,
+        previewFailureMessage,
+        omittedFilterNames,
+        hasItems,
+        hasPreview,
+    } = useValues(sentryMigrationLogic)
     const { disconnect, loadPreview, goToNextStep, goToPreviousStep } = useActions(sentryMigrationLogic)
-    const hasItems = !!selectedProject && !itemsLoading && !!items && items.length > 0
-    const hasPreview = !!selectedProjectKey && !itemsLoading && !previewFailed && items !== null
 
     return (
         <>
@@ -46,8 +53,7 @@ export function SentryProjectStep(): JSX.Element {
                                 'data-attr': 'error-tracking-sentry-migration-retry-preview',
                             }}
                         >
-                            Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have
-                            expired, so go back and use another token.
+                            {previewFailureMessage}
                         </LemonBanner>
                     ) : items === null ? (
                         <Spinner />
