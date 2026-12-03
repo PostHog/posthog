@@ -11,13 +11,16 @@ extends = ["hoglint:django", "hoglint:posthog", "tools/hoglint/presets/posthog.t
 source_roots = ["."]
 first_party  = ["posthog", "ee", "common", "products", "tools", "services", "packages"]
 # Eval trees orchestrate many products by design. tools/infra-scripts is a separate deployable
-# that imports the `posthog` SDK, not this repo's `posthog` package.
+# that imports the `posthog` SDK, not this repo's `posthog` package. The runtime test map plugin
+# is pytest-only tooling whose audit hook observes every file open, so Hoglint would have to
+# resolve every product's registrations for it.
 exclude      = [
   "docs/**",
   "products/*/evals/**",
   "products/posthog_ai/eval_harness/**",
   "products/signals/eval/**",
   "tools/infra-scripts/**",
+  "tools/runtime_test_map_plugin.py",
 ]
 # Third-party packages Hoglint reads: they ship installed apps, models and migrations, or
 # Temporal's decorators.
