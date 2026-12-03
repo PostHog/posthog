@@ -145,13 +145,17 @@ def test_only_reviewed_domains_run_a_flat_policy() -> None:
     assert flat == _FLAT_DOMAINS
 
 
-def _shared_metrics_calls(domain: Path) -> list[ast.Call]:
+def _calls_to(domain: Path, function_name: str) -> list[ast.Call]:
     return [
         node
         for tree in _domain_trees(domain)
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "shared_egress_metrics"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == function_name
     ]
+
+
+def _shared_metrics_calls(domain: Path) -> list[ast.Call]:
+    return _calls_to(domain, "shared_egress_metrics")
 
 
 def _recorded_domain_name(call: ast.Call) -> str | None:
@@ -171,6 +175,91 @@ def test_every_domain_on_the_shared_family_records_under_its_directory_name() ->
         for domain in _domain_dirs()
         for call in _shared_metrics_calls(domain)
         if _recorded_domain_name(call) != domain.name
+    ]
+    assert misnamed == []
+
+
+# These domains shipped with their own metric names, and dashboards query those names, so they stay.
+# The set only shrinks: a new domain records on the shared family, and a domain that moves there
+# leaves the set.
+_OWN_METRIC_DOMAINS = frozenset(
+    {
+        "browserless",
+        "firecrawl",
+        "github",
+        "gitlab",
+        "google_workspace",
+        "harmonic",
+        "logodev",
+        "openai_auth",
+        "pwned_passwords",
+        "slack",
+        "typesafe",
+        "vercel",
+        "workos_radar",
+    }
+)
+
+
+def test_new_domains_record_on_the_shared_family() -> None:
+    domains = _domain_dirs()
+    declares_own_metrics = {domain.name for domain in domains if _calls_to(domain, "EgressMetrics")}
+    new_domains_with_own_metrics = sorted(declares_own_metrics - _OWN_METRIC_DOMAINS)
+    new_domains_off_the_family = [
+        domain.name
+        for domain in domains
+        if domain.name not in _OWN_METRIC_DOMAINS and not _shared_metrics_calls(domain)
+    ]
+    assert new_domains_with_own_metrics == []
+    assert new_domains_off_the_family == []
+
+
+def test_own_metric_domains_still_declare_their_own_metrics() -> None:
+    declares_own_metrics = {domain.name for domain in _domain_dirs() if _calls_to(domain, "EgressMetrics")}
+    assert sorted(_OWN_METRIC_DOMAINS - declares_own_metrics) == []
+
+
+def _module_string_constants(tree: ast.Module) -> dict[str, str]:
+    constants = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        if isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    constants[target.id] = statement.value.value
+    return constants
+
+
+def _registered_policy_names(domain: Path) -> list[str]:
+    names = []
+    for tree in _domain_trees(domain):
+        constants = _module_string_constants(tree)
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "register_policy"
+            ):
+                continue
+            name = node.args[0] if node.args else next(kw.value for kw in node.keywords if kw.arg == "domain")
+            if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                names.append(name.value)
+            elif isinstance(name, ast.Name) and name.id in constants:
+                names.append(constants[name.id])
+            else:
+                names.append(ast.unparse(name))
+    return names
+
+
+def test_every_registered_policy_name_matches_its_domain_directory() -> None:
+    misnamed = [
+        f"{domain.name}: {name}"
+        for domain in _domain_dirs()
+        for name in _registered_policy_names(domain)
+        if name != domain.name and not name.startswith(f"{domain.name}_")
     ]
     assert misnamed == []
 
