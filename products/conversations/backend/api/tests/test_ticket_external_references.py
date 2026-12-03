@@ -13,7 +13,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.models.constants import Channel, Status
 
@@ -154,8 +154,8 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         member = User.objects.create_and_join(
             self.organization, "support-agent@example.com", "test", level=OrganizationMembership.Level.MEMBER
         )
-        AccessControl.objects.create(
-            team=self.team, resource="integration", resource_id=str(self.github.id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="integration", resource_id=str(self.github.id), access_level="none"
         )
         self.client.force_login(member)
 
