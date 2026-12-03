@@ -416,6 +416,62 @@ describe('HogFlowManager', () => {
             })
         })
 
+        it('lists only the flows with a wait step or a conversion goal, and follows edits on reload', async () => {
+            const waitStep = {
+                type: 'wait_until_condition' as const,
+                config: { condition: { filters: null }, max_wait_duration: '5m' },
+            }
+            const withWait = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withWorkflow({
+                        actions: { trigger: { type: 'trigger', config: { type: 'batch' } }, wait: waitStep },
+                        edges: [],
+                    } as any)
+                    .build()
+            )
+            const insertWithConversion = async (conversion: object): Promise<HogFlow> =>
+                await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withConversion(conversion as HogFlow['conversion'])
+                        .build()
+                )
+            const propertyGoal = await insertWithConversion({ filters: [{ key: 'plan' }], bytecode: [] })
+            const eventGoal = await insertWithConversion({ events: [{ filters: {} }], bytecode: [] })
+            await insertWithConversion({ filters: [], events: [], bytecode: [] })
+
+            expect(await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1, teamId2])).toEqual({
+                [teamId1]: expect.arrayContaining([withWait.id, propertyGoal.id, eventGoal.id]),
+                [teamId2]: [],
+            })
+            expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toHaveLength(3)
+            const flows = await manager.getHogFlowsWithWaitOrConversionForTeams([teamId1])
+            expect(flows[teamId1].map((flow) => flow.id).sort()).toEqual(
+                [withWait.id, propertyGoal.id, eventGoal.id].sort()
+            )
+
+            const edited = {
+                ...hogFlows[0].actions[0],
+                id: 'wait',
+                type: 'wait_until_condition',
+                config: waitStep.config,
+            }
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET actions = actions || $2::jsonb WHERE id = $1`,
+                [hogFlows[0].id, JSON.stringify([edited])],
+                'testKey'
+            )
+            manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
+
+            expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toContain(
+                hogFlows[0].id
+            )
+        })
+
         it('returns empty arrays for teams with no matching functions', async () => {
             const nonExistentTeamId = teamId2 + 1
             const result = await manager.getHogFlowIdsForTeams([nonExistentTeamId])
