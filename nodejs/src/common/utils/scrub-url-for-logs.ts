@@ -203,11 +203,23 @@ const hasEnumerableToJSON = (value: object): boolean => {
     return false
 }
 
+const PROJECT_TOKEN_NAMES = new Set(['token', 'api_token'])
+// A public project token, or a masked hint of a key, is what on-call reads to find the team behind a log line.
+const PUBLIC_TOKEN_FORMS = /^(?:phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-9_-]{4}|\*{8})$/
+
+const cannotHoldCredential = (name: string, value: unknown): boolean =>
+    typeof value === 'string'
+        ? PROJECT_TOKEN_NAMES.has(name.toLowerCase()) && PUBLIC_TOKEN_FORMS.test(value)
+        : value === null || value === undefined || typeof value === 'boolean'
+
 const ERROR_FIELDS = ['name', 'message', 'stack', 'cause', 'errors'] as const
 
 const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<object>, serialized = false): unknown => {
-    if (depth > MAX_DEPTH || isCredentialName(key)) {
+    if (depth > MAX_DEPTH) {
         return REDACTED
+    }
+    if (isCredentialName(key)) {
+        return cannotHoldCredential(key, value) ? value : REDACTED
     }
     if (typeof value === 'string') {
         return scrubLogText(value)
