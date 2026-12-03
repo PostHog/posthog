@@ -40,6 +40,7 @@ SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
 GATE_STEP = "Proxy not serving 8011: restart hogli start (devbox: on the box)"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
 LEND_HOURS = 12
+LOCAL_PROBE_PREFIX = "http://127.0.0.1:"
 PUBLIC_STEP = "Funnel relays not public yet: retry hogli tasks:funnel up"
 SSH_STEP = "No ssh to the devbox: hogli devbox:setup"
 
@@ -68,6 +69,14 @@ class Funnel:
     target: str
     served: str | None
     ownership: Ownership
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Row:
+    name: str
+    ok: bool | None
+    summary: str
+    fix: str | None = None
 
 
 @click.group(name="tasks:funnel", help="Expose dev stack to sandboxes.")
@@ -191,9 +200,7 @@ def status(as_json: bool) -> None:
     if as_json:
         _shared.echo(json.dumps(report, indent=2))
     else:
-        _print_status(dns, state, funnels, forward_alive, probes)
-        if funnels_error is not None:
-            _shared.print_check(False, f"Funnel config: {funnels_error}")
+        _print_rows(_status_rows(dns, state, funnels, funnels_error, forward_alive, probes))
     if not healthy:
         raise SystemExit(1)
 
@@ -229,8 +236,8 @@ def _save_state(state: State) -> None:
 def _targets(devbox: str | None) -> dict[int, str]:
     api_port, mcp_port = (_shared.DEVBOX_API_PORT, _shared.DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_GATE_PORT)
     return {
-        _shared.FUNNEL_API_PORT: f"http://127.0.0.1:{api_port}",
-        _shared.FUNNEL_MCP_PORT: f"http://127.0.0.1:{mcp_port}",
+        _shared.FUNNEL_API_PORT: f"{LOCAL_PROBE_PREFIX}{api_port}",
+        _shared.FUNNEL_MCP_PORT: f"{LOCAL_PROBE_PREFIX}{mcp_port}",
     }
 
 
@@ -498,19 +505,62 @@ def _checks_for(label: str, base: str) -> list[_shared.ProbeCheck]:
     ]
 
 
-def _print_status(
-    dns: str | None, state: State, funnels: list[Funnel], forward_alive: bool, probes: list[_shared.Probe]
-) -> None:
-    _shared.echo(click.style(f"Tailscale: {dns or 'not connected'}", bold=True))
-    for funnel in funnels:
-        _shared.echo(f"  Funnel on port {funnel.port}: {funnel.served or 'nothing'} ({funnel.ownership})")
+def _status_rows(
+    dns: str | None,
+    state: State,
+    funnels: list[Funnel],
+    funnels_error: str | None,
+    forward_alive: bool,
+    probes: list[_shared.Probe],
+) -> list[Row]:
+    if dns is None:
+        return [Row(name="tailscale", ok=False, summary="not connected", fix=_shared.TAILSCALE_STEP)]
+    rows = [Row(name="tailscale", ok=True, summary=dns)]
     if state.devbox is not None:
-        alive = "running" if forward_alive else "down: hogli tasks:funnel up"
-        _shared.print_check(forward_alive, f"port forward to {state.devbox}: {alive}")
-    for probe in probes:
-        status = probe.status if probe.status is not None else "no answer"
-        expected = probe.check.expected if probe.check.expected is not None else "not 404"
-        _shared.print_check(probe.ok, f"{probe.check.name}: {status} (expected {expected})")
+        forward_fix = None if forward_alive else "Port forward down: hogli tasks:funnel up"
+        rows.append(Row(name="forward", ok=forward_alive, summary=state.devbox, fix=forward_fix))
+    local = [probe for probe in probes if probe.check.url.startswith(LOCAL_PROBE_PREFIX)]
+    rows.append(_probe_row("proxy", local, GATE_STEP))
+    funnel = _funnel_row(funnels, funnels_error)
+    rows.append(funnel)
+    if funnel.ok:
+        public = [probe for probe in probes if not probe.check.url.startswith(LOCAL_PROBE_PREFIX)]
+        rows.append(_probe_row("public", public, PUBLIC_STEP))
+    else:
+        rows.append(Row(name="public", ok=None, summary="skipped, funnel off"))
+    return rows
+
+
+def _probe_row(name: str, probes: list[_shared.Probe], closed_fix: str) -> Row:
+    if all(probe.status is None for probe in probes):
+        hosts = sorted({probe.check.url.split("/")[2] for probe in probes})
+        return Row(name=name, ok=False, summary=f"no answer on {', '.join(hosts)}", fix=closed_fix)
+    failed = [probe for probe in probes if not probe.ok]
+    if not failed:
+        return Row(name=name, ok=True, summary=f"{len(probes)} checks pass")
+    summary = "; ".join(f"{probe.check.name}: got {probe.status or 'no answer'}" for probe in failed)
+    return Row(name=name, ok=False, summary=summary, fix=f"{name.capitalize()} misroutes: check the Caddy gate config")
+
+
+def _funnel_row(funnels: list[Funnel], funnels_error: str | None) -> Row:
+    if funnels_error is not None:
+        return Row(name="funnel", ok=False, summary=funnels_error)
+    if funnels and all(funnel.served == funnel.target for funnel in funnels):
+        routes = ", ".join(f":{funnel.port} -> {funnel.target.rsplit(':', 1)[-1]}" for funnel in funnels)
+        return Row(name="funnel", ok=True, summary=routes)
+    if all(funnel.served is None for funnel in funnels):
+        return Row(name="funnel", ok=False, summary="off", fix="Funnel off: hogli tasks:funnel up")
+    wrong = ", ".join(f":{funnel.port} serves {funnel.served}" for funnel in funnels if funnel.served != funnel.target)
+    return Row(name="funnel", ok=False, summary=wrong, fix="Funnel ports taken: hogli tasks:funnel up")
+
+
+def _print_rows(rows: list[Row]) -> None:
+    _shared.echo(click.style("Funnel", bold=True))
+    width = max(len(row.name) for row in rows)
+    marks = {True: click.style("✓", fg="green"), False: click.style("✗", fg="red"), None: click.style("-", dim=True)}
+    for row in rows:
+        _shared.echo(f"  {marks[row.ok]} {click.style(f'{row.name:<{width}}', bold=True)}  {row.summary}")
+    _shared.print_remaining({row.name: row.fix for row in rows if row.fix is not None})
 
 
 def _exit_with_steps(remaining: Mapping[str, str]) -> NoReturn:
