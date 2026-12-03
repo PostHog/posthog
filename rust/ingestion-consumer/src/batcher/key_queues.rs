@@ -148,7 +148,9 @@ struct Segment {
     bytes: usize,
     messages: VecDeque<SerializedKafkaMessage>,
     /// When each push or requeue arrived and how many of `messages` it
-    /// brought, in the order of `messages`.
+    /// brought, in the order of `messages`. A requeue at the front is newer
+    /// than the entries behind it, so a run reports the earliest arrival of
+    /// the entries it takes.
     arrivals: VecDeque<(Instant, usize)>,
     /// The head for the last `max` asked, because `ready_size` asks on every
     /// push and take. An append keeps it; any other change clears it.
@@ -173,6 +175,18 @@ impl Segment {
         self.arrivals.push_back((now, messages.len()));
         self.bytes += payload_bytes(&messages);
         self.messages.extend(messages);
+    }
+
+    fn push_front(&mut self, messages: Vec<SerializedKafkaMessage>, now: Instant) {
+        if messages.is_empty() {
+            return;
+        }
+        self.arrivals.push_front((now, messages.len()));
+        self.bytes += payload_bytes(&messages);
+        for message in messages.into_iter().rev() {
+            self.messages.push_front(message);
+        }
+        self.head.set(None);
     }
 
     fn size(&self) -> ReadySize {
@@ -226,13 +240,14 @@ impl Segment {
     fn take_head(&mut self, head: ReadySize) -> (Vec<SerializedKafkaMessage>, Instant) {
         let messages: Vec<_> = self.messages.drain(..head.messages).collect();
         self.bytes -= head.bytes;
-        let first_arrival = self.arrivals.front().expect("a run holds messages").0;
+        let mut first_arrival = None::<Instant>;
         let mut left = head.messages;
         while left > 0 {
             let front = self
                 .arrivals
                 .front_mut()
                 .expect("arrivals cover the messages");
+            first_arrival = Some(first_arrival.map_or(front.0, |at| at.min(front.0)));
             if front.1 <= left {
                 left -= front.1;
                 self.arrivals.pop_front();
@@ -242,7 +257,7 @@ impl Segment {
             }
         }
         self.head.set(None);
-        (messages, first_arrival)
+        (messages, first_arrival.expect("a run holds messages"))
     }
 
     fn retain(&mut self, keep: impl Fn(&SerializedKafkaMessage) -> bool) -> ReadySize {
@@ -653,12 +668,22 @@ impl KeyQueues {
             self.queued_bytes += bytes;
             // Ahead of later arrivals and under the run's epoch, so the replay
             // keeps offset order.
-            let mut segment = Segment::new(RequestClass {
+            let class = RequestClass {
                 assignment_epoch: claim.assignment_epoch,
                 replay: true,
-            });
-            segment.push(requeued, now);
-            state.segments.push_front(segment);
+            };
+            if !state
+                .segments
+                .front()
+                .is_some_and(|front| front.class == class)
+            {
+                state.segments.push_front(Segment::new(class));
+            }
+            let front = state
+                .segments
+                .front_mut()
+                .expect("a front segment of the class");
+            front.push_front(requeued, now);
             if let Some(at) = retry_at.filter(|at| *at > now) {
                 state.retry_at = Some(at);
                 self.waiting_keys.insert((at, Arc::clone(routing_key)));
@@ -1189,6 +1214,51 @@ mod tests {
             .map(|step| (step.size, step.resized))
             .collect();
         assert_eq!(observed, expected);
+    }
+
+    #[test]
+    fn a_requeue_joins_the_rest_of_its_replay() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut queues = capped_queues();
+        let backlog = (0..2000).map(|offset| message("a", 0, offset)).collect();
+        queues.push(key("a"), 0, backlog, at(0));
+
+        let mut runs = Vec::new();
+        for (step, finished) in [Some(50), Some(30), None, None, None, None, None]
+            .into_iter()
+            .enumerate()
+        {
+            let settled_at = at(100 * (step as u64 + 1));
+            let run = take_all(&mut queues, settled_at).pop().expect("one run");
+            runs.push((run.run.messages.len(), run.first_arrival));
+            let settlement = match finished {
+                Some(finished) => Settlement::Unfinished {
+                    messages: run.run.messages[finished..].to_vec(),
+                    finished,
+                    retry_at: None,
+                    timing: took(SOFT_BUDGET),
+                },
+                None => Settlement::Done {
+                    timing: took(SOFT_BUDGET),
+                },
+            };
+            queues
+                .settle(&key("a"), settlement, settled_at)
+                .expect("claimed");
+        }
+        assert_eq!(
+            runs,
+            vec![
+                (200, at(0)),
+                (50, at(100)),
+                (30, at(100)),
+                (30, at(100)),
+                (30, at(100)),
+                (30, at(100)),
+                (30, at(0)),
+            ]
+        );
     }
 
     #[rstest]
