@@ -13,6 +13,7 @@ from django.dispatch import receiver
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.replication.conditions import ALL_REPLICATED_PARTS, replicated_definition
+from products.feature_flags.backend.replication.replicas import end_replication_of_deleted_flags
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
 _DEFINITION_FIELDS = frozenset(
@@ -81,3 +82,14 @@ def sync_replicas_on_source_change(
     flag_id = instance.pk
     acting_user_id = instance.last_modified_by_id
     transaction.on_commit(lambda: sync_feature_flag_replicas.delay(flag_id, acting_user_id=acting_user_id))
+
+
+@receiver(post_save, sender=FeatureFlag)
+def end_replication_on_delete(
+    sender: type[FeatureFlag], instance: FeatureFlag, created: bool = False, raw: bool = False, **kwargs: Any
+) -> None:
+    # A detached replica and a target not synced yet have no condition IDs but keep a replication row, so every
+    # delete checks the rows. Deletes are rare, so the read costs little.
+    if raw or created or not instance.deleted:
+        return
+    end_replication_of_deleted_flags([instance.pk])

@@ -173,6 +173,7 @@ from products.feature_flags.backend.facade.replication import (
     CONFIG_VERSION_BLOCKER,
     apply_source_save,
     check_can_sync,
+    end_replication_of_deleted_flags,
     enqueue_sync,
     lock_replication_of_replica,
     plan_source_save,
@@ -6121,6 +6122,11 @@ class FeatureFlagViewSet(
 
                 if activity_log_entries:
                     bulk_log_activity(activity_log_entries)
+
+                # The batched update skips model signals, so it ends the replication of these flags itself.
+                end_replication_of_deleted_flags(
+                    [f.id for f in flags_to_delete_normal] + [f.id for f in flags_to_delete_with_rename]
+                )
 
                 # Cache invalidation - same work the signals would do, but once instead of N times
                 def invalidate_caches():

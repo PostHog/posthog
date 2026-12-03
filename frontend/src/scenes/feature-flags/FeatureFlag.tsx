@@ -2,6 +2,7 @@ import './FeatureFlag.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 
 import { IconArchive, IconCopy, IconGraph, IconPlusSmall, IconRewind, IconSend, IconTrash } from '@posthog/icons'
@@ -102,6 +103,7 @@ import { AGENT_TOOL_APPLY_BACK_CONTEXT_ITEM, useAttachedContext } from 'products
 import { featureFlagContextItems } from './featureFlagAiContext'
 import { openFeatureFlagArchiveDialog } from './featureFlagArchiveDialog'
 import { openFeatureFlagDeleteDialog } from './featureFlagDeleteDialog'
+import { featureFlagDeleteInProjectsLogic } from './featureFlagDeleteInProjectsLogic'
 import { FeatureFlagDeleteInProjectsResultModal } from './FeatureFlagDeleteInProjectsResultModal'
 import { FeatureFlagEvaluationContexts } from './FeatureFlagEvaluationContexts'
 import { ExperimentsTab } from './FeatureFlagExperimentsTab'
@@ -215,6 +217,20 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
 
     const { currentTeamId } = useValues(teamLogic)
     const { reportUserFeedbackButtonClicked } = useActions(eventUsageLogic)
+    const { deleteInProjects } = useActions(featureFlagDeleteInProjectsLogic({ id: props.id }))
+    const deleteReplicas =
+        featureFlags[FEATURE_FLAGS.FEATURE_FLAG_REPLICATION] && currentTeamId
+            ? {
+                  replicas: (featureFlag.replication ?? []).filter(
+                      (target) => target.status !== 'detached' && target.replica_flag_id
+                  ),
+                  onDeleteWithReplicas: (projectIds: number[]) => {
+                      // pinned: analytics event name, renaming breaks dashboards
+                      posthog.capture('feature flag deleted with replicas', { replica_count: projectIds.length })
+                      deleteInProjects([currentTeamId, ...projectIds])
+                  },
+              }
+            : undefined
 
     const [isQuickSurveyModalOpen, setIsQuickSurveyModalOpen] = useState(false)
     const [quickSurveyVariantKey, setQuickSurveyVariantKey] = useState<string | null>(null)
@@ -598,7 +614,8 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                                                 openFeatureFlagDeleteDialog(
                                                     featureFlag,
                                                     () => deleteFeatureFlag(featureFlag),
-                                                    dependentFlags
+                                                    dependentFlags,
+                                                    deleteReplicas
                                                 )
                                             }
                                         }}
@@ -782,7 +799,8 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                                                             openFeatureFlagDeleteDialog(
                                                                 featureFlag,
                                                                 () => deleteFeatureFlag(featureFlag),
-                                                                dependentFlags
+                                                                dependentFlags,
+                                                                deleteReplicas
                                                             )
                                                         }
                                                     }}
@@ -896,6 +914,7 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                     setQuickSurveyVariantKey(null)
                 }}
             />
+            {typeof props.id === 'number' && <FeatureFlagDeleteInProjectsResultModal id={props.id} />}
         </>
     )
 }

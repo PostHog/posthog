@@ -30,6 +30,7 @@ from products.feature_flags.backend.replication.blockers import CONFIG_VERSION_B
 from products.feature_flags.backend.replication.conditions import new_condition_id
 from products.feature_flags.backend.replication.replica_data import replicated_flag_data
 from products.feature_flags.backend.replication.replicas import (
+    end_replication_of_deleted_flags as _end_replication_of_deleted_flags,
     lock_replication_of_replica as _lock_replication_of_replica,
     reattach_replica,
 )
@@ -220,3 +221,7 @@ def replicate_again(flag_id: int, target: Team, *, user: User) -> list[Replicati
 
 def lock_replication_of_replica(replica_flag_id: int) -> None:
     _lock_replication_of_replica(replica_flag_id)
+
+
+def end_replication_of_deleted_flags(flag_ids: Iterable[int]) -> None:
+    _end_replication_of_deleted_flags(flag_ids)
