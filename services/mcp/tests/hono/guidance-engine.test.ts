@@ -279,6 +279,21 @@ describe('GuidanceEngine', () => {
         ])
     })
 
+    it('lets no later rule fire when an earlier rule cannot reserve its per-user notice', async () => {
+        const capped: GuidanceRule = { ...rule, id: 'capped-rule', threshold: 1, oncePerUserDays: 30 }
+        const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second', threshold: 1 }
+        const redis = makeGuidanceRedis()
+        vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error('redis down'))
+        const engine = new GuidanceEngine(redis, [capped, second])
+        const state = makeState({
+            toolFeatureFlags: { [rule.flag]: true, [second.flag]: true },
+            carriedContextHandle: true,
+            requestContext: { ...makeState().requestContext, mcpConversationId: 'conv-1' },
+        })
+
+        await expect(engine.evaluate(state, replayQuery)).resolves.toBeUndefined()
+    })
+
     it.each([
         ['impersonated session', { isImpersonated: true }],
         ['analytics suppressed', { suppressAnalytics: true }],
@@ -661,6 +676,11 @@ describe('GuidanceEngine', () => {
             try {
                 const redis = makeGuidanceRedis()
                 const write = redis.set.bind(redis)
+                const evaluateScript = redis.eval.bind(redis)
+                vi.spyOn(redis, 'eval').mockImplementationOnce(async (script, keys, ...args) => {
+                    await new Promise((resolve) => setTimeout(resolve, 200))
+                    return evaluateScript(script, keys, ...args)
+                })
                 vi.spyOn(redis, 'set').mockImplementationOnce(async (key, value, ...options) => {
                     await new Promise((resolve) => setTimeout(resolve, 400))
                     return write(key, value, ...options)

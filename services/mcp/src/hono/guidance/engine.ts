@@ -210,11 +210,14 @@ export class GuidanceEngine {
             }
             const scopes = countingScopes(state, firstSessionCall)
             let winner: GuidanceNotice | undefined
+            let withheld = false
             for (const rule of rules) {
-                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
+                const canFire = winner === undefined && !withheld
+                const result = await this.touchRule(rule, scopes, call, canFire, productState)
                 if (result === RuleResult.Fired) {
                     winner = await this.firedNotice(rule, state, call, productState)
-                } else if (result === RuleResult.Suppressed && !winner) {
+                    withheld = winner === undefined
+                } else if (result === RuleResult.Suppressed && canFire) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
             }
@@ -238,6 +241,9 @@ export class GuidanceEngine {
         const notice = ruleNotice(rule, state, call)
         if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
             return notice
+        }
+        if (!productState.hasBudgetLeft()) {
+            return undefined
         }
         const days = rule.oncePerUserDays
         const reserved = await productState.withinBudget('rule_user_cap', () =>
