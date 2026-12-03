@@ -137,6 +137,8 @@ The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo d
   Navigation pin toasts and Undo live above the native tab host so tab visibility changes preserve them.
   The iOS navigator stays mounted across these transitions. Android retains its existing custom navigation.
   Page titles, the logomark, and header backgrounds keep the app's original styling in every pose.
+  The tab header is visible through the native toolbar when its controls appear across the top. Tabs start with the
+  available safe-area width and animate later width changes, following the system's Reduce Motion setting.
   Regenerate native glyph images from their SVG components with `node scripts/make-navigation-icons.mjs` (`rsvg-convert` required).
   The generator centers the narrow Back chevron on the square toolbar image at its original scale.
 - Active division regions determine the inbox and report boundary, including a horizontal fold. If the panes are too small for a pair, the report stays inside the detail pane. Each pane must have enough
