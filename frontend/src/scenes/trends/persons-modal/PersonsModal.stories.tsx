@@ -116,8 +116,7 @@ export const QuillWithResults: Story = {
     render: WithResults.render,
     parameters: {
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
-        // The dialog opens with an animation, so the story renders and checks for errors but takes no snapshot.
-        testOptions: { snapshotBrowsers: [] },
+        testOptions: { waitForSelector: '[data-attr="persons-modal"] [data-attr^="persons-modal-expand-"]' },
     },
 }
 

@@ -32,32 +32,23 @@ import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/
 import { InsightActorsQuery } from '~/queries/schema/schema-general'
 import { ActorType, PropertyDefinitionType } from '~/types'
 
-import { GroupActorDisplay, groupDisplayId } from 'products/persons/frontend/components/GroupActorDisplay'
+import { GroupActorDisplay } from 'products/persons/frontend/components/GroupActorDisplay'
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
-import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
+import { actorIdentity, recordingListAt } from './persons-modal-utils'
 import { SessionActorDisplay } from './SessionActorDisplay'
 
 interface QuillActorRowProps {
     actor: ActorType
     recordingList?: SessionPlayerModalRecordingList
-    /** The clicked data point's actors query, when the timeline supports it and the actor is a person. */
     propertiesTimelineQuery?: InsightActorsQuery
 }
 
-/** Quill version of `ActorRow`: one actor of the quill persons modal, which expands to its properties and recordings. */
 export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }: QuillActorRowProps): JSX.Element {
     const [expanded, setExpanded] = useState(false)
     const [tab, setTab] = useState('properties')
     const isSession = isSessionType(actor)
-    const name = isGroupType(actor)
-        ? groupDisplayId(actor.group_key, actor.properties)
-        : isSession && actor.person
-          ? asDisplay(actor.person)
-          : asDisplay(actor)
-    // The most human-readable distinct ID, for the person row's copyable subtitle
-    const bestDistinctId =
-        !isGroupType(actor) && !isSessionType(actor) ? pickBestPersonDistinctId(actor.distinct_ids) : undefined
+    const { name, bestDistinctId } = actorIdentity(actor)
 
     const matchedRecordings = actor.matched_recordings || []
 
@@ -195,16 +186,7 @@ export function QuillActorRow({ actor, recordingList, propertiesTimelineQuery }:
                                                     label={`View recording ${i + 1}`}
                                                     checkIfViewed={true}
                                                     openPlayerIn={RecordingPlayerType.Modal}
-                                                    recordingList={
-                                                        recordingList && {
-                                                            ...recordingList,
-                                                            position:
-                                                                recordingList.position +
-                                                                matchedRecordings
-                                                                    .slice(0, i)
-                                                                    .filter((r) => r.session_id).length,
-                                                        }
-                                                    }
+                                                    recordingList={recordingListAt(recordingList, matchedRecordings, i)}
                                                     fullWidth={true}
                                                 />
                                             </li>

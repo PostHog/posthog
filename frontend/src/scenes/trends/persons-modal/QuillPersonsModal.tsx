@@ -1,6 +1,5 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useEffect, useRef } from 'react'
 
 import { IconChevronDown } from '@posthog/icons'
 import {
@@ -31,9 +30,8 @@ import {
 
 import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import ViewRecordingsPlaylistButton from 'lib/components/ViewRecordingButton/ViewRecordingsPlaylistButton'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
-import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
-import { isGroupType, isSessionType } from 'lib/utils/guards'
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { pluralize } from 'lib/utils/strings'
 import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
@@ -42,14 +40,18 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { MAX_SELECT_RETURNED_ROWS } from '~/queries/nodes/DataTable/DataTableExport'
 import { extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
-import { AccessControlLevel, AccessControlResourceType, ExporterFormat } from '~/types'
+import { ExporterFormat } from '~/types'
 
 import {
     ActorsQuerySelect,
     ActorsQuerySelectValue,
+    actorPropertiesTimelineQuery,
+    actorRecordingList,
     actorsExportContext,
+    actorsExportDisabledReason,
     actorsQuerySelects,
     actorsSearchPlaceholder,
+    actorsSummary,
 } from './persons-modal-utils'
 import { PersonModalLogicProps, personsModalLogic } from './personsModalLogic'
 import { QuillActorRow } from './QuillActorRow'
@@ -62,7 +64,6 @@ interface QuillPersonsModalProps {
     urls?: { label: string | JSX.Element; value: string }[]
     urlsIndex: number
     onUrlsIndexChange: (index: number) => void
-    /** The URL the modal was opened for, which the CSV export falls back to without a query. */
     originalUrl: string
     onAfterClose?: () => void
 }
@@ -72,11 +73,23 @@ interface FooterAction {
     label: string
     dataAttr: string
     onClick: () => void
+    to?: string
+    targetBlank?: boolean
     disabledReason?: string
     description?: string
 }
 
-/** Quill version of `PersonsModal`, which it renders under `today-rail-nav`. */
+function runMenuAction(action: FooterAction): void {
+    action.onClick()
+    if (action.to) {
+        if (action.targetBlank) {
+            newInternalTab(action.to)
+        } else {
+            router.actions.push(action.to)
+        }
+    }
+}
+
 export function QuillPersonsModal({
     logicProps,
     title,
@@ -113,9 +126,7 @@ export function QuillPersonsModal({
     const { currentTeam } = useValues(teamLogic)
     const { startExport } = useActions(exportsLogic)
 
-    const totalActorsCount = missingActorsCount + actors.length
-    const hasGroups = actors.some((actor) => isGroupType(actor))
-    const hasSessions = actors.some((actor) => isSessionType(actor))
+    const { totalActorsCount, hasGroups, hasSessions, canSaveAsCohort } = actorsSummary(actors, missingActorsCount)
 
     const footerActions: FooterAction[] = []
     if (exploreUrl) {
@@ -123,10 +134,8 @@ export function QuillPersonsModal({
             key: 'new-insight',
             label: 'Open as new insight',
             dataAttr: 'person-modal-new-insight',
-            onClick: () => {
-                closeModal()
-                router.actions.push(exploreUrl)
-            },
+            to: exploreUrl,
+            onClick: closeModal,
         })
     }
     if (insightEventsQueryUrl) {
@@ -134,10 +143,9 @@ export function QuillPersonsModal({
             key: 'view-events',
             label: 'View events',
             dataAttr: 'person-modal-view-events',
-            onClick: () => {
-                closeModal()
-                newInternalTab(insightEventsQueryUrl)
-            },
+            to: insightEventsQueryUrl,
+            targetBlank: true,
+            onClick: closeModal,
         })
     }
     if (actors.length > 0) {
@@ -150,14 +158,11 @@ export function QuillPersonsModal({
                     export_format: ExporterFormat.CSV,
                     export_context: actorsExportContext(query, actorsQuery, originalUrl),
                 }),
-            // Creating an export requires editor access to the export resource.
-            disabledReason:
-                getAccessControlDisabledReason(AccessControlResourceType.Export, AccessControlLevel.Editor) ??
-                undefined,
+            disabledReason: actorsExportDisabledReason(),
             description: `Up to ${MAX_SELECT_RETURNED_ROWS} persons will be exported`,
         })
     }
-    if (actors.length > 0 && !isGroupType(actors[0]) && !hasSessions) {
+    if (canSaveAsCohort) {
         footerActions.push({
             key: 'save-as-cohort',
             label: 'Save as cohort…',
@@ -194,13 +199,17 @@ export function QuillPersonsModal({
                         closeModal()
                     }
                 }}
+                onOpenChangeComplete={(open) => {
+                    if (!open) {
+                        onAfterClose?.()
+                    }
+                }}
             >
                 <CredenzaContent className="sm:max-w-150" data-attr="persons-modal">
                     <CredenzaHeader>
                         <CredenzaTitle>{title}</CredenzaTitle>
                     </CredenzaHeader>
                     <CredenzaBody viewportClassName="flex flex-col gap-2">
-                        <CallOnUnmount callback={onAfterClose} />
                         {actorsResponse && !!missingActorsCount && !hasGroups && (
                             <QuillMissingPersonsAlert actorLabel={actorLabel} missingActorsCount={missingActorsCount} />
                         )}
@@ -262,33 +271,22 @@ export function QuillPersonsModal({
                             )
                         ) : actors.length > 0 ? (
                             <CardGroup>
-                                {actors.map((actor) => {
-                                    const firstPosition = playerRecordingList.firstPositionByActorId[String(actor.id)]
-                                    return (
-                                        <QuillActorRow
-                                            key={actor.id}
-                                            actor={actor}
-                                            recordingList={
-                                                firstPosition === undefined
-                                                    ? undefined
-                                                    : {
-                                                          entries: playerRecordingList.entries,
-                                                          position: firstPosition,
-                                                          hasMoreToLoad: hasMoreActorsToLoad,
-                                                      }
-                                            }
-                                            // created_at is null for actors without a PostgreSQL Person record
-                                            // (personless mode, merged, or deleted persons), where the timeline would 404.
-                                            propertiesTimelineQuery={
-                                                actor.type == 'person' &&
-                                                actor.created_at &&
-                                                currentTeam?.person_on_events_querying_enabled
-                                                    ? (propertiesTimelineQuery ?? undefined)
-                                                    : undefined
-                                            }
-                                        />
-                                    )
-                                })}
+                                {actors.map((actor) => (
+                                    <QuillActorRow
+                                        key={actor.id}
+                                        actor={actor}
+                                        recordingList={actorRecordingList(
+                                            actor,
+                                            playerRecordingList,
+                                            hasMoreActorsToLoad
+                                        )}
+                                        propertiesTimelineQuery={actorPropertiesTimelineQuery(
+                                            actor,
+                                            propertiesTimelineQuery,
+                                            currentTeam?.person_on_events_querying_enabled
+                                        )}
+                                    />
+                                ))}
                             </CardGroup>
                         ) : actorsResponseLoading ? (
                             <div className="flex flex-col gap-2" aria-label={`Loading ${actorLabel.plural}`}>
@@ -321,6 +319,17 @@ export function QuillPersonsModal({
                                     disabledReason={mainAction.disabledReason}
                                     tooltip={mainAction.description}
                                     data-attr={mainAction.dataAttr}
+                                    {...(mainAction.to
+                                        ? {
+                                              nativeButton: false,
+                                              render: (
+                                                  <LinkPrimitive
+                                                      to={mainAction.to}
+                                                      target={mainAction.targetBlank ? '_blank' : undefined}
+                                                  />
+                                              ),
+                                          }
+                                        : {})}
                                 >
                                     {mainAction.label}
                                 </Button>
@@ -343,7 +352,7 @@ export function QuillPersonsModal({
                                             {menuActions.map((action) => (
                                                 <DropdownMenuItem
                                                     key={action.key}
-                                                    onClick={action.onClick}
+                                                    onClick={() => runMenuAction(action)}
                                                     disabledReason={action.disabledReason}
                                                     description={action.description}
                                                     data-attr={action.dataAttr}
@@ -383,24 +392,4 @@ function QuillActorsQuerySelect({ select }: { select: ActorsQuerySelect }): JSX.
             </SelectContent>
         </Select>
     )
-}
-
-/**
- * Credenza takes no callback for the end of its close animation, so this child of its popup runs `callback` when the
- * popup unmounts after that animation. `openPersonsModal` passes the callback that removes the modal's React root,
- * which React refuses to do during its own commit, so the call waits for the next task.
- */
-function CallOnUnmount({ callback }: { callback?: () => void }): null {
-    const callbackRef = useRef(callback)
-    callbackRef.current = callback
-    useEffect(
-        () => () => {
-            const onUnmount = callbackRef.current
-            if (onUnmount) {
-                setTimeout(onUnmount, 0)
-            }
-        },
-        []
-    )
-    return null
 }

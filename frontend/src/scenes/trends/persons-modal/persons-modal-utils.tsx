@@ -1,8 +1,11 @@
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { isGroupType, isSessionType } from 'lib/utils/guards'
 import { objectsEqual } from 'lib/utils/objects'
 import { capitalizeFirstLetter, pluralize } from 'lib/utils/strings'
 import { BREAKDOWN_BASELINE_STRING_LABEL, isOtherBreakdown } from 'scenes/insights/utils'
+import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 
 import { Noun } from '~/models/groupsModel'
 import { isTrendsQuery } from '~/queries/schema/node-guards'
@@ -16,7 +19,19 @@ import {
     NodeKind,
 } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
-import { ExportContext, StepOrderValue } from '~/types'
+import {
+    AccessControlLevel,
+    AccessControlResourceType,
+    ActorType,
+    ExportContext,
+    MatchedRecording,
+    StepOrderValue,
+} from '~/types'
+
+import { groupDisplayId } from 'products/persons/frontend/components/GroupActorDisplay'
+import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
+
+import type { PersonsModalPlayerRecordingList } from './personsModalLogic'
 
 export const funnelTitle = (props: {
     converted: boolean
@@ -162,7 +177,6 @@ export const cleanedInsightActorsQueryOptions = (
     return transformed
 }
 
-/** The modal's title: a caller's title function gets the plural actor label, and the "Other" breakdown gets its name. */
 export const personsModalTitle = (
     title: React.ReactNode | ((actorLabel: string) => React.ReactNode),
     actorLabel: Noun
@@ -183,7 +197,71 @@ export const actorsSearchPlaceholder = (hasGroups: boolean, hasSessions: boolean
           ? 'Search for sessions by person email or name'
           : 'Search for persons by email, name, or ID'
 
-/** What the CSV export runs: the actors query without its recordings column, or the legacy URL. */
+export interface ActorsSummary {
+    totalActorsCount: number
+    hasGroups: boolean
+    hasSessions: boolean
+    /** Only a list of persons can become a static cohort. */
+    canSaveAsCohort: boolean
+}
+
+export const actorsSummary = (actors: ActorType[], missingActorsCount: number): ActorsSummary => {
+    const hasGroups = actors.some((actor) => isGroupType(actor))
+    const hasSessions = actors.some((actor) => isSessionType(actor))
+    return {
+        totalActorsCount: missingActorsCount + actors.length,
+        hasGroups,
+        hasSessions,
+        canSaveAsCohort: actors.length > 0 && !isGroupType(actors[0]) && !hasSessions,
+    }
+}
+
+/** Creating an export requires editor access to the export resource. */
+export const actorsExportDisabledReason = (): string | undefined =>
+    getAccessControlDisabledReason(AccessControlResourceType.Export, AccessControlLevel.Editor) ?? undefined
+
+export const actorIdentity = (actor: ActorType): { name: string; bestDistinctId?: string } => {
+    if (isGroupType(actor)) {
+        return { name: groupDisplayId(actor.group_key, actor.properties) }
+    }
+    if (isSessionType(actor)) {
+        return { name: actor.person ? asDisplay(actor.person) : asDisplay(actor) }
+    }
+    return { name: asDisplay(actor), bestDistinctId: pickBestPersonDistinctId(actor.distinct_ids) }
+}
+
+export const actorRecordingList = (
+    actor: ActorType,
+    playerRecordingList: PersonsModalPlayerRecordingList,
+    hasMoreToLoad: boolean
+): SessionPlayerModalRecordingList | undefined => {
+    const position = playerRecordingList.firstPositionByActorId[String(actor.id)]
+    return position === undefined ? undefined : { entries: playerRecordingList.entries, position, hasMoreToLoad }
+}
+
+export const recordingListAt = (
+    recordingList: SessionPlayerModalRecordingList | undefined,
+    matchedRecordings: MatchedRecording[],
+    index: number
+): SessionPlayerModalRecordingList | undefined =>
+    recordingList && {
+        ...recordingList,
+        position: recordingList.position + matchedRecordings.slice(0, index).filter((r) => r.session_id).length,
+    }
+
+/**
+ * The properties timeline query for a person row. created_at is null for actors without a PostgreSQL Person record
+ * (personless mode, merged, or deleted persons), where the timeline would 404, so those rows show static properties.
+ */
+export const actorPropertiesTimelineQuery = (
+    actor: ActorType,
+    propertiesTimelineQuery: InsightActorsQuery | null,
+    personOnEventsQueryingEnabled: boolean | undefined
+): InsightActorsQuery | undefined =>
+    actor.type == 'person' && actor.created_at && personOnEventsQueryingEnabled
+        ? (propertiesTimelineQuery ?? undefined)
+        : undefined
+
 export const actorsExportContext = (
     query: InsightActorsQuery | FunnelsActorsQuery | null,
     actorsQuery: ActorsQuery | null,
@@ -211,7 +289,6 @@ export interface ActorsQuerySelect {
 const asSelectValue = (value: unknown): ActorsQuerySelectValue | null =>
     typeof value === 'string' || typeof value === 'number' ? value : null
 
-/** The selects that narrow the clicked data point (series, day, breakdown, compare), in display order. */
 export const actorsQuerySelects = (
     insightActorsQueryOptions: InsightActorsQueryOptionsResponse | null,
     query: InsightActorsQuery | FunnelsActorsQuery,

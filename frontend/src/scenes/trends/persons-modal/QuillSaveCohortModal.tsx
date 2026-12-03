@@ -19,7 +19,6 @@ interface QuillSaveCohortModalProps {
     isOpen: boolean
 }
 
-/** Quill version of `SaveCohortModal`, which the quill persons modal opens from "Save as cohort…". */
 export function QuillSaveCohortModal({ onSave, onCancel, isOpen }: QuillSaveCohortModalProps): JSX.Element {
     const inputId = useId()
     const [cohortTitle, setCohortTitle] = useState('')

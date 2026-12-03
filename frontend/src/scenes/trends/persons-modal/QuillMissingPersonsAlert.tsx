@@ -4,7 +4,6 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { Noun } from '~/models/groupsModel'
 
-/** Quill version of `MissingPersonsAlert`: why the count is higher than the listed actors. */
 export function QuillMissingPersonsAlert({
     actorLabel,
     missingActorsCount,

@@ -1,7 +1,7 @@
 import './PersonsModal.scss'
 
 import { useActions, useValues } from 'kea'
-import React, { useCallback, useState } from 'react'
+import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { IconCollapse, IconExpand } from '@posthog/icons'
@@ -31,7 +31,6 @@ import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
-import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { isGroupType, isSessionType } from 'lib/utils/guards'
 import { midEllipsis, pluralize } from 'lib/utils/strings'
 import { InsightErrorState, InsightValidationError } from 'scenes/insights/EmptyStates'
@@ -43,23 +42,22 @@ import { Noun } from '~/models/groupsModel'
 import { MAX_SELECT_RETURNED_ROWS } from '~/queries/nodes/DataTable/DataTableExport'
 import { extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
 import { InsightActorsQuery } from '~/queries/schema/schema-general'
-import {
-    AccessControlLevel,
-    AccessControlResourceType,
-    ActorType,
-    ExporterFormat,
-    PropertyDefinitionType,
-} from '~/types'
+import { ActorType, ExporterFormat, PropertyDefinitionType } from '~/types'
 
-import { GroupActorDisplay, groupDisplayId } from 'products/persons/frontend/components/GroupActorDisplay'
+import { GroupActorDisplay } from 'products/persons/frontend/components/GroupActorDisplay'
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
-import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
 import {
+    actorIdentity,
+    actorPropertiesTimelineQuery,
+    actorRecordingList,
     actorsExportContext,
+    actorsExportDisabledReason,
     actorsQuerySelects,
     actorsSearchPlaceholder,
+    actorsSummary,
     personsModalTitle,
+    recordingListAt,
 } from './persons-modal-utils'
 import { PersonModalLogicProps, personsModalLogic } from './personsModalLogic'
 import { QuillPersonsModal } from './QuillPersonsModal'
@@ -90,12 +88,8 @@ export function PersonsModal({
     const [selectedUrlIndex, setSelectedUrlIndex] = useState(urlsIndex || 0)
     const originalUrl = (urls || [])[selectedUrlIndex]?.value || _url || ''
 
-    const logic = personsModalLogic({
-        url: originalUrl,
-        query: _query,
-        additionalSelect,
-        orderBy,
-    })
+    const logicProps: PersonModalLogicProps = { url: originalUrl, query: _query, additionalSelect, orderBy }
+    const logic = personsModalLogic(logicProps)
 
     const {
         query,
@@ -123,20 +117,10 @@ export function PersonsModal({
     const { currentTeam } = useValues(teamLogic)
     const { startExport } = useActions(exportsLogic)
 
-    // Creating an export requires editor access to the export resource.
-    const exportAccessControlDisabledReason = getAccessControlDisabledReason(
-        AccessControlResourceType.Export,
-        AccessControlLevel.Editor
-    )
-
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const totalActorsCount = missingActorsCount + actors.length
-
-    const getTitle = useCallback(() => personsModalTitle(title, actorLabel), [title, actorLabel])
-
-    const hasGroups = actors.some((actor) => isGroupType(actor))
-    const hasSessions = actors.some((actor) => isSessionType(actor))
+    const modalTitle = personsModalTitle(title, actorLabel)
+    const { totalActorsCount, hasGroups, hasSessions, canSaveAsCohort } = actorsSummary(actors, missingActorsCount)
 
     if (todayRailNav) {
         return (
@@ -145,8 +129,8 @@ export function PersonsModal({
                 urls={urls}
                 onUrlsIndexChange={setSelectedUrlIndex}
                 originalUrl={originalUrl}
-                title={getTitle()}
-                logicProps={{ url: originalUrl, query: _query, additionalSelect, orderBy }}
+                title={modalTitle}
+                logicProps={logicProps}
                 onAfterClose={onAfterClose}
             />
         )
@@ -165,7 +149,7 @@ export function PersonsModal({
                 inline={inline}
             >
                 <LemonModal.Header>
-                    <h3>{getTitle()}</h3>
+                    <h3>{modalTitle}</h3>
                 </LemonModal.Header>
                 <div className="px-4 py-2">
                     {actorsResponse && !!missingActorsCount && !hasGroups && (
@@ -234,7 +218,7 @@ export function PersonsModal({
                             type="secondary"
                             tooltip={
                                 <>
-                                    View all recordings for <strong>{getTitle()}</strong>
+                                    View all recordings for <strong>{modalTitle}</strong>
                                 </>
                             }
                             onClick={() => {}}
@@ -255,34 +239,22 @@ export function PersonsModal({
                             )
                         ) : actors && actors.length > 0 ? (
                             <>
-                                {actors.map((actor) => {
-                                    const firstPosition = playerRecordingList.firstPositionByActorId[String(actor.id)]
-                                    return (
-                                        <ActorRow
-                                            key={actor.id}
-                                            actor={actor}
-                                            recordingList={
-                                                firstPosition === undefined
-                                                    ? undefined
-                                                    : {
-                                                          entries: playerRecordingList.entries,
-                                                          position: firstPosition,
-                                                          hasMoreToLoad: hasMoreActorsToLoad,
-                                                      }
-                                            }
-                                            // created_at is null for actors without a PostgreSQL Person record
-                                            // (personless mode, merged, or deleted persons) — skip the
-                                            // timeline which would 404, and show static properties instead.
-                                            propertiesTimelineQuery={
-                                                actor.type == 'person' &&
-                                                actor.created_at &&
-                                                currentTeam?.person_on_events_querying_enabled
-                                                    ? (propertiesTimelineQuery ?? undefined)
-                                                    : undefined
-                                            }
-                                        />
-                                    )
-                                })}
+                                {actors.map((actor) => (
+                                    <ActorRow
+                                        key={actor.id}
+                                        actor={actor}
+                                        recordingList={actorRecordingList(
+                                            actor,
+                                            playerRecordingList,
+                                            hasMoreActorsToLoad
+                                        )}
+                                        propertiesTimelineQuery={actorPropertiesTimelineQuery(
+                                            actor,
+                                            propertiesTimelineQuery,
+                                            currentTeam?.person_on_events_querying_enabled
+                                        )}
+                                    />
+                                ))}
                             </>
                         ) : actorsResponseLoading ? (
                             <div className="deprecated-space-y-3">
@@ -317,13 +289,13 @@ export function PersonsModal({
                                         })
                                     }}
                                     tooltip={`Up to ${MAX_SELECT_RETURNED_ROWS} persons will be exported`}
-                                    disabledReason={exportAccessControlDisabledReason ?? undefined}
+                                    disabledReason={actorsExportDisabledReason()}
                                     data-attr="person-modal-download-csv"
                                 >
                                     Download CSV
                                 </LemonButton>
                             )}
-                            {actors.length > 0 && !isGroupType(actors[0]) && !hasSessions && (
+                            {canSaveAsCohort && (
                                 <LemonButton
                                     onClick={() => setIsCohortModalOpen(true)}
                                     type="secondary"
@@ -385,14 +357,7 @@ export function ActorRow({ actor, recordingList, propertiesTimelineQuery }: Acto
     const [expanded, setExpanded] = useState(false)
     const [tab, setTab] = useState('properties')
     const isSession = isSessionType(actor)
-    const name = isGroupType(actor)
-        ? groupDisplayId(actor.group_key, actor.properties)
-        : isSession && actor.person
-          ? asDisplay(actor.person)
-          : asDisplay(actor)
-    // The most human-readable distinct ID, for the person row's copyable subtitle
-    const bestDistinctId =
-        !isGroupType(actor) && !isSessionType(actor) ? pickBestPersonDistinctId(actor.distinct_ids) : undefined
+    const { name, bestDistinctId } = actorIdentity(actor)
 
     const matchedRecordings = actor.matched_recordings || []
 
@@ -548,17 +513,11 @@ export function ActorRow({ actor, recordingList, propertiesTimelineQuery }: Acto
                                                                             label={`View recording ${i + 1}`}
                                                                             checkIfViewed={true}
                                                                             openPlayerIn={RecordingPlayerType.Modal}
-                                                                            recordingList={
-                                                                                recordingList && {
-                                                                                    ...recordingList,
-                                                                                    position:
-                                                                                        recordingList.position +
-                                                                                        matchedRecordings
-                                                                                            .slice(0, i)
-                                                                                            .filter((r) => r.session_id)
-                                                                                            .length,
-                                                                                }
-                                                                            }
+                                                                            recordingList={recordingListAt(
+                                                                                recordingList,
+                                                                                matchedRecordings,
+                                                                                i
+                                                                            )}
                                                                             fullWidth={true}
                                                                         />
                                                                     </li>
