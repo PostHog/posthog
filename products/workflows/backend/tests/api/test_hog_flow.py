@@ -63,8 +63,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.user_blast_radius import BlastRadiusResult
 from products.messaging.backend.facade.categories import update_category
 from products.messaging.backend.facade.testing import create_message_category_for_test
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.tests.helpers import create_experiment
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.workflows.backend.facade.blast_radius import INCOMPLETE_AUDIENCE_CONDITION
@@ -9207,6 +9206,13 @@ def _create_task_template() -> dict:
         },
         {"key": "skills", "type": "task_skills", "label": "Skills", "secret": False, "required": False},
         {
+            "key": "sandbox_environment",
+            "type": "task_sandbox_environment",
+            "label": "Network access",
+            "secret": False,
+            "required": False,
+        },
+        {
             "key": "max_parallel_tasks",
             "type": "number",
             "label": "Maximum parallel tasks",
@@ -9444,6 +9450,14 @@ class TestCreateTaskActionValidation(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "actions__1__inputs__connectors"
+        assert not HogFlow.objects.filter(team=self.team).exists()
+
+    @parameterized.expand([("not_shared", str(uuid4())), ("malformed_id", "not-a-uuid"), ("not_a_string", 123)])
+    def test_rejects_a_cloud_environment_not_shared_with_the_project(self, _name, value):
+        response = self._post_flow({"sandbox_environment": {"value": value}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"].startswith("actions__1__inputs__sandbox_environment"), response.json()
         assert not HogFlow.objects.filter(team=self.team).exists()
 
     def test_accepts_a_connector_the_workflow_owner_can_mount(self):
@@ -9906,26 +9920,27 @@ class TestReplayVisionActionValidation(APIBaseTest):
         self, _name: str, scanner_access: str, expected: int
     ) -> None:
         self._enable_access_control()
-        scanner = ReplayScanner.objects.create(
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team, name="checkout", scanner_type="monitor", scanner_config={"prompt": "checked out?"}
         )
         AccessControl.objects.create(
-            team=self.team, resource="replay_scanner", resource_id=str(scanner.id), access_level=scanner_access
+            team=self.team, resource="replay_scanner", resource_id=str(scanner_id), access_level=scanner_access
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == expected, response.json()
 
     def test_the_step_refuses_an_experiment_scanner(self) -> None:
-        scanner = ReplayScanner.objects.create(
+        experiment_id = replay_vision_testing.create_experiment(team=self.team, flag_key="workflow-flag")
+        scanner_id = replay_vision_testing.create_scanner(
             team=self.team,
             name="experiment",
             scanner_type="experiment",
-            scanner_config={"prompt": "p", "experiment_id": create_experiment(self.team, "workflow-flag").id},
+            scanner_config={"prompt": "p", "experiment_id": experiment_id},
         )
 
-        response = self._save_step({"type": "scanner", "scanner_id": str(scanner.id)})
+        response = self._save_step({"type": "scanner", "scanner_id": str(scanner_id)})
 
         assert response.status_code == 400, response.json()
         assert "Experiment scanners can't run from a workflow" in str(response.json())

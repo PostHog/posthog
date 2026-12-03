@@ -1071,8 +1071,8 @@ Note: Read every documented insight type and compared it with overviewPlays and 
 
 Re-audited 2026-11-19 against: <https://docs.arcade.software/kb/leverage/advanced-features/rest-api/insights-api.md>
 
-- [ ] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
-- [ ] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
+- [x] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
+- [x] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
 
 Note (2026-11-19): Listed all 14 insight types in the Insights API page and the REST API page (/teams, /users, /arcades). The plays type overlaps overviewPlays that flow_engagement already syncs. teamPlayedFlowsForIps needs a list of IPs as input, so it is not a table. playTimeByCustomLinkId needs a flowId and date range per request like the other custom link reports. Insights need an Enterprise workspace.
 
@@ -1888,7 +1888,7 @@ Re-audited 2026-11-19 against <https://api.baserow.io/api/schema.json>: no new g
 
 ## Baseten — gaps
 
-Today (16): `audit_logs`, `billing_usage`, `billing_usage_totals`, `chain_deployments`, `chains`, `deployments`, `instance_type_prices`, `instance_types`, `model_apis`, `model_environments`, `models`, `secrets`, `teams`, `training_jobs`, `training_projects`, `users`
+Today (18): `audit_logs`, `billing_usage`, `billing_usage_totals`, `chain_deployments`, `chain_environments`, `chains`, `deployments`, `instance_type_prices`, `instance_types`, `model_apis`, `model_environments`, `models`, `secrets`, `teams`, `training_job_checkpoints`, `training_jobs`, `training_projects`, `users`
 
 Diffed against: <https://docs.baseten.co/reference/management-api-spec.json>
 
@@ -1896,10 +1896,10 @@ Diffed against: <https://docs.baseten.co/reference/management-api-spec.json>
 - [ ] `GET /v1/models/{model_id}/deployments/{deployment_id}/metrics` — inference throughput, latency and replica metrics; deployments are synced but none of their performance data is (high). Skipped: a metrics query, not a record list. It answers one deployment per call for a window of 7 days or less, the values are positional arrays against per-metric label sets, and Baseten documents no history depth; Baseten's metrics export is the supported path for this data.
 - [x] `GET /v1/audit_logs (plus /v1/models/{id}/audit_logs, /v1/chains/{id}/audit_logs)` — who deployed, promoted or deleted what and when - the deployment transition history (high). Added as `audit_logs` from the workspace endpoint, which already covers models and chains (cursor pages, incremental on `created` through `start_epoch_millis`). Needs a personal API key in a multi-team workspace.
 - [x] `GET /v1/teams` — lookup resolving the team that owns models, secrets and training projects in a multi-team workspace (high). Added as `teams` (full refresh).
-- [ ] `GET /v1/chains/{chain_id}/environments` — chain environments; model_environments is synced but the chain equivalent is missing, leaving chain_deployments unattributable to prod/staging (medium)
-- [ ] `GET /v1/models/{model_id}/environments/{env_name}/metrics` — metrics aggregated across every deployment that served an environment, split at each promotion (medium)
-- [ ] `GET /v1/training_projects/{id}/jobs/{job_id}/metrics` — training job metrics; training_jobs rows carry no loss/throughput data today (medium)
-- [ ] `GET /v1/training_projects/{id}/jobs/{job_id}/checkpoints` — checkpoints produced per training job, the artifacts a job is judged by (medium)
+- [x] `GET /v1/chains/{chain_id}/environments` — chain environments; model_environments is synced but the chain equivalent is missing, leaving chain_deployments unattributable to prod/staging (medium). Added as `chain_environments` (full refresh, fan-out over chains, keyed on chain and environment name).
+- [ ] `GET /v1/models/{model_id}/environments/{env_name}/metrics` — metrics aggregated across every deployment that served an environment, split at each promotion (medium). Skipped: a metrics query with the same shape as the skipped deployment metrics (windows of 7 days or less, positional values against metric descriptors, no documented history depth).
+- [ ] `GET /v1/training_projects/{id}/jobs/{job_id}/metrics` — training job metrics; training_jobs rows carry no loss/throughput data today (medium). Skipped: the spec returns only CPU, GPU, memory and storage usage series (no loss or throughput), keyed by GPU rank, at a step the server derives from the window; a metrics query, not a record list.
+- [x] `GET /v1/training_projects/{id}/jobs/{job_id}/checkpoints` — checkpoints produced per training job, the artifacts a job is judged by (medium). Added as `training_job_checkpoints` (full refresh, two-level fan-out over training projects and jobs, keyed on job and checkpoint id; no mid-run resume for the chain).
 - [ ] `GET /v1/loops/runs and /v1/loops/deployments` — training-loop runs and their deployments - a product area with no tables at all (medium)
 - [ ] `GET /v1/library_listings (and /versions)` — the model library catalog that models can be forked from; lookup for source attribution (low)
 - [ ] `GET /v1/training/capacity` — available training capacity, useful for queueing analysis alongside training_jobs (low)
@@ -2531,7 +2531,7 @@ Diffed against: <https://docs.bugherd.com/api/openapi.yaml>
 - [x] `GET /api_v2/projects/{project_id}/tasks/{task_id}/attachments.json` — screenshots and files attached to a task, joinable to tasks (medium)
 - [x] `GET /api_v2/users/{user_id}/projects.json` — membership join between users and projects; neither existing table carries the relationship (medium)
 - [x] `GET /api_v2/users/members.json and GET /api_v2/users/guests.json` — splits the flat users list into members vs guests, which is how BugHerd seats are licensed (medium)
-- [ ] `GET /api_v2/projects/active.json` — distinguishes active from archived projects without inspecting each project (low)
+- [ ] `GET /api_v2/projects/active.json` — distinguishes active from archived projects without inspecting each project (low) Skipped: returns the same Project objects as `Projects`, which already carries `is_active`, so it would only duplicate a filtered subset.
 
 Note: docs.bugherd.com/api is a Scalar shell; the real spec is at /api/openapi.yaml (70KB, 27 paths). Note that the connector's Tasks stream hits /api_v2/projects/{id}/tasks.json, which is a separate endpoint from the archived and feedback task lists — archived tasks are therefore not synced at all, not merely filtered.
 
@@ -2984,16 +2984,18 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chargebee/open
 - [x] `Item families (GET /item_families)` — lookup resolving the item_family_id carried on items (medium)
 - [x] `Promotional credits (GET /promotional_credits)` — credit grants and deductions on customer accounts (medium)
 - [x] `Payment sources (GET /payment_sources)` — customer payment methods with type and status, resolves payment_source_id on subscriptions and transactions (medium)
-- [ ] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
+- [x] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
 - [x] `Usages (GET /usages)` — metered usage records on subscriptions for classic usage billing (medium)
 - [x] `Features (GET /features)` — feature catalog behind entitlements (low)
-- [ ] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
+- [x] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
 
 Note (2026-11-19): Listed all GET routes in the pc_v2 OpenAPI spec and removed the ones we sync or that need a parent id (ledger_operations, grant_blocks, ramps, addresses). The list routes above need no required filter. Usages may need a filter such as subscription id in practice, so check before building. Existing appendix skips (email_logs, ledger_entries, metered_features) are not repeated. Gateway logs, hosted pages and webhook endpoints were excluded as plumbing.
 
 Note (2026-11-22): Credit notes, coupons, payment sources and usages were built. The pc_v2 spec gives `GET /usages` no required filter, so it is a site-wide list. A usage is read through `/subscriptions/{id}/usages`, so the table keys on `subscription_id` and `id`. Coupons sync as full refresh only, because a coupon's `updated_at` does not change when its `redemptions` count changes.
 
 Note (2026-12-02): Coupon codes, item families, promotional credits and features were built. Item families sync incrementally on `updated_at`, and promotional credits on `created_at`, because each credit entry is immutable. Features and coupon codes have no server-side timestamp filter, so they sync as full refresh only. Coupon codes have no `id`, so that table keys on `code`, which the API documents as unique.
+
+Note (2026-12-02): Quotes and unbilled charges were built. Quotes sync incrementally on `updated_at` with `include_deleted=true`. Unbilled charges have no timestamp filter, so they sync as full refresh only.
 
 ## Chargedesk — adequate
 
@@ -3117,7 +3119,7 @@ Note: Fetched the official OpenAPI document and checked all GET paths, including
 
 ## Checkmarx — gaps
 
-Today (18): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
+Today (24): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `dast_environments`, `dast_scans`, `policies`, `policy_evaluations`, `project_branches`, `project_last_scans`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `risks`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
 
 Diffed against: <https://checkmarx.stoplight.io/docs/checkmarx-one-api-reference-guide>
 
@@ -3125,14 +3127,14 @@ Diffed against: <https://checkmarx.stoplight.io/docs/checkmarx-one-api-reference
 - [x] `Lists API (Retrieve list of states / statuses / severities)` — lookup tables that decode the state, status and severity ids already present on scan_results (high)
 - [x] `Custom States (Retrieve custom states)` — lookup for tenant-defined triage states; without it custom-state results are unreadable ids (high)
 - [x] `Applications - Retrieve list of application rules` — lookup resolving which projects roll into which application; today the applications-to-projects edge is missing (high)
-- [ ] `Projects - Retrieve list of branches (and Retrieve last scan)` — branch dimension for scans; per-branch vulnerability trend is a core use case (medium)
+- [x] `Projects - Retrieve list of branches (and Retrieve last scan)` — branch dimension for scans; per-branch vulnerability trend is a core use case (medium)
 - [x] `SAST Metadata (Retrieve scans metadata, Retrieve scan metrics)` — LOC scanned, engine config and scan metrics - the denominators for density metrics (medium)
-- [ ] `Policy Management (Retrieve all policies, policy violation details, policy violation summary)` — policy breaches per scan, the compliance-reporting object (medium)
+- [x] `Policy Management (Retrieve all policies, policy violation details, policy violation summary)` — policy breaches per scan, the compliance-reporting object (medium) Retrieve policy violation details skipped: it adds finding-level detail only for SAST and SCA scans, which `scan_results` and `policy_evaluations` already cover, at one more request per scan.
 - [x] `Projects and Applications - Retrieve list of tags` — tag lookup used to group projects/applications by team or business unit (medium)
 - [x] `Audit Trail - Get a list of audit events` — who changed project config, presets or triage state, correlatable to result changes (medium)
-- [ ] `DAST Scans and DAST Results` — an entire scanner's scans and findings are unreachable today (medium)
+- [x] `DAST Scans and DAST Results` — an entire scanner's scans and findings are unreachable today (medium) DAST results skipped: DAST scans have no date filter, so each sync would read the results of every historic scan of every environment (two fan-out levels).
 - [x] `API Security Scan Results (Retrieve API Security risks, Get all api scan Metadata)` — API risk findings and the sensitive/undocumented API counts (medium) Get all api scan Metadata skipped: it returns filter options for the UI (`{column, options: [{value, label}]}`), not scan data.
-- [ ] `Risk Orchestration (Retrieve risks, Retrieve aggregated risks)` — cross-scanner aggregated risk view used for posture reporting (low)
+- [x] `Risk Orchestration (Retrieve risks, Retrieve aggregated risks)` — cross-scanner aggregated risk view used for posture reporting (low) Retrieve aggregated risks skipped: its counters are a GROUP BY of the `risks` table.
 
 Note: `sast_predicates_changelog` is ticked against the bulk route
 (`GET /api/sast-results-predicates/changelog?entityType=projectID&history=true`), fanned out over
@@ -6479,14 +6481,14 @@ Note: Ghost has no OpenAPI spec, so I read the Admin API pages listed in llms.tx
 
 ## Giphy — gaps
 
-Today (6): `categories`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
+Today (10): `categories`, `channels_search`, `clips_search`, `clips_trending`, `emoji`, `gifs_search`, `gifs_trending`, `stickers_search`, `stickers_trending`, `trending_search_terms`
 
 Diffed against: <https://developers.giphy.com/docs/api/endpoint/>
 
-- [ ] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
-- [ ] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
-- [ ] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
-- [ ] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
+- [x] `/v2/emoji` — full listable GIPHY emoji catalog — a stable, paginable table rather than a query-dependent result set (medium)
+- [x] `/v1/clips/trending` — GIPHY Clips (GIFs with sound) is a headline content type with no coverage at all (medium)
+- [x] `/v1/clips/search` — search side of the Clips corpus, mirroring the gifs/stickers search tables already synced (medium)
+- [x] `/v1/channels/search` — lookup resolving the channel/user object attached to every GIF and sticker row (medium)
 - [ ] `/v1/tags/related/{term}` — related-term expansion for search-term analysis alongside trending_search_terms (low)
 - [ ] `/v1/gifs/search/tags` — autocomplete tag suggestions per term (low)
 
@@ -8598,10 +8600,10 @@ Note: Parsed the official llms.txt operation index and OpenAPI blocks in linked 
 
 Re-audited 2026-11-19 against: <https://developers.kommo.com/llms.txt>
 
-- [ ] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium)
-- [ ] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low)
-- [ ] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low)
-- [ ] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low)
+- [x] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium). Added as `Conversations` (full refresh).
+- [x] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low). Added as `Salesbots` (full refresh).
+- [x] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low). Added as `ChatTemplates` (full refresh).
+- [x] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low). Added as `EventTypes` (full refresh).
 
 Note (2026-11-19): Parsed the llms.txt operation index and fetched the reference pages as .md to confirm each path. Entity lists, notes, tags, custom fields, field groups and catalogs are already synced. Excluded widgets, webhooks, Drive files (separate host), chat history (needs channel secret, recorded as skipped) and per-record routes. Loss reasons and sources may be embedded on lead payloads only when requested, so the lookup tables are the clean source of names. Loss reasons, roles and lead sources are left out: the leads and users tables already embed them through the with= parameter.
 
@@ -8675,7 +8677,7 @@ Diffed against: <https://raw.githubusercontent.com/koyeb/koyeb-api-client-go/mai
 
 ## Kubecost — **thin**
 
-Today (11): `allocation_by_cluster`, `allocation_by_controller`, `allocation_by_namespace`, `allocation_by_node`, `allocation_by_pod`, `allocation_by_service`, `assets`, `audit_events`, `cloud_costs`, `external_costs`, `request_sizing_recommendations`
+Today (15): `abandoned_workloads`, `allocation_by_cluster`, `allocation_by_controller`, `allocation_by_namespace`, `allocation_by_node`, `allocation_by_pod`, `allocation_by_service`, `assets`, `audit_events`, `budgets`, `cloud_costs`, `cluster_sizing_recommendations`, `cost_forecasts`, `external_costs`, `request_sizing_recommendations`
 
 Diffed against: <https://docs.kubecost.com/apis/apis-overview>
 
@@ -8687,10 +8689,10 @@ Diffed against: <https://docs.kubecost.com/apis/apis-overview>
 - [x] `GET /model/savings and /model/savings/requestSizingV2` — headline savings-opportunity numbers surfaced in the Savings dashboard (medium). Added `/model/savings/requestSizingV2` as `request_sizing_recommendations` (full refresh, 7-day window). `/model/savings` not added: the docs list it with no parameters or response schema, and it is a total of the other savings endpoints.
 - [x] `GET /model/customCost/timeseries (External Costs API)` — third-party service costs joined into total spend (medium). Added as `external_costs` (one-day windows, incremental on `window_start`).
 - [ ] `GET /model/allocation/trends` — period-over-period percentage change, the metric the UI's total-cost column shows (medium). Not added: the API requires a `names` list of the items to compare, and it returns only a ratio of two windows (`current/previous - 1`) that SQL can compute from the `allocation_by_*` tables.
-- [ ] `GET /model/savings/clusterSizingETL and /model/savings/abandonedWorkloads` — cluster right-sizing and abandoned-workload recommendations (medium)
-- [ ] `GET /model/budget (Budget API)` — budget rules to join against actual allocation spend for over/under reporting (low)
-- [ ] `GET /model/forecast (Forecast API)` — predicted future spend for allocation, assets and cloud cost (low)
-- [ ] `GET /model/projectDisks and /model/projectAddresses` — orphaned disk and IP inventory driving waste cleanup (low)
+- [x] `GET /model/savings/clusterSizingETL and /model/savings/abandonedWorkloads` — cluster right-sizing and abandoned-workload recommendations (medium). Added as `cluster_sizing_recommendations` (one row per cluster, 7-day window) and `abandoned_workloads` (7 days, 500 bytes/s threshold), both full refresh.
+- [x] `GET /model/budget (Budget API)` — budget rules to join against actual allocation spend for over/under reporting (low). Added `GET /model/budgets` (the list route) as `budgets` (full refresh; Slack and Teams webhook URLs are removed from the alert actions).
+- [x] `GET /model/forecast (Forecast API)` — predicted future spend for allocation, assets and cloud cost (low). Added as `cost_forecasts` (full refresh, 30-day prediction window, one request per dataset). The documented path is `/forecasting/forecast/<dataset>`, not `/model/forecast`.
+- [ ] `GET /model/projectDisks and /model/projectAddresses` — orphaned disk and IP inventory driving waste cleanup (low). Skipped: the Kubecost API reference does not document these routes, only the Orphaned Resources UI page.
 
 Note: All four PostHog tables come from just two paths (/model/allocation with three aggregate values, and /model/assets) per products/warehouse_sources/sources/kubecost/settings.py. The docs are now IBM-hosted; docs.kubecost.com/apis/monitoring-apis/README.html 404s but individual API pages resolve.
 
@@ -8830,8 +8832,8 @@ Diffed against: <https://developers.lattice.com/reference>
 - [x] `GET /v1/user/{id}/tasks` — task records tied to goals and users, commonly wanted for follow-through analysis (medium)
 - [x] `GET /v1/tags` — lookup resolving tag ids that appear on goals, users and feedback (medium)
 - [x] `GET /v1/user/{id}/customAttributes (+ /v1/customAttribute/{id}, /v1/customAttributeValue/{id})` — custom HR attributes per user plus the lookup that decodes their ids - the main segmentation dimension (medium)
-- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low)
-- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low)
+- [ ] `GET /v1/question/{id} and /v1/questionRevision/{id}` — lookup resolving question ids carried on reviews and feedback (fetch-by-id only, no list endpoint) (low) Skipped: no list endpoint, only get by id; the ids are only on review rows, so a table would rescan every review of every cycle on each sync.
+- [ ] `GET /v1/competency/{id}` — competency lookup referenced by review questions and ratings (low) Skipped: no list endpoint, only get by id; the ids are only on review and feedback rows, so a table would rescan both on each sync.
 
 Note: developers.lattice.com is a ReadMe site with no downloadable OpenAPI file; endpoint list and exact paths were read from the embedded reference nav data and confirmed per-page (e.g. api_reviewcycle_reviews resolves to "path":"/v1/reviewCycle/{id}/reviews"). A separate Lattice Talent API exists but its spec is not publicly fetchable.
 
@@ -10229,13 +10231,13 @@ Today (13): `assets`, `dimension_values`, `dimensions`, `errors`, `live_streams`
 
 Diffed against: <https://storage.googleapis.com/stainless-sdk-openapi-specs/mux/mux-d9ec974ac41da39a8bc9920a266615453f948fec82e03a1d9d4ffc0ae5f372c5.yml>
 
-- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high)
+- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high). Skipped: it lists signed, expiring download links to daily CSV files, not rows; view rows already sync as `video_views`.
 - [x] `/data/v1/metrics/{METRIC_ID}/breakdown` — Mux Data's headline output: any metric broken down by dimension (country, CDN, player) (high)
 - [x] `/data/v1/metrics/{METRIC_ID}/timeseries` — metric over time — the core QoE trend series (high)
 - [x] `/data/v1/dimensions and /data/v1/dimensions/{DIMENSION_ID}/elements` — lookup enumerating valid dimensions and their values, needed to interpret breakdowns and view rows (high)
-- [ ] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high)
-- [ ] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium)
-- [ ] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium)
+- [x] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high). Added as `delivery_usage` (one settled UTC day per request, incremental on `timeframe_start`).
+- [x] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium). Added as `metric_overall` (fan-out over every metric).
+- [x] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium). Added as `incidents`; `/related` not added, as it returns incident rows this table already holds.
 - [ ] `/video/v1/assets/{ASSET_ID}/playback-ids (or /video/v1/playback-ids/{PLAYBACK_ID})` — lookup mapping the playback ids on video_views back to assets (medium)
 - [ ] `/data/v1/annotations` — user annotations marking releases/incidents on metric timelines (medium)
 - [ ] `/data/v1/filters` — legacy filter/value lookup still used to validate view query filters (low)
@@ -10811,7 +10813,7 @@ Diffed against: <https://help.openalex.org/api/endpoints.md>
 - [x] `Study Designs (GET /study-designs)` — resolve study design IDs on works and compare evidence types (high)
 - [x] `Indexes (GET /indexes)` — resolve indexed_in values on works and compare coverage across bibliographic indexes (high)
 - [x] `Source Lists (GET /source-lists)` — resolve listed_in IDs on sources for journal quality and coverage analysis (high)
-- [ ] `Collections and Members (GET /collections; GET /collections/{id}/members)` — track research portfolios and collection membership across works, authors, and journals (medium)
+- [x] `Collections and Members (GET /collections; GET /collections/{id}/members)` — track research portfolios and collection membership across works, authors, and journals (medium)
 - [x] `Locations (GET /locations)` — analyze each harvested copy and its metadata beyond the locations embedded in works (medium)
 
 Note: Parsed the current endpoint index and entity references, including the collections member endpoint. Existing works already contain locations and affiliation strings; dedicated locations expose additional metadata. Collection members need requests for each collection. Excluded deprecated concepts, autocomplete, text tagging, saved searches, and correction workflows.
@@ -11738,24 +11740,26 @@ Note: Plain is GraphQL-only; I enumerated every \*Connection field on type Query
 
 ## Plane — gaps
 
-Today (11): `cycles`, `estimates`, `labels`, `members`, `modules`, `projects`, `states`, `work_item_activities`, `work_item_comments`, `work_item_types`, `work_items`
+Today (15): `cycles`, `estimates`, `initiatives`, `labels`, `members`, `milestones`, `modules`, `projects`, `releases`, `states`, `work_item_activities`, `work_item_comments`, `work_item_types`, `work_items`, `worklogs`
 
 Diffed against: <https://developers.plane.so/llms.txt>
 
 - [x] `Work item comments (GET /api/v2/workspaces/{slug}/projects/{project_id}/work-items/{work_item_id}/comments/)` — discussion on each work item, the only way to read it; flat rows with parent_id for threads; fan-out per work item (high)
 - [x] `Work item activities (GET /api/v2/workspaces/{slug}/projects/{project_id}/work-items/{work_item_id}/activities/)` — field change history per work item, for state transitions and cycle time; fan-out per work item (high)
-- [ ] `Work item worklogs (GET /api/v2/workspaces/{slug}/projects/{project_id}/work-items/{work_item_id}/worklogs/)` — time logged against work items, for effort reporting; fan-out per work item (medium)
-- [ ] `Milestones (GET /api/v2/workspaces/{slug}/projects/{project_id}/milestones/)` — project milestones, a sibling to the cycles and modules we sync; fan-out per project (medium)
-- [ ] `Initiatives (GET /api/v2/workspaces/{slug}/initiatives/)` — workspace-level goals that group projects (medium)
+- [x] `Work item worklogs (GET /api/v2/workspaces/{slug}/projects/{project_id}/work-items/{work_item_id}/worklogs/)` — time logged against work items, for effort reporting; fan-out per work item (medium)
+- [x] `Milestones (GET /api/v2/workspaces/{slug}/projects/{project_id}/milestones/)` — project milestones, a sibling to the cycles and modules we sync; fan-out per project (medium)
+- [x] `Initiatives (GET /api/v2/workspaces/{slug}/initiatives/)` — workspace-level goals that group projects (medium)
 - [x] `Work item types (GET /api/v2/workspaces/{slug}/projects/{project_id}/work-item-types/)` — lookup for the type carried on work items; fan-out per project (medium)
 - [x] `Estimates (GET /api/v2/workspaces/{slug}/projects/{project_id}/estimates/)` — estimate scales and points, a lookup for work item estimate values; fan-out per project (medium)
-- [ ] `Releases (GET /api/v2/workspaces/{slug}/releases/)` — release records for shipped-work reporting (low)
+- [x] `Releases (GET /api/v2/workspaces/{slug}/releases/)` — release records for shipped-work reporting (low)
 - [ ] `Customers (GET /api/v2/workspaces/{slug}/customers/); Customer requests (GET /api/v2/workspaces/{slug}/customers/{customer_id}/requests/)` — customer records and the requests tied to work items (low)
 - [ ] `Teamspaces (GET /api/v2/workspaces/{slug}/teamspaces/)` — team groupings of members and projects (low)
 
 Note: Used llms.txt and per-endpoint .md pages of the v2 API, which show the exact path. Our 7 tables cover the core hierarchy only. Work item sub-resources need one call per work item, so an implementer should check for workspace-wide or filtered list routes. Some objects (initiatives, teamspaces, customers, milestones, releases) may be plan-gated. Excluded: audit logs, webhooks and logs, automations, workflows, permissions, templates, assets, attachments, pages and stickies as content or config.
 
 Built 2026-11-26: `work_item_comments`, `work_item_activities`, `estimates` (with `expand=points`) and `work_item_types`. Neither work item sub-resource has a workspace-wide list, so both fan out over the workspace work item list (sparse `fields=id,project_id`) and bind `project_id` and `work_item_id` from each row. Both are full refresh: comments have no time filter, and a watermark taken across work items would skip rows written to an earlier work item during the run. Estimates and work item types fan out per project and key on `project_id` + `id`, because a type shared from the workspace is listed in each project.
+
+Built 2026-12-02: `worklogs`, `milestones`, `initiatives` and `releases`, all full refresh (no list has an update-time filter). Worklogs read the workspace-wide list (`/workspaces/{slug}/worklogs/`), one request series instead of one per work item; it needs a workspace owner or admin key and leaves out archived projects and projects with time tracking off. Milestones fan out per project. Releases cover workspace releases only; project releases have their own per-project route.
 
 ## Planhat — **thin**
 

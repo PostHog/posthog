@@ -1,10 +1,17 @@
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
+import type { CdpConfig } from '~/cdp/config'
 import { CommonConfig } from '~/common/config'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import { logger } from '~/common/utils/logger'
 import { FetchResponse, internalFetch } from '~/common/utils/request'
 import { UUIDT, delay } from '~/common/utils/utils'
+import type { ValueMatcher } from '~/types'
+
+import { InternalCaptureV1Client, disableGeoipWithoutClientIp } from './internal-capture-v1'
+
+export { disableGeoipWithoutClientIp }
 
 const internalCaptureCounter = new Counter({
     name: 'internal_capture_events',
@@ -19,6 +26,7 @@ const internalCaptureRetryCounter = new Counter({
 })
 
 export type InternalCaptureEvent = {
+    team_id: number
     team_token: string
     event: string
     distinct_id: string
@@ -40,14 +48,26 @@ type CapturePayloadFormat = {
     properties: Record<string, any>
 }
 
-/** An internal event carries the server's IP, not the user's. GeoIP would turn it into a wrong or
- * placeholder location and write that over the person's real location. */
-export function disableGeoipWithoutClientIp(properties: Record<string, any>): Record<string, any> {
-    return properties.$ip ? properties : { $geoip_disable: true, ...properties }
-}
+export type InternalCaptureConfig = Pick<CommonConfig, 'CAPTURE_INTERNAL_URL' | 'CAPTURE_AI_INTERNAL_URL'> &
+    Pick<CdpConfig, 'CDP_CAPTURE_V1_TEAMS'>
 
 export class InternalCaptureService {
-    constructor(private config: Pick<CommonConfig, 'CAPTURE_INTERNAL_URL'>) {}
+    private sendsV1: ValueMatcher<number>
+    private v1Client: InternalCaptureV1Client
+
+    constructor(private config: InternalCaptureConfig) {
+        this.sendsV1 = buildIntegerMatcher(config.CDP_CAPTURE_V1_TEAMS, true)
+        this.v1Client = new InternalCaptureV1Client(config.CAPTURE_INTERNAL_URL, config.CAPTURE_AI_INTERNAL_URL)
+    }
+
+    /** Never rejects for a team on capture v1. On legacy capture it rejects after the last transport error. */
+    async capture(event: InternalCaptureEvent): Promise<void> {
+        if (this.sendsV1(event.team_id)) {
+            await this.v1Client.capture(event)
+            return
+        }
+        await this.captureLegacy(event)
+    }
 
     private prepareEvent(event: InternalCaptureEvent): CapturePayloadFormat {
         const properties = {
@@ -72,7 +92,7 @@ export class InternalCaptureService {
         }
     }
 
-    async capture(event: InternalCaptureEvent): Promise<FetchResponse> {
+    private async captureLegacy(event: InternalCaptureEvent): Promise<FetchResponse> {
         logger.debug('Capturing internal event', { event, url: this.config.CAPTURE_INTERNAL_URL })
         const body = JSON.stringify(this.prepareEvent(event))
         for (let attempt = 1; ; attempt++) {
