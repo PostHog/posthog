@@ -16,6 +16,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.test.utils import json_dynamic_read_sql
 
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.scoping import team_scope
 
 from products.actions.backend.facade.testing import create_action
@@ -171,6 +172,29 @@ class TestExpressionApi(APIBaseTest):
         response = self._create(field_name="flag_call_value", expression=expression)
 
         self.assertEqual(response.status_code, 201, response.content)
+
+    @parameterized.expand(
+        [
+            ("rewritten_view", False, "(SELECT n FROM activity_count)", 201),
+            ("unrewritten_view", True, "(SELECT n FROM activity_count)", 400),
+            ("also_reads_events", False, "(SELECT n FROM activity_count) > 0 AND event = '$feature_flag_called'", 400),
+        ]
+    )
+    def test_expression_reading_mixed_event_view(
+        self, _name: str, union_disabled: bool, expression: str, expected_status: int
+    ) -> None:
+        self._read_flag_calls_only_from_flag_evaluations()
+        self._saved_view(
+            "activity_count",
+            "SELECT count() AS n FROM events WHERE event IN ('$pageview', '$feature_flag_called')",
+            ["n"],
+        )
+        with override_instance_config("FLAG_EVALUATIONS_UNION_DISABLED", union_disabled):
+            response = self._create(field_name="activity", expression=expression)
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == 400:
+            self.assertIn("posthog.flag_evaluations", response.json()["detail"])
 
     def test_expression_reading_flag_calls_through_a_saved_view_rejected_while_events_holds_them(self) -> None:
         self._saved_view("calls", "SELECT count() AS n FROM events WHERE event = '$feature_flag_called'", ["n"])
