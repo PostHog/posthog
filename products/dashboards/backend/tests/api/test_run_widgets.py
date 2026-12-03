@@ -29,7 +29,11 @@ from posthog.session_recordings.session_recording_api import RecordingsListingRe
 from posthog.slo.types import SloOperation, SloOutcome
 from posthog.test.persons import create_person
 
-from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
+from products.access_control.backend.facade.testing import (
+    PropertyAccess,
+    hide_event_property_from_member,
+    set_member_property_access,
+)
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.dashboards.backend.constants import (
     ACTIVITY_EVENTS_DEFAULT_LIMIT,
@@ -72,10 +76,15 @@ def _empty_listing_result() -> RecordingsListingResult:
 
 
 class TestLogsWidgetPropertyAccess(ClickhouseTestMixin, APIBaseTest):
-    @parameterized.expand([("restricted",), ("admin",)])
+    @parameterized.expand([("restricted",), ("own_rule",), ("admin",)])
     @time_machine.travel("2026-11-01T12:00:00Z", tick=False)
-    def test_logs_widget_respects_viewer_property_access(self, access: PropertyAccess) -> None:
-        set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+    def test_logs_widget_respects_viewer_property_access(self, access: str) -> None:
+        if access == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+        else:
+            set_member_property_access(
+                team=self.team, membership=self.organization_membership, access=cast(PropertyAccess, access)
+            )
         services = ["application", "posthog-internal-hog-functions", "posthog-internal-workflows"]
         for service in services:
             sync_execute(
@@ -91,7 +100,7 @@ class TestLogsWidgetPropertyAccess(ClickhouseTestMixin, APIBaseTest):
 
         result = run_logs_list_widget(self.team, {"limit": 10}, user=self.user)
 
-        expected_services = ["application"] if access == "restricted" else services
+        expected_services = services if access == "admin" else ["application"]
         assert sorted(row["body"] for row in result["results"]) == [
             f"{service} message" for service in expected_services
         ]
