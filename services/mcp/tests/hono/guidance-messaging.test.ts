@@ -44,6 +44,7 @@ const OTHER_PROJECT_TOKEN = 'phc_example_other_project_token'
 const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi', html: '<p>Hi</p>' }
 const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
 const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
+const LONGEST_HOSTNAME = [...['a', 'b', 'c'].map((label) => label.repeat(63)), 'd'.repeat(57), 'com'].join('.')
 const queued: SendAnswer = { status: 202, body: { message_id: 'msg-1', replayed: false } }
 const queuedFromSandbox: SendAnswer = {
     status: 202,
@@ -205,24 +206,19 @@ describe('the send-from-code notice after an MCP test send', () => {
     }
 
     it.each([
-        [
-            'direct',
-            'workflows-send-email',
-            codeSendFrom,
-            ['"welcome"', '"hello@example.com"', 'sensitive and tracking'],
-        ],
-        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive and tracking']],
+        ['direct', 'workflows-send-email', codeSendFrom, ['such as template_key, from', 'sensitive and tracking']],
+        ['exec', 'workflows-send-email', codeSendFrom, ['such as template_key, from', 'sensitive and tracking']],
         [
             'direct',
             'workflows-send-email-template',
             templateSend,
-            [`"${templateSend.template_id}"`, 'templateId/TemplateID', 'message_data is templateData'],
+            ['templateId/TemplateID', 'message_data is templateData'],
         ],
         [
             'exec',
             'workflows-send-email-template',
             templateSend,
-            [`"${templateSend.template_id}"`, 'templateId/TemplateID', 'message_data is templateData'],
+            ['templateId/TemplateID', 'message_data is templateData'],
         ],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
         const { send } = session(mode)
@@ -293,72 +289,42 @@ describe('the send-from-code notice after an MCP test send', () => {
             const { notice } = await send('workflows-send-email', codeSendFrom)
 
             const firstLine = notice?.split('\n')[0] ?? ''
-            expect(firstLine).toContain('so verify a sending domain first')
+            expect(firstLine).toContain('First verify a sending domain')
             for (const pointer of ['agent_action', 'integrations-email-create', 'integrations-email-status-retrieve']) {
                 expect(firstLine).toContain(pointer)
             }
-            expect(notice).toContain('from you requested: "hello@example.com"')
+            expect(notice).toContain('The test sender ignored your from address')
         }
     )
 
     it.each([
         [
-            'the longest template key and sender a send accepts',
-            queuedFromSandbox,
-            'k'.repeat(256),
-            `${'A'.repeat(1000)} <hello@example.com>`,
-            'from: too long to repeat here',
-        ],
-        [
-            'the longest template key and a short sender',
-            queuedFromSandbox,
-            'k'.repeat(256),
-            'hello@example.com',
-            'from you requested: "hello@example.com"',
-        ],
-        [
-            'a long template key and a short sender',
-            queued,
-            'k'.repeat(180),
-            'hello@example.com',
-            `template_key: "${'k'.repeat(180)}"`,
-        ],
-        [
-            'a template key and a sender of the same length',
-            queued,
-            'k'.repeat(135),
-            `${'B'.repeat(115)} <hello@example.com>`,
-            `template_key: "${'k'.repeat(135)}"`,
-        ],
-    ])('stays under the guidance text cap with %s', async (_case, answer, templateKey, from, kept) => {
-        const { send } = session('direct')
-        sendAnswers.push(answer)
-
-        const { notice } = await send('workflows-send-email', { ...codeSend, template_key: templateKey, from })
-
-        expect(notice?.length).toBeLessThanOrEqual(2000)
-        expect(notice).toContain(kept)
-    })
-
-    it.each([
-        [
             'a long origin',
             `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`,
-            ['template_key: "welcome"', 'from you requested: "hello@example.com"'],
+            [`AppHost: https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`],
         ],
         [
             'the longest origin a hostname allows',
-            `https://${['a', 'b', 'c'].map((label) => label.repeat(63)).join('.')}.${'d'.repeat(49)}.com:65535`,
-            ['https://posthog.com/docs/workflows/transactional-emails'],
+            `https://${LONGEST_HOSTNAME}:65535`,
+            ['the origin of the key link below'],
+        ],
+        [
+            'the longest http origin a hostname allows',
+            `http://${LONGEST_HOSTNAME}:65535`,
+            ['the origin of the key link below', 'AllowInsecureAppHost: true'],
         ],
     ])('stays under the guidance text cap on a self-hosted app with %s', (_case, origin, kept) => {
-        const send = { templateKey: 'welcome', templateId: undefined, from: 'hello@example.com', fromTestSender: true }
+        const send = { fromTemplate: true, fromRequested: true, fromTestSender: true }
 
         const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken: PROJECT_TOKEN })
 
         expect(notice.length).toBeLessThanOrEqual(2000)
-        expect(notice).toContain(`${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
-        for (const fact of kept) {
+        for (const fact of [
+            `${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`,
+            PROJECT_TOKEN,
+            'templateId/TemplateID',
+            ...kept,
+        ]) {
             expect(notice).toContain(fact)
         }
     })
