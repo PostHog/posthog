@@ -26,6 +26,7 @@ logger = structlog.get_logger(__name__)
 MESSAGES_CACHE_TTL = 15  # Short TTL - messages need to appear quickly
 TICKETS_CACHE_TTL = 30  # Slightly longer - ticket list changes less frequently
 UNREAD_COUNT_CACHE_TTL = 30  # For dashboard polling - invalidated on changes
+AI_HANDOFF_COUNTS_CACHE_TTL = 20  # Shorter than the tab's poll, so each poll reads fresh counts
 
 # All possible status filter values for tickets cache invalidation
 _TICKETS_STATUS_VARIANTS: list[str | None] = [None, *[s.value for s in Status]]
@@ -402,5 +403,30 @@ def set_cached_resolved_groups(team_id: int, distinct_ids: list[str], groups: di
     timeout = RESOLVED_GROUPS_CACHE_TTL if groups else RESOLVED_GROUPS_NEGATIVE_CACHE_TTL
     try:
         cache.set(key, groups or {}, timeout=timeout)
+    except Exception:
+        logger.warning("conversations_cache_set_error", key=key)
+
+
+# AI Handoff Counts Cache
+# Keyed per user, because the counts depend on which tickets the caller may see.
+
+
+def get_ai_handoff_counts_cache_key(team_id: int, user_id: int) -> str:
+    return _make_cache_key("ai_handoff_counts", str(team_id), str(user_id))
+
+
+def get_cached_ai_handoff_counts(team_id: int, user_id: int) -> dict[str, int] | None:
+    key = get_ai_handoff_counts_cache_key(team_id, user_id)
+    try:
+        return cache.get(key)
+    except Exception:
+        logger.warning("conversations_cache_get_error", key=key)
+        return None
+
+
+def set_cached_ai_handoff_counts(team_id: int, user_id: int, counts: dict[str, int]) -> None:
+    key = get_ai_handoff_counts_cache_key(team_id, user_id)
+    try:
+        cache.set(key, counts, timeout=AI_HANDOFF_COUNTS_CACHE_TTL)
     except Exception:
         logger.warning("conversations_cache_set_error", key=key)
