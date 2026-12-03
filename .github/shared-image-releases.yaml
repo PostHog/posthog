@@ -1181,10 +1181,19 @@ filters:
         - products/ai_observability/backend/models/clustering_config.py
         - products/ai_observability/backend/models/clustering_job.py
         - products/ai_observability/backend/summarization/models.py
+        - 'products/mcp_analytics/backend/temporal/wrapped/**'
+        - '!products/mcp_analytics/backend/temporal/wrapped/tests/**'
+        - 'products/mcp_analytics/backend/wrapped/**'
+        - 'products/mcp_analytics/backend/facade/**'
+        - products/mcp_analytics/backend/custom_harnesses.py
+        - products/mcp_analytics/backend/mcp_harness.py
         - products/mcp_analytics/backend/intent_clustering.py
-        - products/mcp_analytics/backend/hogql_queries/base.py
+        - 'products/mcp_analytics/backend/hogql_queries/**'
+        - products/mcp_analytics/shared/ai_labs.json
         - products/mcp_analytics/backend/constants.py
         - products/mcp_analytics/backend/models.py
+        - products/mcp_analytics/backend/logic.py
+        - posthog/api/capture.py
         - products/error_tracking/backend/indexed_embedding.py
         - posthog/api/embedding_worker.py
         - products/ui_customization/backend/facade/api.py
@@ -1496,6 +1505,10 @@ filters:
         - posthog/templates/email/styles.html
         - posthog/sync.py
         - posthog/schema.py
+        - posthog/enums.py
+        - posthog/errors.py
+        - posthog/shared_link_user.py
+        - posthog/synthetic_user.py
         - posthog/event_usage.py
         - posthog/dns_utils.py
         - posthog/persons_db.py
@@ -1514,8 +1527,8 @@ filters:
         - 'posthog/usage_ingestion/**'
         - 'posthog/integrations/**'
         - 'posthog/credentials_service/**'
-        - 'posthog/hogql/**'
-        - 'posthog/hogql_queries/**'
+        - 'posthog/hogql*/**'
+        - '!posthog/hogql_{client,service}/**/test_*.py'
         - 'posthog/clickhouse/**'
         - 'common/hogvm/**'
         - 'posthog/egress/firecrawl/**'
