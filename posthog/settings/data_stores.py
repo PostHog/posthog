@@ -661,6 +661,12 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
+# tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
+CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
+    get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(
@@ -701,6 +707,15 @@ WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS = get_list(
     get_from_env(
         "WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET",
         "local-dev-workflow-message-opt-out-jwt" if DEBUG or TEST else "",
+    )
+)
+
+# Signs the tokens a workflow's "Message team member on Slack" step calls back with. The dev/test
+# value must match the plugin server's minting default.
+WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS = get_list(
+    get_from_env(
+        "WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET",
+        "local-dev-workflow-slack-dm-team-member-jwt" if DEBUG or TEST else "",
     )
 )
 

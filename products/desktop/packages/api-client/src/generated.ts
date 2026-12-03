@@ -867,6 +867,11 @@ export namespace Schemas {
         url_matching?: (ActionStepMatchingEnum | NullEnum) | undefined;
     };
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = "human" | "service_account";
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -892,6 +897,13 @@ export namespace Schemas {
         id: number;
         uuid: string;
         distinct_id?: (string | null) | undefined;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -6021,6 +6033,7 @@ export namespace Schemas {
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
      * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum =
         | "history_over_limit"
@@ -6030,7 +6043,8 @@ export namespace Schemas {
         | "includes_non_realtime_cohort"
         | "members_over_limit"
         | "test_account_filter"
-        | "unsupported_time_range";
+        | "unsupported_time_range"
+        | "negated_criteria";
     export type CohortRealtimeReadiness = {
         /**
          * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be realtime, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
@@ -6054,7 +6068,7 @@ export namespace Schemas {
          */
         build: CohortHistoryBuild | null;
         /**
-         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
          *
          * * `history_over_limit` - History over limit
          * * `too_large_to_build` - Too large to build
@@ -6064,6 +6078,7 @@ export namespace Schemas {
          * * `members_over_limit` - Members over limit
          * * `test_account_filter` - Test account filter
          * * `unsupported_time_range` - Unsupported time range
+         * * `negated_criteria` - Negated criteria
          */
         reason: CohortRealtimeUnavailableReasonEnum | NullEnum;
         /**
@@ -6130,6 +6145,10 @@ export namespace Schemas {
          * Deep link that opens the mirrored Slack thread.
          */
         url: string;
+        /**
+         * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
+         */
+        can_unlink: boolean;
     };
     export type Comment = {
         id: string;
@@ -12661,6 +12680,9 @@ export namespace Schemas {
          * Mixin for serializers to add user access control fields
          */
         created_via?: (ExternalDataSourceCreatedViaEnum | NullEnum) | undefined;
+        /**
+         * Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule.
+         */
         status: string;
         client_secret: string;
         account_id: string;
@@ -12668,6 +12690,9 @@ export namespace Schemas {
          * The source type (e.g. 'Postgres', 'Stripe').
          */
         source_type: string;
+        /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         */
         latest_error: string | null;
         /**
          * Mixin for serializers to add user access control fields
@@ -16836,6 +16861,13 @@ export namespace Schemas {
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -17694,6 +17726,7 @@ export namespace Schemas {
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        type: UserTypeEnum & unknown;
         first_name: string;
         last_name: string;
         email: string;

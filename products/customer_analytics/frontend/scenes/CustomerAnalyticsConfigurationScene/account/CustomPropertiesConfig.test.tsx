@@ -25,6 +25,7 @@ describe('CustomPropertiesConfig', () => {
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'definition-1',
         name: 'ARR',
+        key: null,
         description: null,
         display_type: 'currency',
         is_big_number: false,

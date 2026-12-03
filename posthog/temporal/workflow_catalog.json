@@ -1390,6 +1390,11 @@
     "task_queues": "TASKS_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "slack-app-work-focus-agent",
+    "product": "slack_app",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "snowflake-export",
     "product": "batch_exports",
     "task_queues": "BATCH_EXPORTS_TASK_QUEUE,SYNC_BATCH_EXPORTS_TASK_QUEUE"

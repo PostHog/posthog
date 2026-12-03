@@ -6,16 +6,18 @@
     // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
     ':semanticCommitTypeAll(chore)',
   ],
-  // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The window is twice the interval between two runs of the hosted Renovate app, so that a failed run gets a second attempt.
-  // Mend publishes the interval for each plan: https://docs.renovatebot.com/mend-hosted/overview/
-  schedule: ['* 6-13 * * 3'],
+  // The hosted Renovate app stops a run at a time limit. A run reworks every open PR whose window is open
+  // before it opens the next group, so groups that share a window can reach the limit before the last one opens.
+  // The weekly groups below have 12-hour UTC windows on Tuesdays and Thursdays. Twelve hours span several runs,
+  // so a failed run gets another attempt.
+  // Mend publishes the limit and the interval between runs for each plan: https://docs.renovatebot.com/mend-hosted/overview/
+  schedule: ['* * * * 2,4'],
   reviewers: ['team:team-devex'],
   labels: ['dependencies'],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
-  // The schedule bounds the volume, and the default of 2 PRs an hour cannot open every group inside the window
+  // The schedule already limits how many PRs open, so this turns off the default limit of 2 an hour
   prHourlyLimit: 0,
   // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
   // A PR approved on the dashboard also counts toward the limit
@@ -178,6 +180,14 @@
       ],
       minimumReleaseAge: null,
     },
+    // When the current range already allows the new release, Renovate runs `npm install <name>@<version>`.
+    // That command makes the package a direct dependency, and npm rejects a direct dependency that has an override.
+    // With `bump`, Renovate edits the range in `package.json` and runs a plain `npm install`
+    {
+      matchManagers: ['npm'],
+      matchDepTypes: ['overrides'],
+      rangeStrategy: 'bump',
+    },
     // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
     // stays the same when the number of releases changes. These rules override the preset monorepo groups,
     // which would otherwise open one PR per upstream repository
@@ -185,6 +195,7 @@
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'npm non-major',
+      schedule: ['* 0-11 * * 2'],
     },
     // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
     // The lane check passes a PR that mixes lanes only with this label
@@ -219,15 +230,26 @@
       matchFileNames: ['products/desktop/**', 'packages/agent/**'],
       additionalReviewers: ['team:team-surfaces', 'team:team-agent-infrastructure'],
     },
+    // These actions run a committed `dist/index.js` that bundles their dependencies, and Renovate cannot rebuild it.
+    // A person opens the PR from the dashboard and commits the rebuilt bundle to it
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['.github/actions/**', '.depot/actions/**'],
+      groupName: 'bundled actions non-major',
+      dependencyDashboardApproval: true,
+    },
     {
       matchManagers: ['pep621'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'python non-major',
+      schedule: ['* 12-23 * * 4'],
     },
     {
       matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'cargo non-major',
+      schedule: ['* 0-11 * * 4'],
     },
     // The CLI has its own release. The hog worker pins its crates to the versions in `cli/Cargo.lock`,
     // so the two update in one PR
@@ -246,6 +268,8 @@
       matchManagers: ['gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
+      // Shares the window of the CI group, because one run has time for both
+      schedule: ['* 12-23 * * 2'],
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
     // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
@@ -390,6 +414,9 @@
         // 12.43 changes `AnimatePresence` ordering
         'framer-motion',
         'motion',
+        // `canvas_builder` pins both to match its `framer-motion`, so they move when it moves
+        'motion-dom',
+        'motion-utils',
         // 0.4 does not fetch emoji data under jsdom, which fails the `EmojiPickerPanel` tests
         'frimousse',
         // 7.4 and 7.5 change match scores, which reorders settings search results
@@ -620,6 +647,7 @@
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'ci non-major',
       dependencyDashboardApproval: false,
+      schedule: ['* 12-23 * * 2'],
     },
     // Each of these workflow pins is held. The comment above each name gives the reason.
     // To lift a hold, delete the name

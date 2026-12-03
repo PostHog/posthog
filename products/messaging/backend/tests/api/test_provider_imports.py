@@ -51,24 +51,49 @@ class TestProviderImportsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("without_cohort_write", ["hog_flow:write", "person:read"], ["automations"], 403),
-            ("with_cohort_write", ["hog_flow:write", "person:read", "cohort:write"], ["automations"], 400),
-            ("full_access_key", ["*"], ["automations"], 400),
-            ("other_steps_need_no_cohort_write", ["hog_flow:write", "person:read"], ["templates"], 400),
-            ("contacts_without_person_write", ["hog_flow:write", "person:read", "cohort:write"], ["contacts"], 403),
-            ("new_people_without_cohort_write", ["hog_flow:write", "person:write"], ["new_people"], 403),
-            ("contacts_with_both", ["hog_flow:write", "cohort:write", "person:write"], ["contacts"], 400),
+            ("without_cohort_write", ["hog_flow:write", "person:read"], ["automations"], False, 403),
+            ("with_cohort_write", ["hog_flow:write", "person:read", "cohort:write"], ["automations"], False, 400),
+            ("full_access_key", ["*"], ["automations"], False, 400),
+            ("other_steps_need_no_cohort_write", ["hog_flow:write", "person:read"], ["templates"], False, 400),
+            (
+                "contacts_without_person_write",
+                ["hog_flow:write", "person:read", "cohort:write"],
+                ["contacts"],
+                False,
+                403,
+            ),
+            ("new_people_without_cohort_write", ["hog_flow:write", "person:write"], ["new_people"], False, 403),
+            ("contacts_with_both", ["hog_flow:write", "cohort:write", "person:write"], ["contacts"], False, 400),
+            ("domains_without_integration_write", ["hog_flow:write", "person:read"], ["domain_setup"], True, 403),
+            (
+                "domains_as_a_member",
+                ["hog_flow:write", "person:read", "integration:write"],
+                ["domain_setup"],
+                False,
+                403,
+            ),
+            (
+                "domains_as_an_admin",
+                ["hog_flow:write", "person:read", "integration:write"],
+                ["domain_setup"],
+                True,
+                400,
+            ),
         ]
     )
-    def test_steps_that_write_beyond_workflows_need_those_scopes_on_a_key(
+    def test_steps_that_write_beyond_workflows_need_the_access_for_it(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
         scopes: list[str],
         steps: list[str],
+        is_admin: bool,
         expected: int,
     ) -> None:
+        if is_admin:
+            self.organization_membership.level = OrganizationMembership.Level.ADMIN
+            self.organization_membership.save()
         key = self.create_personal_api_key_with_scopes(scopes)
         self.client.logout()
 
@@ -104,22 +129,38 @@ class TestProviderImportsAPI(APIBaseTest):
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
 
-    @parameterized.expand([("person_viewer", "viewer", 403), ("person_editor", "editor", 400)])
-    def test_importing_contacts_needs_person_edit_access(
+    @parameterized.expand(
+        [
+            ("person_viewer", "contacts", "person", "viewer", 403),
+            ("person_editor", "contacts", "person", "editor", 400),
+            ("integration_viewer", "domain_setup", "integration", "viewer", 403),
+            ("integration_editor", "domain_setup", "integration", "editor", 400),
+        ]
+    )
+    def test_steps_need_edit_access_to_what_they_write(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
-        person_access: str,
+        step: str,
+        resource: str,
+        access: str,
         expected: int,
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save(update_fields=["available_product_features"])
-        AccessControl.objects.create(team=self.team, resource="person", resource_id=None, access_level=person_access)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="admin",
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, resource_id=None, access_level=access)
 
-        response = self.client.post(self._url(), {"provider": "resend", "steps": ["contacts"], "api_key": "re_key"})
+        response = self.client.post(self._url(), {"provider": "resend", "steps": [step], "api_key": "re_key"})
 
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
@@ -268,6 +309,16 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    def test_checking_domains_for_a_provider_that_cannot_add_them_is_a_bad_request(
+        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        response = self.client.post(
+            f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "app-key"}
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "can't add sending domains" in response.json()["detail"]
+
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
     ) -> None:
@@ -310,7 +361,7 @@ class TestProviderImportFlag(APIBaseTest):
         mailgun = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "mailgun")
         response = self.client.post(url, body)
 
-        assert [setting["key"] for setting in mailgun["settings"]] == ["region", "template_versions"]
+        assert [setting["key"] for setting in mailgun["settings"]] == ["region", "template_versions", "mailing_lists"]
         assert any("names on the email preferences page" in step for step in mailgun["next_steps"])
         assert response.status_code == 400
         assert "Mailgun region" in response.json()["detail"]

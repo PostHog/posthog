@@ -25,12 +25,10 @@ import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
-import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './DescriptionIcon'
+import { DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
-import { hasPart, isPartShown, showsPart } from './tileParts'
-
-export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
+import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
 
 const NO_ACTIONS: MenuAction[] = []
 

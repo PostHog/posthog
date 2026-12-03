@@ -91,6 +91,12 @@ describe('Encrypted fields', () => {
                 expect(() => app([NEW]).decrypt(token)).toThrow()
             })
 
+            it('reads a key list with spaces around its entries, as Django does', () => {
+                const padded = new EncryptedFields(` ${OLD} , ${NEW} ,`)
+                expect(padded.decrypt(app([NEW]).encrypt(PLAINTEXT))).toEqual(PLAINTEXT)
+                expect(padded.signatures('purpose', PLAINTEXT)).toContain(app([NEW]).sign('purpose', PLAINTEXT))
+            })
+
             it('step 2 apps encrypt with the new key', () => {
                 const token = app([NEW, OLD]).encrypt(PLAINTEXT)
                 expect(app([NEW]).decrypt(token)).toEqual(PLAINTEXT)
