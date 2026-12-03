@@ -1,9 +1,11 @@
 from ..facade.contracts import Adapter
 from ..facade.enums import DocsRequestSource
 from .command_tag import CommandTagAdapter
+from .docs_reconcile import DocsReconcileAdapter
 from .repo_merge import RepoMergeAdapter
 
 REGISTRY: dict[DocsRequestSource, Adapter] = {
     DocsRequestSource.COMMAND_TAG: CommandTagAdapter(),
+    DocsRequestSource.DOCS_RECONCILE: DocsReconcileAdapter(),
     DocsRequestSource.REPO_MERGE: RepoMergeAdapter(),
 }
