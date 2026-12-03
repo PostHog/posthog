@@ -101,6 +101,9 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.presentation.hog_functions import (
     COHORT_NOT_READY_CODE,
     DATA_WAREHOUSE_SOURCES,
@@ -2076,7 +2079,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {
                         "filters": (
-                            f"Cohort '{realtime_cohort.name}' is a realtime cohort, so the audience can only be "
+                            f"Cohort '{realtime_cohort.name}' is a real-time cohort, so the audience can only be "
                             "the people in it, with no other conditions and no test account filter. Add any "
                             "other conditions to the cohort itself."
                         )
@@ -7802,9 +7805,17 @@ class HogFlowViewSet(
             if error is not None:
                 raise exceptions.PermissionDenied(error)
 
+    def _require_project_wide_editor_access_to_test_unsaved_workflows(self) -> None:
+        # An unsaved workflow has no row for the object check, so a grant on any one workflow would let it through.
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action=Action.EDIT,
+        ):
+            raise exceptions.PermissionDenied("You need edit access to workflows to test a workflow before it's saved.")
+
     @extend_schema(request=HogFlowInvocationSerializer, responses={200: _FallbackSerializer})
     @action(detail=True, methods=["POST"])
-    def invocations(self, request: Request, *args, **kwargs):
+    def invocations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         hog_flow: Optional[WorkflowEditState]
         try:
             hog_flow = self._edit_state()
@@ -7852,6 +7863,8 @@ class HogFlowViewSet(
 
         test_run_row = None
         if not payload.get("mock_async_functions", True):
+            if hog_flow is None:
+                self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
             step_ids = [
                 step_id for step_id in _test_sender_step_ids(actions) if step_id == payload.get("current_action_id")

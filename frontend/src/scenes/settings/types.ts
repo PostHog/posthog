@@ -85,6 +85,7 @@ export type SettingSectionId =
     | 'project-privacy'
     | 'project-product-analytics'
     | 'project-replay'
+    | 'project-secret-api-keys'
     | 'project-surveys'
     | 'project-web-analytics'
     | 'project-danger-zone'

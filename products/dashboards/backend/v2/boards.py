@@ -93,17 +93,29 @@ def _row_ids(ids: frozenset[str]) -> list[UUID]:
     return row_ids
 
 
+def _visible(rows, access: BoardListAccess | None):
+    if access is None:
+        return rows
+    own = Q(created_by_id=access.viewer_id)
+    if access.only_allowed:
+        return rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
+    if access.blocked_ids:
+        return rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    return rows
+
+
 def list_boards(team_id: int, page: PageRequest, access: BoardListAccess | None) -> Page[BoardSummary]:
-    rows = _live(team_id).defer("spec").order_by("-last_modified_at")
-    if access is not None:
-        own = Q(created_by_id=access.viewer_id)
-        if access.only_allowed:
-            rows = rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
-        elif access.blocked_ids:
-            rows = rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    rows = _visible(_live(team_id).defer("spec").order_by("-last_modified_at"), access)
     count = rows.count()
     results = [BoardSummary(**_summary_fields(row)) for row in rows[page.offset : page.offset + page.limit]]
     return Page(results=results, count=count)
+
+
+def hidden_board_ids(team_id: int, access: BoardListAccess) -> list[str]:
+    # Deleted boards count too, so their earlier activity stays hidden after a delete.
+    boards = DashboardV2Board.objects.for_team(team_id)
+    visible = _visible(boards, access).values_list("id", flat=True)
+    return [str(board_id) for board_id in boards.exclude(id__in=visible).values_list("id", flat=True)]
 
 
 def get_board(team_id: int, uid: str) -> BoardDetail:

@@ -3,7 +3,7 @@ import '../../styles/tailwind.css'
 
 import { createRoot } from 'react-dom/client'
 
-import { type SessionRecordingData, SessionRecordingView } from 'products/replay/mcp/apps'
+import { type SessionRecordingData, SessionRecordingView } from 'products/session_replay/mcp/apps'
 
 import { AppWrapper } from '../../components/AppWrapper'
 
