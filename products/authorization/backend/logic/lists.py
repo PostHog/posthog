@@ -3,10 +3,11 @@
 from typing import Any, cast
 
 from posthog.models import Organization, User
+from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP, UserAccessControl
 
-from ..facade.contracts import Context, ObjectIds, Resource, Subject
+from ..facade.contracts import Context, ObjectIds, ParentCheck, Resource, Subject
 from ..facade.enums import Action, ResourceType
 from .legacy import (
     MEMBERSHIP_LEVELS,
@@ -40,12 +41,6 @@ def list_objects(
         raise ValueError("`limit` must be positive.")
     if action not in READ_ACTIONS:
         raise NotImplementedError("The current access rules list objects only for VIEW and QUERY.")
-    # TODO: list types whose objects fall back to a parent, such as a warehouse table to its source.
-    # A list reads only each object's own rules, so it would miss a denial on the parent.
-    if resource.type.value in RESOURCE_FALLBACK_MAP:
-        raise NotImplementedError(
-            f"The SDK cannot list {resource.type} yet, because its objects fall back to a parent."
-        )
     session = current() or Session()
     if resource.type == ResourceType.PROJECT:
         result = _list_projects(session, resource, action, subject)
@@ -89,7 +84,26 @@ def _list_project_objects(
         excluded=excluded,
         creator_exempt=exempt,
         creator_user_id=principal.pk if exempt else None,
+        parent_check=_parent_check(access, _scope(resource.type), access_filter.only_allowed),
     )
+
+
+def _parent_check(access: UserAccessControl, scope: APIScopeObject, only_allowed: bool) -> ParentCheck | None:
+    """The rows whose parent's rules can hide them, as the warehouse table list hides them today.
+
+    The list filter reads only each object's own rules. The table list then hides each table that its
+    source denies, except for an org admin, and except when the user has no access to the type. Then the
+    list keeps only the user's own and granted objects, and a rule on the parent cannot change that.
+    """
+    parent = RESOURCE_FALLBACK_MAP.get(scope)
+    if parent is None or only_allowed or access.is_organization_admin:
+        return None
+    if not access.has_resource_access(parent):
+        # Without access to the parent type, any parent can hide its rows, so every row with a parent needs a check.
+        return ParentCheck(type=ResourceType(parent), parent_ids=None)
+    # With access to both types, only a parent that a rule denies can hide a row.
+    denied_parents = access.blocked_resource_ids_by_scope.get(parent, frozenset())
+    return ParentCheck(type=ResourceType(parent), parent_ids=denied_parents) if denied_parents else None
 
 
 def _list_projects(session: Session, resource: Resource, action: Action, subject: Subject | None) -> ObjectIds:

@@ -36,7 +36,8 @@ from products.authorization.backend.presentation.querysets import (
     filter_visible_projects,
 )
 from products.dashboards.backend.models.dashboard import Dashboard
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+from products.warehouse_sources.backend.facade.api import denied_table_ids
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 OBJECT_SCENARIOS = [
     "no_rules",
@@ -47,6 +48,21 @@ OBJECT_SCENARIOS = [
     "creator_with_object_none",
     "org_admin_with_object_none",
     "feature_off_with_object_none",
+]
+
+# Rules on warehouse tables and their sources. Each scenario also carries the same rules on single tables.
+TABLE_SCENARIOS = [
+    "no_rules",
+    "source_member_none",
+    "source_default_none",
+    "source_default_viewer_with_source_type_none",
+    "source_type_none",
+    "source_type_none_with_member_viewer_on_source",
+    "table_type_none",
+    "table_type_viewer_with_source_type_none",
+    "org_admin_with_source_member_none",
+    "org_admin_include_all_with_source_member_none",
+    "feature_off_with_source_member_none",
 ]
 
 SUBJECTS = ["member", "request_user", "former_member", "service_principal"]
@@ -216,8 +232,77 @@ class TestListsMatchCurrentRules(BaseTest):
 
     @parameterized.expand(
         [
+            (f"{scenario}_{'most_specific' if most_specific else 'legacy'}", scenario, most_specific)
+            for scenario, most_specific in itertools.product(TABLE_SCENARIOS, [True, False])
+        ]
+    )
+    def test_filter_queryset_hides_tables_as_the_table_list_does(
+        self, _name: str, scenario: str, most_specific: bool
+    ) -> None:
+        Organization.objects.filter(pk=self.organization.pk).update(uses_most_specific_access_resolution=most_specific)
+        self.organization.refresh_from_db()
+        ruled, plain = (
+            ExternalDataSource.objects.create(
+                team=self.team, source_id=name, connection_id=name, status="Completed", source_type="Postgres"
+            )
+            for name in ("ruled", "plain")
+        )
+
+        def table(name: str, source: ExternalDataSource | None, created_by: User | None = None) -> DataWarehouseTable:
+            return DataWarehouseTable.objects.create(
+                team=self.team, name=name, format="Parquet", external_data_source=source, created_by=created_by
+            )
+
+        table("under_ruled", ruled)
+        table("under_plain", plain)
+        table("without_source", None)
+        table("own", ruled, created_by=self.user)
+        for name, level, member in [("granted", "viewer", True), ("denied", "none", True), ("shared", "viewer", False)]:
+            self._rule("warehouse_table", level, str(table(name, ruled).id), member=member)
+
+        source_id = str(ruled.id)
+        if scenario.endswith("source_member_none"):
+            self._rule("external_data_source", "none", source_id, member=True)
+        elif scenario == "source_default_none":
+            self._rule("external_data_source", "none", source_id)
+        elif scenario == "source_default_viewer_with_source_type_none":
+            self._rule("external_data_source", "none")
+            self._rule("external_data_source", "viewer", source_id)
+        elif scenario == "source_type_none":
+            self._rule("external_data_source", "none")
+        elif scenario == "source_type_none_with_member_viewer_on_source":
+            self._rule("external_data_source", "none")
+            self._rule("external_data_source", "viewer", source_id, member=True)
+        elif scenario == "table_type_none":
+            self._rule("warehouse_objects", "none")
+        elif scenario == "table_type_viewer_with_source_type_none":
+            self._rule("warehouse_objects", "viewer")
+            self._rule("external_data_source", "none")
+        if scenario.startswith("org_admin"):
+            self._make_org_admin()
+        if scenario.startswith("feature_off"):
+            self._set_access_control_feature(False)
+        include_all_if_admin = scenario.startswith("org_admin_include_all")
+        tables = DataWarehouseTable.objects.filter(team=self.team)
+
+        filtered = filter_queryset(
+            tables,
+            resource=Resource(type=ResourceType.WAREHOUSE_TABLE, project_id=self.team.id),
+            subject=Subject(user_id=self.user.id),
+            include_all_if_admin=include_all_if_admin,
+        )
+
+        # The table list: the list filter on the tables' own rules, then every table its source denies.
+        access = UserAccessControl(self.user, self.team)
+        expected = access.filter_queryset_by_access_level(tables, include_all_if_admin=include_all_if_admin)
+        if access.has_resource_access("warehouse_table"):
+            expected = expected.exclude(id__in=denied_table_ids(self.team.id, access))
+        assert {table.name for table in filtered} == {table.name for table in expected}
+
+    @parameterized.expand(
+        [
             ("project_scoped", Dashboard, True),
-            ("falls_back_to_a_parent", DataWarehouseTable, False),
+            ("falls_back_to_a_parent", DataWarehouseTable, True),
             ("project", Team, False),
             ("organization", Organization, False),
         ]
@@ -343,12 +428,6 @@ class TestListsMatchCurrentRules(BaseTest):
             ("no_project", Resource(type=ResourceType.DASHBOARD), Action.VIEW, ValueError),
             ("organizations", Resource(type=ResourceType.ORGANIZATION), Action.VIEW, ValueError),
             ("project_query", Resource(type=ResourceType.PROJECT), Action.QUERY, NotImplementedError),
-            (
-                "falls_back_to_a_parent",
-                Resource(type=ResourceType.WAREHOUSE_TABLE, project_id=1),
-                Action.QUERY,
-                NotImplementedError,
-            ),
         ]
     )
     def test_list_rejects_what_the_current_rules_cannot_list(
