@@ -16,6 +16,7 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder
+from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
@@ -56,8 +57,9 @@ MODAL_OP_ITEM = f"{OP_MARKER}General/7gahz6lcjsaegkuiii4vy4o5hi"
 MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal Development Token' (General)"
 FUNNEL_STEP = "Funnel URLs: connect Tailscale and re-run, or pass --funnel-host <host>"
 NGROK_MARKER = "ngrok"
-RESTART_TEXT = "Restart: re-activate flox, then run"
+RESTART_TEXT = "Restart: re-activate flox, then restart"
 VALUES_WIDTH = 60
+KEY_WIDTH_MIN = 29
 REASON_INDENT = " " * 11
 
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -353,6 +355,8 @@ def _stale_reason(key: str, values: list[str], managed: set[str]) -> str | None:
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str], op_ready: bool) -> dict[str, Desired]:
     if all(current[key] for key in MODAL_KEYS):
         return {key: Desired(current[key], MODAL_REASON) for key in MODAL_KEYS}
+    if not any(current[key] for key in MODAL_KEYS) and _shared.modal_toml_token(_shared.MODAL_TOML_PATH):
+        return {}
     if not any(current[key] for key in MODAL_KEYS) and op_ready:
         return {key: Desired(f"{MODAL_OP_ITEM}/{key}", "1Password ref", file=ENV_LOCAL) for key in MODAL_KEYS}
     remaining["modal"] = MODAL_STEP
@@ -413,8 +417,10 @@ def _print_plan(plan: Plan, *, verbose: bool) -> None:
     manual = [row for row in plan.rows if row.action == "manual"]
     kept = [row for row in plan.rows if row.action == "keep"]
     shown = [row for row in kept if verbose or row.notable]
-    for row in [*plan.changes, *manual, *shown]:
-        _print_row(row)
+    listed = [*plan.changes, *manual, *shown]
+    key_width = max([KEY_WIDTH_MIN, *(len(row.key) + 1 for row in listed)])
+    for row in listed:
+        _print_row(row, key_width)
     if len(shown) < len(kept):
         echo(click.style(f"  {len(kept) - len(shown)} unchanged (--verbose to show)", dim=True))
     echo()
@@ -423,9 +429,9 @@ def _print_plan(plan: Plan, *, verbose: bool) -> None:
         echo(click.style("Nothing to change.", fg="green"))
 
 
-def _print_row(row: Row) -> None:
+def _print_row(row: Row, key_width: int) -> None:
     action = click.style(f"{row.action:<8}", **ACTION_STYLES[row.action])
-    key = click.style(f"{row.key:<29}", bold=True)
+    key = click.style(f"{row.key:<{key_width}}", bold=True)
     echo(f"  {action} {key}{_values(row)}")
     force = " · " + click.style("needs --force", fg="yellow") if row.needs_force else ""
     echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
@@ -509,7 +515,10 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
 def _checks(
     final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
 ) -> tuple[Check, ...]:
-    modal_ok = all(effective(final, key) for key in MODAL_KEYS)
+    modal_ok = all(effective(final, key) for key in MODAL_KEYS) or (
+        not any(effective(final, key) for key in MODAL_KEYS)
+        and _shared.modal_toml_token(_shared.MODAL_TOML_PATH) is not None
+    )
     token = effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"

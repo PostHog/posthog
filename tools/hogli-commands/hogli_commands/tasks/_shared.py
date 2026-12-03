@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -26,7 +27,8 @@ TOKEN_REFRESH_WINDOW = timedelta(hours=2)
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
-RESTART_COMMAND = "hogli stop && hogli up -d"
+RESTART_COMMAND = "hogli start"
+MODAL_TOML_PATH = Path.home() / ".modal.toml"
 OUTPUT_WIDTH = 100
 
 
@@ -34,6 +36,25 @@ OUTPUT_WIDTH = 100
 class Write:
     file: str
     backup: str | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ModalToken:
+    token_id: str
+    secret: str
+
+
+def modal_toml_token(path: Path) -> ModalToken | None:
+    try:
+        profiles = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    candidates = [profile for profile in profiles.values() if isinstance(profile, dict)]
+    active = [profile for profile in candidates if profile.get("active")]
+    chosen = active[0] if active else candidates[0] if len(candidates) == 1 else None
+    if chosen is None or not chosen.get("token_id") or not chosen.get("token_secret"):
+        return None
+    return ModalToken(token_id=str(chosen["token_id"]), secret=str(chosen["token_secret"]))
 
 
 def read_env(root: Path) -> dict[str, str]:
