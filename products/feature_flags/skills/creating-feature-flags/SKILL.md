@@ -102,6 +102,25 @@ Say the flag is off and serves nobody until it's turned on, and what else has to
 Recommend turning it on as the next step, and wait for the person to confirm before you do.
 If you turned flags on in the app's PostHog setup, say this adds one flag request per page load or app launch.
 
+## Step 7: Close with one question
+
+End with one question about the next step, with one option marked as recommended.
+Offer the options that fit this flag:
+
+- Turning the flag on. This is the recommended option for a flag created off: now, once its code is live, or at a set time with `scheduled-changes-create`. Turn it on or schedule it only after the person confirms.
+- A rollout plan: the starting percentage, when to raise it, and what to check before each step.
+- Scheduling the next change with `scheduled-changes-create`: turning the flag on, adding a condition such as a wider rollout, or updating its variants. PostHog makes the change itself at that time, so offer a schedule, not a reminder.
+- The flag's code:
+  - With the person's repo open and code you didn't write, offer to add it with `instrument-feature-flags`.
+  - Without a repo, give the snippet, or a prompt to paste into a coding agent.
+  - When you wrote the code, offer to open the PR, so the code and the flag land together.
+- An experiment, only when the person sounds unsure which version works better. "Turn the background green" gets no offer. "I'm trying to work out which layout converts best" does.
+
+Offer the code rather than writing it unasked, because code is a bigger step than a flag.
+
+When the person picks a time, call `scheduled-changes-create` with the flag's id, the operation, and the time they asked for, in UTC unless they named a time zone.
+To turn the flag on, the payload is `{"operation": "update_status", "value": true}`.
+
 ## After creation
 
 - When someone asks how to do something the MCP can do, offer to do it instead of listing steps for the PostHog app.
