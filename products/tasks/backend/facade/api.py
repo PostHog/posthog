@@ -1629,7 +1629,9 @@ def get_in_progress_runs_for_github_integration(
     Used by core's integration API to block disconnecting a GitHub integration while
     live runs still depend on it for credential refresh — deleting the row SET_NULLs
     ``Task.github_integration`` and permanently orphans every live sandbox's token.
-    The count covers every run, but the named task is the oldest one ``user_id`` can read.
+    The count covers every run, but the named task is the oldest one ``user_id`` can read. When
+    ``user_id`` can read none, the result says who started the oldest run and when, so the user
+    knows who to ask.
     """
     runs = TaskRun.objects.filter(
         team_id=team_id,
@@ -1639,11 +1641,29 @@ def get_in_progress_runs_for_github_integration(
     count = runs.count()
     if not count:
         return contracts.InProgressGithubRunsDTO(count=0)
-    oldest = runs.filter(task_run_visibility_q(user_id)).order_by("created_at").values("task_id", "task__title").first()
-    if oldest is None:
+    public_slack_tasks = Task.objects.filter(
+        public_slack_thread_q(), team_id=team_id, github_integration_id=integration_id
+    ).values("id")
+    readable_q = task_run_visibility_q(user_id) | Q(task_id__in=public_slack_tasks)
+    oldest = runs.filter(readable_q).order_by("created_at").values("task_id", "task__title").first()
+    if oldest is not None:
+        return contracts.InProgressGithubRunsDTO(
+            count=count, oldest_task_id=oldest["task_id"], oldest_task_title=oldest["task__title"] or None
+        )
+    hidden = (
+        runs.order_by("created_at")
+        .values("created_at", "task__origin_product", "task__created_by__first_name", "task__created_by__email")
+        .first()
+    )
+    if hidden is None:
         return contracts.InProgressGithubRunsDTO(count=count)
+    first_name, email = hidden["task__created_by__first_name"], hidden["task__created_by__email"]
+    started_by = f"{first_name} ({email})" if first_name and email else email or None
     return contracts.InProgressGithubRunsDTO(
-        count=count, oldest_task_id=oldest["task_id"], oldest_task_title=oldest["task__title"] or None
+        count=count,
+        hidden_run_started_by=started_by,
+        hidden_run_started_at=hidden["created_at"],
+        hidden_run_origin_product=hidden["task__origin_product"],
     )
 
 

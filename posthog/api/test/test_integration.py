@@ -7857,6 +7857,67 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "count,started_by,origin_product,expected_detail",
+        [
+            (
+                1,
+                "Jane (jane@example.com)",
+                "slack",
+                "This GitHub integration is being used by an in-progress Slack task that Jane (jane@example.com) "
+                "started 10 minutes ago. "
+                "Wait for it to finish or ask the person who started it to cancel it before disconnecting it.",
+            ),
+            (
+                3,
+                None,
+                "user_created",
+                "This GitHub integration is being used by an in-progress background agent task that started "
+                "10 minutes ago and 2 other runs. "
+                "Wait for them to finish or ask the person who started them to cancel them before disconnecting it.",
+            ),
+        ],
+    )
+    @patch("posthog.api.integration.report_user_action")
+    @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
+    def test_destroy_github_blocked_by_unreadable_run_names_who_started_it(
+        self,
+        mock_count: MagicMock,
+        mock_report: MagicMock,
+        client: HttpClient,
+        count: int,
+        started_by: str | None,
+        origin_product: str,
+        expected_detail: str,
+    ):
+        integration = self._create_github_integration("12345")
+        now = timezone.now()
+        mock_count.return_value = InProgressGithubRunsDTO(
+            count=count,
+            hidden_run_started_by=started_by,
+            hidden_run_started_at=now - timedelta(minutes=10),
+            hidden_run_origin_product=origin_product,
+        )
+
+        client.force_login(self.user)
+        with time_machine.travel(now, tick=False):
+            response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == expected_detail
+        assert Integration.objects.filter(id=integration.id).exists()
+        mock_report.assert_called_once_with(
+            ANY,
+            "github integration disconnect blocked",
+            {
+                "in_progress_run_count": count,
+                "named_task": False,
+                "named_starter": started_by is not None,
+                "hidden_run_origin_product": origin_product,
+            },
+            team=ANY,
+        )
+
 
 class TestIntegrationDeletionWorkflowGuard:
     @pytest.fixture(autouse=True)

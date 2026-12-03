@@ -3,6 +3,7 @@ import re
 import json
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, NoReturn, cast
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
@@ -394,11 +395,21 @@ _SANDBOX_PROMPT_TASK_TITLE_PREFIX = "[sandbox_prompt:"
 _SIGNALS_SCOUT_TASK_TITLE_PREFIX = "[sandbox_prompt:signals_scout:"
 
 
+def _time_ago(moment: datetime) -> str:
+    minutes = int((timezone.now() - moment).total_seconds() // 60)
+    if minutes < 1:
+        return "less than a minute ago"
+    value, unit = next(
+        (minutes // size, name) for size, name in ((1440, "day"), (60, "hour"), (1, "minute")) if minutes >= size
+    )
+    return f"{value} {unit}{'s' if value != 1 else ''} ago"
+
+
 def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_id: int) -> str:
     # Link one task so that the user can find what blocks the disconnect, and count the rest.
-    if live_runs.oldest_task_id is None:
-        runs = f"{live_runs.count} in-progress background agent run{'s' if live_runs.count != 1 else ''}"
-    else:
+    pronoun = "it" if live_runs.count == 1 else "them"
+    next_step = f"cancel {pronoun}"
+    if live_runs.oldest_task_id is not None:
         task_url = absolute_uri(f"/project/{team_id}/ai?task={live_runs.oldest_task_id}")
         title = live_runs.oldest_task_title or ""
         if title.startswith(_SIGNALS_SCOUT_TASK_TITLE_PREFIX):
@@ -407,13 +418,24 @@ def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_
             runs = f'the in-progress background agent task "{title}" ({task_url})'
         else:
             runs = f"an in-progress background agent task ({task_url})"
-        others = live_runs.count - 1
-        if others:
-            runs += f" and {others} other run{'s' if others != 1 else ''}"
-    pronoun = "it" if live_runs.count == 1 else "them"
+    elif live_runs.hidden_run_started_at is not None:
+        # The user can't open this task, so say who to ask instead of linking it.
+        kind = "Slack task" if live_runs.hidden_run_origin_product == "slack" else "background agent task"
+        starter = f" {live_runs.hidden_run_started_by}" if live_runs.hidden_run_started_by else ""
+        runs = f"an in-progress {kind} that{starter} started {_time_ago(live_runs.hidden_run_started_at)}"
+        next_step = f"ask the person who started {pronoun} to cancel {pronoun}"
+    else:
+        return (
+            f"This GitHub integration is being used by {live_runs.count} in-progress background agent "
+            f"run{'s' if live_runs.count != 1 else ''}. "
+            f"Wait for {pronoun} to finish or cancel {pronoun} before disconnecting it."
+        )
+    others = live_runs.count - 1
+    if others:
+        runs += f" and {others} other run{'s' if others != 1 else ''}"
     return (
         f"This GitHub integration is being used by {runs}. "
-        f"Wait for {pronoun} to finish or cancel {pronoun} before disconnecting it."
+        f"Wait for {pronoun} to finish or {next_step} before disconnecting it."
     )
 
 
@@ -1987,6 +2009,17 @@ class IntegrationViewSet(
                 team_id=instance.team_id, integration_id=instance.id, user_id=self.request.user.id
             )
             if live_runs.count:
+                report_user_action(
+                    self.request.user,
+                    "github integration disconnect blocked",
+                    {
+                        "in_progress_run_count": live_runs.count,
+                        "named_task": live_runs.oldest_task_id is not None,
+                        "named_starter": live_runs.hidden_run_started_by is not None,
+                        "hidden_run_origin_product": live_runs.hidden_run_origin_product,
+                    },
+                    team=self.team,
+                )
                 raise ValidationError(_github_disconnect_blocked_message(live_runs, team_id=instance.team_id))
 
         # Provider teardown (secret clearing, grant revoke, App uninstall) applies only to the connection
