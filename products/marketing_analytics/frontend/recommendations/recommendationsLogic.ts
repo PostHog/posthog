@@ -4,7 +4,7 @@ import { ApiError, isAccessDeniedError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { teamLogic } from 'scenes/teamLogic'
+import { teamLogic, type teamLogicActions } from 'scenes/teamLogic'
 import {
     MarketingAnalyticsTab,
     RecommendationsActionLocation,
@@ -14,6 +14,10 @@ import {
     marketingAnalyticsLogic,
     marketingAnalyticsLogicActions,
 } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsLogic'
+import {
+    marketingAnalyticsSettingsLogic,
+    marketingAnalyticsSettingsLogicActions,
+} from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsSettingsLogic'
 
 import {
     DataNodeLogicProps,
@@ -22,6 +26,7 @@ import {
     dataNodeLogicValues,
 } from '~/queries/nodes/DataNode/dataNodeLogic'
 import {
+    ConversionGoalFilter,
     IntegrationFilter,
     MarketingAnalyticsRecommendation,
     MarketingAnalyticsRecommendationResolution,
@@ -104,6 +109,8 @@ export interface recommendationsLogicValues {
     dataGapCount: number
     conversionSource: MarketingAnalyticsRecommendationsConversionSource | null
     setupEnabled: boolean
+    conversion_goals: ConversionGoalFilter[]
+    conversionSourceSaving: boolean
     featureFlags: FeatureFlagsSet
     utmAuditEnabled: boolean
     hasAdsSource: boolean
@@ -150,7 +157,11 @@ export interface recommendationsLogicActions
             | 'reportRecommendationRestored'
             | 'openSetup'
             | 'setActiveTab'
-        > {
+            | 'reportRecommendationsConversionSourceChanged'
+        >,
+        Pick<marketingAnalyticsSettingsLogicActions, 'updateConversionGoals'>,
+        Pick<teamLogicActions, 'updateCurrentTeamSuccess' | 'updateCurrentTeamFailure'> {
+    setConversionSource: (goalIds: string[]) => { goalIds: string[] }
     openDataGapTarget: (
         action: DataGapNavigation,
         location: RecommendationsActionLocation
@@ -212,6 +223,8 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
             ['featureFlags'],
             dataNodeLogic(RECOMMENDATIONS_DATA_NODE),
             ['response', 'responseLoading', 'responseError', 'queryId'],
+            marketingAnalyticsSettingsLogic,
+            ['conversion_goals'],
         ],
         actions: [
             dataNodeLogic(RECOMMENDATIONS_DATA_NODE),
@@ -230,7 +243,12 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
                 'reportRecommendationRestored',
                 'openSetup',
                 'setActiveTab',
+                'reportRecommendationsConversionSourceChanged',
             ],
+            marketingAnalyticsSettingsLogic,
+            ['updateConversionGoals'],
+            teamLogic,
+            ['updateCurrentTeamSuccess', 'updateCurrentTeamFailure'],
         ],
     })),
     actions({
@@ -268,8 +286,18 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
             action,
             location,
         }),
+        // An empty list judges by Google Ads conversions.
+        setConversionSource: (goalIds: string[]) => ({ goalIds }),
     }),
     reducers({
+        conversionSourceSaving: [
+            false,
+            {
+                setConversionSource: () => true,
+                updateCurrentTeamSuccess: () => false,
+                updateCurrentTeamFailure: () => false,
+            },
+        ],
         resolutionOverrides: [
             {} as ResolutionOverrides,
             {
@@ -514,7 +542,7 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
                 }),
         ],
     }),
-    listeners(({ actions, selectors, values }) => ({
+    listeners(({ actions, selectors, values, cache }) => ({
         resolveRecommendation: async ({ recommendation, resolution }) => {
             try {
                 const saved = await marketingAnalyticsRecommendationResolutionsCreate(String(values.currentTeamId), {
@@ -570,6 +598,32 @@ export const recommendationsLogic = kea<recommendationsLogicType>([
         },
         reloadAll: () => {
             actions.loadData('force_async')
+        },
+        setConversionSource: ({ goalIds }) => {
+            const selected = new Set(goalIds)
+            // Marking goals is the one switch, shared with Setup and the MCP, so nothing else stores the choice.
+            cache.pendingConversionSource = goalIds.length
+            actions.updateConversionGoals(
+                values.conversion_goals.map((goal) => ({
+                    ...goal,
+                    use_in_recommendations: selected.has(goal.conversion_goal_id),
+                }))
+            )
+        },
+        updateCurrentTeamFailure: () => {
+            cache.pendingConversionSource = undefined
+        },
+        updateCurrentTeamSuccess: ({ payload }) => {
+            // The goals decide the conversions every CPA counts, so the recommendations run again.
+            if (payload?.marketing_analytics_config?.conversion_goals !== undefined) {
+                actions.loadData()
+            }
+            // Reported once saved, so a failed save does not count as a change.
+            const goalCount: number | undefined = cache.pendingConversionSource
+            if (goalCount !== undefined) {
+                cache.pendingConversionSource = undefined
+                actions.reportRecommendationsConversionSourceChanged(goalCount ? 'posthog' : 'google_ads', goalCount)
+            }
         },
         resolutionRemoved: () => {
             // With nothing resolved the toggle is hidden, so a later dismiss must not open the resolved view again.

@@ -165,11 +165,14 @@ export type RecommendationsAction =
     | 'edit_target_cpa'
     | 'open_utm_audit'
 
+export type RecommendationsConversionSource = 'google_ads' | 'posthog'
+
 export type RecommendationsActionLocation =
     | 'section_empty'
     | 'section_campaigns'
     | 'section_data_gaps'
     | 'modal_data_gaps'
+    | 'modal_conversion_source'
     | 'rule_banner'
     | 'instructions'
     | 'modal'
@@ -601,6 +604,13 @@ export interface marketingAnalyticsLogicActions {
     reportRecommendationsClosed: (rule: MarketingAnalyticsRecommendationRule | null) => {
         rule: MarketingAnalyticsRecommendationRule | null
     }
+    reportRecommendationsConversionSourceChanged: (
+        source: RecommendationsConversionSource,
+        goalCount: number
+    ) => {
+        source: RecommendationsConversionSource
+        goalCount: number
+    }
     reportRecommendationsIntroDismissed: () => {
         value: true
     }
@@ -995,6 +1005,10 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
             location: RecommendationsActionLocation,
             rule?: MarketingAnalyticsRecommendationRule
         ) => ({ action, location, rule }),
+        reportRecommendationsConversionSourceChanged: (source: RecommendationsConversionSource, goalCount: number) => ({
+            source,
+            goalCount,
+        }),
         reportTabSelected: (
             tab: MarketingAnalyticsTab,
             previousTab: MarketingAnalyticsTab,
@@ -1909,6 +1923,13 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
             },
             reportRecommendationsActionClicked: ({ action, location, rule }) => {
                 posthog.capture('marketing analytics recommendations action clicked', { action, location, rule })
+            },
+            reportRecommendationsConversionSourceChanged: ({ source, goalCount }) => {
+                // pinned: analytics event name — renaming breaks the conversion source adoption insight
+                posthog.capture('marketing analytics recommendations conversion source changed', {
+                    source,
+                    goal_count: goalCount,
+                })
             },
             reportTabSelected: ({ tab, previousTab, searchNewTagVisible }) => {
                 // LemonTabs calls onChange when the open tab is clicked again.
