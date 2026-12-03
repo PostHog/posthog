@@ -390,6 +390,32 @@ describe('HogFlowManager', () => {
             expect(result[teamId2]).toContain(hogFlows[2].id)
         })
 
+        it('loads only the flows whose trigger type the caller asks for', async () => {
+            const internalEventFlow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withStatus('active')
+                    .withSimpleWorkflow({
+                        trigger: {
+                            type: 'internal-event',
+                            filters: { source: 'internal-events', events: [{ id: '$error_tracking_issue_created' }] },
+                        },
+                    })
+                    .build()
+            )
+
+            const ids = await manager.getHogFlowIdsForTeams([teamId1, teamId2], ['internal-event'])
+            expect(ids).toEqual({ [teamId1]: [internalEventFlow.id], [teamId2]: [] })
+
+            const flows = await manager.getHogFlowsForTeam(teamId1, ['internal-event'])
+            expect(flows.map((flow) => flow.id)).toEqual([internalEventFlow.id])
+
+            expect(await manager.getHogFlowIdsForTeams([teamId1])).toEqual({
+                [teamId1]: expect.arrayContaining([hogFlows[0].id, hogFlows[1].id, internalEventFlow.id]),
+            })
+        })
+
         it('returns empty arrays for teams with no matching functions', async () => {
             const nonExistentTeamId = teamId2 + 1
             const result = await manager.getHogFlowIdsForTeams([nonExistentTeamId])
