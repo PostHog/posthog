@@ -29,7 +29,6 @@ const OVERLAY_MISSING = `no row carries the \`${OVERLAY_KEY}\` key: the gateway 
 const carriesOverlay = (rows: ExportedModelRow[]): boolean =>
     rows.some((row) => Object.prototype.hasOwnProperty.call(row.cost, OVERLAY_KEY))
 
-/** Why the generated files did not come from the export; empty when both did. */
 export const generatedSourceProblems = (rows: ExportedModelRow[], canonicalProviders: string): string[] => {
     const problems: string[] = []
     // The export sets provenance on every row; OpenRouter rows never carry it.

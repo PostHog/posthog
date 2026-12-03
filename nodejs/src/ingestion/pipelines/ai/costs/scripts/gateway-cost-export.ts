@@ -169,7 +169,6 @@ export const parseCostExport = (body: unknown): ExportedModelRow[] => {
     })
 }
 
-/** Throws with the URL and the reason on any non-200, transport or body failure. */
 export const fetchCostExport = async (
     url: string,
     // eslint-disable-next-line no-restricted-globals
@@ -239,7 +238,6 @@ export interface CoverageReport {
     onlyInExport: string[]
     /** One entry per `onlyInBook` row, largest price change first. */
     droppedRows: DroppedRow[]
-    /** One entry per `onlyInExport` row with its `default` rates. */
     newRows: NewRow[]
     /** Export rows from different authors whose names match after the author, so a bare-name event can price from either. */
     nameCollisions: string[][]
@@ -259,7 +257,6 @@ const ratesEqual = (a: number | undefined, b: number | undefined): boolean => {
     return Math.abs(a - b) <= RATE_EQUALITY_TOLERANCE * Math.max(Math.abs(a), Math.abs(b))
 }
 
-/** Percent change from the price book to the export; undefined when either side has no rate. */
 export const percentChange = (difference: RateDifference): number | undefined =>
     difference.book === undefined || difference.exported === undefined || difference.book === 0
         ? undefined
