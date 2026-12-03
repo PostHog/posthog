@@ -14,19 +14,10 @@ import {
 } from 'react'
 import { useContainerWidth } from 'react-grid-layout'
 
-import { IconDashboard } from '@posthog/icons'
-import {
-    Button,
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
-    IconStack,
-    IconStackItem,
-} from '@posthog/quill'
+import * as ideaPng from '@posthog/brand/hoggies/png/idea'
+import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
+import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
@@ -53,7 +44,7 @@ import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
 import { useDashboardRefresh } from '../actions/useDashboardRefresh'
-import { type Dashboard, GRID, activeGridTab } from '../document/dashboardTypes'
+import { type Dashboard, GRID, activeGridTab, isBlankDashboard } from '../document/dashboardTypes'
 import { allTiles, everyTile } from '../document/tileTree'
 import { withFolds } from '../edits/dashboardEdits'
 import { useUndoShortcut } from '../edits/useUndoShortcut'
@@ -217,27 +208,21 @@ function DashboardFailed({ history }: { history: DashboardController['history'] 
     )
 }
 
+const HedgehogIdea = pngHoggie(ideaPng)
+
 function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.Element {
     return (
         <Empty className="DashboardView__empty-tab" data-attr="dashboard-v2-empty-tab">
             <EmptyHeader>
                 <EmptyMedia>
-                    <IconStack>
-                        <IconStackItem color="var(--color-product-product-analytics-light)">
-                            <IconDashboard />
-                        </IconStackItem>
-                    </IconStack>
+                    <HedgehogIdea size="8rem" />
                 </EmptyMedia>
-                <EmptyTitle>This tab is empty</EmptyTitle>
-                <EmptyDescription>
-                    {canAdd
-                        ? 'Add a chart, text or section to get started.'
-                        : 'No tiles have been added to this tab yet.'}
-                </EmptyDescription>
+                <EmptyTitle>Every great dashboard starts with one tile</EmptyTitle>
+                {!canAdd && <EmptyDescription>Tiles show up here once someone adds them.</EmptyDescription>}
             </EmptyHeader>
             {canAdd && (
                 <EmptyContent>
-                    <AddTileMenu gridId={gridId} label="Add tile" />
+                    <AddTileMenu gridId={gridId} label="Add tile" variant="primary" />
                 </EmptyContent>
             )}
         </Empty>
@@ -286,9 +271,10 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             ...rest,
             dashboard,
             activeTab: activeGridTab(dashboard, activeTabId),
+            isBlank: isBlankDashboard(dashboard),
             sizeOf,
             disabledReasonFor,
-            can: (action) => disabledReasonFor(action) === null,
+            isAbleTo: (action) => disabledReasonFor(action) === null,
             onEdit: (edit) => hostOnEdit(edit, view),
             onSectionFoldedChange,
             downloadImage: (format, tileId) => void downloadImage(format, tileId),
@@ -349,7 +335,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     useEffect(() => () => timing.dispose(), [timing])
     const savedFilters = controller.dashboard.filters
     const rawFilters = controller.filters
-    const canLockFilters = state.can('setFilterLocked')
+    const canLockFilters = state.isAbleTo('setFilterLocked')
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(() => {
         if (!rawFilters) {
@@ -364,7 +350,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [rawFilters, savedFilters, canLockFilters])
     const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
-    const { activeTab, can, history } = state
+    const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
     const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
     const savedDefaultTime = useMemo(() => defaultTime(savedFilters), [savedFilters])
@@ -418,7 +404,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         }
     }, [timing, refresh.count, activeFilters, activeTab.id])
 
-    useUndoShortcut(history, can)
+    useUndoShortcut(history, isAbleTo)
 
     return (
         <DashboardStateContext.Provider value={state}>
@@ -434,7 +420,8 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         className={clsx('DashboardV2', downloadingImage && 'DashboardView--capturing')}
                                     >
                                         {header}
-                                        {filters &&
+                                        {!state.isBlank &&
+                                            filters &&
                                             filters.kinds.length > 0 && (
                                                 // Stays mounted while hidden, so showing and hiding the bar can animate its height.
                                                 <div
@@ -450,7 +437,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                             values={filters.values}
                                                             onValueChange={filters.onValueChange}
                                                             onAdd={
-                                                                can('addFilter')
+                                                                isAbleTo('addFilter')
                                                                     ? (filter) =>
                                                                           state.onEdit({
                                                                               edit: 'addFilter',
@@ -459,12 +446,12 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                                     : undefined
                                                             }
                                                             onRemove={
-                                                                can('removeFilter')
+                                                                isAbleTo('removeFilter')
                                                                     ? (id) => state.onEdit({ edit: 'removeFilter', id })
                                                                     : undefined
                                                             }
                                                             onUpdate={
-                                                                can('updateFilter')
+                                                                isAbleTo('updateFilter')
                                                                     ? (id, change) =>
                                                                           state.onEdit({
                                                                               edit: 'updateFilter',
@@ -474,7 +461,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                                     : undefined
                                                             }
                                                             onPlace={
-                                                                can('setFilterPlacement')
+                                                                isAbleTo('setFilterPlacement')
                                                                     ? (id, placement) =>
                                                                           state.onEdit({
                                                                               edit: 'setFilterPlacement',
@@ -492,7 +479,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 </div>
                                             )}
 
-                                        <DashboardTabs locked={downloadingImage} />
+                                        {!state.isBlank && <DashboardTabs locked={downloadingImage} />}
                                         <div
                                             ref={containerRef as RefObject<HTMLDivElement>}
                                             className="DashboardView__canvas"
@@ -511,11 +498,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                         tiles={tiles}
                                                         cols={GRID.columns}
                                                         width={width}
-                                                        editable={can('placeTiles')}
+                                                        editable={isAbleTo('placeTiles')}
                                                     />
                                                 )}
                                                 {activeTab.tiles.length === 0 && (
-                                                    <EmptyTab gridId={activeTab.id} canAdd={can('addTile')} />
+                                                    <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
                                                 )}
                                             </ErrorBoundary>
                                         </div>

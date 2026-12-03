@@ -5,6 +5,8 @@ from posthog.hogql.parser import parse_expr
 
 from posthog.dataclasses import frozen
 
+from .turn_timing import SLOW_TRACE_S
+
 NODE_EVENT_NAMES = ("$ai_span", "$ai_generation", "$ai_embedding")
 TRACE_EVENT_NAMES = ("$ai_trace", *NODE_EVENT_NAMES)
 BILLED_EVENT_NAMES = ("$ai_generation", "$ai_embedding")
@@ -131,6 +133,14 @@ def trace_latency(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
     )
     nothing_timed = _compare(eq, aggregate("countIf", [timed]), _constant(0))
     return ast.Call(name="round", args=[_if(nothing_timed, _constant(None), total), _constant(2)])
+
+
+def trace_slow(columns: TraceColumns, aggregate: Aggregate) -> ast.Expr:
+    """Whether the trace's `trace_latency` is at least `SLOW_TRACE_S`. A trace with no latency is not slow."""
+    at_least = _compare(
+        ast.CompareOperationOp.GtEq, trace_latency(columns, aggregate), ast.Constant(value=SLOW_TRACE_S)
+    )
+    return ast.Call(name="ifNull", args=[at_least, ast.Constant(value=False)])
 
 
 def event_errored(columns: TraceColumns) -> ast.Expr:

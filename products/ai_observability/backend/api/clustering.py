@@ -32,6 +32,7 @@ from posthog.temporal.ai_observability.trace_clustering.models import AnalysisLe
 from posthog.temporal.common.client import sync_connect
 
 from products.ai_observability.backend.api.metrics import llma_track_latency
+from products.ai_observability.backend.logic.clustering.runs import MANUAL_RUN_LABEL
 from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
 logger = structlog.get_logger(__name__)
@@ -125,7 +126,7 @@ class ClusteringRunRequestSerializer(serializers.Serializer):
         default="",
         max_length=50,
         allow_blank=True,
-        help_text="Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)",
+        help_text="Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.",
     )
 
     # Visualization parameters
@@ -192,7 +193,8 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
         embedding_normalization = serializer.validated_data["embedding_normalization"]
         dimensionality_reduction_method = serializer.validated_data["dimensionality_reduction_method"]
         dimensionality_reduction_ndims = serializer.validated_data["dimensionality_reduction_ndims"]
-        run_label = serializer.validated_data["run_label"]
+        # The label marks the run as manual, so it never reads as a job's scheduled run.
+        run_label = serializer.validated_data["run_label"] or MANUAL_RUN_LABEL
         clustering_method = serializer.validated_data["clustering_method"]
         visualization_method = serializer.validated_data["visualization_method"]
         event_filters = serializer.validated_data["event_filters"]
