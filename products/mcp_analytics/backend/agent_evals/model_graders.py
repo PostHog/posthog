@@ -11,7 +11,6 @@ from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.typesafe import JEV_LATEST
 from posthog.egress.typesafe.transport import typesafe_allowed
-from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_anthropic_client
 from posthog.llm.system_one import NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import DEFAULT_TIMEOUT_SECONDS, SystemOneClient, TypeSafeSystemOneClient
 
@@ -22,6 +21,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     expected_tools_grader,
     tool_errors_grader,
 )
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
 DEFAULT_JUDGE_MODEL = "claude-sonnet-5-5"
@@ -114,10 +114,9 @@ class GraderSettings:
 
 def _build_judge(settings: GraderSettings) -> Grader:
     try:
-        client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage="eval_judge")
-    except GatewayNotConfiguredError as unset:
-        raise GraderUnavailable(str(unset)) from None
-    return make_judge(client, settings.judge_model)
+        return make_judge(eval_model_client("eval_judge"), settings.judge_model)
+    except ModelUnavailable as unavailable:
+        raise GraderUnavailable(str(unavailable)) from None
 
 
 def _build_jev(settings: GraderSettings) -> Grader:

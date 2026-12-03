@@ -358,10 +358,19 @@ class TestGradeCommand(SimpleTestCase):
         with self.assertRaisesMessage(CommandError, "cannot read"):
             call_command("grade_mcp_evals", report=self.directory / "gone.json", out=self.directory / "graded.json")
 
-    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
-    def test_by_default_jev_stays_off_and_a_grader_without_credentials_is_skipped(self) -> None:
-        _, stderr = self._run(_report_json(SCENARIO.id))
+    @parameterized.expand(
+        [
+            ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
+            ("whose_url_does_not_parse", "https://[::1/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
+        ]
+    )  # fmt: skip
+    def test_by_default_jev_stays_off_and_the_judge_is_skipped_for_a_gateway(
+        self, _name: str, url: str, key: str, reason: str
+    ) -> None:
+        with override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY=key):
+            _, stderr = self._run(_report_json(SCENARIO.id))
 
         written = json.loads((self.directory / "graded.json").read_text())
-        assert stderr.startswith("skipping grader judge: AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured")
+        assert stderr.startswith(f"skipping grader judge: {reason}")
         assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}

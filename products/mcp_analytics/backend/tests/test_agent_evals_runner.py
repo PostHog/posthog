@@ -22,6 +22,7 @@ from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
+from products.mcp_analytics.backend.agent_evals.model_client import eval_model_client
 from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
@@ -316,6 +317,19 @@ class TestTrialTrace(SimpleTestCase):
 
         assert sent[0] == sent[1] and sent[2] == sent[3]
         assert sent[0] != sent[2]
+
+
+class TestEvalModelClient(SimpleTestCase):
+    @parameterized.expand(
+        [("over_https", "https://gateway.example.com/v1"), ("in_clear_on_this_machine", "http://localhost:8080/v1")]
+    )
+    def test_every_request_is_labelled_and_asks_the_gateway_to_keep_its_prompt_off_the_record(
+        self, _name: str, url: str
+    ) -> None:
+        with override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY="phs_invented"):
+            headers = eval_model_client("eval_agent").default_headers
+
+        assert (headers["X-PostHog-Privacy-Mode"], headers["X-PostHog-Product"]) == ("true", "mcp_analytics")
 
 
 class TestRunCommandGateway(SimpleTestCase):

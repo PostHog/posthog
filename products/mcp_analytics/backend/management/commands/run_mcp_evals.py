@@ -12,9 +12,11 @@ PostHog keeps the active project per token, so one trial's project switch moves 
 ``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
 ``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
 
-The agent's model calls go through the AI gateway, which records each request, tool results
-included, in the project that owns its credential. Outside the dev stack, set
+The agent's model calls go through the AI gateway. Outside the dev stack, set
 ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1`` and ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``.
+The gateway records each call in the project that owns its credential. Prompts and tool results
+stay off that record, except with a developer-mode token, which cannot opt out. With that
+credential, run only against a server whose data may be read in the gateway's developer project.
 """
 
 import os
@@ -26,8 +28,7 @@ from urllib.parse import urlsplit
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_anthropic_client
-
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.runner import (
     Effort,
     RunConfig,
@@ -66,9 +67,9 @@ class Command(BaseCommand):
 
     def handle(self, *args: object, **options: object) -> None:
         try:
-            client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage="eval_agent")
-        except GatewayNotConfiguredError as unset:
-            raise CommandError(str(unset)) from None
+            client = eval_model_client("eval_agent")
+        except ModelUnavailable as unavailable:
+            raise CommandError(str(unavailable)) from None
         for name in ("trials", "concurrency", "max_turns"):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name.replace('_', '-')} must be a positive integer")
