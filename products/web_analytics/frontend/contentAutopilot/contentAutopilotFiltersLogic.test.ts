@@ -113,6 +113,24 @@ describe('contentAutopilotFiltersLogic', () => {
         }
     })
 
+    it('keeps a URL range whose end date is after today, as the API reads that end as today', async () => {
+        jest.useFakeTimers({
+            now: new Date('2026-12-03T12:00:00Z'),
+            doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'queueMicrotask'],
+        })
+        try {
+            router.actions.push('/web/ai-visibility?date_from=2026-12-01&date_to=2027-12-01')
+            logic = contentAutopilotFiltersLogic()
+            logic.mount()
+
+            await expectLogic(logic).toMatchValues({
+                filters: expect.objectContaining({ dateFrom: '2026-12-01', dateTo: '2027-12-01' }),
+            })
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it('writes the filters to the URL and keeps the other params, the open tab included', async () => {
         router.actions.push('/web/ai-visibility', { other: 'kept', tab: 'rankings', days: 7 })
         logic = contentAutopilotFiltersLogic()

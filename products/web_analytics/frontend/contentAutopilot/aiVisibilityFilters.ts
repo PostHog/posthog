@@ -71,11 +71,11 @@ export const isRangeTooLong = (dateFrom: string, dateTo: string | null, timezone
         return Number(relativeDays[1]) + 1 > MAX_AI_VISIBILITY_RANGE_DAYS
     }
     if (ISO_DAY.test(dateFrom) && (dateTo === null || ISO_DAY.test(dateTo))) {
-        const days =
-            (dateTo === null ? projectToday(timezone) : dayjs(dateTo).startOf('day')).diff(
-                dayjs(dateFrom).startOf('day'),
-                'day'
-            ) + 1
+        // The API reads an end date after today as today, so only the days up to today count.
+        const today = projectToday(timezone)
+        const end =
+            dateTo === null || dayjs(dateTo).startOf('day').isAfter(today) ? today : dayjs(dateTo).startOf('day')
+        const days = end.diff(dayjs(dateFrom).startOf('day'), 'day') + 1
         return days > MAX_AI_VISIBILITY_RANGE_DAYS
     }
     return false
