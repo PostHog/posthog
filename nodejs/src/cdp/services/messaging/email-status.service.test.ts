@@ -250,6 +250,40 @@ describe('EmailStatusService', () => {
         ])
     })
 
+    it.each([
+        ['is delivered', true, ['failed', 'queued']],
+        ['fails', false, ['failed']],
+    ])('produces the queued row of a refused send only after its failed row %s', async (_desc, delivered, expected) => {
+        let settleFailedRow!: () => void
+        const produce = jest.fn((_output, message: { value: Buffer }) =>
+            parseJSON(message.value.toString()).status === 'failed'
+                ? new Promise<void>((resolve, reject) => {
+                      settleFailedRow = delivered ? resolve : () => reject(new Error('broker down'))
+                  })
+                : Promise.resolve()
+        )
+        const statusesProduced = (): string[] =>
+            produce.mock.calls.map(([, message]) => parseJSON(message.value.toString()).status)
+        const service = new EmailStatusService({ produce } as unknown as IngestionOutputs<EmailStatusOutput>, {
+            EMAIL_STATUS_ENABLED: true,
+        })
+
+        service.queueRefusedSend({
+            teamId: 2,
+            messageId,
+            recipient: 'refused@example.com',
+            functionId: 'flow-1',
+            reason: 'sandbox_recipient_not_member',
+            messageCreatedAt: undefined,
+        })
+        const flushed = service.flush()
+        expect(statusesProduced()).toEqual(['failed'])
+        settleFailedRow()
+        await flushed
+
+        expect(statusesProduced()).toEqual(expected)
+    })
+
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
         const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
         const service = new EmailStatusService(kafka.outputs, { EMAIL_STATUS_ENABLED: true })

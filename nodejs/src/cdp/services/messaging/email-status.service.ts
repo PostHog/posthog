@@ -233,6 +233,7 @@ const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
  */
 export class EmailStatusService {
     private queuedRows: EmailStatusRow[] = []
+    private refusedSends: { failed: EmailStatusRow; queued: EmailStatusRow }[] = []
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
@@ -244,8 +245,15 @@ export class EmailStatusService {
         if (!this.config.EMAIL_STATUS_ENABLED) {
             return
         }
+        const row = this.build(update)
+        if (row) {
+            this.queuedRows.push(row)
+        }
+    }
+
+    private build(update: EmailStatusUpdate): EmailStatusRow | undefined {
         try {
-            this.queuedRows.push(buildEmailStatusRow(update))
+            return buildEmailStatusRow(update)
         } catch (error) {
             counterEmailStatusWriteFailed.inc({ status: update.status })
             logger.error('⚠️', 'failed to build an email status row', {
@@ -254,6 +262,7 @@ export class EmailStatusService {
                 message_id: update.messageId,
                 status: update.status,
             })
+            return undefined
         }
     }
 
@@ -274,7 +283,8 @@ export class EmailStatusService {
 
     // The send API refuses these sends before it queues a run, so no worker records them. The log lists a send only
     // when it has a queued row, so the send gets a queued row and a failed row that says why it did not go out. The
-    // failed row goes first, so a write that stops halfway leaves the send unlisted rather than waiting forever.
+    // queued row is produced only once the failed row is delivered, so a lost row leaves the send unlisted rather
+    // than queued forever.
     queueRefusedSend(send: {
         teamId: number
         messageId: string
@@ -283,10 +293,16 @@ export class EmailStatusService {
         reason: RefusedSendReason
         messageCreatedAt: Date | undefined
     }): void {
+        if (!this.config.EMAIL_STATUS_ENABLED) {
+            return
+        }
         const { reason, ...fields } = send
-        const row = { ...fields, statusAt: new Date() }
-        this.queue({ ...row, status: 'failed', reason })
-        this.queue({ ...row, status: 'queued' })
+        const update = { ...fields, statusAt: new Date() }
+        const failed = this.build({ ...update, status: 'failed', reason })
+        const queued = failed && this.build({ ...update, status: 'queued' })
+        if (failed && queued) {
+            this.refusedSends.push({ failed, queued })
+        }
     }
 
     // A run that fails or is canceled before its email step never reaches the email service, so the
@@ -347,34 +363,38 @@ export class EmailStatusService {
     // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
     // its timeout. The status API already documents that a status can arrive a few seconds late.
     async flush(): Promise<void> {
-        if (this.queuedRows.length === 0) {
+        if (this.queuedRows.length === 0 && this.refusedSends.length === 0) {
             return
         }
         const rows = this.queuedRows
+        const refusedSends = this.refusedSends
         this.queuedRows = []
-        await Promise.race([this.produce(rows), delay(this.maxFlushWaitMs, undefined, { ref: false })])
+        this.refusedSends = []
+        const produced = Promise.all([
+            ...rows.map((row) => this.produce(row)),
+            ...refusedSends.map(async ({ failed, queued }) => (await this.produce(failed)) && this.produce(queued)),
+        ])
+        await Promise.race([produced, delay(this.maxFlushWaitMs, undefined, { ref: false })])
     }
 
-    private async produce(rows: EmailStatusRow[]): Promise<void> {
-        await Promise.all(
-            rows.map(async (row) => {
-                try {
-                    await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
-                        // Keyed by message so all rows of a message go to the same partition.
-                        key: Buffer.from(row.message_id),
-                        value: Buffer.from(JSON.stringify(row)),
-                    })
-                    counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
-                } catch (error) {
-                    counterEmailStatusWriteFailed.inc({ status: row.status })
-                    logger.error('⚠️', 'failed to produce an email status row', {
-                        error: String(error),
-                        team_id: row.team_id,
-                        message_id: row.message_id,
-                        status: row.status,
-                    })
-                }
+    private async produce(row: EmailStatusRow): Promise<boolean> {
+        try {
+            await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
+                // Keyed by message so all rows of a message go to the same partition.
+                key: Buffer.from(row.message_id),
+                value: Buffer.from(JSON.stringify(row)),
             })
-        )
+            counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
+            return true
+        } catch (error) {
+            counterEmailStatusWriteFailed.inc({ status: row.status })
+            logger.error('⚠️', 'failed to produce an email status row', {
+                error: String(error),
+                team_id: row.team_id,
+                message_id: row.message_id,
+                status: row.status,
+            })
+            return false
+        }
     }
 }
