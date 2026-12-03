@@ -176,6 +176,28 @@ const preferSubMatch = (candidate: ModelCostRow, current: ModelCostRow, provider
     return precedesByName(candidate, current)
 }
 
+interface IndexedRow {
+    row: ModelCostRow
+    variants: string[]
+    bareName: string
+}
+
+// Tables are built once and never mutated, so each keeps the index built on its first lookup.
+const rowIndexes = new WeakMap<Record<string, ModelCostRow>, IndexedRow[]>()
+
+const indexRows = (costsDict: Record<string, ModelCostRow>): IndexedRow[] => {
+    let rows = rowIndexes.get(costsDict)
+    if (rows === undefined) {
+        rows = Object.values(costsDict).map((row) => ({
+            row,
+            variants: getModelMatchVariants(row.model),
+            bareName: bareModelName(row.model),
+        }))
+        rowIndexes.set(costsDict, rows)
+    }
+    return rows
+}
+
 const searchModelInCosts = (
     model: string,
     costsDict: Record<string, ModelCostRow>,
@@ -196,10 +218,9 @@ const searchModelInCosts = (
     let longestMatchLength: number = 0
 
     const modelVariants: string[] = getModelMatchVariants(model)
+    const indexedRows = indexRows(costsDict)
 
-    for (const entry of Object.values(costsDict)) {
-        const entryVariants = getModelMatchVariants(entry.model)
-
+    for (const { row: entry, variants: entryVariants } of indexedRows) {
         for (const entryVariant of entryVariants) {
             for (const modelVariant of modelVariants) {
                 if (modelVariant.includes(entryVariant)) {
@@ -207,6 +228,7 @@ const searchModelInCosts = (
                         entryVariant.length > longestMatchLength ||
                         (entryVariant.length === longestMatchLength &&
                             bestSubMatch !== undefined &&
+                            bestSubMatch !== entry &&
                             preferSubMatch(entry, bestSubMatch, provider))
                     ) {
                         longestMatchLength = entryVariant.length
@@ -226,26 +248,24 @@ const searchModelInCosts = (
 
     // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`).
     // The first match in name order wins, unless a row with the same bare name carries the event's provider key.
-    const superMatches = Object.values(costsDict).filter((entry) =>
-        getModelMatchVariants(entry.model).some((entryVariant) =>
-            modelVariants.some((modelVariant) => entryVariant.includes(modelVariant))
-        )
+    const superMatches = indexedRows.filter(({ variants }) =>
+        variants.some((entryVariant) => modelVariants.some((modelVariant) => entryVariant.includes(modelVariant)))
     )
-    let firstSuperMatch: ModelCostRow | undefined = undefined
+    let firstSuperMatch: IndexedRow | undefined = undefined
     for (const entry of superMatches) {
-        if (firstSuperMatch === undefined || precedesByName(entry, firstSuperMatch)) {
+        if (firstSuperMatch === undefined || precedesByName(entry.row, firstSuperMatch.row)) {
             firstSuperMatch = entry
         }
     }
-    if (firstSuperMatch === undefined || carriesProvider(firstSuperMatch, provider)) {
-        return firstSuperMatch
+    if (firstSuperMatch === undefined || carriesProvider(firstSuperMatch.row, provider)) {
+        return firstSuperMatch?.row
     }
 
-    const tiedName = bareModelName(firstSuperMatch.model)
+    const tiedName = firstSuperMatch.bareName
     let carryingTie: ModelCostRow | undefined = undefined
-    for (const entry of superMatches) {
+    for (const { row: entry, bareName } of superMatches) {
         if (
-            bareModelName(entry.model) === tiedName &&
+            bareName === tiedName &&
             (carryingTie === undefined || precedesByName(entry, carryingTie)) &&
             carriesProvider(entry, provider)
         ) {
@@ -253,7 +273,7 @@ const searchModelInCosts = (
         }
     }
 
-    return carryingTie ?? firstSuperMatch
+    return carryingTie ?? firstSuperMatch.row
 }
 
 export const requireSpecialCost = (aiModel: string): boolean => {
