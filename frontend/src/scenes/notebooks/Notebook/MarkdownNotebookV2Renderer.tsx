@@ -85,12 +85,15 @@ type MarkdownNotebookV2Props = {
     collapsedToolbarContainer?: HTMLElement | null
     debugOpen?: boolean
     onDebugOpenChange?: (isOpen: boolean) => void
+    /** Lays the notebook out as a document even when Jupyter mode is on, for surfaces too narrow for cells. */
+    documentLayout?: boolean
 }
 
 export function MarkdownNotebookV2({
     collapsedToolbarContainer,
     debugOpen,
     onDebugOpenChange,
+    documentLayout = false,
 }: MarkdownNotebookV2Props): JSX.Element {
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
     const {
@@ -133,13 +136,13 @@ export function MarkdownNotebookV2({
     // Canvases (customer profiles and the like) are not notebooks of cells, so they keep their layout.
     const jupyterMode = useMemo(
         () =>
-            isJupyterMode && mountedNotebookLogic.props.mode !== 'canvas'
+            isJupyterMode && !documentLayout && mountedNotebookLogic.props.mode !== 'canvas'
                 ? getNotebookJupyterModeConfig(shortId, {
                       onRestartKernel: () => requestKernelRestart(),
                       onCommand: trackCommand,
                   })
                 : null,
-        [isJupyterMode, mountedNotebookLogic.props.mode, requestKernelRestart, trackCommand, shortId]
+        [isJupyterMode, documentLayout, mountedNotebookLogic.props.mode, requestKernelRestart, trackCommand, shortId]
     )
     useEffect(() => {
         setIsActive(!!jupyterMode)

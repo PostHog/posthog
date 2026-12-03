@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { type KeyboardEvent, useEffect } from 'react'
+import { useEffect } from 'react'
 
 import { IconNotebook, IconPlus, IconSearch } from '@posthog/icons'
 import {
@@ -24,20 +24,13 @@ import { notebooksModel } from '~/models/notebooksModel'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { NotebookListItemType } from '../types'
+import { keepTypingInField } from './keepTypingInField'
 import { createNotebookForResource, openNotebookForResource } from './notebookSelectActions'
 import type { NotebookSelectProps } from './NotebookSelectButton'
 import { NOTEBOOK_DROPDOWN_LIMIT, notebookSelectButtonLogic } from './notebookSelectButtonLogic'
 import { QuillNotebookFilterMenu } from './QuillNotebookFilterMenu'
 import { QuillNotebookMenuItem } from './QuillNotebookMenuItem'
 import { QuillNotebookMenuNote } from './QuillNotebookMenuNote'
-
-// A menu treats typed letters as jumps to a matching item, which would steal keys from the search field.
-// Arrow down and escape still reach the menu, so the list stays reachable and the menu closes as usual.
-function keepTypingInField(event: KeyboardEvent<HTMLInputElement>): void {
-    if (event.key !== 'ArrowDown' && event.key !== 'Escape') {
-        event.stopPropagation()
-    }
-}
 
 /**
  * Not rendered anywhere. The rail redesign (`today-rail-nav`) deprecates adding to notebooks from outside a notebook:

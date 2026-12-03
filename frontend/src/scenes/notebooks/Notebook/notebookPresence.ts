@@ -24,6 +24,9 @@ export const NOTEBOOK_AI_PRESENCE_USER_ID = 100_185
 export const NOTEBOOK_AI_PRESENCE_NAME = 'AI'
 export const NOTEBOOK_AI_PRESENCE_COLOR = 'var(--color-text-success)'
 
+/** How many viewers the presence pile shows before it folds the rest into a count. */
+export const MAX_NOTEBOOK_PRESENCE_BUBBLES = 6
+
 export function getNotebookRemoteParticipants<T extends NotebookPresenceState>(
     presenceByClientId: Record<string, T>
 ): NotebookRemoteParticipant[] {
@@ -105,4 +108,24 @@ function getNavigationType(): PerformanceNavigationTiming['type'] | null {
         return null
     }
     return navigation.type
+}
+
+export function notebookPresenceTooltip(participants: NotebookPresenceParticipant[]): string {
+    const visibleNames = participants.slice(0, MAX_NOTEBOOK_PRESENCE_BUBBLES).map((participant) => participant.userName)
+    const overflowCount = participants.length - visibleNames.length
+    const names = formatNotebookPresenceNames(
+        overflowCount > 0 ? [...visibleNames, `${overflowCount} more`] : visibleNames
+    )
+    const verb = participants.length === 1 && !participants[0].isCurrentUser ? 'is' : 'are'
+    return `${names} ${verb} viewing this notebook`
+}
+
+function formatNotebookPresenceNames(names: string[]): string {
+    if (names.length <= 1) {
+        return names[0] ?? ''
+    }
+    if (names.length === 2) {
+        return `${names[0]} and ${names[1]}`
+    }
+    return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`
 }

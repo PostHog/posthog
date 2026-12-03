@@ -14,8 +14,8 @@ import { SidePanelTab } from '~/types'
 import { TodayAiPanel } from './TodayAiPanel'
 import { todayContextPanelLogic } from './todayContextPanelLogic'
 
-// The quill rebuilds of the side panel tabs. Every other tab keeps its own panel. Support and Discussion are lazy
-// because their editors pull in tiptap extensions.
+// The quill rebuilds of the side panel tabs. Every other tab keeps its own panel. Support, Discussion and Notebooks
+// are lazy because their editors pull in tiptap extensions.
 const QUILL_TAB_PANELS: Partial<Record<SidePanelTab, ComponentType>> = {
     [SidePanelTab.Max]: TodayAiPanel,
     [SidePanelTab.Support]: lazyWithRetry(() =>
@@ -30,6 +30,9 @@ const QUILL_TAB_PANELS: Partial<Record<SidePanelTab, ComponentType>> = {
         import('~/layout/navigation-3000/sidepanel/panels/discussion/quill/QuillDiscussionPanel').then((m) => ({
             default: m.QuillDiscussionPanel,
         }))
+    ),
+    [SidePanelTab.Notebooks]: lazyWithRetry(() =>
+        import('scenes/notebooks/NotebookPanel/QuillNotebookPanel').then((m) => ({ default: m.QuillNotebookPanel }))
     ),
     [SidePanelTab.AccessControl]: lazyWithRetry(() =>
         import('~/layout/navigation-3000/sidepanel/panels/access_control/quill/QuillAccessControlPanel').then((m) => ({

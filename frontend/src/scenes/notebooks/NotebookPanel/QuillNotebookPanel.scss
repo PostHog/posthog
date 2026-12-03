@@ -1,0 +1,47 @@
+// The Today context panel is a narrow card, not the LemonUI side panel, so the `.SidePanel3000` adjustments in
+// Notebook.scss never reach it. These do the same job here: the notebook reads as one sheet on the card's own
+// surface, with only the room its hover controls need.
+.QuillNotebookPanel {
+    .Notebook {
+        margin-top: 0;
+    }
+
+    // Outranks the Today layout's page background in Notebook.scss. Inside the panel card `--color-bg-primary` is
+    // quill's brand color, not a surface.
+    [theme] .TodayAppLayout & .Notebook--markdown-v2,
+    .Notebook.Notebook--markdown-v2 {
+        --notebook-markdown-v2-page-background: var(--card);
+    }
+
+    .Notebook_content {
+        padding: 0;
+    }
+
+    .MarkdownNotebook {
+        --markdown-notebook-gutter-reserve: 0.5rem;
+    }
+
+    // In the scene, text sits on a raised sheet beside the cells. The panel is already a card, so the sheet goes
+    // flat and keeps only the left room its hover controls hang in.
+    .MarkdownNotebook .MarkdownNotebook__text-group,
+    .MarkdownNotebook .MarkdownNotebook__text-group:focus-within {
+        padding: 0.75rem 0.5rem;
+        background: transparent;
+        border-color: transparent;
+        box-shadow: none;
+    }
+
+    // The scene's heading scale is set for a page. At the panel's width it wraps a short title onto three lines.
+    h1.MarkdownNotebook__text-block--heading {
+        font-size: 1.375rem;
+        letter-spacing: -0.01em;
+    }
+
+    h2.MarkdownNotebook__text-block--heading {
+        font-size: 1.125rem;
+    }
+
+    h3.MarkdownNotebook__text-block--heading {
+        font-size: 1rem;
+    }
+}

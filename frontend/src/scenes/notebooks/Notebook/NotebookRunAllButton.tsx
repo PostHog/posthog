@@ -5,12 +5,10 @@ import { LemonButton, LemonButtonProps } from '@posthog/lemon-ui'
 
 import { isMarkdownNotebookContent } from './markdownNotebookV2'
 import { notebookLogic } from './notebookLogic'
+import { getNotebookRunAllButtonState } from './notebookRunAllButtonState'
 import { notebookRunLogic } from './notebookRunLogic'
 
-/**
- * Runs every SQL and Python cell of the open notebook, in document order. While a run is
- * active the same button stops it, so the toolbar keeps one slot for the whole action.
- */
+/** Runs every SQL and Python cell of the open notebook, in document order, or stops the run in progress. */
 export const NotebookRunAllButton = (
     props: Pick<LemonButtonProps, 'children' | 'size' | 'type'>
 ): JSX.Element | null => {
@@ -18,22 +16,29 @@ export const NotebookRunAllButton = (
     const { isRunning, isStarting, isInterrupting, progressLabel } = useValues(notebookRunLogic({ shortId }))
     const { startRun, interruptRun } = useActions(notebookRunLogic({ shortId }))
 
-    // Only a markdown notebook with something to run gets the button at all. Runnable means
-    // SQL or Python, the same pair the backend plan walks — a notebook of Python cells alone
-    // runs perfectly well, and reading the SQL summaries hid the button from it.
-    if (!isMarkdownNotebookContent(content) || !runnableCellNodeIds.length) {
+    const state = getNotebookRunAllButtonState({
+        isMarkdownNotebook: isMarkdownNotebookContent(content),
+        hasRunnableCells: runnableCellNodeIds.length > 0,
+        isRunning,
+        isStarting,
+        isInterrupting,
+        isShared,
+        progressLabel,
+    })
+
+    if (!state) {
         return null
     }
 
-    if (isRunning) {
+    if (state.mode === 'stop') {
         return (
             <LemonButton
                 {...props}
                 onClick={() => interruptRun()}
                 icon={<IconStopFilled />}
-                loading={isInterrupting}
-                disabledReason={isInterrupting ? 'Stopping the run' : undefined}
-                tooltip={progressLabel ?? 'Stop the run'}
+                loading={state.loading}
+                disabledReason={state.disabledReason}
+                tooltip={state.tooltip}
                 data-attr="notebook-run-all-stop"
             >
                 Stop
@@ -46,11 +51,9 @@ export const NotebookRunAllButton = (
             {...props}
             onClick={() => startRun()}
             icon={<IconPlay />}
-            loading={isStarting}
-            disabledReason={
-                isShared ? 'You can only run cells in the notebook itself' : isStarting ? 'Starting the run' : undefined
-            }
-            tooltip="Run every SQL and Python cell in order, stopping at the first one that fails"
+            loading={state.loading}
+            disabledReason={state.disabledReason}
+            tooltip={state.tooltip}
             data-attr="notebook-run-all"
         >
             Run all

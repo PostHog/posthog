@@ -6,6 +6,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 
 import { NotFound } from 'lib/components/NotFound'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
@@ -26,6 +27,8 @@ import { NotebookHistoryWarning } from './NotebookHistory'
 import { NotebookLoadingState } from './NotebookLoadingState'
 import { NotebookMergeConflictDetails } from './NotebookMergeConflictDetails'
 import { notebookSettingsLogic } from './notebookSettingsLogic'
+import { QuillNotebookCallout } from './QuillNotebookCallout'
+import { QuillNotebookLoadingState } from './QuillNotebookLoadingState'
 
 // Counts mounted notebooks so the <body> marker class survives overlapping mounts
 // (e.g. one in the scene and one in the side panel)
@@ -38,6 +41,8 @@ export type NotebookProps = NotebookLogicProps & {
     className?: string
     markdownSourceOpen?: boolean
     onMarkdownSourceOpenChange?: (isOpen: boolean) => void
+    /** Lays the notebook out as a document even when Jupyter mode is on, for surfaces too narrow for cells. */
+    documentLayout?: boolean
 }
 
 export function Notebook({
@@ -52,6 +57,7 @@ export function Notebook({
     collapsedToolbarContainer,
     markdownSourceOpen,
     onMarkdownSourceOpenChange,
+    documentLayout,
 }: NotebookProps): JSX.Element {
     const logicProps: NotebookLogicProps = {
         shortId,
@@ -81,6 +87,7 @@ export function Notebook({
         setContainerSize,
     } = useActions(logic)
     const { isMarkdownExpanded } = useValues(notebookSettingsLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     useAttachedContext(
         notebook && !isShared
             ? [
@@ -145,7 +152,11 @@ export function Notebook({
     return (
         <BindLogic logic={notebookLogic} props={logicProps}>
             {(!notebook && notebookLoading) || !editableApplied ? (
-                <NotebookLoadingState />
+                todayRailNav ? (
+                    <QuillNotebookLoadingState />
+                ) : (
+                    <NotebookLoadingState />
+                )
             ) : notebookMissing ? (
                 <NotFound object="notebook" />
             ) : (
@@ -164,18 +175,27 @@ export function Notebook({
                     data-notebook-short-id={shortId}
                 >
                     <NotebookPrintControls shortId={shortId} />
-                    {isTemplate && (
-                        <LemonBanner
-                            type="info"
-                            action={{
-                                onClick: duplicateNotebook,
-                                children: 'Create copy',
-                            }}
-                            className="mb-6"
-                        >
-                            <b>This is a template.</b> You can create a copy of it to edit and use as your own.
-                        </LemonBanner>
-                    )}
+                    {isTemplate &&
+                        (todayRailNav ? (
+                            <QuillNotebookCallout
+                                actionLabel="Create copy"
+                                onAction={duplicateNotebook}
+                                dataAttr="notebook-template-create-copy"
+                            >
+                                <b>This is a template.</b> You can create a copy of it to edit and use as your own.
+                            </QuillNotebookCallout>
+                        ) : (
+                            <LemonBanner
+                                type="info"
+                                action={{
+                                    onClick: duplicateNotebook,
+                                    children: 'Create copy',
+                                }}
+                                className="mb-6"
+                            >
+                                <b>This is a template.</b> You can create a copy of it to edit and use as your own.
+                            </LemonBanner>
+                        ))}
                     <NotebookHistoryWarning />
                     {notebook && !isShared && !isTemplate && !isLocalOnly && mode !== 'canvas' && (
                         <NotebookChangesNotice
@@ -185,17 +205,28 @@ export function Notebook({
                     )}
                     <NotebookMergeConflictDetails />
                     {shortId === SCRATCHPAD_NOTEBOOK.short_id ? (
-                        <LemonBanner
-                            type="info"
-                            action={{
-                                children: 'Convert to notebook',
-                                onClick: duplicateNotebook,
-                            }}
-                            className="mb-6"
-                        >
-                            This is your scratchpad. It is only visible to you and is persisted only in this browser.
-                            It's a great place to gather ideas before turning into a saved Notebook!
-                        </LemonBanner>
+                        todayRailNav ? (
+                            <QuillNotebookCallout
+                                actionLabel="Convert to notebook"
+                                onAction={duplicateNotebook}
+                                dataAttr="notebook-scratchpad-convert"
+                            >
+                                This is your scratchpad. Only you can see it, and it's kept only in this browser. Gather
+                                ideas here, then turn it into a saved notebook.
+                            </QuillNotebookCallout>
+                        ) : (
+                            <LemonBanner
+                                type="info"
+                                action={{
+                                    children: 'Convert to notebook',
+                                    onClick: duplicateNotebook,
+                                }}
+                                className="mb-6"
+                            >
+                                This is your scratchpad. It is only visible to you and is persisted only in this
+                                browser. It's a great place to gather ideas before turning into a saved Notebook!
+                            </LemonBanner>
+                        )
                     ) : null}
 
                     <div className="Notebook_content">
@@ -205,6 +236,7 @@ export function Notebook({
                                 collapsedToolbarContainer={collapsedToolbarContainer}
                                 debugOpen={markdownSourceOpen}
                                 onDebugOpenChange={onMarkdownSourceOpenChange}
+                                documentLayout={documentLayout}
                             />
                         </ErrorBoundary>
                         <NotebookColumnRight />
