@@ -2909,6 +2909,11 @@ class TestPrinter(BaseTest):
                 "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC WITH FILL",
             ),
             (
+                "with_fill_on_a_later_key",
+                "SELECT timestamp, toInt(properties.n) AS n FROM events ORDER BY timestamp, n WITH FILL FROM 1 TO 4",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_3)s) ASC, n ASC WITH FILL FROM 1 TO 4",
+            ),
+            (
                 "group_by_all",
                 "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
                 "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",

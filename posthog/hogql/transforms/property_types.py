@@ -265,9 +265,9 @@ class PropertySwapper(CloningVisitor):
         having = self.visit(node.having)
         qualify = self.visit(node.qualify)
         group_by = [self.visit(expr) for expr in node.group_by] if node.group_by else None
-        order_by = (
-            [self._sort_by_stored_datetime(node, self.visit(expr)) for expr in node.order_by] if node.order_by else None
-        )
+        order_by = [self.visit(expr) for expr in node.order_by] if node.order_by else None
+        if order_by and self._can_sort_by_stored_datetime(node):
+            order_by = [self._sort_by_stored_datetime(node, expr) for expr in order_by]
         interpolate = [self.visit(expr) for expr in node.interpolate] if node.interpolate is not None else None
 
         self._inside_where_depth = saved_where_depth  # restore parent scope
@@ -750,21 +750,30 @@ class PropertySwapper(CloningVisitor):
                     operand_ids.add(id(operand))
         return frozenset(operand_ids)
 
+    def _can_sort_by_stored_datetime(self, query: ast.SelectQuery) -> bool:
+        """Whether the ORDER BY keys of this query may lose their toTimeZone() wrapper.
+
+        A grouped or DISTINCT query keeps the wrapper, because ClickHouse accepts only an ORDER BY key that is a
+        grouped expression, and the grouped expression is the wrapped column. A query with WITH FILL on any key keeps
+        every wrapper, because a filled row takes the value of an earlier sort key only for a selected expression
+        that is identical to that key, and the selected expression is the wrapped column.
+        """
+        from posthog.hogql.transforms.grouped_clauses import is_grouped  # noqa: PLC0415
+
+        return (
+            self.setTimeZones
+            and not is_grouped(query)
+            and not query.distinct
+            and not any(order.with_fill is not None for order in query.order_by or [])
+        )
+
     def _sort_by_stored_datetime(self, query: ast.SelectQuery, node: ast.OrderExpr) -> ast.OrderExpr:
         """Sort by the stored DateTime column instead of its toTimeZone() wrapper.
 
         toTimeZone() changes how an instant is displayed, not the instant, so both sort the rows in the same order.
         With the stored column as the key, ClickHouse can skip data for `ORDER BY timestamp LIMIT n`, which it does
         not do through the wrapper.
-        A grouped or DISTINCT query keeps the wrapper, because ClickHouse accepts only an ORDER BY key that is a
-        grouped expression, and the grouped expression is the wrapped column. A WITH FILL key keeps the wrapper,
-        because WITH FILL adds rows with values of the key expression, and those must match the selected expression.
         """
-        from posthog.hogql.transforms.grouped_clauses import is_grouped  # noqa: PLC0415
-
-        if not self.setTimeZones or is_grouped(query) or query.distinct or node.with_fill is not None:
-            return node
-
         expr = node.expr
         while isinstance(expr, ast.Alias) and expr.hidden:
             expr = expr.expr

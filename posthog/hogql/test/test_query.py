@@ -2811,6 +2811,18 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             (
+                "with_fill_on_a_later_key",
+                "SELECT timestamp, toInt(properties.n) AS n FROM events ORDER BY timestamp, n WITH FILL FROM 1 TO 4",
+                [
+                    ("2024-01-01", 1),
+                    ("2024-01-01", 2),
+                    ("2024-01-01", 3),
+                    ("2024-01-02", 1),
+                    ("2024-01-02", 2),
+                    ("2024-01-02", 3),
+                ],
+            ),
+            (
                 "group_by_all",
                 "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
                 [("2024-01-02", 2), ("2024-01-01", 2)],
