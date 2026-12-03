@@ -9,8 +9,9 @@ import pytest
 from django.conf import settings as django_settings
 from django.db import OperationalError, connections
 
-from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import Admission, AdmissionUnavailable, OrganizationAdmission
+from posthog.models import Organization, Team
+from posthog.organization_admission import admission as organization_admission
+from posthog.organization_admission.admission import Admission, AdmissionUnavailable, OrganizationAdmission
 
 REPLICA = "admission_test_replica"
 

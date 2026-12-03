@@ -22,8 +22,9 @@ from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from posthog.models import Organization, Team, organization_admission
-from posthog.models.organization_admission import OrganizationAdmission
+from posthog.models import Organization, Team
+from posthog.organization_admission import admission as organization_admission
+from posthog.organization_admission.admission import OrganizationAdmission
 from posthog.temporal.common.interceptor import is_task_queue_supported
 from posthog.temporal.common.worker import create_worker, get_free_port, interceptor_classes
 from posthog.test.waiting import wait_until
