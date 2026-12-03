@@ -13,6 +13,7 @@ import dataclasses
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from enum import StrEnum
+from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID
 
@@ -24,7 +25,8 @@ import structlog
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
-from posthog.models import User
+from posthog.models import Team, User
+from posthog.models.user_integration import UserIntegration
 from posthog.ph_client import ph_background_capture, ph_scoped_capture
 
 from ..facade.enums import (
@@ -40,14 +42,19 @@ from .broadcast_request_slack import (
     BroadcastRequestCard,
     BroadcastRequestSlackError,
     CardLooker,
+    CardRefusal,
     LookClick,
     card_permalink,
     card_workspace,
     find_card_integration,
+    join_names,
     ping_lookers,
     post_card,
+    set_reactions,
+    slack_member_id,
     update_card,
 )
+from .broadcast_settings import BroadcastChannel, broadcast_channel, broadcasting_to
 from .github_client import StamphogGitHubClient, expected_app_bot_login
 from .merge_approval import retained_at_head
 from .rerun_evidence import is_person
@@ -332,6 +339,8 @@ def open_link_request(
 # The review states that replace a person's earlier review. A COMMENTED review leaves an approval standing.
 _DECIDING_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
 _REVIEWABLE_STATUSES = frozenset({BroadcastRequestStatus.OPEN, BroadcastRequestStatus.PENDING})
+_APPROVED_STATUSES = frozenset({BroadcastRequestStatus.APPROVED, BroadcastRequestStatus.STAMPHOG_APPROVED})
+_LINK_POST_DONE_STATUSES = _APPROVED_STATUSES | {BroadcastRequestStatus.MERGED}
 
 
 def stamphog_status_at_head(
@@ -360,11 +369,12 @@ def stamphog_status_at_head(
     return BroadcastRequestStatus.OPEN, None
 
 
-def human_approver(reviews: list[dict[str, Any]], head_sha: str, author_login: str) -> str:
-    """The login of a person whose standing review approves ``head_sha``, or "".
+def human_approver(reviews: list[dict[str, Any]], author_login: str) -> str:
+    """The login of a person whose standing review approves the pull request, or "".
 
     Only each person's latest deciding review counts, so a later request for changes or a dismissal
-    withdraws an approval. The author, bots and stamphog never count.
+    withdraws an approval. A push does not: GitHub keeps the approval standing, and a repository that
+    dismisses stale reviews turns it into a dismissal. The author, bots and stamphog never count.
     """
     latest: dict[str, Mapping[str, Any]] = {}
     for review in reviews:
@@ -376,9 +386,42 @@ def human_approver(reviews: list[dict[str, Any]], head_sha: str, author_login: s
             continue
         latest[login] = review
     for login, standing in latest.items():
-        if standing.get("state") == "APPROVED" and standing.get("commit_id") == head_sha:
+        if standing.get("state") == "APPROVED":
             return login
     return ""
+
+
+# Reviewer words for the deny categories the engine ships. A repository's own category shows by its name.
+_DENY_CATEGORY_WORDS = {
+    "auth": "authentication or permissions",
+    "billing": "billing",
+    "crypto_secrets": "cryptography or secrets",
+    "deps_toolchain": "dependencies or the build toolchain",
+    "infra_cicd": "infrastructure or CI",
+    "migrations": "database migrations",
+    "public_api": "a public API contract",
+    "stamphog_policy": "the auto-approval policy",
+}
+
+
+def _refusal(run: ReviewRun | None) -> CardRefusal | None:
+    """Why the gates keep the head for a person, from the gate result alone, so no model text reaches the card."""
+    if run is None or run.status != ReviewRunStatus.GATED or run.verdict_posted_at is None:
+        return None
+    gate_result = run.gate_result or {}
+    classification = gate_result.get("classification") or {}
+    categories = [str(category) for category in classification.get("deny_categories") or []]
+    if categories:
+        words = [_DENY_CATEGORY_WORDS.get(category, category.replace("_", " ")) for category in categories]
+        deny_files = classification.get("deny_files") or {}
+        paths = [str(path) for category in categories for path in deny_files.get(category) or []]
+        names = tuple(dict.fromkeys(PurePosixPath(path).name for path in paths))
+        return CardRefusal(reason=f"it changes {join_names(words)}", files=names)
+    gates = [gate for gate in gate_result.get("gates") or [] if isinstance(gate, dict)]
+    failed = {gate.get("gate") for gate in gates if not gate.get("passed", True)}
+    if "size" in failed:
+        return CardRefusal(reason="it is too large for auto-approval")
+    return CardRefusal(reason="the auto-approval rules keep this pull request for a person")
 
 
 def _findings(run: ReviewRun | None) -> tuple[str, ...]:
@@ -463,6 +506,59 @@ def card_cannot_post(request: BroadcastRequest, *, using: str) -> bool:
     )
 
 
+def _user_for_github_login(team_id: int, login: str) -> User | None:
+    """The member of the team's organization who connected GitHub account ``login`` in PostHog, or None."""
+    if not login:
+        return None
+    organization_id = Team.objects.filter(id=team_id).values_list("organization_id", flat=True).first()
+    return (
+        User.objects.filter(
+            is_active=True,
+            organization_membership__organization_id=organization_id,
+            integrations__kind=UserIntegration.IntegrationKind.GITHUB,
+            integrations__config__github_user__login__iexact=login,
+        )
+        .order_by("id")
+        .first()
+    )
+
+
+def _requester(request: BroadcastRequest) -> User | None:
+    if request.requested_by_user_id is not None:
+        return User.objects.filter(id=request.requested_by_user_id, is_active=True).first()
+    return _user_for_github_login(request.team_id, request.requester_github_login)
+
+
+def _slack_member(team_id: int, integration_id: int, user: User | None) -> str:
+    if user is None:
+        return ""
+    return slack_member_id(team_id, integration_id, user_id=user.id, email=user.email)
+
+
+@frozen
+class _CardPeople:
+    author_slack_user_id: str
+    requester_slack_user_id: str
+    asked_by_author: bool
+
+
+def _card_people(request: BroadcastRequest, integration_id: int) -> _CardPeople:
+    """Who wrote the pull request and who asked, as Slack mentions where the workspace knows them."""
+    author = _user_for_github_login(request.team_id, request.pull_request.author_login)
+    requester = _requester(request)
+    asked_by_author = author is not None and requester is not None and author.id == requester.id
+    author_slack_user_id = _slack_member(request.team_id, integration_id, author)
+    requester_slack_user_id = request.requester_slack_user_id or (
+        author_slack_user_id if asked_by_author else _slack_member(request.team_id, integration_id, requester)
+    )
+    return _CardPeople(
+        author_slack_user_id=author_slack_user_id,
+        requester_slack_user_id=requester_slack_user_id,
+        asked_by_author=asked_by_author
+        or bool(author_slack_user_id and author_slack_user_id == requester_slack_user_id),
+    )
+
+
 def _card(
     request: BroadcastRequest,
     pr: Mapping[str, Any],
@@ -474,6 +570,8 @@ def _card(
     lookers: list[BroadcastRequestParticipant],
 ) -> BroadcastRequestCard:
     pull_request = request.pull_request
+    shows_reason = status == BroadcastRequestStatus.OPEN
+    people = _card_people(request, integration_id)
     return BroadcastRequestCard(
         request_id=str(request.id),
         team_id=request.team_id,
@@ -490,17 +588,21 @@ def _card(
             *(reviewer.get("login") or "" for reviewer in pr.get("requested_reviewers") or []),
             *(team.get("slug") or "" for team in pr.get("requested_teams") or []),
         ),
-        findings=_findings(run) if status in (BroadcastRequestStatus.OPEN, BroadcastRequestStatus.APPROVED) else (),
+        findings=_findings(run) if shows_reason else (),
         stamphog_failed=run is not None
         and run.status == ReviewRunStatus.FAILED
         and status == BroadcastRequestStatus.OPEN,
         note=request.note,
-        requester_slack_user_id=request.requester_slack_user_id,
+        author_login=pull_request.author_login,
+        author_slack_user_id=people.author_slack_user_id,
+        asked_by_author=people.asked_by_author,
+        requester_slack_user_id=people.requester_slack_user_id,
         requester_name=_requester_name(request),
         lookers=tuple(CardLooker(slack_user_id=p.slack_user_id, display_name=p.display_name) for p in lookers),
         approved_by_login=approved_by_login,
         requester_card_count=request.requester_card_count,
         from_link_post=request.requested_via == BroadcastRequestSource.SLACK_LINK,
+        refusal=_refusal(run) if shows_reason else None,
     )
 
 
@@ -554,7 +656,7 @@ def _next_state(
             return _NextState(status=status, approved_by_login="", run=run)
         status, run = BroadcastRequestStatus.OPEN, None
     author = (pr.get("user") or {}).get("login") or pull_request.author_login
-    approver = human_approver(reviews, head_sha, author)
+    approver = human_approver(reviews, author)
     if approver:
         return _NextState(status=BroadcastRequestStatus.APPROVED, approved_by_login=approver, run=run)
     return _NextState(status=status, approved_by_login="", run=run)
@@ -599,9 +701,10 @@ def _capture_status_change(
     transaction.on_commit(lambda: _capture(request, STATUS_CHANGED_EVENT, properties), using=using)
 
 
-def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: str, *, using: str) -> None:
+def _post_once(
+    request: BroadcastRequest, card: BroadcastRequestCard, head_sha: str, channel: BroadcastChannel, *, using: str
+) -> None:
     """Post the card unless another refresh already did. The delivery row lock makes a retry wait and then skip."""
-    repo_config = request.pull_request.repo_config
     kind = BroadcastRequestDeliveryKind.SLACK_MESSAGE
     deliveries = BroadcastRequestDelivery.objects.for_team(request.team_id).using(using)
     with transaction.atomic(using=using):
@@ -611,7 +714,7 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
             return
         # A card in a thread belongs to the post that asked. Once Broadcast moves to another channel, that
         # post is not there.
-        if delivery.thread_ts and delivery.channel_id != repo_config.broadcast_slack_channel_id:
+        if delivery.thread_ts and delivery.channel_id != channel.channel_id:
             logger.info("stamphog_broadcast_request_thread_in_another_channel", broadcast_request_id=str(request.id))
             return
         posted_at = timezone.now()
@@ -622,8 +725,8 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
         try:
             ts = post_card(
                 card,
-                repo_config.broadcast_slack_channel_id,
-                repo_config.broadcast_slack_channel_name,
+                channel.channel_id,
+                channel.channel_name,
                 thread_ts=delivery.thread_ts,
             )
         except BroadcastRequestSlackError as e:
@@ -636,7 +739,7 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
             delivery.save(update_fields=["state", "updated_at"])
             return
         delivery.integration_id = card.integration_id
-        delivery.channel_id = repo_config.broadcast_slack_channel_id
+        delivery.channel_id = channel.channel_id
         delivery.message_ts = ts
         delivery.state = BroadcastRequestDelivery.State.POSTED
         delivery.posted_at = posted_at
@@ -684,8 +787,8 @@ def _post_if_open(
 ) -> None:
     if state.status != BroadcastRequestStatus.OPEN:
         return
-    repo_config = request.pull_request.repo_config
-    if not repo_config.broadcast_enabled or not repo_config.broadcast_slack_channel_id:
+    channel = broadcast_channel(request.pull_request.repo_config, using=using)
+    if channel is None:
         logger.info("stamphog_broadcast_request_not_configured", broadcast_request_id=str(request.id))
         return
     integration_id = find_card_integration(request.team_id)
@@ -701,7 +804,7 @@ def _post_if_open(
         run=state.run,
         lookers=lookers,
     )
-    _post_once(request, card, head_sha, using=using)
+    _post_once(request, card, head_sha, channel, using=using)
 
 
 def refresh(team_id: int, broadcast_request_id: str, *, decided_head_sha: str = "") -> None:
@@ -773,7 +876,8 @@ def _refresh_locked(request: BroadcastRequest, *, decided_head_sha: str, using: 
         _post_if_open(request, pr, state, lookers, head_sha, using=using)
         return
     # Turning Broadcast off, or moving it to another channel, stops PR data from reaching the old card's audience.
-    if not repo_config.broadcast_enabled or repo_config.broadcast_slack_channel_id != delivery.channel_id:
+    channel = broadcast_channel(repo_config, using=using)
+    if channel is None or channel.channel_id != delivery.channel_id:
         logger.info("stamphog_broadcast_request_card_frozen", broadcast_request_id=str(request.id))
         return
 
@@ -791,6 +895,7 @@ def _refresh_locked(request: BroadcastRequest, *, decided_head_sha: str, using: 
     except BroadcastRequestSlackError as e:
         logger.warning("stamphog_broadcast_request_update_refused", broadcast_request_id=str(request.id), error=str(e))
         return
+    _set_reactions(card, delivery, using=using)
     if head_sha == request.pinged_head_sha:
         return
     # Recorded before the reply, so a failed reply is not sent again.
@@ -805,6 +910,49 @@ def _refresh_locked(request: BroadcastRequest, *, decided_head_sha: str, using: 
             delivery.thread_ts or delivery.message_ts,
             reviewing=state.status == BroadcastRequestStatus.PENDING,
         )
+
+
+def _set_reactions(card: BroadcastRequestCard, delivery: BroadcastRequestDelivery, *, using: str) -> None:
+    # A merged or closed request keeps the reactions it had, so a merge after an approval does not remove the ✅.
+    if card.status not in (BroadcastRequestStatus.MERGED, BroadcastRequestStatus.CLOSED):
+        approved = card.status in _APPROVED_STATUSES
+        set_reactions(card, delivery.channel_id, delivery.message_ts, looking=bool(card.lookers), approved=approved)
+    if delivery.thread_ts:
+        # After the commit, so two cards of one post approved at the same time each see the other's new status.
+        transaction.on_commit(lambda: _set_link_post_reactions(card, delivery, using=using), using=using)
+
+
+def _set_link_post_reactions(card: BroadcastRequestCard, delivery: BroadcastRequestDelivery, *, using: str) -> None:
+    """👀 while anybody looks at one of the post's pull requests, and ✅ only when every one is approved or merged."""
+    thread_cards = (
+        BroadcastRequestDelivery.objects.unscoped()
+        .using(using)
+        .filter(
+            kind=BroadcastRequestDeliveryKind.SLACK_MESSAGE,
+            channel_id=delivery.channel_id,
+            thread_ts=delivery.thread_ts,
+        )
+    )
+    # Another project's state never reaches this post, so a card of another project only holds the ✅ back.
+    other_projects = thread_cards.exclude(team_id=card.team_id).exists()
+    requests = (
+        BroadcastRequest.objects.for_team(card.team_id)
+        .using(using)
+        .filter(
+            # A repository that turned Broadcast off or moved it to another channel shares nothing more here.
+            broadcasting_to(delivery.channel_id, prefix="pull_request__repo_config__"),
+            deliveries__in=thread_cards,
+        )
+    )
+    statuses = set(requests.values_list("status", flat=True))
+    looking = (
+        BroadcastRequestParticipant.objects.for_team(card.team_id)
+        .using(using)
+        .filter(broadcast_request__in=requests, looking=True)
+        .exists()
+    )
+    approved = not other_projects and bool(statuses) and statuses <= _LINK_POST_DONE_STATUSES
+    set_reactions(card, delivery.channel_id, delivery.thread_ts, looking=looking, approved=approved)
 
 
 def record_look(click: LookClick) -> bool:

@@ -23,13 +23,8 @@ import type { SaveAsTarget, SaveAsTargetId } from 'products/data_warehouse/front
 import { sqlEditorLayoutLogic } from 'products/data_warehouse/frontend/sql_editor/workspace/sqlEditorLayoutLogic'
 
 import { dataWarehouseViewsLogic } from '../saved_queries/dataWarehouseViewsLogic'
-import { SaveAsMenuItem, editorSceneLogic } from './editorSceneLogic'
+import { editorSceneLogic } from './editorSceneLogic'
 import { sqlEditorLogic } from './sqlEditorLogic'
-
-export interface QuillSQLEditorSecondarySaveMenuItem extends SaveAsMenuItem {
-    onClick: () => void
-    disabledReason: string | null | undefined
-}
 
 export interface QuillSQLEditorSceneActionsProps {
     isMaterializedView: boolean
@@ -43,14 +38,9 @@ export interface QuillSQLEditorSceneActionsProps {
     saveAsInsightDisabledReason: string | undefined
     saveAsDisabledReason: string | undefined
     continueInNotebookAccessDisabledReason: string | null
-    secondarySaveMenuItems: QuillSQLEditorSecondarySaveMenuItem[]
-    legacySaveMenuItems: QuillSQLEditorSecondarySaveMenuItem[]
     saveAsTargets: SaveAsTarget[]
     onSaveAsTargetSelect: (target: SaveAsTargetId) => void
     onSaveAsMenuOpen: () => void
-    onPrimarySaveClick: () => void
-    primarySaveDisabledReason: string | null | undefined
-    saveAsChooserEnabled: boolean
 }
 
 export function QuillSQLEditorSceneActions({
@@ -65,16 +55,11 @@ export function QuillSQLEditorSceneActions({
     saveAsInsightDisabledReason,
     saveAsDisabledReason,
     continueInNotebookAccessDisabledReason,
-    secondarySaveMenuItems,
-    legacySaveMenuItems,
     saveAsTargets,
     onSaveAsTargetSelect,
     onSaveAsMenuOpen,
-    onPrimarySaveClick,
-    primarySaveDisabledReason,
-    saveAsChooserEnabled,
 }: QuillSQLEditorSceneActionsProps): JSX.Element {
-    const { updateInsightButtonEnabled, saveAsMenuItems, notebooksLoading } = useValues(editorSceneLogic)
+    const { updateInsightButtonEnabled, notebooksLoading } = useValues(editorSceneLogic)
     const {
         queryInput,
         editingView,
@@ -88,7 +73,7 @@ export function QuillSQLEditorSceneActions({
     const { updatingDataWarehouseSavedQuery } = useValues(dataWarehouseViewsLogic)
     const { convertToNotebook } = useActions(editorSceneLogic)
     const { setInspectorTab } = useActions(sqlEditorLayoutLogic)
-    const { updateInsight, closeEditingObject, updateEditingMetric, setEditingMetricName, discardChanges } =
+    const { updateInsight, closeEditingObject, updateEditingMetric, setEditingMetricName, confirmDiscardChanges } =
         useActions(sqlEditorLogic)
 
     const continueInNotebookDisabledReason = queryInput?.trim()
@@ -96,7 +81,7 @@ export function QuillSQLEditorSceneActions({
         : 'Write a SQL query before continuing'
 
     const onSaveMenuOpenChange = (open: boolean): void => {
-        if (open && saveAsChooserEnabled) {
+        if (open) {
             onSaveAsMenuOpen()
         }
     }
@@ -120,7 +105,7 @@ export function QuillSQLEditorSceneActions({
     const discardChangesButton = (
         <Button
             variant="outline"
-            onClick={() => discardChanges()}
+            onClick={() => confirmDiscardChanges()}
             disabledReason={
                 insightLoading || viewUpdateInProgress || updatingDataWarehouseSavedQuery
                     ? 'Wait for the current operation to finish'
@@ -143,16 +128,6 @@ export function QuillSQLEditorSceneActions({
             <IconNotebook />
             Continue in a notebook
         </DropdownMenuItem>
-    )
-
-    const legacySaveAsMenuItemsGroup = (
-        <DropdownMenuGroup>
-            {legacySaveMenuItems.map((item) => (
-                <DropdownMenuItem key={item.action} disabledReason={item.disabledReason} onClick={item.onClick}>
-                    {item.label}
-                </DropdownMenuItem>
-            ))}
-        </DropdownMenuGroup>
     )
 
     // Fewer than 2% of editor users continue in a notebook, so it sits at the foot of the save menu
@@ -224,19 +199,8 @@ export function QuillSQLEditorSceneActions({
                             </AccessControlAction>
                             {saveOptionsTrigger()}
                         </ButtonGroup>
-                        <DropdownMenuContent
-                            align="end"
-                            className={saveAsChooserEnabled ? 'w-80' : undefined}
-                            data-attr={saveAsChooserEnabled ? 'sql-editor-save-as-dialog' : undefined}
-                        >
-                            {saveAsChooserEnabled ? (
-                                saveAsTargetMenuItems
-                            ) : (
-                                <>
-                                    {legacySaveAsMenuItemsGroup}
-                                    {notebookMenuGroup}
-                                </>
-                            )}
+                        <DropdownMenuContent align="end" className="w-80" data-attr="sql-editor-save-as-dialog">
+                            {saveAsTargetMenuItems}
                         </DropdownMenuContent>
                     </DropdownMenu>
                     <Button
@@ -269,19 +233,8 @@ export function QuillSQLEditorSceneActions({
                             </Button>
                             {saveOptionsTrigger('sql-editor-save-options-button')}
                         </ButtonGroup>
-                        <DropdownMenuContent
-                            align="end"
-                            className={saveAsChooserEnabled ? 'w-80' : undefined}
-                            data-attr={saveAsChooserEnabled ? 'sql-editor-save-as-dialog' : undefined}
-                        >
-                            {saveAsChooserEnabled ? (
-                                saveAsTargetMenuItems
-                            ) : (
-                                <>
-                                    {legacySaveAsMenuItemsGroup}
-                                    {notebookMenuGroup}
-                                </>
-                            )}
+                        <DropdownMenuContent align="end" className="w-80" data-attr="sql-editor-save-as-dialog">
+                            {saveAsTargetMenuItems}
                         </DropdownMenuContent>
                     </DropdownMenu>
                     <Button
@@ -311,23 +264,8 @@ export function QuillSQLEditorSceneActions({
                             </Button>
                             {saveOptionsTrigger()}
                         </ButtonGroup>
-                        <DropdownMenuContent
-                            align="end"
-                            className={saveAsChooserEnabled ? 'w-80' : undefined}
-                            data-attr={saveAsChooserEnabled ? 'sql-editor-save-as-dialog' : undefined}
-                        >
-                            {saveAsChooserEnabled
-                                ? saveAsTargetMenuItems
-                                : secondarySaveMenuItems.map((item) => (
-                                      <DropdownMenuItem
-                                          key={item.action}
-                                          disabledReason={item.disabledReason}
-                                          onClick={item.onClick}
-                                      >
-                                          {item.label}
-                                      </DropdownMenuItem>
-                                  ))}
-                            {!saveAsChooserEnabled && notebookMenuGroup}
+                        <DropdownMenuContent align="end" className="w-80" data-attr="sql-editor-save-as-dialog">
+                            {saveAsTargetMenuItems}
                         </DropdownMenuContent>
                     </DropdownMenu>
                     <Button
@@ -342,48 +280,18 @@ export function QuillSQLEditorSceneActions({
                 </>
             ) : (
                 <>
-                    {saveAsChooserEnabled ? (
-                        <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
-                            <DropdownMenuTrigger
-                                render={<Button variant="outline" data-attr="sql-editor-save-options-button" />}
-                            >
-                                <span>Save as</span>
-                                {saveWarning}
-                                <IconChevronDown />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-80" data-attr="sql-editor-save-as-dialog">
-                                {saveAsTargetMenuItems}
-                            </DropdownMenuContent>
-                        </DropdownMenu>
-                    ) : (
-                        <DropdownMenu>
-                            <ButtonGroup>
-                                <Button
-                                    variant="outline"
-                                    onClick={onPrimarySaveClick}
-                                    disabledReason={primarySaveDisabledReason}
-                                >
-                                    <span>{saveAsMenuItems.primary.label}</span>
-                                    {saveWarning}
-                                </Button>
-                                {saveOptionsTrigger('sql-editor-save-options-button')}
-                            </ButtonGroup>
-                            <DropdownMenuContent align="end">
-                                <DropdownMenuGroup>
-                                    {secondarySaveMenuItems.map((item) => (
-                                        <DropdownMenuItem
-                                            key={item.action}
-                                            disabledReason={item.disabledReason}
-                                            onClick={item.onClick}
-                                        >
-                                            {item.label}
-                                        </DropdownMenuItem>
-                                    ))}
-                                </DropdownMenuGroup>
-                                {notebookMenuGroup}
-                            </DropdownMenuContent>
-                        </DropdownMenu>
-                    )}
+                    <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
+                        <DropdownMenuTrigger
+                            render={<Button variant="outline" data-attr="sql-editor-save-options-button" />}
+                        >
+                            <span>Save as</span>
+                            {saveWarning}
+                            <IconChevronDown />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-80" data-attr="sql-editor-save-as-dialog">
+                            {saveAsTargetMenuItems}
+                        </DropdownMenuContent>
+                    </DropdownMenu>
                 </>
             )}
         </div>

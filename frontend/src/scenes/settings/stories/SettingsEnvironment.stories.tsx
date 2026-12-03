@@ -39,7 +39,7 @@ const meta: Meta<StoryProps> = {
                     cloud: true,
                     realm: 'cloud',
                 },
-                '/api/billing/': { products: [] },
+                '/api/organizations/:organization_id/billing/': { products: [] },
                 '/api/projects/:id/integrations': { results: [] },
                 '/api/projects/:id/heatmap_screenshot/settings/': {
                     allowed_hostnames: [],
@@ -54,6 +54,7 @@ const meta: Meta<StoryProps> = {
                     capture_url_limit: null,
                 },
                 '/api/projects/:id/heatmap_capture/pages/': { pages: [] },
+                '/api/projects/:id/feature_flag_replication_links/': [],
                 // The GitHub section fetches both on mount; unmocked, their error toasts land in the snapshot.
                 '/api/projects/:id/integrations/github/available_installations/': {
                     installations: [],
@@ -275,7 +276,7 @@ export const SettingsEnvironmentActivityLogs: Story = {
     args: { sectionId: 'environment-activity-logs' },
     // The mock organization holds no product features, so this section renders its pay gate.
     // Billing must list the audit logs feature, otherwise the gate falls through to the settings.
-    decorators: [mswDecorator({ get: { '/api/billing/': billingJson } })],
+    decorators: [mswDecorator({ get: { '/api/organizations/:organization_id/billing/': billingJson } })],
 }
 
 export const SettingsEnvironmentActivityLogsQuill: Story = withTodayRailNav(SettingsEnvironmentActivityLogs)

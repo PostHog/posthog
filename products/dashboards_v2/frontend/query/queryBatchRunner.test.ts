@@ -75,7 +75,7 @@ describe('createQueryBatchRunner', () => {
     it('sends the queries asked in one tick as one stream and settles each as its line arrives', async () => {
         const runQuery = createQueryBatchRunner(7)
         const first = runQuery(SQL)
-        const second = runQuery(TRENDS)
+        const second = runQuery({ ...TRENDS, time: undefined })
         void runQuery(LATENCY).catch(() => {})
         await flush()
 
@@ -86,7 +86,8 @@ describe('createQueryBatchRunner', () => {
             format: 'frames',
             queries: [
                 { target: { refId: '0', language: 'hogql', query: 'select 1 as total' }, time: TIME },
-                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' }, time: TIME },
+                // Without a time the query keeps its own saved range, so none is sent.
+                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' } },
                 {
                     target: { refId: '2', language: 'promql', query: LATENCY.query.query, legend: 'p95 {{service}}' },
                     time: TIME,
@@ -153,6 +154,23 @@ describe('createQueryBatchRunner', () => {
     ])('sends nothing for a query that names a project outside the organization, with %s', async (_, allowsProject) => {
         const runQuery = createQueryBatchRunner(7, { allowsProject })
         await expect(runQuery({ ...SQL, project: 8 })).rejects.toThrow(PROJECT_NOT_ALLOWED_ERROR)
+        await flush()
+
+        expect(globalThis.fetch).not.toHaveBeenCalled()
+    })
+
+    it('fails only the query whose filter has more values than the endpoint takes', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        const values = Array.from({ length: 101 }, (_, index) => `browser-${index}`)
+        const filters = [
+            {
+                id: 'browser',
+                type: 'property',
+                config: { key: '$browser', source: 'event' },
+                value: [{ operator: 'exact', value: values }],
+            },
+        ]
+        await expect(runQuery({ ...SQL, filters })).rejects.toThrow('too many values')
         await flush()
 
         expect(globalThis.fetch).not.toHaveBeenCalled()
@@ -281,6 +299,75 @@ describe('createQueryBatchRunner', () => {
         expect(globalThis.fetch).toHaveBeenCalledTimes(2)
         answer(streams[1], 0, 1)
         await expect(retried).resolves.toEqual(totalOf(1))
+    })
+
+    const sqlTotal = (total: number): QueryRequest => ({
+        query: { language: 'hogql', query: `select ${total} as total` },
+        time: TIME,
+    })
+    const promqlTotal = (total: number): QueryRequest => ({
+        query: { language: 'promql', query: `vector(${total})` },
+        time: TIME,
+    })
+    const askedTotals = (stream: OpenStream): number[] =>
+        stream.body.queries.map((query: any) => Number(query.target.query.match(/\d+/)[0]))
+
+    it("spreads a board's first queries across every free stream and routes each line to its chart", async () => {
+        const runQuery = createQueryBatchRunner(7)
+        const totals = Array.from({ length: 15 }, (_, total) => total)
+        const results = totals.map((total) => runQuery(total < 3 ? promqlTotal(total) : sqlTotal(total)))
+        await flush()
+
+        expect(streams).toHaveLength(MAX_STREAMS)
+        expect(streams.map((stream) => stream.body.queries.length)).toEqual([5, 5, 5])
+        expect(streams.map((stream) => stream.body.queries[0].target.language)).toEqual(['promql', 'promql', 'promql'])
+        for (const stream of streams) {
+            askedTotals(stream).forEach((total, i) => answer(stream, i, total))
+        }
+        await expect(Promise.all(results)).resolves.toEqual(totals.map(totalOf))
+    })
+
+    it("leaves a stream for another project's chart when its own project could fill every stream", async () => {
+        const runQuery = createQueryBatchRunner(7, { allowsProject: (project) => project === 9 })
+        for (let total = 0; total < 6; total++) {
+            void runQuery(sqlTotal(total)).catch(() => {})
+        }
+        void runQuery({ ...SQL, project: 9 }).catch(() => {})
+        await flush()
+
+        expect(streams.map((stream) => [stream.url, stream.body.queries.length])).toEqual([
+            ['/api/projects/7/dashboard_v2/query_batch/', 3],
+            ['/api/projects/7/dashboard_v2/query_batch/', 3],
+            ['/api/projects/9/dashboard_v2/query_batch/', 1],
+        ])
+    })
+
+    it('keeps repeats of a query in one stream, whatever their legends', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        for (let total = 0; total < 6; total++) {
+            void runQuery(sqlTotal(total)).catch(() => {})
+            void runQuery({ ...sqlTotal(total), legend: 'again' }).catch(() => {})
+        }
+        await flush()
+
+        expect(streams).toHaveLength(MAX_STREAMS)
+        const asked = streams.map(askedTotals)
+        expect(asked.flat().sort((a, b) => a - b)).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5])
+        for (const totalsInStream of asked) {
+            for (const total of totalsInStream) {
+                expect(totalsInStream.filter((other) => other === total)).toHaveLength(2)
+            }
+        }
+    })
+
+    it('splits more repeats of one query than a batch holds into batches the server accepts', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        for (let copy = 0; copy < 1100; copy++) {
+            void runQuery(SQL).catch(() => {})
+        }
+        await flush()
+
+        expect(streams.map((stream) => stream.body.queries.length)).toEqual([500, 500, 100])
     })
 
     it('asks once more for a query answered busy, a second after the stream ends, even when another stream is free', async () => {

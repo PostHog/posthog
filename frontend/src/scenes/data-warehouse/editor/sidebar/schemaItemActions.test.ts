@@ -97,7 +97,7 @@ describe('getSchemaItemActions', () => {
                 [
                     'Edit view -> /sql?open_view=view-1',
                     'Query',
-                    'Rename view [data-warehouse-view-rename]',
+                    'Rename [data-warehouse-view-rename]',
                     'See lineage -> /models/view-1/lineage?lookup=saved_query [sql-editor-sidebar-see-lineage]',
                     'Add join',
                     'Materialization',

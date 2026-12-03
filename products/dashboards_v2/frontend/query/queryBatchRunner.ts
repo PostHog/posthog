@@ -1,9 +1,12 @@
 import { getCookie } from 'lib/api'
 
+import { PropertyOperator } from '~/types'
+
 import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/generated/api'
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
 
-import { type TimeRange } from '../filters/time/timeRangeSchema'
+import { analyticsBreakdownFilter, analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
+import { appliedVariables } from '../filters/variable/variableFilterSpec'
 import { type Frame, type QueryBatchLine, readNdjson } from './queryBatchLines'
 import { QueryBatchTimer, startBoardLoad } from './queryBatchTiming'
 import type { DataFrame, QueryRequest, QueryResult, RunQuery } from './queryTypes'
@@ -18,6 +21,8 @@ const MAX_QUERIES_PER_BATCH = 500
 const COALESCE_MS = 30
 // Each stream holds one of the person's batch slots on the server, so this stays at or below `MAX_BATCHES_PER_USER`.
 export const MAX_STREAMS = 3
+// A stream costs a request and a server slot, so a few queries share one rather than each opening its own.
+const MIN_QUERIES_PER_STREAM = 2
 // `_BUSY` in `products/dashboards/backend/v2/query_batch.py`.
 export const BUSY_ERROR = 'Too many dashboards are loading at once. Try again shortly.'
 
@@ -47,29 +52,53 @@ export interface QueryBatchRunnerOptions {
 
 export const PROJECT_NOT_ALLOWED_ERROR = 'This chart queries a project outside your organization, so it was not run.'
 
-// TODO(2026-11-25): Send no time when the request has none, once the query batch endpoint accepts that.
-// The endpoint requires a time range on every query, so a query with no range of its own here gets this one.
-const UNTIL_BATCH_ACCEPTS_NO_TIME: TimeRange = { from: 'now-7d', to: 'now' }
-
 function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi['queries'][number] {
-    const { query, legend } = request
-    const time = request.time ?? UNTIL_BATCH_ACCEPTS_NO_TIME
+    const { query, legend, time } = request
     const refId = String(index)
+    // Without a time, the endpoint runs a query node over its own saved range, as a v1 insight tile does.
     const target: QueryBatchRequestApi['queries'][number]['target'] =
         query.language === 'query'
-            ? {
-                  refId,
-                  language: 'query',
-                  // A `date_from` in its filters, even null, keeps the range saved in the query instead of `time`.
-                  query: JSON.stringify(
-                      request.time ? query.query : { query: query.query, filters: { date_from: null } }
-                  ),
-              }
+            ? { refId, language: 'query', query: JSON.stringify(withBreakdown(query.query, request.filters ?? [])) }
             : { refId, language: query.language, query: query.query }
+    const properties = batchProperties(request)
+    const variables = appliedVariables(request.filters ?? [], target.query)
     return {
         target: legend ? { ...target, legend } : target,
-        time: { from: time.from, to: time.to },
+        ...(time ? { time: { from: time.from, to: time.to } } : {}),
+        ...(properties.length > 0 ? { properties } : {}),
+        ...(variables ? { variables } : {}),
     }
+}
+
+// The endpoint applies a target's `filters` as v1 dashboard filters, which replace a Trends, Funnels or Retention
+// query's own breakdown.
+function withBreakdown(node: unknown, filters: NonNullable<QueryRequest['filters']>): unknown {
+    const { kind, source } = node as { kind?: string; source?: { kind?: string } }
+    const breakdown = analyticsBreakdownFilter(filters, source?.kind ?? kind ?? '')
+    return breakdown ? { query: node, filters: { breakdown_filter: breakdown } } : node
+}
+
+const MAX_PROPERTY_VALUES = 100
+const MAX_VALUE_LENGTH = 1000
+
+const NO_VALUE_OPERATORS: string[] = [PropertyOperator.IsSet, PropertyOperator.IsNotSet]
+
+function batchProperties({
+    filters = [],
+}: QueryRequest): NonNullable<QueryBatchRequestApi['queries'][number]['properties']> {
+    return analyticsPropertyFilters(filters).map(({ key, type, operator, value }) =>
+        // The endpoint takes a cohort's ID as its key.
+        type === 'cohort'
+            ? { key: String(value), type: 'cohort', operator }
+            : {
+                  key,
+                  type: type === 'person' ? 'person' : 'event',
+                  operator,
+                  ...(NO_VALUE_OPERATORS.includes(operator)
+                      ? {}
+                      : { value: (Array.isArray(value) ? value : [value]).map(String) }),
+              }
+    )
 }
 
 // Calendar dates arrive as midnight UTC, so they are kept as dates rather than read in a timezone a day behind.
@@ -218,12 +247,63 @@ async function runBatch(
     unanswered.forEach((pending) => pending.reject(error))
 }
 
+// The server runs a query once per batch however many panels repeat it, whatever their legends. Its filters make it a
+// different query.
+function dedupKey(request: QueryRequest): string {
+    return JSON.stringify([request.query, request.time ?? null, batchProperties(request)])
+}
+
+// The server runs PromQL and LogQL first, so these answer early.
+function answersEarly(request: QueryRequest): boolean {
+    return request.query.language === 'promql' || request.query.language === 'logql'
+}
+
+/**
+ * Takes the queued queries for up to `free` streams. Repeats of a query stay in one stream, up to a batch of them, so
+ * the server runs them once. Queries that answer early are dealt out first, so each stream draws some charts soon, then
+ * the rest go to the stream holding fewest. Each stream keeps the board's order. What doesn't fit is left for the
+ * caller to keep queued.
+ */
+function splitIntoStreams<T extends { request: QueryRequest }>(queued: T[], free: number): T[][] {
+    const groups = new Map<string, number[]>()
+    queued.forEach((pending, index) => {
+        const key = dedupKey(pending.request)
+        groups.set(key, [...(groups.get(key) ?? []), index])
+    })
+    // A group bigger than a batch goes out in batch-sized parts, since the server refuses a larger batch.
+    const parts = [...groups.values()].flatMap((group) =>
+        Array.from({ length: Math.ceil(group.length / MAX_QUERIES_PER_BATCH) }, (_, part) =>
+            group.slice(part * MAX_QUERIES_PER_BATCH, (part + 1) * MAX_QUERIES_PER_BATCH)
+        )
+    )
+    const count = Math.max(1, Math.min(free, parts.length, Math.floor(queued.length / MIN_QUERIES_PER_STREAM)))
+    const ordered = parts.sort(
+        (a, b) =>
+            Number(answersEarly(queued[b[0]].request)) - Number(answersEarly(queued[a[0]].request)) ||
+            b.length - a.length ||
+            a[0] - b[0]
+    )
+    const streams: number[][] = Array.from({ length: count }, () => [])
+    for (const group of ordered) {
+        let target: number[] | null = null
+        for (const stream of streams) {
+            if (stream.length + group.length <= MAX_QUERIES_PER_BATCH && (!target || stream.length < target.length)) {
+                target = stream
+            }
+        }
+        target?.push(...group)
+    }
+    return streams
+        .filter((stream) => stream.length > 0)
+        .map((indexes) => indexes.sort((a, b) => a - b).map((index) => queued[index]))
+}
+
 /**
  * Runs chart queries through `POST dashboard_v2/query_batch/`. The charts that ask within a short window, such as
- * every tile a dashboard mounts, share one stream, and each chart's promise settles as soon as its own line arrives.
- * Up to `MAX_STREAMS` streams run at once, across every project, which stays inside the server's per-person shares
- * (`MAX_BATCHES_PER_USER` and `MAX_OPEN_BATCHES_PER_USER`). Charts that ask while every stream is open are sent
- * together once one ends. A query whose signal aborts leaves the queue, and a stream stops once every query still
+ * every tile a dashboard mounts, are split across the free streams, and each chart's promise settles as soon as its
+ * own line arrives. Up to `MAX_STREAMS` streams run at once, across every project, which stays inside the server's
+ * per-person shares (`MAX_BATCHES_PER_USER` and `MAX_OPEN_BATCHES_PER_USER`). Charts that ask while every stream is
+ * open are sent together once one ends. A query whose signal aborts leaves the queue, and a stream stops once every query still
  * waiting on it has aborted, so a closed dashboard or an old time range frees the slot.
  */
 export function createQueryBatchRunner(teamId: number, options: QueryBatchRunnerOptions = {}): RunQuery {
@@ -272,42 +352,49 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
             // The endpoint belongs to one project and checks this person's access to it, so a stream carries one
             // project's queries.
             const project = projectOf(queued[0])
-            const batch = queued.filter((pending) => projectOf(pending) === project).slice(0, MAX_QUERIES_PER_BATCH)
-            const sent = new Set(batch)
+            // Each other queued project keeps a stream for itself, so its charts don't wait behind this one's.
+            const otherProjects = new Set(queued.map(projectOf)).size - 1
+            const batches = splitIntoStreams(
+                queued.filter((pending) => projectOf(pending) === project),
+                Math.max(1, MAX_STREAMS - streams - otherProjects)
+            )
+            const sent = new Set(batches.flat())
             queued = queued.filter((pending) => !sent.has(pending))
-            streams++
-            const id = nextStream++
-            open.add(id)
-            const busy: Pending[] = []
-            const current: Running = {
-                batch,
-                controller: new AbortController(),
-                unanswered: new Map(batch.map((pending, index) => [index, pending])),
+            for (const batch of batches) {
+                streams++
+                const id = nextStream++
+                open.add(id)
+                const busy: Pending[] = []
+                const current: Running = {
+                    batch,
+                    controller: new AbortController(),
+                    unanswered: new Map(batch.map((pending, index) => [index, pending])),
+                }
+                running.add(current)
+                const batchTimer = new QueryBatchTimer(board, batch)
+                void runBatch(project, current, batchTimer, (pending) => busy.push(pending)).finally(() => {
+                    running.delete(current)
+                    try {
+                        batchTimer.capture(batch[0].context)
+                    } catch {
+                        // Timing must never hold up the next batch.
+                    }
+                    open.delete(id)
+                    held.forEach((entry) => entry.waitingOn.delete(id))
+                    const entry = { busy, waitingOn: new Set(open), due: false }
+                    if (busy.length > 0) {
+                        held.push(entry)
+                    }
+                    setTimeout(
+                        () => {
+                            entry.due = true
+                            streams--
+                            flush()
+                        },
+                        busy.length > 0 ? BUSY_RETRY_DELAY_MS : 0
+                    )
+                })
             }
-            running.add(current)
-            const batchTimer = new QueryBatchTimer(board, batch)
-            void runBatch(project, current, batchTimer, (pending) => busy.push(pending)).finally(() => {
-                running.delete(current)
-                try {
-                    batchTimer.capture(batch[0].context)
-                } catch {
-                    // Timing must never hold up the next batch.
-                }
-                open.delete(id)
-                held.forEach((entry) => entry.waitingOn.delete(id))
-                const entry = { busy, waitingOn: new Set(open), due: false }
-                if (busy.length > 0) {
-                    held.push(entry)
-                }
-                setTimeout(
-                    () => {
-                        entry.due = true
-                        streams--
-                        flush()
-                    },
-                    busy.length > 0 ? BUSY_RETRY_DELAY_MS : 0
-                )
-            })
         }
     }
 
@@ -320,6 +407,15 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
             const project = request.project ?? teamId
             if (project !== teamId && !options.allowsProject?.(project)) {
                 reject(new Error(PROJECT_NOT_ALLOWED_ERROR))
+                return
+            }
+            const tooLong = batchProperties(request).find(
+                ({ value }) =>
+                    (value?.length ?? 0) > MAX_PROPERTY_VALUES || value?.some((one) => one.length > MAX_VALUE_LENGTH)
+            )
+            if (tooLong) {
+                // The endpoint rejects the whole batch for one filter past its limits, so only this chart fails.
+                reject(new Error(`The filter on ${tooLong.key} has too many values, or one that is too long, to run.`))
                 return
             }
             const pending: Pending = {

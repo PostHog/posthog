@@ -452,7 +452,7 @@ export function getSchemaItemActions(item: TreeDataItem, deps: SchemaItemActionD
             main.push({
                 kind: 'item',
                 key: 'rename-view',
-                label: 'Rename view',
+                label: 'Rename',
                 dataAttr: 'data-warehouse-view-rename',
                 opensFloatingUi: true,
                 disabledReason: editViewAccessDisabledReason,

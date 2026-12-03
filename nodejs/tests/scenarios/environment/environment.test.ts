@@ -99,7 +99,7 @@ const writeFake = (file: string, body: string): void => {
     writeFileSync(file, `#!${process.execPath}\n${body}`, { mode: 0o755 })
 }
 
-const sendThrough = async (edgeUrl: string): Promise<string> => {
+const sendThrough = async (edgeUrl: string, configurationSetName?: string): Promise<string> => {
     const ses = new SESv2Client({
         endpoint: edgeUrl,
         region: 'us-east-1',
@@ -112,6 +112,7 @@ const sendThrough = async (edgeUrl: string): Promise<string> => {
                 FromEmailAddress: 'flows@www.example.com',
                 Destination: { ToAddresses: ['run-1-1@www.example.com'] },
                 Content: { Simple: { Subject: { Data: 'Hello' }, Body: { Text: { Data: 'Hello there' } } } },
+                ConfigurationSetName: configurationSetName,
             })
         )
         return 'sent'
@@ -290,7 +291,7 @@ describe('scenario environment', () => {
             ],
             [
                 "the workflows stack's ingestion process is not a stranger",
-                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2-combined'))],
+                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2'))],
                 { groups: [], pids: [], strangers: [] },
             ],
             [
@@ -1623,7 +1624,7 @@ describe('scenario environment', () => {
                     ? JSON.parse(fs.readFileSync(process.env.HOGLI_MPROCS_PATH, 'utf8'))._posthog
                     : { intents: ['product_analytics'], exclude_units: [] }
                 const excluded = [...saved.exclude_units, ...flags.without]
-                const units = ['backend', 'frontend', 'nodejs', 'ingestion', 'ngrok', ...saved.intents, ...flags.with].filter(
+                const units = ['backend', 'frontend', 'nodejs', 'ingestion-analytics-processor', 'ingestion-analytics-main-consumer', 'ngrok', ...saved.intents, ...flags.with].filter(
                     (unit) => !excluded.includes(unit)
                 )
                 const compose = 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml'
@@ -1643,7 +1644,7 @@ describe('scenario environment', () => {
                 if (!fs.existsSync(flags.custom)) {
                     fail('No mprocs config at ' + flags.custom)
                 }
-                const started = /^  (nodejs|frontend|ingestion|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
+                const started = /^  (nodejs|frontend|ingestion-[a-z-]+|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
                 if (started) {
                     fail('The config at ' + flags.custom + ' starts ' + started[1])
                 }
@@ -2605,6 +2606,21 @@ describe('scenario environment', () => {
                 'cdp_intake_workflow_webhook',
                 'scenario_intake_dlq',
             ])
+        })
+
+        it('accepts sends on the configuration sets the profile names, once the card starts', async () => {
+            environment = environmentOf()
+            await environment.up(NEVER_ABORTED)
+
+            await environment.reset({
+                SES_TRACKED_CONFIGURATION_SET: 'profile-tracking',
+                SES_UNTRACKED_CONFIGURATION_SET: 'profile-untracked',
+            })
+
+            expect([
+                await sendThrough(environment.edgeUrl(), 'profile-tracking'),
+                await sendThrough(environment.edgeUrl(), 'profile-untracked'),
+            ]).toEqual(['sent', 'sent'])
         })
 
         it("starts the next card without the last card's unfinished jobs, spent SES tokens or events backlog, keeping the resident backlog", async () => {

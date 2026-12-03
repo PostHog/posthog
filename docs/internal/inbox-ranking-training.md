@@ -84,6 +84,10 @@ Both incumbent numbers come from the served model's `<head>.holdout.ubj` scored 
 A head without a paired incumbent ECE skips the calibration check.
 `inbox_ranking_promotion_decided` carries the decision as `would_promote` and `gates_passed`, with `promoted` always false, and the paired values as `champion_<head>_auc_on_this_holdout` and `champion_<head>_ece_on_this_holdout`.
 
+A recipe switch is judged on live scores instead, by the daily online gate.
+It compares each challenger recipe with the served recipe and records a verdict without moving `served.json`.
+See [the online promotion gate](../../products/signals/dags/inbox_ranking/README.md#the-online-promotion-gate) for the bar and the record.
+
 ## Baked and unbaked unseen metrics
 
 `inbox_ranking_unseen_graded` evaluates the saved predictions for each scoring cohort every day, from its birth-day snapshot through each head's horizon.

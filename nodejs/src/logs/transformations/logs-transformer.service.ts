@@ -18,6 +18,7 @@ import {
     refreshLogRecordGlobalsRecord,
     resolveLogTransformationInputs,
 } from './hog-log-exec'
+import { matchLogTransformationFilter } from './log-transformation-filter'
 
 // Iterative with a visited set: no depth cap (a secret below any cap would escape
 // redaction entirely) and safe against cyclic values.
@@ -49,7 +50,7 @@ function collectStringLeaves(root: unknown, out: string[]): void {
 export const transformationRecordsCounter = new Counter({
     name: 'logs_ingestion_transformations_records_total',
     help: 'Per-record log transformation outcomes',
-    labelNames: ['result'], // succeeded | failed | dropped | budget_skipped | watcher_disabled
+    labelNames: ['result'], // succeeded | failed | dropped | filtered | budget_skipped | watcher_disabled
 })
 
 export const transformationVmDurationHistogram = new Histogram({
@@ -106,6 +107,7 @@ interface FunctionAggregates {
     succeeded: number
     failed: number
     dropped: number
+    filtered: number
     budgetSkipped: number
     totalDurationMs: number
     errorLogs: LogEntry[]
@@ -252,6 +254,7 @@ export class LogsTransformerService {
                         messageVmMs += ms
                         batchBudget?.add(ms)
                     },
+                    budgetExhausted: () => !!batchBudget?.exhausted || messageVmMs >= this.config.messageBudgetMs,
                 })
             })
 
@@ -288,6 +291,7 @@ export class LogsTransformerService {
             sensitiveValuesCache: Map<string, string[]>
             recordsDroppedByFunctionId: Map<string, number>
             addVmMs: (ms: number) => void
+            budgetExhausted: () => boolean
         }
     ): boolean {
         // Built once per record, not per function: the decoded maps change only when a
@@ -301,8 +305,48 @@ export class LogsTransformerService {
         // Refreshed only after a function actually wrote to the record (a mutation or a
         // failure annotation): most functions leave most records untouched.
         let recordDirty = false
-        for (const fn of functions) {
+        for (const [index, fn] of functions.entries()) {
             const agg = this.getAggregates(ctx.aggregates, fn.id)
+
+            // One record can run several functions, so the budget is rechecked between them, not only per record.
+            if (index > 0 && ctx.budgetExhausted()) {
+                record.attributes = record.attributes ?? {}
+                record.attributes[ATTR_TRANSFORMATIONS_SKIPPED] = encodeLogAttributeValue('budget')
+                transformationRecordsCounter.inc({ result: 'budget_skipped' })
+                for (const skipped of functions.slice(index)) {
+                    this.getAggregates(ctx.aggregates, skipped.id).budgetSkipped++
+                }
+                break
+            }
+
+            // Filters read sender-controlled content, so matching counts toward the budgets like VM time.
+            const filterStart = performance.now()
+            const filterResult = matchLogTransformationFilter(fn.filters, record)
+            const filterMs = performance.now() - filterStart
+            ctx.addVmMs(filterMs)
+            agg.totalDurationMs += filterMs
+            if (filterResult === 'skip') {
+                agg.filtered++
+                transformationRecordsCounter.inc({ result: 'filtered' })
+                continue
+            }
+            if (filterResult === 'invalid') {
+                // A scrub must not silently stop running, so a broken filter fails like a broken function.
+                agg.failed++
+                transformationRecordsCounter.inc({ result: 'failed' })
+                this.annotateFailure(record, fn)
+                recordDirty = true
+                this.captureErrorLogs(
+                    fn,
+                    ctx.teamId,
+                    ctx.instanceId,
+                    agg,
+                    [],
+                    'Filters could not be evaluated; the function did not run.',
+                    []
+                )
+                continue
+            }
 
             if (recordDirty) {
                 refreshLogRecordGlobalsRecord(globals.record, record)
@@ -490,7 +534,15 @@ export class LogsTransformerService {
     private getAggregates(aggregates: Map<string, FunctionAggregates>, functionId: string): FunctionAggregates {
         let agg = aggregates.get(functionId)
         if (!agg) {
-            agg = { succeeded: 0, failed: 0, dropped: 0, budgetSkipped: 0, totalDurationMs: 0, errorLogs: [] }
+            agg = {
+                succeeded: 0,
+                failed: 0,
+                dropped: 0,
+                filtered: 0,
+                budgetSkipped: 0,
+                totalDurationMs: 0,
+                errorLogs: [],
+            }
             aggregates.set(functionId, agg)
         }
         return agg
@@ -534,6 +586,18 @@ export class LogsTransformerService {
                         metric_kind: 'other',
                         metric_name: 'dropped',
                         count: agg.dropped,
+                    },
+                    'hog_function'
+                )
+            }
+            if (agg.filtered > 0) {
+                this.monitoring.queueAppMetric(
+                    {
+                        team_id: teamId,
+                        app_source_id: functionId,
+                        metric_kind: 'other',
+                        metric_name: 'filtered',
+                        count: agg.filtered,
                     },
                     'hog_function'
                 )

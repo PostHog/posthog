@@ -548,6 +548,13 @@ class TestBytecode(BaseTest):
             ],
         )
 
+    def test_cohort_condition_rejects_boolean_id_that_equals_an_allowed_id(self):
+        with self.assertRaises(QueryError) as e:
+            create_bytecode(
+                parse_expr("person.id in cohort true"), cohort_membership_supported=True, allowed_cohort_ids={1}
+            )
+        assert "Cohort conditions require a constant cohort id." in str(e.exception)
+
     def test_bytecode_create_query_error(self):
         with self.assertRaises(QueryError) as e:
             to_bytecode("1 in cohort 2")

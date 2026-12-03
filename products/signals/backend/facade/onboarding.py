@@ -24,7 +24,11 @@ from products.signals.backend.first_report_experiment import (
 from products.signals.backend.first_report_notification import register_first_report_notification
 from products.signals.backend.first_report_scout import first_report_state
 from products.signals.backend.first_report_scout_types import FirstReportStatus
-from products.signals.backend.github_optional import GITHUB_OPTIONAL_ACTIVATION, ResearchAccessPolicy
+from products.signals.backend.github_optional import (
+    GITHUB_OPTIONAL_ACTIVATION,
+    ResearchAccessPolicy,
+    capture_github_optional_exposure,
+)
 from products.signals.backend.models import (
     AutonomyPriority,
     InboxOnboardingSetupMode,
@@ -153,6 +157,9 @@ class InboxOnboarding:
                 }
                 config.save(update_fields=["onboarding", "updated_at"])
                 transaction.on_commit(lambda: self._report_exposure(self.user, config), robust=True)
+                transaction.on_commit(
+                    lambda: capture_github_optional_exposure(self.team, onboarding_origin), robust=True
+                )
         return self._state(config)
 
     def _validate_pilot(self, draft: dict[str, Any]) -> bool:

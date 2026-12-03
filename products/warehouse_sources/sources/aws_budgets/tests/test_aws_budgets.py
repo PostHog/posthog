@@ -1,5 +1,6 @@
 import json
 import datetime as dt
+from collections.abc import Callable, Iterator
 from typing import Any, Optional, cast
 
 import pytest
@@ -29,6 +30,15 @@ from products.warehouse_sources.sources.aws_budgets.aws_budgets import (
 )
 from products.warehouse_sources.sources.aws_budgets.source import AwsBudgetsSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
+from products.warehouse_sources.sources.sdk.testing import (
+    DriveResult,
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    activate_safe_point,
+    scripted_network,
+    source_inputs,
+)
 
 LOGGER = structlog.get_logger()
 CREDENTIALS = Credentials("key", "secret")
@@ -388,6 +398,221 @@ class TestGetFanoutRows:
         assert manager.cleared is True
 
 
+ACTION_A = "11111111-1111-1111-1111-111111111111"
+ACTION_B = "22222222-2222-2222-2222-222222222222"
+ACTION_Z = "99999999-9999-9999-9999-999999999999"
+
+
+def action_history(
+    timestamp: int, event_type: str, status: str, action_id: str = ACTION_A, budget_name: str = "daily-usage"
+) -> dict[str, Any]:
+    return {
+        "Timestamp": timestamp,
+        "EventType": event_type,
+        "Status": status,
+        "ActionHistoryDetails": {
+            "Message": f"{event_type} {status}",
+            "Action": {
+                "ActionId": action_id,
+                "BudgetName": budget_name,
+                "NotificationType": "ACTUAL",
+                "ActionType": "APPLY_IAM_POLICY",
+                "ActionThreshold": {"ActionThresholdValue": 80.0, "ActionThresholdType": "PERCENTAGE"},
+                "Definition": {"IamActionDefinition": {"PolicyArn": "arn:aws:iam::aws:policy/Deny", "Roles": ["r"]}},
+                "ExecutionRoleArn": "arn:aws:iam::123456789012:role/budgets-action",
+                "ApprovalModel": "MANUAL",
+                "Status": status,
+                "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops@example.com"}],
+            },
+        },
+    }
+
+
+STS_IDENTITY = (
+    "<GetCallerIdentityResponse><GetCallerIdentityResult>"
+    f"<Account>{ACCOUNT_ID}</Account>"
+    "</GetCallerIdentityResult></GetCallerIdentityResponse>"
+).encode()
+
+# Listed out of order: the walk sorts by budget name, so `daily-usage` comes first.
+ACTION_LISTING: dict[Optional[str], dict[str, Any]] = {
+    None: {"Actions": [{"ActionId": ACTION_B, "BudgetName": "monthly-cost"}], "NextToken": "actions-2"},
+    "actions-2": {"Actions": [{"ActionId": ACTION_A, "BudgetName": "daily-usage"}]},
+}
+
+ACTION_HISTORIES: dict[tuple[str, Optional[str]], ScriptedResponse] = {
+    (ACTION_A, None): ScriptedResponse(
+        json={"ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY")], "NextToken": "history-2"}
+    ),
+    (ACTION_A, "history-2"): ScriptedResponse(
+        json={"ActionHistories": [action_history(APRIL_1, "EXECUTE_ACTION", "EXECUTION_SUCCESS")]}
+    ),
+    (ACTION_B, None): ScriptedResponse(json={"ActionHistories": []}),
+}
+
+
+def budgets_vendor(
+    listing: dict[Optional[str], dict[str, Any]],
+    histories: dict[tuple[str, Optional[str]], ScriptedResponse],
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if "x-amz-target" not in request.headers:
+            return ScriptedResponse(body=STS_IDENTITY)
+        payload = request.json()
+        operation = request.headers["x-amz-target"].rsplit(".", 1)[-1]
+        if operation == "DescribeBudgetActionsForAccount":
+            return ScriptedResponse(json=listing[payload.get("NextToken")])
+        assert operation == "DescribeBudgetActionHistories"
+        return histories[(payload["ActionId"], payload.get("NextToken"))]
+
+    return respond
+
+
+def history_requests(result: DriveResult) -> list[tuple[str, str, Optional[str]]]:
+    return [
+        (body["BudgetName"], body["ActionId"], body.get("NextToken"))
+        for request in result.requests
+        if request.headers.get("x-amz-target", "").endswith(".DescribeBudgetActionHistories")
+        for body in [request.json()]
+    ]
+
+
+def action_histories_config() -> AwsBudgetsSourceConfig:
+    return AwsBudgetsSourceConfig.from_dict(
+        {"aws_access_key_id": "AKIAEXAMPLE", "aws_secret_access_key": "example-secret"}
+    )
+
+
+def run_action_histories(
+    histories: dict[tuple[str, Optional[str]], ScriptedResponse] = ACTION_HISTORIES,
+    resume_state: Optional[AwsBudgetsResumeConfig] = None,
+) -> DriveResult:
+    return SourceDriver(AwsBudgetsSource(), action_histories_config()).run(
+        "budget_action_histories", budgets_vendor(ACTION_LISTING, histories), resume_state=resume_state
+    )
+
+
+class TestActionHistories:
+    def test_every_action_is_walked_in_sorted_order_with_each_cursor_committed_with_its_page(self) -> None:
+        result = run_action_histories()
+
+        assert result.raised is None
+        assert history_requests(result) == [
+            ("daily-usage", ACTION_A, None),
+            ("daily-usage", ACTION_A, "history-2"),
+            ("monthly-cost", ACTION_B, None),
+        ]
+        assert all(
+            "TimePeriod" not in request.json() for request in result.requests if "x-amz-target" in request.headers
+        )
+        # The last cursor marks the last action complete, so a hand-off after the final page
+        # reads nothing again on a table that a resumed full refresh appends to.
+        assert result.committed_states == [
+            AwsBudgetsResumeConfig(next_token="history-2", budget_name="daily-usage", action_id=ACTION_A),
+            AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True),
+            AwsBudgetsResumeConfig(budget_name="monthly-cost", action_id=ACTION_B, action_complete=True),
+        ]
+        assert result.final_state is None
+        assert result.rows[1] == {
+            "budget_name": "daily-usage",
+            "action_id": ACTION_A,
+            "timestamp": dt.datetime(2024, 4, 1, tzinfo=dt.UTC),
+            "event_type": "EXECUTE_ACTION",
+            "status": "EXECUTION_SUCCESS",
+            "message": "EXECUTE_ACTION EXECUTION_SUCCESS",
+            "action_type": "APPLY_IAM_POLICY",
+            "notification_type": "ACTUAL",
+            "action_threshold_value": 80.0,
+            "action_threshold_type": "PERCENTAGE",
+            "definition": {"IamActionDefinition": {"PolicyArn": "arn:aws:iam::aws:policy/Deny", "Roles": ["r"]}},
+            "execution_role_arn": "arn:aws:iam::123456789012:role/budgets-action",
+            "approval_model": "MANUAL",
+            "action_status": "EXECUTION_SUCCESS",
+            "subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops@example.com"}],
+        }
+
+    @pytest.mark.parametrize(
+        "resume_state,expected",
+        [
+            (
+                AwsBudgetsResumeConfig(next_token="history-2", budget_name="daily-usage", action_id=ACTION_A),
+                [("daily-usage", ACTION_A, "history-2"), ("monthly-cost", ACTION_B, None)],
+            ),
+            (
+                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True),
+                [("monthly-cost", ACTION_B, None)],
+            ),
+            (AwsBudgetsResumeConfig(budget_name="monthly-cost", action_id=ACTION_B, action_complete=True), []),
+            # An action deleted between attempts: the walk continues after its place, never before it.
+            (
+                AwsBudgetsResumeConfig(next_token="history-9", budget_name="daily-usage", action_id=ACTION_Z),
+                [("monthly-cost", ACTION_B, None)],
+            ),
+            (
+                AwsBudgetsResumeConfig(budget_name="zzz-deleted", action_id=ACTION_A, action_complete=True),
+                [],
+            ),
+            # A cursor without an action, as the budget fan-outs save, starts the walk at the beginning.
+            (
+                AwsBudgetsResumeConfig(next_token="page-9", budget_name="daily-usage"),
+                [
+                    ("daily-usage", ACTION_A, None),
+                    ("daily-usage", ACTION_A, "history-2"),
+                    ("monthly-cost", ACTION_B, None),
+                ],
+            ),
+        ],
+    )
+    def test_a_resume_continues_after_the_saved_action_and_page(
+        self, resume_state: AwsBudgetsResumeConfig, expected: list[tuple[str, str, Optional[str]]]
+    ) -> None:
+        result = run_action_histories(
+            {**ACTION_HISTORIES, (ACTION_A, "history-2"): ScriptedResponse(json={"ActionHistories": []})},
+            resume_state=resume_state,
+        )
+
+        assert result.raised is None
+        assert history_requests(result) == expected
+
+    def test_a_long_action_listing_reaches_a_safe_point_after_each_page(self) -> None:
+        page_count = 5
+        listing: dict[Optional[str], dict[str, Any]] = {}
+        for page in range(page_count):
+            body: dict[str, Any] = {"Actions": [{"ActionId": f"{page:036d}", "BudgetName": "monthly-cost"}]}
+            if page + 1 < page_count:
+                body["NextToken"] = f"actions-{page + 1}"
+            listing[None if page == 0 else f"actions-{page}"] = body
+        histories: dict[tuple[str, Optional[str]], ScriptedResponse] = {
+            (f"{page:036d}", None): ScriptedResponse(json={"ActionHistories": []}) for page in range(page_count)
+        }
+
+        source = AwsBudgetsSource()
+        inputs = source_inputs("budget_action_histories")
+        manager = source.get_resumable_source_manager(inputs)
+        with (
+            scripted_network(budgets_vendor(listing, histories)) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            response = source.source_for_pipeline(action_histories_config(), manager, inputs)
+            items = response.items()
+            assert isinstance(items, Iterator)
+            assert list(items) == []
+            assert len(network.requests_log) == 1 + 2 * page_count
+            assert network.longest_run_without_progress <= 3
+
+    def test_an_action_deleted_after_listing_is_skipped_and_marked_complete(self) -> None:
+        not_found = ScriptedResponse(status=400, json={"__type": "NotFoundException", "message": "gone"})
+
+        result = run_action_histories({**ACTION_HISTORIES, (ACTION_A, None): not_found})
+
+        assert result.raised is None
+        assert result.rows == []
+        assert history_requests(result) == [("daily-usage", ACTION_A, None), ("monthly-cost", ACTION_B, None)]
+        assert result.committed_states[0] == AwsBudgetsResumeConfig(
+            budget_name="daily-usage", action_id=ACTION_A, action_complete=True
+        )
+
+
 class TestValidateCredentials:
     def test_missing_credentials_short_circuit_without_a_request(self) -> None:
         config = AwsBudgetsSourceConfig.from_dict({"aws_access_key_id": "", "aws_secret_access_key": "secret"})
@@ -475,6 +700,24 @@ class TestProbeEndpointPermissions:
             reasons = probe_endpoint_permissions(CREDENTIALS, ["budgets"])
 
         assert reasons == {"budgets": "The connected IAM user or role is not allowed to read this table"}
+
+    def test_a_denied_action_history_call_names_the_problem(self) -> None:
+        # Listing actions and reading their history are separate IAM actions.
+        def respond(_session: Any, _credentials: Any, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            if operation == "DescribeBudgetActionsForAccount":
+                return {"Actions": [{"ActionId": ACTION_A, "BudgetName": "monthly-cost"}]}
+            assert payload["ActionId"] == ACTION_A
+            raise AwsBudgetsError("AWS Budgets request failed: AccessDeniedException - denied")
+
+        with (
+            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
+            mock.patch.object(aws_budgets, "send_operation", side_effect=respond),
+        ):
+            reasons = probe_endpoint_permissions(CREDENTIALS, ["budget_action_histories"])
+
+        assert reasons == {
+            "budget_action_histories": "The connected IAM user or role is not allowed to read this table"
+        }
 
     @pytest.mark.parametrize(
         "failure",

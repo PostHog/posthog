@@ -1,56 +1,87 @@
 import './ContentTile.css'
 
 import clsx from 'clsx'
-import { type CSSProperties, useMemo } from 'react'
+import { type CSSProperties, useEffect, useMemo, useState } from 'react'
 
-import { IconInfo } from '@posthog/icons'
+import { IconWarning } from '@posthog/icons'
 import {
     Card,
     CardContent,
+    CardDescription,
     CardFooter,
     CardHeader,
     CardTitle,
-    Tooltip,
-    TooltipContent,
-    TooltipTrigger,
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
 } from '@posthog/quill'
 
+import { ActionContextMenu, hasMenuActions } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
+import { AppearanceScope } from '../../panels/core/appearance'
+import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
-import { PanelErrorBoundary } from '../../panels/core/PanelErrorBoundary'
-import { type SavedPanel } from '../../panels/core/panelSchema'
+import { type SavedPanel, shownDescription } from '../../panels/core/panelSchema'
 import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
+import { TileBackgroundContext } from '../../panels/core/tileBackground'
+import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
+import { DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
-import { NO_BACKGROUND, showsBorder, tileBackgroundColor } from './tileAppearance'
-import { TileContextMenu, hasTileMenu } from './TileContextMenu'
-import { isPartShown } from './tileParts'
-
-export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
+import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
+import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
 
 const NO_ACTIONS: MenuAction[] = []
 
 function cardLook(
     panel: SavedPanel,
-    customizations: TileCustomization[]
+    customizations: TileCustomization[],
+    fromPanel: string | null
 ): { className: string; style: CSSProperties | undefined } {
-    const color = tileBackgroundColor(panel, customizations)
-    const tint = color === NO_BACKGROUND ? null : color
+    const color = fromPanel ?? tileBackgroundColor(panel, customizations)
     return {
-        className: clsx(
-            color === NO_BACKGROUND && 'dash-ContentTile--no-background',
-            !showsBorder(panel) && 'dash-ContentTile--no-border',
-            tint && 'dash-ContentTile--tinted'
-        ),
-        // A saved color can be any CSS color, so no class can carry it.
-        style: tint ? ({ '--dv2-tile-background-color': tint } as CSSProperties) : undefined,
+        className: clsx(!showsBorder(panel) && 'dash-ContentTile--no-border'),
+        style: tileBackgroundStyle(color),
     }
+}
+
+function heightAnimates(): boolean {
+    return (
+        typeof CSS !== 'undefined' &&
+        CSS.supports?.('interpolate-size', 'allow-keywords') === true &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
 }
 
 /**
  * One panel in its card: header, body and footer. It reads no dashboard, so a page can render a single panel on
  * its own. Inside a dashboard, `DashboardContentTile` passes both kinds of actions.
  */
+// A popover rather than a tooltip, so each problem gets its own line and the text can be selected and copied.
+function WarningIcon({ warning }: { warning: TileWarning }): JSX.Element {
+    return (
+        <Popover>
+            <PopoverTrigger
+                openOnHover
+                render={<button type="button" className="dash-ContentTile__warning-icon" aria-label={warning.title} />}
+            >
+                <IconWarning />
+            </PopoverTrigger>
+            <PopoverContent align="start" className="dash-ContentTile__warning gap-2">
+                <span className="dash-ContentTile__warning-title">{warning.title}</span>
+                <ul className="dash-ContentTile__warning-list">
+                    {warning.items.map(({ label, detail }) => (
+                        <li key={label}>
+                            <span className="dash-ContentTile__warning-title">{label}</span>
+                            <span className="dash-ContentTile__warning-detail">{`: ${detail}`}</span>
+                        </li>
+                    ))}
+                </ul>
+            </PopoverContent>
+        </Popover>
+    )
+}
+
 export function ContentTile({
     panel,
     panels,
@@ -72,75 +103,115 @@ export function ContentTile({
 }): JSX.Element {
     const definition = findPanel(panels, panel.type)
     const slots = panelSlots(definition)
-    const showHeader = isPartShown(panel, 'header', slots)
+    const hasHeader = hasPart(panel, 'header', slots)
+    const showHeader = hasHeader && showsPart(panel, 'header')
+    // A hidden header unmounts once its animation ends, so a dashboard of headerless tiles carries no header markup.
+    const [headerMounted, setHeaderMounted] = useState(showHeader)
+    const [headerEntering, setHeaderEntering] = useState(false)
+    if (showHeader && !headerMounted) {
+        setHeaderMounted(true)
+        setHeaderEntering(true)
+    }
+    // Without a height transition no transitionend fires, so the header unmounts straight away.
+    useEffect(() => {
+        if (!showHeader && headerMounted && !heightAnimates()) {
+            setHeaderMounted(false)
+            setHeaderEntering(false)
+        }
+    }, [showHeader, headerMounted])
     const showFooter = isPartShown(panel, 'footer', slots)
-    const look = cardLook(panel, definition?.allowedCustomizations ?? [])
+    const [backgroundFromPanel, setBackgroundFromPanel] = useState<string | null>(null)
+    const [warning, setWarning] = useState<TileWarning | null>(null)
+    const look = cardLook(panel, definition?.allowedCustomizations ?? [], backgroundFromPanel)
+    const { mode: descriptionMode, text: description } = shownDescription(panel)
     const HeaderExtra = definition?.HeaderExtra
     const Footer = definition?.Footer
     // Placement goes first so the slideshow stays above the image download in the shared view group.
     const menu = useMemo(() => [...placementActions, ...actions], [actions, placementActions])
-    const hasMenu = hasTileMenu(menu)
+    const hasMenu = hasMenuActions(menu)
 
     return (
-        <TileContextMenu actions={menu}>
-            <Card
-                size="sm"
-                // A tile without a header has no title bar, so the whole tile is what it is dragged by.
-                className={clsx(
-                    'dash-ContentTile',
-                    look.className,
-                    editable && !showHeader && 'TileGrid__handle',
-                    definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
-                )}
-                style={look.style}
-            >
-                {showHeader && (
-                    <CardHeader className={clsx(editable && 'TileGrid__handle')}>
-                        <CardTitle className="flex items-center gap-1 min-w-0">
-                            <span className="TileGrid__text truncate">{panel.title}</span>
-                            {panel.description && (
-                                <Tooltip>
-                                    <TooltipTrigger
-                                        render={
-                                            <span
-                                                tabIndex={0}
-                                                className="inline-flex shrink-0 text-muted-foreground"
-                                                aria-label={panel.description}
-                                            />
-                                        }
-                                    >
-                                        <IconInfo />
-                                    </TooltipTrigger>
-                                    <TooltipContent className="max-w-80">{panel.description}</TooltipContent>
-                                </Tooltip>
+        <ActionContextMenu actions={menu}>
+            <AppearanceScope themeId={panel.appearance?.colorTheme}>
+                <Card
+                    size="sm"
+                    // A tile without a header has no title bar, so the whole tile is what it is dragged by.
+                    className={clsx(
+                        'dash-ContentTile',
+                        look.className,
+                        editable && !showHeader && 'TileGrid__handle',
+                        definition?.showOnInteractiveOnly(panel) && INTERACTIVE_ONLY_CLASS
+                    )}
+                    style={look.style}
+                >
+                    {hasHeader && (showHeader || headerMounted) && (
+                        <CardHeader
+                            className={clsx(
+                                editable && showHeader && 'TileGrid__handle',
+                                headerEntering && 'dash-ContentTile__header--entering',
+                                !showHeader && 'dash-ContentTile__header--hidden'
                             )}
-                        </CardTitle>
-                        {(HeaderExtra || hasMenu) && (
-                            <TileActions menu={hasMenu}>
-                                {HeaderExtra && (
-                                    <PanelErrorBoundary panel={panel} fallback={null}>
-                                        <HeaderExtra panel={panel} />
-                                    </PanelErrorBoundary>
+                            onTransitionEnd={(event) => {
+                                if (
+                                    !showHeader &&
+                                    event.target === event.currentTarget &&
+                                    event.propertyName === 'height'
+                                ) {
+                                    setHeaderMounted(false)
+                                    setHeaderEntering(false)
+                                }
+                            }}
+                        >
+                            <CardTitle className="dash-ContentTile__title">
+                                <span className="dash-ContentTile__title-text TileGrid__text">{panel.title}</span>
+                                {description && descriptionMode === 'icon' && (
+                                    <DescriptionIcon description={description} />
                                 )}
-                            </TileActions>
-                        )}
-                    </CardHeader>
-                )}
-                {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
-                <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
-                    <PanelView panel={panel} definition={definition} setConfig={setConfig} />
-                </CardContent>
-                {showFooter && (
-                    // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
-                    <CardFooter className="dash-ContentTile__footer flex shrink-0 items-center gap-2 min-w-0 text-xs text-secondary">
-                        {Footer && (
-                            <PanelErrorBoundary panel={panel} fallback={null}>
-                                <Footer panel={panel} />
-                            </PanelErrorBoundary>
-                        )}
-                    </CardFooter>
-                )}
-            </Card>
-        </TileContextMenu>
+                                {warning && <WarningIcon warning={warning} />}
+                            </CardTitle>
+                            {description && (
+                                <CardDescription
+                                    className={clsx(
+                                        'dash-ContentTile__description TileGrid__text',
+                                        descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
+                                    )}
+                                    title={description}
+                                >
+                                    {description}
+                                </CardDescription>
+                            )}
+                            {(HeaderExtra || hasMenu) && (
+                                <TileActions menu={hasMenu}>
+                                    {HeaderExtra && (
+                                        <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
+                                            <HeaderExtra panel={panel} />
+                                        </ErrorBoundary>
+                                    )}
+                                </TileActions>
+                            )}
+                        </CardHeader>
+                    )}
+                    {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
+                    <CardContent className="dash-ContentTile__body">
+                        <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
+                            {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
+                            <TileWarningContext.Provider value={showHeader ? setWarning : null}>
+                                <PanelView panel={panel} definition={definition} setConfig={setConfig} />
+                            </TileWarningContext.Provider>
+                        </TileBackgroundContext.Provider>
+                    </CardContent>
+                    {showFooter && (
+                        // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
+                        <CardFooter className="dash-ContentTile__footer">
+                            {Footer && (
+                                <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
+                                    <Footer panel={panel} />
+                                </ErrorBoundary>
+                            )}
+                        </CardFooter>
+                    )}
+                </Card>
+            </AppearanceScope>
+        </ActionContextMenu>
     )
 }

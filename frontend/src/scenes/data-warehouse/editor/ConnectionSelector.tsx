@@ -5,6 +5,7 @@ import { newInternalTab } from 'lib/utils/newInternalTab'
 
 import {
     type ConnectionSelectOption,
+    type ConnectionSelectorConfig,
     POSTHOG_WAREHOUSE,
 } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 
@@ -16,10 +17,20 @@ const sourceIcon = (src: string): JSX.Element => (
 
 interface ConnectionSelectorProps {
     tabId: string
+    connectionSelectorConfig?: ConnectionSelectorConfig
 }
 
-export function ConnectionSelector({ tabId }: ConnectionSelectorProps): JSX.Element | null {
-    const { value, groups, showManagedTrino, managedTrinoDisabledReason, select } = useConnectionSelectorState(tabId)
+export function ConnectionSelector({ tabId, connectionSelectorConfig }: ConnectionSelectorProps): JSX.Element | null {
+    const {
+        value,
+        groups,
+        showManagedTrino,
+        managedTrinoDisabledReason,
+        restricted,
+        selectedOptionDisabled,
+        loadConnectionOptions,
+        select,
+    } = useConnectionSelectorState(tabId, connectionSelectorConfig)
 
     return (
         <LemonSelect
@@ -32,6 +43,11 @@ export function ConnectionSelector({ tabId }: ConnectionSelectorProps): JSX.Elem
             className="flex-1 min-w-0"
             truncateText={{ maxWidthClass: 'max-w-full' }}
             value={value}
+            menu={{
+                className: restricted ? 'ph-no-capture' : undefined,
+                onVisibilityChange: (visible) => visible && loadConnectionOptions(),
+            }}
+            status={selectedOptionDisabled ? 'danger' : undefined}
             onChange={select}
             options={groups.map((group) => ({
                 options: group.options.flatMap((option) => {
@@ -66,6 +82,7 @@ function toLemonSelectOption(option: ConnectionSelectOption): LemonSelectOption<
         label: option.label,
         icon,
         hidden: option.hidden,
+        disabledReason: option.disabledReason ?? (option.disabled ? 'Loading connections' : undefined),
         sideAction: option.managementUrl
             ? {
                   onClick: () => newInternalTab(option.managementUrl),

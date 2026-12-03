@@ -1924,6 +1924,10 @@ export type TrendsFilter = {
     legendPosition?: 'top' | 'bottom' | 'left' | 'right'
     /** @default false */
     showAlertThresholdLines?: boolean
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot,
+     * or a line only for the badge being hovered.
+     * @default markers */
+    annotationsStyle?: 'markers' | 'lines' | 'hover'
     breakdown_histogram_bin_count?: number // TODO: fully move into BreakdownFilter
     // The aggregation-axis description below is duplicated, intentionally and divergently, on
     // `AssistantTrendsFilter` in schema-assistant-queries.ts. The assistant copy is deliberately
@@ -3869,6 +3873,8 @@ export type WebAnalyticsSampling = {
 export interface WebAnalyticsQueryModifiers {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean
 }
 
 interface WebAnalyticsQueryBase<R extends Record<string, any>> extends DataNode<R> {
@@ -7200,6 +7206,7 @@ export type ExperimentExposureHealthFindingActionKind =
     | 'adjust_distribution'
     | 'use_first_seen_variant'
     | 'move_start_date'
+    | 'show_setup_code'
 
 /** A problem that a health check found in the exposure answer. Same shape as the experiment's `health.findings`. */
 export interface ExperimentExposureHealthFinding {
@@ -7297,6 +7304,8 @@ export interface ExperimentExposureHealthCheck {
     values?: Record<string, string | number | boolean | null>
     /** How the check decides, the same for every experiment. Null for a check without a numeric rule. Missing on an answer cached before the field existed. */
     rule?: ExperimentExposureHealthCheckRule | null
+    /** The end of the data that the check read, in UTC: the end of the exposures that the answer counts, or the time of the check for a check that reads only settings. Precomputed exposures of the current day end at the time of their last build. A cached answer keeps the time of its calculation. Null on an answer cached before the field existed. @format date-time */
+    as_of?: string | null
 }
 
 export interface ExperimentExposureQueryResponse {

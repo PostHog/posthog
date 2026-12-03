@@ -51,6 +51,20 @@ class TestMuxValidateCredentials:
         assert {request.path for request in network.requests_log} == {"/video/v1/assets"}
         assert {request.param("limit") for request in network.requests_log} == {"1"}
 
+    @parameterized.expand(
+        [
+            ("delivery_usage", "/video/v1/delivery-usage"),
+            ("metric_overall", "/data/v1/metrics/views/overall"),
+            ("incidents", "/data/v1/incidents"),
+        ]
+    )
+    def test_schema_probe_uses_a_path_without_placeholders(self, schema_name: str, expected_path: str) -> None:
+        with scripted_network([ScriptedResponse(status=200)]) as network:
+            ok, _msg = MuxSource().validate_credentials(_config(), team_id=1, schema_name=schema_name)
+
+        assert ok is True
+        assert [request.path for request in network.requests_log] == [expected_path]
+
 
 class TestMuxNonRetryableErrors:
     @parameterized.expand(

@@ -212,11 +212,16 @@ class TestWelcomeCommand:
     def test_set_is_limited_to_admins(self, mock_info, is_admin, expected_mode, expected_text):
         mock_info.return_value = _slack_user_info(is_admin=is_admin)
 
-        text = self._dispatch(RulesCommand(action="welcome_set", welcome_mode=ChannelWelcomeMode.OFF))
+        with patch("products.slack_app.backend.services.commands.capture_setting_changed") as captured:
+            text = self._dispatch(RulesCommand(action="welcome_set", welcome_mode=ChannelWelcomeMode.OFF))
 
         row = SlackSettings.objects.filter(slack_workspace_id="T_WS", slack_user_id__isnull=True).first()
         assert (row.channel_welcome_mode if row else None) == expected_mode
         assert expected_text in text
+        changes = [
+            (call.kwargs["setting"], call.kwargs["value"], call.kwargs["source"]) for call in captured.call_args_list
+        ]
+        assert changes == ([("channel_welcome", expected_mode, "command")] if expected_mode else [])
 
     def test_show_reports_the_stored_mode(self):
         SlackSettings.objects.create(slack_workspace_id="T_WS", slack_user_id=None, channel_welcome_mode="inviter")

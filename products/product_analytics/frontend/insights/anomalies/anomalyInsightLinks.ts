@@ -8,8 +8,14 @@ export function appPath(url: string): string {
     return `${parsed.pathname}${parsed.search}${parsed.hash}`
 }
 
+/** The short ID of the insight the link points to. Null when the link names no insight. */
+export function insightShortIdFromUrl(insightUrl: string): InsightShortId | null {
+    const shortId = new URL(insightUrl, window.location.origin).pathname.match(/\/insights\/([^/]+)\/?$/)?.[1]
+    return shortId ? (shortId as InsightShortId) : null
+}
+
 /** Opens the new alert form on the insight the link points to. Null when the link names no insight. */
 export function newAlertPath(insightUrl: string): string | null {
-    const shortId = new URL(insightUrl, window.location.origin).pathname.match(/\/insights\/([^/]+)\/?$/)?.[1]
-    return shortId ? urls.insightAlert(shortId as InsightShortId, 'new') : null
+    const shortId = insightShortIdFromUrl(insightUrl)
+    return shortId ? urls.insightAlert(shortId, 'new') : null
 }

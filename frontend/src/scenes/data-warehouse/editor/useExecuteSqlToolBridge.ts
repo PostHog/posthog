@@ -14,8 +14,9 @@ import { sqlEditorLogic } from './sqlEditorLogic'
 const EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS = 150
 
 export function useExecuteSqlToolBridge(tabId: string, active: boolean): Omit<UseMaxToolOptions, 'active'> {
-    const { queryInput, sourceQuery } = useValues(sqlEditorLogic)
-    const { setSourceQuery, setSuggestedQueryInput, reportAIQueryPromptOpen } = useActions(sqlEditorLogic)
+    const logic = sqlEditorLogic({ tabId })
+    const { queryInput, sourceQuery } = useValues(logic)
+    const { setSourceQuery, setSuggestedQueryInput, reportAIQueryPromptOpen } = useActions(logic)
 
     const debouncedMaxToolQueryInput = useDebouncedValue(queryInput, EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS)
     const debouncedMaxToolSourceQuery = useDebouncedValue(sourceQuery, EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS)

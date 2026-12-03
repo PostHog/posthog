@@ -19,7 +19,7 @@ const CdpFunctionsCreateSchema = () => {
             'Source code for the function. For most types this is Hog code; for site_destination and site_app types this is TypeScript. Required if no template_id is provided.'
         ),
         enabled: HogFunctionsCreateBody.shape['enabled'].describe(
-            'Omit this, or set it to false, when type is destination. Creating a destination with enabled=true is rejected. Always set type: a create without one counts as a destination here too. Test the destination with cdp-functions-invocations-create, then enable it with cdp-functions-partial-update. Other types, like internal_destination, can be created enabled.'
+            'A destination is always created disabled, even with enabled=true. Always set type: a create without one counts as a destination here too. Test the destination with cdp-functions-invocations-create, then enable it with cdp-functions-partial-update. Other types, like internal_destination, can be created enabled.'
         ),
         execution_order: HogFunctionsCreateBody.shape['execution_order'].describe(
             'Execution priority for transformation functions (lower runs first). Only applies to type=transformation. If omitted, the function is appended at the end.'
@@ -473,6 +473,9 @@ const cdpFunctionsRestoreRevision = (): ToolBase<
         const body: Record<string, unknown> = {}
         if (params.overwrite !== undefined) {
             body['overwrite'] = params.overwrite
+        }
+        if (params.expected_draft_updated_at !== undefined) {
+            body['expected_draft_updated_at'] = params.expected_draft_updated_at
         }
         const result = await context.api.request<Schemas.HogFunction>({
             method: 'POST',

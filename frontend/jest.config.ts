@@ -86,10 +86,13 @@ function rootDirectories(): string[] {
     return [
         '<rootDir>/src',
         '<rootDir>/bin',
+        '<rootDir>/plugins',
         '<rootDir>/../products',
+        '<rootDir>/../packages/quill/packages/blocks/src',
         '<rootDir>/../packages/quill/packages/charts/src',
         '<rootDir>/../packages/quill/packages/components/src',
         '<rootDir>/../packages/quill/packages/primitives/src',
+        '<rootDir>/../packages/quill/packages/quill/src',
         '<rootDir>/../packages/quill/packages/tokens/src',
         '<rootDir>/../packages/llm-normalizer/src',
         '<rootDir>/../common/esbuilder',

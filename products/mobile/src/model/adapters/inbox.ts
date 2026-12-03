@@ -50,6 +50,7 @@ export function inboxFromReports(reports: readonly SignalReportApi[]): InboxItem
             id: report.id,
             reportId: report.id,
             title: displayTitle(report.title, 'Untitled report'),
+            description: report.summary_lead?.trim() || undefined,
             sourceProduct,
             sourceLabel: sourceInfo(sourceProduct).label,
             sources: report.source_products,

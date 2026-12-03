@@ -37,7 +37,6 @@ from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.tag import Tag
 from posthog.models.tagged_item import TaggedItem
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -50,6 +49,7 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.surveys.backend.models import Survey
 
 
@@ -3587,6 +3587,52 @@ class TestFileSystemInputValidationAPI(APIBaseTest):
         self.assertEqual(FileSystem.objects.get(id=item_id).path, "Demo/Deep/Item")
         self.assertTrue(FileSystem.objects.filter(team=self.team, path="Demo/Deep", type="folder").exists())
 
+    @parameterized.expand(
+        [
+            ("rejects_a_taken_path", True, "Finance", status.HTTP_409_CONFLICT, ["Finance", "Growth", "Growth/Flag"]),
+            (
+                "renames_to_a_free_path",
+                True,
+                "Marketing",
+                status.HTTP_200_OK,
+                ["Finance", "Marketing", "Marketing/Flag"],
+            ),
+            ("merges_by_default", False, "Finance", status.HTTP_200_OK, ["Finance", "Finance/Flag"]),
+        ]
+    )
+    def test_move_folder_with_reject_merge(
+        self, _name: str, reject_merge: bool, new_path: str, expected_status: int, expected_paths: list[str]
+    ) -> None:
+        folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Finance", type="folder", created_by=self.user)
+
+        response = self.client.post(
+            f"{self.url}{folder.pk}/move/", {"new_path": new_path, "reject_merge": reject_merge}
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_409_CONFLICT:
+            self.assertEqual(response.json()["code"], "folder_exists")
+        self.assertEqual(
+            sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)), expected_paths
+        )
+
+    @patch("posthog.api.file_system.file_system.FileSystemViewSet._reject_folder_at", return_value=None)
+    def test_move_folder_with_reject_merge_rejects_a_path_taken_after_the_check(self, _mock: MagicMock) -> None:
+        folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Finance", type="folder", created_by=self.user)
+
+        response = self.client.post(f"{self.url}{folder.pk}/move/", {"new_path": "Finance", "reject_merge": True})
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.json())
+        self.assertEqual(response.json()["code"], "folder_exists")
+        self.assertEqual(
+            sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)),
+            ["Finance", "Growth", "Growth/Flag"],
+        )
+
     def test_move_to_a_blank_path_is_rejected(self):
         item_id = self.client.post(self.url, {"path": "Start", "type": "doc"}).json()["id"]
 
@@ -3714,6 +3760,12 @@ class TestFileSystemReadsAtScale(APIBaseTest):
             cursor.execute("ANALYZE posthog_filesystem, posthog_filesystemviewlog, posthog_dashboarditem")
 
     def _tree_rows_read(self, action: str, params: dict[str, str]) -> int:
+        # The planner must see the rows this transaction inserted. When autoanalyze last saw the tree
+        # empty, it scans the whole table however large the project has grown, and the read count then
+        # says nothing about the query. Fresh statistics make the measurement independent of the tests
+        # that ran before.
+        with connection.cursor() as cursor:
+            cursor.execute("ANALYZE posthog_filesystem, posthog_filesystemviewlog")
         before = self._tree_rows_read_in_this_transaction()
         response = self.client.get(f"/api/projects/{self.team.id}/file_system/{action}", params)
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
