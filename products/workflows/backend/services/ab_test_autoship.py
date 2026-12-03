@@ -19,7 +19,7 @@ from posthog.models import Team, User
 from posthog.user_permissions import user_can_access_team
 
 from products.workflows.backend.models import HogFlow
-from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, ab_tests_enabled
+from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, ab_test_metrics_hash, ab_tests_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -97,7 +97,7 @@ def autoship_workflow_ab_tests(now: datetime) -> Iterator[ShippedTest]:
                 continue
             try:
                 with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.AB_TEST_AUTOSHIP, team_id=flow.team_id):
-                    result = _autoship(flow, experiment_id, holdout, now)
+                    result = _autoship(flow, experiment_id, holdout, config.get("metrics_hash"), now)
             except Exception as error:
                 # The test keeps its split until a later run ships it, so error tracking is where a stuck one shows.
                 capture_exception(
@@ -118,7 +118,9 @@ def _refused_key(experiment_id: int) -> str:
     return f"workflow_ab_test_autoship_refused:{experiment_id}"
 
 
-def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -> ShippedTest | None:
+def _autoship(
+    flow: HogFlow, experiment_id: int, holdout: bool, metrics_hash: str | None, now: datetime
+) -> ShippedTest | None:
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
     from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
@@ -163,6 +165,9 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     try:
         # Experiments checks only the flag's access, which a creator keeps after losing the project.
         if creator is None or not user_can_access_team(creator, flow.team):
+            raise PermissionDenied()
+        # Someone who edits the metrics would ship as the creator on a test the creator didn't define.
+        if ab_test_metrics_hash(current.metrics or [], current.metrics_secondary or []) != metrics_hash:
             raise PermissionDenied()
         ship_variant(
             team=flow.team,

@@ -27,6 +27,7 @@ from products.approvals.backend.exceptions import ApprovalRequired, PolicyConfli
 from products.experiments.backend.facade.experiments import get_experiment
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_test_autoship import MetricResult, autoship_workflow_ab_tests, pick_winner
+from products.workflows.backend.services.ab_tests import ab_test_metrics_hash
 from products.workflows.backend.tasks.ab_tests import (
     SCAN_LOCK_KEY,
     autoship_workflow_ab_tests_task,
@@ -154,10 +155,18 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         return response.json()["id"]
 
     def _flow(self, experiment_id: int, *, holdout: bool) -> None:
+        # Go-live stores a hash of the metrics it launched with.
+        experiment = get_experiment(team=self.team, experiment_id=experiment_id)
+        assert experiment is not None
+        metrics_hash = ab_test_metrics_hash(experiment.metrics or [], experiment.metrics_secondary or [])
         # Control sends an email, and the test branch either sends its own or goes straight to the exit.
         actions: list[dict[str, Any]] = [
             {"id": "trigger", "type": "trigger", "config": {}},
-            {"id": "split", "type": "ab_test", "config": {"experiment_id": experiment_id, "holdout": holdout}},
+            {
+                "id": "split",
+                "type": "ab_test",
+                "config": {"experiment_id": experiment_id, "holdout": holdout, "metrics_hash": metrics_hash},
+            },
             {"id": "email_a", "type": "function_email", "config": {}},
             {"id": "email_b", "type": "function_email", "config": {}},
             {"id": "exit", "type": "exit", "config": {}},
@@ -213,6 +222,7 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
                 "flipped",
                 None,
             ),
+            ("a primary goal edited after launch stays running", True, False, "fine", False, "edited", None),
             (
                 "a decisive lift whose interval crosses zero ships the challenger",
                 True,
@@ -240,6 +250,15 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/experiments/{experiment_id}/ship_variant/",
                 {"variant_key": "control", "conclusion": "stopped_early"},
+                format="json",
+            )
+            assert response.status_code == 200, response.json()
+        if primary == "edited":
+            experiment = get_experiment(team=self.team, experiment_id=experiment_id)
+            assert experiment is not None and experiment.metrics
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/experiments/{experiment_id}/",
+                {"metrics": [{**experiment.metrics[0], "goal": "decrease"}]},
                 format="json",
             )
             assert response.status_code == 200, response.json()
