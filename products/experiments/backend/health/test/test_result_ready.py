@@ -16,25 +16,36 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFinding,
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingCode,
+    ExperimentHealthFlagChangeKind,
     ExperimentHealthReaderAccess,
     ExperimentHealthValueKey,
 )
 from products.experiments.backend.health.checks.early_significance import early_significance
 from products.experiments.backend.health.checks.result_ready import (
+    QUESTIONED_BY_A_WARNING,
     REPORTED_BY_EARLY_SIGNIFICANCE,
     STAYED_SIGNIFICANT,
     TARGET_REACHED_NOT_SIGNIFICANT,
+    WAITS_FOR_DAYS,
+    WAITS_FOR_WINDOW,
     result_ready,
     result_ready_values,
 )
-from products.experiments.backend.health.context import HealthContext, PrimaryMetric
-from products.experiments.backend.health.skips import RUNS_AFTER_LAUNCH, CheckSkip, not_applicable
-from products.experiments.backend.health.test.factories import DRAFT, ENDED, RUNNING_CONTEXT
+from products.experiments.backend.health.context import (
+    ExposureCohort,
+    ExposureEvents,
+    HealthContext,
+    PrimaryMetric,
+    parse_flag_state,
+)
+from products.experiments.backend.health.skips import RUNS_AFTER_LAUNCH, CheckOutcome, CheckSkip, not_applicable
+from products.experiments.backend.health.test.factories import DRAFT, ENDED, RUNNING_CONTEXT, flag_history
 from products.experiments.backend.logic.result_stats import BaselineStats, Interval, MetricResultStats, VariantStats
 from products.experiments.backend.metric_calculation.config import build_primary_calculation_configs
 from products.experiments.backend.metric_calculation.results import SignificanceHistory, _recalc_fingerprint
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricResult
 from products.experiments.backend.running_time_target import RunningTimeTarget
+from products.feature_flags.backend.facade.edits import SplitChange, parse_variants
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 Status = ExperimentHealthCheckStatus
@@ -91,6 +102,50 @@ LARGE_LIFT_FOR_5_DAYS = _context([("test", 0.5, True)], significant_days={"test"
 NOT_SIGNIFICANT_AT_THE_PLAN = _context([("test", 0.05, False)], planned_samples=2000)
 # A difference below what the sample detects, before the plan, which `early_significance` reports.
 SMALL_LIFT_FOR_5_DAYS = _context([("test", 0.2, True)], significant_days={"test": 5})
+WEEK = 7 * 24
+
+
+def _aged(ctx: HealthContext, *, hours: float, window_hours: float = 0) -> HealthContext:
+    assert ctx.primary_metric is not None
+    return replace(
+        ctx,
+        hours_since_launch=hours,
+        primary_metric=replace(ctx.primary_metric, window_seconds=int(window_hours * 3600)),
+    )
+
+
+def _variants(control: int, test: int) -> list[dict[str, Any]]:
+    return [{"key": "control", "rollout_percentage": control}, {"key": "test", "rollout_percentage": test}]
+
+
+def _with_flag(ctx: HealthContext, groups: list[dict[str, Any]], **changes: Any) -> HealthContext:
+    return replace(
+        ctx,
+        flag=parse_flag_state(active=True, deleted=False, groups=groups, variants=_variants(80, 20)),
+        **changes,
+    )
+
+
+EVERYONE: dict[str, Any] = {"properties": [], "rollout_percentage": 100}
+STAFF: dict[str, Any] = {
+    "properties": [{"key": "email", "value": "@example.com", "operator": "icontains", "type": "person"}],
+    "rollout_percentage": 100,
+}
+REBALANCED = flag_history(
+    [
+        SplitChange(
+            changed_at=CURRENT_UNTIL - timedelta(days=10),
+            before=parse_variants(_variants(50, 50)),
+            after=parse_variants(_variants(80, 20)),
+        )
+    ],
+    start_date=CURRENT_UNTIL - timedelta(days=12),
+    exposed_between={ExperimentHealthFlagChangeKind.SPLIT: None},
+)
+
+
+def _subcode_or_skip(outcome: CheckOutcome) -> str | CheckSkip | None:
+    return outcome.subcode if isinstance(outcome, ExperimentHealthFinding) else outcome
 
 
 class TestResultReady(TestCase):
@@ -160,6 +215,68 @@ class TestResultReady(TestCase):
             ),
             (True, not_applicable(REPORTED_BY_EARLY_SIGNIFICANCE)),
         )
+
+    @parameterized.expand(
+        [
+            ("younger_than_3_days", _aged(NOT_SIGNIFICANT_AT_THE_PLAN, hours=71.9), not_applicable(WAITS_FOR_DAYS)),
+            ("3_days_old", _aged(NOT_SIGNIFICANT_AT_THE_PLAN, hours=72), TARGET_REACHED_NOT_SIGNIFICANT),
+            (
+                "inside_the_conversion_window",
+                _aged(NOT_SIGNIFICANT_AT_THE_PLAN, hours=WEEK - 0.1, window_hours=WEEK),
+                not_applicable(WAITS_FOR_WINDOW),
+            ),
+            (
+                "conversion_window_passed",
+                _aged(NOT_SIGNIFICANT_AT_THE_PLAN, hours=WEEK, window_hours=WEEK),
+                TARGET_REACHED_NOT_SIGNIFICANT,
+            ),
+            (
+                "stayed_significant_inside_the_conversion_window",
+                _aged(LARGE_LIFT_FOR_5_DAYS, hours=6 * 24, window_hours=WEEK),
+                not_applicable(WAITS_FOR_WINDOW),
+            ),
+        ]
+    )
+    def test_waits_while_the_results_can_still_change(
+        self, _name: str, ctx: HealthContext, expected: str | CheckSkip
+    ) -> None:
+        self.assertEqual(_subcode_or_skip(result_ready(ctx)), expected)
+
+    @parameterized.expand(
+        [
+            (
+                "split_changed_after_exposures",
+                _with_flag(LARGE_LIFT_FOR_5_DAYS, [EVERYONE], flag_history=REBALANCED),
+                not_applicable(QUESTIONED_BY_A_WARNING),
+            ),
+            (
+                "exposure_criteria_on_a_dynamic_cohort",
+                replace(
+                    LARGE_LIFT_FOR_5_DAYS,
+                    exposure_events=ExposureEvents(
+                        custom_event=None,
+                        required_flag_key="flag",
+                        variant_property="$feature_flag_response",
+                        flag_key_filters=(),
+                        cohort_ids=(7,),
+                        member_cohort_ids=frozenset({7}),
+                    ),
+                    exposure_cohorts=(ExposureCohort(id=7, name="Paying users", is_static=False),),
+                ),
+                not_applicable(QUESTIONED_BY_A_WARNING),
+            ),
+            # A note says that the override is too small to bias the results.
+            (
+                "small_variant_override",
+                _with_flag(LARGE_LIFT_FOR_5_DAYS, [{**STAFF, "variant": "test"}, EVERYONE]),
+                STAYED_SIGNIFICANT,
+            ),
+        ]
+    )
+    def test_steps_aside_while_a_warning_says_the_results_can_be_biased(
+        self, _name: str, ctx: HealthContext, expected: str | CheckSkip
+    ) -> None:
+        self.assertEqual(_subcode_or_skip(result_ready(ctx)), expected)
 
     @parameterized.expand(
         [
@@ -263,17 +380,30 @@ MEAN = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "E
 class TestResultReadyFromStoredResults(BaseTest):
     @parameterized.expand(
         [
-            ("stayed_significant", {}, True, STAYED_SIGNIFICANT),
+            ("stayed_significant", MEAN, {}, True, (STAYED_SIGNIFICANT, None)),
             (
                 "target_reached_not_significant",
+                MEAN,
                 {"exposure_estimate_config": {"conversionRateInputType": "manual"}, "recommended_sample_size": 1500},
                 False,
-                TARGET_REACHED_NOT_SIGNIFICANT,
+                (TARGET_REACHED_NOT_SIGNIFICANT, None),
+            ),
+            (
+                "inside_the_conversion_window",
+                {**MEAN, "conversion_window": 14, "conversion_window_unit": "day"},
+                {},
+                True,
+                (None, WAITS_FOR_WINDOW),
             ),
         ]
     )
     def test_reads_the_stored_results_of_a_mean_metric(
-        self, _name: str, running_time_calculation: dict[str, Any], significant: bool, expected_subcode: str
+        self,
+        _name: str,
+        metric: dict[str, Any],
+        running_time_calculation: dict[str, Any],
+        significant: bool,
+        expected: tuple[str | None, str | None],
     ) -> None:
         flag = FeatureFlag.objects.create(
             team=self.team,
@@ -296,7 +426,7 @@ class TestResultReadyFromStoredResults(BaseTest):
             name="checkout",
             feature_flag=flag,
             start_date=start,
-            metrics=[{**MEAN, "uuid": "revenue"}],
+            metrics=[{**metric, "uuid": "revenue"}],
             running_time_calculation=running_time_calculation,
         )
         calculation_config = build_primary_calculation_configs(experiment)[0]
@@ -337,8 +467,6 @@ class TestResultReadyFromStoredResults(BaseTest):
             team_id=self.team.id, experiment_id=experiment.id, reader_access=NO_QUERIES, user=self.user
         )
 
-        finding = next(finding for finding in health.findings if finding.check == ExperimentHealthCheckKey.RESULT_READY)
-        self.assertEqual(
-            (finding.subcode, finding.evidence.get("days_significant")),
-            (expected_subcode, 4 if significant else None),
-        )
+        finding = next((f for f in health.findings if f.check == ExperimentHealthCheckKey.RESULT_READY), None)
+        check = next(check for check in health.checks if check.key == ExperimentHealthCheckKey.RESULT_READY)
+        self.assertEqual((finding.subcode if finding else None, check.reason), expected)

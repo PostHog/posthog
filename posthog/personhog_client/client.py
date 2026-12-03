@@ -103,8 +103,6 @@ from posthog.personhog_client.proto import (
     RestorePersonsResponse,
     SetPersonDistinctIdVersionFloorRequest,
     SetPersonDistinctIdVersionFloorResponse,
-    SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse,
     SplitPersonRequest,
     SplitPersonResponse,
     UpdateGroupRequest,
@@ -338,11 +336,6 @@ class PersonHogClient:
         self, request: SetPersonDistinctIdVersionFloorRequest, timeout: float | None = None
     ) -> SetPersonDistinctIdVersionFloorResponse:
         return self._stub.SetPersonDistinctIdVersionFloor(request, timeout=timeout or self._timeout)
-
-    def set_person_version_floor(
-        self, request: SetPersonVersionFloorRequest, timeout: float | None = None
-    ) -> SetPersonVersionFloorResponse:
-        return self._stub.SetPersonVersionFloor(request, timeout=timeout or self._timeout)
 
     # -- Version floors --
 

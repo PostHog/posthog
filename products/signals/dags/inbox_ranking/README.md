@@ -275,7 +275,8 @@ The operator order: write the batch with a dry run first, check its coverage per
 
 `inbox_ranking_training_job` runs daily at 05:00 UTC on the same partition definition (gated like the dataset job).
 It fits no model: the `nn` families train on the `signals_ml` location (see [The nn family](#the-nn-family)).
-The job runs three assets: `inbox_ranking_serving_manifest`, `inbox_ranking_served_scores` and `inbox_ranking_unseen_graded`.
+The job runs four assets: `inbox_ranking_serving_manifest`, `inbox_ranking_served_scores`, `inbox_ranking_unseen_graded` and `inbox_ranking_online_gate`.
+The gate runs last and nothing depends on it, so a gate failure never holds back the manifest publish.
 The manifest depends on the dt=D `inbox_project_vectors` and `inbox_user_vectors` partitions, which it copies.
 The user vectors copy is optional: a missing day leaves `user_vectors` out of the manifest and never blocks the publish.
 The models live under the dataset prefix:
@@ -288,7 +289,8 @@ s3://<bucket>/<prefix>/
 │       ├── dt=YYYY-MM-DD/<model files> + metadata.json   # the day's candidate (a re-run replaces this prefix in full)
 │       │                     + promotion.json            # the candidate's promotion decision, written by its champion asset
 │       └── champion.json                                   # retired automatic pointer; read only for the cross-family role
-└── inbox_ranking_served_scores/v1/dt=YYYY-MM-DD/       # the scoring sweep's scores of the reports born that day, per model key
+├── inbox_ranking_served_scores/v1/dt=YYYY-MM-DD/       # the scoring sweep's scores of the reports born that day, per model key
+└── inbox_ranking_online_gate/v1/dt=YYYY-MM-DD/gate.json # the online gate's verdict for each challenger recipe
 ```
 
 The per-head XGBoost families are retired (`RETIRED_MODEL_NAMES`): `tabular_xgb`, `title_embeddings` and `report_embeddings_v2`.
@@ -480,6 +482,42 @@ The inbox sorts the reports of one team, so the order that matters is the order 
 `within_team_auc` weighs each team by its positive x negative pairs, so a large team counts more. `within_team_auc_macro` is the mean of the per-team AUCs, so each team counts the same. `within_team_teams` and `within_team_pairs` say how much the number rests on. A team with one outcome class has no pair and adds nothing, and a row without a team id is left out of these four fields only. Both AUCs are null when no team has both classes.
 
 Compare model families on the within-team AUC when they differ in team-level inputs, such as project vectors: a gain in pooled AUC alone can be team identity rather than a better order. The promotion gate still reads the pooled holdout AUC.
+
+### The online promotion gate
+
+The promotion gate (`training/promotion.py`) grades a candidate only against the served model of its own `model_name`, on a holdout.
+It cannot judge another recipe, and it never reads the online layer.
+`inbox_ranking_online_gate` (`training/online_gate.py`) answers the recipe question on live scores: every day it compares each challenger recipe with the served recipe and records a verdict.
+It changes nothing about serving, and no step reads the verdict yet.
+
+- **Recipes.** The served recipe and the challengers are read from the dt=D scores object: the `model_name` with the `served` role, and every other `model_name` with the `challenger` role. A re-run of a partition therefore reads the recipes of the day it grades, not the current `served.json`.
+- **Cohort.** The newborn rows that both recipes scored, pooled across each recipe's daily versions by `model_name`. When a recipe scored a report with two versions, the `served` version's score wins, else the earliest. The internal team's reports (`LABELS_TEAM_ID`) and rows without a team are left out. The evidence window holds the last `EVIDENCE_WINDOW_DAYS` (30) birth days, so it starts at the challenger's first scoring day or 30 days back, whichever is later.
+- **Fixed-age outcomes.** Each head is graded on "outcome within N days of birth" for N of 1, 3 and 7 and for the head's own horizon. The outcome for birth day B comes from the dt=B+N labels, with the head's cohort, label and provenance rules (`graded_rows`), so only births at least N days old count. Every report then gets the same observation time, and an early read is final. A 30-day window leaves the 30-day `fixed` read empty, and the bar does not read it.
+- **Metric.** Per head and age: the team-macro within-team AUC of each side, the challenger-minus-served delta over the teams with both outcome classes, a 95% team-bootstrap interval (`team_interval`, fixed seed), each side's expected calibration error, and the graded teams, positives, rows and birth days.
+
+The bar is the set of constants at the top of `training/online_gate.py`, so a change to it is a reviewed change:
+
+| Condition        | Rule                                                                                                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read age         | `open` 3 days, `action` 7 days, `fixed` 7 days                                                                                                                                     |
+| Floors per head  | 7 birth days, 300 graded teams, 500 positives                                                                                                                                      |
+| Win              | at least one head, at its read age, has an interval lower bound above zero and a delta of at least 0.015                                                                           |
+| Practically flat | every head has a delta of at least -0.01 and an interval lower bound of at least -0.03; a head below the floors at its read age is checked on its 3-day read, and cannot win on it |
+| Calibration      | no head's calibration error is more than 0.02 above the served recipe's, on the read the head was judged on                                                                        |
+| Stable           | the bar was met on 3 consecutive daily evaluations against the same served recipe                                                                                                  |
+
+A challenger has **not enough evidence** when a head is below the floors at both its read age and 3 days, or no head is readable at its read age.
+A challenger with no paired report lands here, not in an error.
+It **fails** when the evidence is enough and a condition is not met, including a stability run shorter than 3 days.
+It **passes** only on the third consecutive day that meets the bar.
+The run length comes from the dt=D-1 record, so a missing record restarts it.
+
+The record is `inbox_ranking_online_gate/v1/dt=D/gate.json` in the dataset bucket: the bar constants, the served recipe, and per challenger the verdict, the reasons, the winning heads, the age each head was judged at, `consecutive_days_met`, and every head-and-age read.
+It holds no run id or wall-clock time, so a re-run of the partition writes the same record.
+Two events go to the dogfood project: `inbox_ranking_online_gate_evaluated` per (challenger, head, age) with the read and `decided`, and `inbox_ranking_online_gate_decided` per challenger with `verdict`, `bar_met`, `consecutive_days_met`, `reason` (the first reason it did not pass) and `reasons`.
+
+The gate reads the deployment's own reports only, because the saved scores are per region.
+Moving `served.json` on a pass, and the skip-rate and cooldown guards that belong with that step, are not part of it.
 
 ### Running the training job locally
 

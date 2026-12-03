@@ -505,6 +505,7 @@ def test_scrub_body_redacts_nested_json_secrets():
         ("webhooks", "secret"),
         ("advertisers", "verification_token"),
         ("clusters", "kube_config"),
+        ("apps", "clientSecret"),
     ],
 )
 def test_scrub_body_redacts_secret_fields_in_listed_rows(collection: str, secret_key: str):

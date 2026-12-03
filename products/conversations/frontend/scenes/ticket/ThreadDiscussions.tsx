@@ -14,7 +14,7 @@ import { pluralize } from 'lib/utils/strings'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { ActivityScope, CommentType, SidePanelTab } from '~/types'
 
-import type { TimelineExtra } from '../../components/Chat/MessageList'
+import type { TimelineExtra } from '../../components/Chat/messageTimeline'
 import { TeamOnlyBadge } from '../../components/Chat/TeamOnlyBadge'
 
 /**

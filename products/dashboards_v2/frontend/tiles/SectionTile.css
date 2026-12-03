@@ -60,6 +60,65 @@
     grid-column: 1;
     min-width: 0;
     padding-left: 32px;
+    overflow: hidden;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A long title stops here, so the description and the actions keep their room in the header. */
+.SectionTile__title {
+    min-width: 0;
+    max-width: 24rem;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* It starts from no width and takes what the title leaves, so a long description never cuts the title short. */
+.SectionTile__inline-description {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.SectionTile__heading {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+    min-width: 0;
+}
+
+.SectionTile__title-input {
+    width: 14rem;
+    height: 1.5rem;
+}
+
+.SectionTile__title-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.SectionTile__chevron {
+    transition: transform 150ms var(--default-transition-timing-function, cubic-bezier(0.4, 0, 0.2, 1));
+
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
+    }
+}
+
+.SectionTile__chevron--open {
+    transform: rotate(90deg);
 }
 
 /* Quill shades an expanded button as an open menu's trigger. The toggle's chevron already shows its state. */
@@ -80,9 +139,25 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    color: var(--muted-foreground);
     pointer-events: none;
     border: 1px dashed var(--color-border-primary);
     border-radius: var(--radius);
+}
+
+.SectionTile__error {
+    position: absolute;
+    inset: var(--section-inset);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    /* A short section has less room than the message, so the message fits the body and clips instead of spilling out. */
+    > [data-slot='empty'] {
+        max-height: 100%;
+    }
 }
 
 /* Without its outline, a section reads as a heading over its tiles. */
@@ -91,7 +166,7 @@
 
     /* Without an outline the section is hard to find while editing, so it shows one on hover, as a tile does. */
     .TileGrid--editable .TileGrid__tile:hover > &,
-    .TileGrid--editable .TileGrid__tile:hover > .TileContextMenu__trigger > & {
+    .TileGrid--editable .TileGrid__tile:hover > .ActionContextMenu__trigger > & {
         box-shadow: 0 0 0 1px var(--color-border-primary);
     }
 }

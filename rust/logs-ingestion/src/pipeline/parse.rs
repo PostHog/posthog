@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use ingestion_framework::{drop, ok, KafkaMessage, Outcome, PipelineResult, ProcessingStep};
+use ingestion_framework_node_port::{
+    drop, ok, KafkaMessage, Outcome, PipelineResult, ProcessingStep,
+};
 use metrics::counter;
 
 use crate::internal_logs::INTERNAL_LOGS_HEADER;
@@ -48,7 +50,7 @@ async fn parse(
         }
     };
     let Some(team) = team else {
-        tracing::warn!(token_with_no_team = %token, "team_not_found");
+        tracing::warn!("team_not_found");
         count_dropped("team_not_found");
         return Ok(drop("team_not_found"));
     };

@@ -4,7 +4,7 @@
 A step is either done, does its work, or stops with the next action: what you or the agent do before the next `hog setup`.
 `hog setup` keeps going until a step stops, and `hog setup status` only describes the current step.
 
-Before any step, `commands/setup.ts` checks that this is the latest hog with `requireLatestForSetup` in `src/updates/check.ts`. A newer release, even one patch newer, stops setup with `hog_outdated`, and the hint names the update command for how hog was installed. For an install that a package manager updates, setup stops only once the release is a day old, because Homebrew and npm get a release after the manifest names it. The check reads the release manifest fresh, accepting an answer up to 10 minutes old. It lets setup go on when the manifest can't be read, and skips runs from source and local builds. The result carries `hog: { version, latest, updateAvailable, command }`.
+Before any step, `commands/setup.ts` checks that this is the latest hog with `requireLatestForSetup` in `src/updates/check.ts`. A newer release, even one patch newer, stops setup with `hog_outdated`, and the hint names the update command for how hog was installed. For an install that a package manager updates, setup stops only once the release is a day old, because Homebrew and npm get a release after the manifest names it. The check reads the release manifest fresh, accepting an answer up to 10 minutes old. It lets setup go on when the manifest can't be read, and skips runs from source and local builds. The result carries `hog: { version, channel, latest, updateAvailable, command }`.
 
 The rule for every step: an option counts as an answer as soon as it is given, and a prompt at a terminal asks only for the answers the options left out.
 The install step has no option, so it ends only on a `hog setup` that started on it, which means the agent always reads its instructions first.
@@ -17,7 +17,10 @@ The install step has no option, so it ends only on a `hog setup` that started on
 | `state.ts`             | The state file each folder keeps in `~/.posthog/setup/`                                       |
 | `products.ts`          | The product table that `--products` picks from                                                |
 | `agents-md.ts`         | The PostHog section in `AGENTS.md` and `CLAUDE.md`                                            |
+| `add-products.ts`      | `--products` in a folder that is already set up                                               |
 | `steps/<nn>-<step>.ts` | One step each, in the order of `STEP_IDS` in `state.ts`: `01-purpose.ts` to `10-connected.ts` |
+
+In a folder that is already set up, whoever set it up, `--products` skips the steps. The first `hog setup` logs in to the project in `posthog.json` if needed, records the products and returns their skills. The agent checks that the app's token is for that project, sets the products up, and runs `hog setup` again, which turns them on.
 
 The diagrams show who talks to whom in each step. The numbers match the files in `steps/`.
 
@@ -92,8 +95,11 @@ sequenceDiagram
         Agent->>hog: hog setup --region eu
         hog-->>Agent: wait, with a new link and code
     end
-    loop Until approved or expired
-        Agent->>hog: hog setup (waits up to 90 seconds for the approval)
+    loop Until approved, at most 7 runs (about 10 minutes)
+        Agent->>hog: hog setup, right away (waits up to 90 seconds for the approval)
+    end
+    opt Still not approved after 7 runs
+        Agent->>You: At the end of its turn, ask you to say once you've approved
     end
     You->>PH: Log in or sign up, then approve
     PH-->>hog: Token for one project

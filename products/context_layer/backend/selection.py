@@ -39,7 +39,7 @@ MAX_PROMPT_CHARS = 20_000
 MAX_HISTORY_CHARS = 12_000
 MAX_CONTEXT_CHARS = 8_000
 MAX_SOURCE_TEXT = 2_800
-CONFIG_VERSION = "context-selection-v16"
+CONFIG_VERSION = "context-selection-v17"
 SELECTION_FLAG = "phai-context-selection"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
@@ -48,12 +48,27 @@ DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 _SLACK_THREAD_CLOSINGS = ("</slack_thread_context>", "</slack_thread_context_update>")
 _SLACK_EMPTY_REQUEST = "Task from Slack"
 type SourceKind = Literal["skill", "metric", "certification", "relationship", "business_knowledge"]
-SOURCE_ENDPOINTS: dict[SourceKind, tuple[str, int]] = {
-    "skill": ("llm_skills/search/", 10),
-    "metric": ("data_catalog/metrics/", 8),
-    "certification": ("data_catalog/certifications/", 3),
-    "relationship": ("data_catalog/relationship_proposals/", 3),
-    "business_knowledge": ("business_knowledge/documents/search/", 8),
+# The skills API rejects longer names and name lists (skill_serializers); importing its limits would close a product cycle.
+MAX_SKILL_NAME_LENGTH = 64
+MAX_NAMED_SKILL_LOOKUPS = 1_000
+type SourceName = Literal[SourceKind, "named_skill"]
+
+
+@frozen
+class Source:
+    kind: SourceKind
+    path: str
+    limit: int
+
+
+# Search sources come first: the first copy of a candidate wins, and a search row carries its match excerpts.
+SOURCES: dict[SourceName, Source] = {
+    "skill": Source(kind="skill", path="llm_skills/search/", limit=10),
+    "metric": Source(kind="metric", path="data_catalog/metrics/", limit=8),
+    "certification": Source(kind="certification", path="data_catalog/certifications/", limit=3),
+    "relationship": Source(kind="relationship", path="data_catalog/relationship_proposals/", limit=3),
+    "business_knowledge": Source(kind="business_knowledge", path="business_knowledge/documents/search/", limit=8),
+    "named_skill": Source(kind="skill", path="llm_skills/by_names/", limit=MAX_NAMED_SKILL_LOOKUPS),
 }
 SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
     "skill": "A written procedure the organization's agents follow for one kind of task. Useful when the request is that task.",
@@ -81,7 +96,7 @@ _REQUESTS = ThreadPoolExecutor(max_workers=_MAX_REQUESTS, thread_name_prefix="co
 _REQUEST_CAPACITY = BoundedSemaphore(_MAX_REQUESTS)
 # Busy processes skip optional context rather than accumulate unbounded work.
 _SOURCE_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="context-source")
-_SOURCE_CAPACITY = BoundedSemaphore(_MAX_REQUESTS * len(SOURCE_ENDPOINTS))
+_SOURCE_CAPACITY = BoundedSemaphore(_MAX_REQUESTS * len(SOURCES))
 
 
 @frozen
@@ -130,7 +145,8 @@ class SelectionUnavailable(RuntimeError):
 
 def mentioned_names(request: str) -> set[str]:
     # Skill names are lowercase letters, digits and hyphens, so any other character ends a name.
-    return {token.strip("-") for token in re.findall(r"[a-z0-9-]+", request.lower())} - {""}
+    tokens = {token.strip("-") for token in re.findall(r"[a-z0-9-]+", request.lower())}
+    return {token for token in tokens if 0 < len(token) <= MAX_SKILL_NAME_LENGTH}
 
 
 def collapse_duplicate_passages(candidates: list[Candidate], exclude: frozenset[str]) -> list[Candidate]:
@@ -288,33 +304,38 @@ class ContextSelector:
         history = normalize_search_term(selection.history)
         request_budget = MAX_SEARCH_LENGTH * 3 // 4 if history else MAX_SEARCH_LENGTH
         self.query = normalize_search_term(self.request)[-request_budget:]
+        self.names = mentioned_names(self.request)
         if history:
             self.query += "\n" + history[-(MAX_SEARCH_LENGTH - len(self.query) - 1) :]
 
-    def search(self, kind: SourceKind, deadline: float) -> list[Candidate]:
+    def search(self, name: SourceName, deadline: float) -> list[Candidate]:
         started = time.monotonic()
         try:
-            return self.search_source(kind, deadline)
+            return self.search_source(name, deadline)
         finally:
-            self.source_ms[kind] = elapsed_ms(started)
+            self.source_ms[name] = elapsed_ms(started)
 
-    def search_source(self, kind: SourceKind, deadline: float) -> list[Candidate]:
-        if not self.query:
+    def search_source(self, name: SourceName, deadline: float) -> list[Candidate]:
+        source = SOURCES[name]
+        named = name == "named_skill"
+        if not (self.names if named else self.query):
             return []
-        path, limit = SOURCE_ENDPOINTS[kind]
-        params: dict[str, str | int] = {"limit": limit}
-        params["query" if kind in ("skill", "business_knowledge") else "search"] = self.query
         with httpx.Client(
             base_url=settings.SITE_URL,
             headers={"Authorization": self._authorization},
             follow_redirects=False,
             timeout=time_remaining(deadline),
         ) as client:
-            response = client.get(f"/api/projects/{self.run.team_id}/{path}", params=params)
+            url = f"/api/projects/{self.run.team_id}/{source.path}"
+            if named:
+                response = client.post(url, json={"names": sorted(self.names)[: source.limit]})
+            else:
+                parameter = "query" if source.kind in ("skill", "business_knowledge") else "search"
+                response = client.get(url, params={"limit": source.limit, parameter: self.query})
             response.raise_for_status()
             payload = response.json()
         rows = payload["results"] if isinstance(payload, dict) else payload
-        return [self.record(kind, row) for row in rows[:limit]]
+        return [self.record(source.kind, row) for row in rows[: source.limit]]
 
     def record(self, kind: SourceKind, row: dict[str, object]) -> Candidate:
         root = f"/api/projects/{self.run.team_id}/"
@@ -375,33 +396,35 @@ class ContextSelector:
         return json.dumps({**lifecycle, "excerpt": detail[:excerpt_budget] + marker}, ensure_ascii=False)
 
     def retrieve(self, deadline: float) -> list[Candidate]:
-        pending: dict[Future[list[Candidate]], SourceKind] = {}
-        candidates: list[Candidate] = []
+        pending: dict[Future[list[Candidate]], SourceName] = {}
         errors: dict[str, str] = {}
-        for kind in SOURCE_ENDPOINTS:
+        for name in SOURCES:
             if not _SOURCE_CAPACITY.acquire(blocking=False):
-                errors[kind] = "CapacityError"
+                errors[name] = "CapacityError"
                 continue
             try:
-                future = _SOURCE_WORKERS.submit(self.search, kind, deadline)
+                future = _SOURCE_WORKERS.submit(self.search, name, deadline)
             except Exception:
                 _SOURCE_CAPACITY.release()
                 raise
             future.add_done_callback(lambda _: _SOURCE_CAPACITY.release())
-            pending[future] = kind
+            pending[future] = name
         done, unfinished = wait(pending, timeout=max(0, deadline - time.monotonic()))
-        for future in done:
+        candidates: dict[str, Candidate] = {}
+        for future, name in pending.items():
+            if future in unfinished:
+                future.cancel()
+                errors[name] = "TimeoutError"
+                continue
             try:
-                candidates.extend(future.result())
+                for candidate in future.result():
+                    candidates.setdefault(reference_key(candidate.kind, candidate.id), candidate)
             except Exception as error:
-                errors[pending[future]] = "TimeoutError" if is_timeout(error) else type(error).__name__
-        for future in unfinished:
-            future.cancel()
-            errors[pending[future]] = "TimeoutError"
+                errors[name] = "TimeoutError" if is_timeout(error) else type(error).__name__
         self.source_errors = errors
         if errors:
             logger.info("context_selection_source_errors", selection_id=self.selection_id, errors=errors)
-        return candidates
+        return list(candidates.values())
 
     def decision_client(self, deadline: float, step: Literal["gate", "rerank"]) -> "SystemOneClient":
         remaining = time_remaining(deadline)
@@ -480,8 +503,7 @@ class ContextSelector:
         candidates = self.timed("retrieval", lambda: self.retrieve(deadline - remaining / 2))
         candidates = collapse_duplicate_passages(candidates, self.selection.exclude)
         # A skill the request names by its whole name is the context the user asked for, so it skips the rerank.
-        names = mentioned_names(self.request)
-        named = [c for c in candidates if c.kind == "skill" and c.id in names]
+        named = [c for c in candidates if c.kind == "skill" and c.id in self.names]
         self.explicit = frozenset(c.id for c in named)
         rest = [c for c in candidates if c not in named]
         scored = [(c, 1.0) for c in named]

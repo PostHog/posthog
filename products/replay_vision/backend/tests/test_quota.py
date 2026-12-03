@@ -15,6 +15,7 @@ from posthog.models import Organization, Team
 
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.facade.contracts import UnreportedSpend
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -22,6 +23,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     ScannerBudget,
@@ -849,7 +851,7 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
             free_only=free_only,
         )
         if estimate is not None:
-            ReplayScanner.objects.filter(pk=scanner.pk).update(
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
                 estimated_monthly_observations=estimate, estimated_at=timezone.now()
             )
 
@@ -936,10 +938,10 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
 
         # The 15-credit receipt and reservation after midnight count; the receipt before it is in the report.
         assert spend == {
-            self.organization.id: quota.UnreportedSpend(
+            self.organization.id: UnreportedSpend(
                 scanner_credits=round(1500 * (14 + 21 / 24) / 30) + 15 + 15, backfill_credits=400
             ),
-            switched_off_org.id: quota.UnreportedSpend(scanner_credits=30, backfill_credits=0),
+            switched_off_org.id: UnreportedSpend(scanner_credits=30, backfill_credits=0),
         }
 
 
@@ -965,7 +967,7 @@ class TestVisionQuotaEndpoint(_VisionQuotaTestCase):
         assert "period_end" in body
 
     def test_returns_fleet_projection(self) -> None:
-        ReplayScanner.objects.filter(pk=self.scanner.pk).update(
+        ReplayScannerSweepState.objects.unscoped().filter(pk=self.scanner.pk).update(
             estimated_monthly_observations=120, estimated_at=timezone.now()
         )
         resp = self.client.get(self.quota_url)
@@ -1070,7 +1072,7 @@ class TestObserveQuotaEnforcement(_VisionQuotaTestCase):
     ) -> None:
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock()
-        with patch("products.replay_vision.backend.scan_trigger.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
+        with patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
             self._make_observation(status=ObservationStatus.RUNNING)
 
             resp = self.client.post(self.observe_url, data={"session_id": "sess-capped"}, format="json")

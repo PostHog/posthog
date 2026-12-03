@@ -7,7 +7,6 @@ from posthog.entitlements.contracts import EntitlementReactor, Entitlements, Ent
 from posthog.entitlements.registry import EntitlementReactorRegistry
 from posthog.models.organization import Organization
 from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
-from posthog.models.organization_entitlement_change import OrganizationEntitlementChange
 
 
 @pytest.mark.django_db
@@ -25,29 +24,26 @@ def test_repair_pages_match_canonical_discovery(monkeypatch, page_size: int) -> 
     )
     monkeypatch.setattr(repair, "get_entitlement_reactor_registry", lambda: registry)
     monkeypatch.setattr(repair, "CANDIDATE_PAGE_SIZE", page_size)
-    cases: list[tuple[list[FeatureEntry] | None, list[FeatureEntry] | None, int | None, list[list[str]]]] = [
-        ([], None, None, []),
-        (None, None, None, []),
-        ([], [{"key": "a"}], None, []),
-        (None, [{"key": "a"}], None, []),
-        ([{"key": "a"}], None, None, []),
-        ([{"key": "a", "limit": None}], [{"key": "a"}], None, []),
+    cases: list[tuple[list[FeatureEntry] | None, list[FeatureEntry] | None, int]] = [
+        ([], None, 0),
+        (None, None, 0),
+        ([], [{"key": "a"}], 0),
+        (None, [{"key": "a"}], 0),
+        ([{"key": "a"}], None, 0),
+        ([{"key": "a", "limit": None}], [{"key": "a"}], 0),
         (
             [{"key": "b", "limit": 2}, {"key": "a", "unit": "month"}],
             [{"key": "a", "unit": "month"}, {"key": "b", "limit": 2}],
-            None,
-            [],
+            0,
         ),
-        ([{"key": "a", "limit": 3}], [{"key": "a", "limit": 2}], None, []),
-        ([{"key": "unwatched", "limit": 99}], [{"key": "unwatched", "limit": 2}], None, []),
-        ([{"key": "a", "unit": None}], [{"key": "a", "unit": "month"}], None, []),
-        ([{"key": "b"}], [{"key": "a"}], None, []),
-        ([{"key": "a"}], [{"key": "a"}], 1, [["a"], ["a"]]),
-        ([{"key": "a"}], [{"key": "a"}], 1, [["a"], ["unwatched"]]),
-        ([{"key": "a"}], [{"key": "a"}], None, [["b"]]),
+        ([{"key": "a", "limit": 3}], [{"key": "a", "limit": 2}], 0),
+        ([{"key": "unwatched", "limit": 99}], [{"key": "unwatched", "limit": 2}], 0),
+        ([{"key": "a", "unit": None}], [{"key": "a", "unit": "month"}], 0),
+        ([{"key": "b"}], [{"key": "a"}], 0),
+        ([{"key": "a"}], [{"key": "a"}], 1),
     ]
     expected = []
-    for n, (source, previous, applied_version, changes) in enumerate(cases, start=1):
+    for n, (source, previous, pending_changes) in enumerate(cases, start=1):
         org = Organization.objects.create(id=UUID(int=n), name="Fixture", available_product_features=source)
         Organization.objects.filter(id=org.id).update(available_product_features=source)
         if previous is not None:
@@ -57,10 +53,8 @@ def test_repair_pages_match_canonical_discovery(monkeypatch, page_size: int) -> 
                     reactor_key=reactor.key,
                     applied_at="2026-11-13T00:00:00Z",
                     snapshot=Entitlements.from_features(previous).restricted_to(reactor.feature_keys).to_snapshot(),
-                    applied_version=applied_version,
+                    pending_changes=pending_changes,
                 )
-        for version, changed_keys in enumerate(changes, start=1):
-            OrganizationEntitlementChange.objects.create(organization=org, version=version, changed_keys=changed_keys)
         if execution.get_behind_reactor_keys(str(org.id), Entitlements.from_features(source or []), registry=registry):
             expected.append(str(org.id))
     stale = Organization.objects.create(id=UUID(int=99), name="Stale declaration")
@@ -125,17 +119,14 @@ def create_organization(number: int, features: list[FeatureEntry]) -> str:
 
 
 def create_checkpoint(
-    organization_id: str,
-    reactor_key: str,
-    snapshot: list[EntitlementSnapshotEntry],
-    applied_version: int | None = None,
+    organization_id: str, reactor_key: str, snapshot: list[EntitlementSnapshotEntry], pending_changes: int = 0
 ) -> None:
     OrganizationEntitlementAppliedState.objects.create(
         organization_id=organization_id,
         reactor_key=reactor_key,
         applied_at="2026-11-13T00:00:00Z",
         snapshot=snapshot,
-        applied_version=applied_version,
+        pending_changes=pending_changes,
     )
 
 
@@ -169,25 +160,17 @@ def test_rows_for_unregistered_reactors_are_not_candidates(monkeypatch) -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "applied_version, latest_changed_keys, expected_behind",
+    "pending_changes, expected_behind",
     [
-        pytest.param(1, ["a"], True, id="lists_a_missed_change_to_its_keys"),
-        pytest.param(1, ["other"], False, id="ignores_a_newer_change_to_other_keys"),
-        pytest.param(2, ["a"], False, id="ignores_changes_already_applied"),
-        pytest.param(None, ["other"], True, id="lists_a_checkpoint_without_a_version_behind_a_change_to_its_keys"),
+        pytest.param(1, True, id="lists_a_current_checkpoint_with_pending_changes"),
+        pytest.param(0, False, id="skips_a_current_checkpoint_without_pending_changes"),
     ],
 )
-def test_lists_an_organization_behind_on_the_version(
-    monkeypatch, applied_version: int | None, latest_changed_keys: list[str], expected_behind: bool
-) -> None:
+def test_lists_an_organization_with_pending_changes(monkeypatch, pending_changes: int, expected_behind: bool) -> None:
     organization_id = create_organization(1, [{"key": "a", "limit": 2}])
     create_checkpoint(
-        organization_id, "fixture", [{"key": "a", "limit": 2, "unit": None}], applied_version=applied_version
+        organization_id, "fixture", [{"key": "a", "limit": 2, "unit": None}], pending_changes=pending_changes
     )
-    for version, changed_keys in ((1, ["a"]), (2, latest_changed_keys)):
-        OrganizationEntitlementChange.objects.create(
-            organization_id=organization_id, version=version, changed_keys=changed_keys
-        )
     seen, _ = walk_pages(monkeypatch, page_size=2)
     assert seen == ([organization_id] if expected_behind else [])
 

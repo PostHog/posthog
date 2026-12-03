@@ -6,7 +6,9 @@ import {
     ResolutionOverrides,
     groupRecommendations,
     reconcileResolutionOverrides,
+    recommendationDataGaps,
     recommendationsShownState,
+    searchConsoleMissing,
     sectionRecommendations,
     serverDataGaps,
     summarizeImpact,
@@ -54,7 +56,77 @@ function googleAdsSource(id: string, prefix: string): ExternalDataSource {
     } as ExternalDataSource
 }
 
+function searchConsoleSource(tables: Record<string, boolean>): ExternalDataSource {
+    return {
+        id: 'organic',
+        prefix: 'organic',
+        source_type: 'GoogleSearchConsole',
+        schemas: Object.entries(tables).map(([name, should_sync]) => ({
+            name,
+            should_sync,
+            table: should_sync ? { name: `organic.${name}` } : null,
+        })),
+    } as ExternalDataSource
+}
+
 describe('recommendations', () => {
+    describe('recommendationDataGaps', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'lists the Search Console tables that are off',
+                sources: [ads, searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: ['sites'],
+            },
+            {
+                name: 'does not ask for the query table while the query and page table syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: true }),
+                ],
+                expected: [],
+            },
+            {
+                name: 'asks for both query tables when neither syncs',
+                sources: [
+                    ads,
+                    searchConsoleSource({ search_analytics_by_query: false, search_analytics_by_query_page: false }),
+                ],
+                expected: ['search_analytics_by_query', 'search_analytics_by_query_page'],
+            },
+            {
+                name: 'lists nothing without an ad account, because no rule runs',
+                sources: [searchConsoleSource({ search_analytics_by_query: true, sites: false })],
+                expected: [],
+            },
+        ])('$name', ({ sources, expected }) => {
+            expect(recommendationDataGaps(sources).map((gap) => gap.table)).toEqual(expected)
+        })
+    })
+
+    describe('searchConsoleMissing', () => {
+        const ads = googleAdsSource('ads', 'us')
+
+        it.each([
+            {
+                name: 'an ad account with no Search Console connected',
+                sources: [ads],
+                connected: ['GoogleAds'],
+                expected: true,
+            },
+            {
+                name: 'a connected Search Console that the source filter left out',
+                sources: [ads],
+                connected: ['GoogleAds', 'GoogleSearchConsole'],
+                expected: false,
+            },
+            { name: 'no ad account to compare with', sources: [], connected: [], expected: false },
+        ])('$name', ({ sources, connected, expected }) => {
+            expect(searchConsoleMissing(sources, connected)).toBe(expected)
+        })
+    })
+
     describe('serverDataGaps', () => {
         const sources = [googleAdsSource('source-a', 'us'), googleAdsSource('source-b', 'eu')]
 

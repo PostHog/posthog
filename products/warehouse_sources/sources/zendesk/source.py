@@ -31,6 +31,7 @@ from products.warehouse_sources.sources.zendesk.settings import (
 from products.warehouse_sources.sources.zendesk.zendesk import (
     ZendeskResumeConfig,
     normalize_subdomain,
+    plan_zendesk_fanout,
     validate_credentials,
     zendesk_source,
 )
@@ -163,15 +164,6 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             "401 Client Error": "Zendesk authentication failed. Please check your API token and subdomain.",
         }
 
-    def resume_covers_run(
-        self,
-        *,
-        incremental_or_append: bool,
-        schema_name: str | None = None,
-    ) -> bool:
-        endpoint = ZENDESK_ENDPOINTS.get(schema_name or "")
-        return endpoint is None or endpoint.fanout is None
-
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:
         return required_parents_from_endpoint_configs(ZENDESK_ENDPOINTS, schema_name)
 
@@ -279,7 +271,20 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
         inputs: SourceInputs,
     ) -> SourceResponse:
         endpoint_config = ZENDESK_ENDPOINTS.get(inputs.schema_name)
-        is_fanout = endpoint_config is not None and endpoint_config.fanout is not None
+        db_incremental_field_last_value = (
+            inputs.db_incremental_field_last_value if inputs.should_use_incremental_field else None
+        )
+        fanout_plan = (
+            plan_zendesk_fanout(
+                endpoint_config,
+                inputs.team_id,
+                db_incremental_field_last_value,
+                inputs.source_id,
+                inputs.fanout_warehouse_reuse,
+            )
+            if endpoint_config is not None and endpoint_config.fanout is not None
+            else None
+        )
         resource = zendesk_source(
             subdomain=config.subdomain,
             api_key=config.api_key,
@@ -288,13 +293,12 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             team_id=inputs.team_id,
             job_id=inputs.job_id,
             should_use_incremental_field=inputs.should_use_incremental_field,
-            db_incremental_field_last_value=inputs.db_incremental_field_last_value
-            if inputs.should_use_incremental_field
-            else None,
+            db_incremental_field_last_value=db_incremental_field_last_value,
             incremental_field_name=inputs.incremental_field,
             source_id=inputs.source_id,
             use_warehouse_parent=inputs.fanout_warehouse_reuse,
             resumable_source_manager=resumable_source_manager,
+            fanout_plan=fanout_plan,
         )
         # The original nine endpoints aren't in the declarative catalog; they keep the `id`
         # primary key. The time-ordered incremental exports give them an ascending sort, except
@@ -306,9 +310,8 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             primary_keys=endpoint_config.primary_key if endpoint_config else ["id"],
             column_hints=resource.column_hints,
             sort_mode=endpoint_config.sort_mode if endpoint_config else legacy_sort_mode,
-            # The fan-out saves no checkpoint (see `zendesk_source`), so a shutdown must not hand it
-            # to another worker expecting one.
-            supports_resume=not is_fanout,
+            # Only a walk over the ticket listing saves a checkpoint (see `ZendeskFanoutPlan`).
+            supports_resume=fanout_plan is None or fanout_plan.checkpoints,
         )
 
         partition_key = PARTITION_FIELDS.get(inputs.schema_name, None)

@@ -1,9 +1,7 @@
 import { useActions, useValues } from 'kea'
 
-import { IconExternal, IconRefresh, IconStopFilled, IconTrash, IconUpload } from '@posthog/icons'
+import { IconRefresh, IconStopFilled, IconTrash, IconUpload } from '@posthog/icons'
 import { LemonButton, LemonTextArea, Tooltip } from '@posthog/lemon-ui'
-
-import { urls } from 'scenes/urls'
 
 import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals/frontend/generated/api.schemas'
 
@@ -15,7 +13,7 @@ import {
 import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { liveLaneRun, ScoutRollup } from '../../../utils/scoutRunsWindow'
 import { ScoutEnabledSwitch } from './ScoutConfigControls'
-import { SCOUT_PUBLISH_TOOLTIP, SCOUT_RUN_NOW_TOOLTIP, SCOUT_VIEW_SKILL_TOOLTIP } from './scoutDetailActionCopy'
+import { SCOUT_PUBLISH_TOOLTIP, SCOUT_RUN_NOW_TOOLTIP } from './scoutDetailActionCopy'
 import { LeaveScoutNoteButton } from './ScoutNotesPanel'
 import { ScoutRubricsButton } from './ScoutRubricsButton'
 import { ScoutSettingsButton } from './ScoutSettingsModal'
@@ -74,7 +72,7 @@ export function ScoutDetailActions({
         runNoteDisabledReason,
         runNoteOpen,
     } = useValues(logic)
-    const { setRunNoteOpen, runNow, publish, confirmDelete, skillOpened } = useActions(logic)
+    const { setRunNoteOpen, runNow, publish, confirmDelete } = useActions(logic)
     const { stoppingScoutRuns } = useValues(scoutFleetLogic)
     const { updateScoutConfig, stopScoutRun } = useActions(scoutFleetLogic)
 
@@ -145,20 +143,6 @@ export function ScoutDetailActions({
                     </LemonButton>
                 </Tooltip>
             )}
-            {/* Captured on the way down: Link swallows Cmd/Ctrl-clicks before its onClick runs, and
-            those opens count too. */}
-            <span className="contents" onClickCapture={skillOpened}>
-                <Tooltip title={SCOUT_VIEW_SKILL_TOOLTIP}>
-                    <LemonButton
-                        type="secondary"
-                        size="small"
-                        icon={<IconExternal />}
-                        to={urls.skill(config.skill_name)}
-                    >
-                        View skill
-                    </LemonButton>
-                </Tooltip>
-            </span>
             <ScoutEnabledSwitch config={config} onUpdate={updateScoutConfig} updating={updating} />
             {canDelete && (
                 <LemonButton

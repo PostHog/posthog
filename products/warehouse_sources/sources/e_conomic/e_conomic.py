@@ -143,6 +143,7 @@ def _flatten_accounting_year(row: dict[str, Any]) -> dict[str, Any]:
 _PARENT_DATA_MAPS: dict[str, RowMap] = {
     "accounting_year_entries": _add_link_path("entries"),
     "accounting_year_totals": _add_link_path("totals"),
+    "accounting_periods": _add_link_path("periods"),
 }
 
 # Lift the ids out of nested reference objects so they can be primary keys.
@@ -150,6 +151,7 @@ _CHILD_DATA_MAPS: dict[str, RowMap] = {
     "accounting_year_totals": _add_account_number,
     "accounting_period_totals": _add_account_number,
     "journal_vouchers": _flatten_accounting_year,
+    "accounting_periods": _flatten_accounting_year,
 }
 
 
