@@ -320,6 +320,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
             },
         ],
         testSendResult: {
+            sendTestEmail: () => null,
             updateDraft: () => null,
             updateEmail: () => null,
             resetWizard: () => null,

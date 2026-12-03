@@ -18,7 +18,7 @@ export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: 
         testSendResult,
         testSendResultLoading,
         testSendSkipReason,
-        usesTestSender,
+        sentWithTestSender,
     } = useValues(logic)
     const { setModalOpen, setRecipientEmail, sendTestEmail } = useActions(logic)
 
@@ -59,7 +59,7 @@ export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: 
                     <LemonLabel>From</LemonLabel>
                     <TestEmailSender {...logicProps} />
                 </div>
-                {usesTestSender ? (
+                {sentWithTestSender ? (
                     testSendResult ? (
                         <LemonBanner {...testSenderResultBanner(testSendResult)} />
                     ) : null

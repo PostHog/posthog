@@ -127,6 +127,21 @@ describe('SendStep', () => {
         ])
     })
 
+    it('hides the earlier result when a retry fails', async () => {
+        testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await screen.findByText('Sent from the PostHog test sender.')
+
+        useMocks({
+            post: { '/api/environments/:team_id/hog_flows/:id/invocations/': () => [500, { detail: 'Server error' }] },
+        })
+        await expectLogic(logic, () => {
+            fireEvent.click(screen.getByText('Send me a test'))
+        }).toDispatchActions(['sendTestEmailFailure'])
+
+        expect(screen.queryByText('Sent from the PostHog test sender.')).not.toBeInTheDocument()
+    })
+
     it('hides the result once the email changes after the test', async () => {
         testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
         fireEvent.click(await screen.findByText('Send me a test'))

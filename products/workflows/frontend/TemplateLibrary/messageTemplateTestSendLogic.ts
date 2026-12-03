@@ -45,6 +45,7 @@ export interface messageTemplateTestSendLogicValues {
     sendDisabledReason: string | undefined
     senderIntegrationId: number | null
     senderIntegrationIdOverride: number | null
+    sentWithTestSender: boolean
     testSendResult: HogflowTestResult | null
     testSendResultLoading: boolean
     testSendSkipReason: string | undefined
@@ -97,6 +98,9 @@ export interface messageTemplateTestSendLogicActions {
     }
     setSenderIntegrationId: (id: number | null) => {
         id: number | null
+    }
+    setSentWithTestSender: (sentWithTestSender: boolean) => {
+        sentWithTestSender: boolean
     }
 }
 
@@ -162,20 +166,23 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
         setRecipientEmail: (email: string) => ({ email }),
         setSenderIntegrationId: (id: number | null) => ({ id }),
         clearTestSendResult: true,
+        setSentWithTestSender: (sentWithTestSender: boolean) => ({ sentWithTestSender }),
     }),
     reducers({
         isModalOpen: [false, { setModalOpen: (_, { open }) => open }],
         recipientEmail: ['', { setRecipientEmail: (_, { email }) => email }],
         senderIntegrationIdOverride: [null as number | null, { setSenderIntegrationId: (_, { id }) => id }],
+        sentWithTestSender: [false, { setSentWithTestSender: (_, { sentWithTestSender }) => sentWithTestSender }],
     }),
-    loaders(({ values }) => ({
+    loaders(({ actions, values }) => ({
         testSendResult: [
             null as HogflowTestResult | null,
             {
                 clearTestSendResult: () => null,
                 sendTestEmail: async (): Promise<HogflowTestResult> => {
-                    const { template, recipientEmail, senderIntegrationId, currentTeamId } = values
-                    if (values.usesTestSender) {
+                    const { template, recipientEmail, senderIntegrationId, currentTeamId, usesTestSender } = values
+                    actions.setSentWithTestSender(usesTestSender)
+                    if (usesTestSender) {
                         return await sendFromTestSender({
                             name: template.name,
                             email: template.content.email ?? {},
@@ -315,7 +322,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
             }
         },
         sendTestEmailSuccess: ({ testSendResult }) => {
-            if (values.usesTestSender) {
+            if (values.sentWithTestSender) {
                 if (sandboxTestOutcome(testSendResult)?.status === 'accepted') {
                     lemonToast.success(`Test email sent to ${values.recipientEmail}`)
                     actions.setModalOpen(false)
@@ -332,7 +339,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
             }
         },
         sendTestEmailFailure: ({ error }) => {
-            lemonToast.error(values.usesTestSender ? error : 'Failed to send test email')
+            lemonToast.error(values.sentWithTestSender ? error : 'Failed to send test email')
         },
     })),
 ])

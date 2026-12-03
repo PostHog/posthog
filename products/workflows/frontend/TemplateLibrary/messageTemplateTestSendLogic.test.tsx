@@ -315,6 +315,42 @@ describe('messageTemplateTestSendLogic', () => {
             expect(capturedBody).toBeNull()
         })
 
+        it('shows a skipped result when the template turns sensitive while the test sends', async () => {
+            let release = (): void => {}
+            const held = new Promise<void>((resolve) => (release = resolve))
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations/': async ({
+                        request,
+                    }: {
+                        request: Request
+                    }) => {
+                        capturedBody = await request.json()
+                        await held
+                        return [
+                            200,
+                            { status: 'success', logs: [], execResult: { status: 'skipped', reason: 'opted_out' } },
+                        ]
+                    },
+                },
+            })
+            render(
+                <Provider>
+                    <TemplatePageModal />
+                </Provider>
+            )
+
+            fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
+            await waitFor(() => expect(capturedBody).not.toBeNull())
+            templateLogic.actions.setTemplateValue('sensitive', true)
+            release()
+
+            expect(
+                await screen.findByText('Not sent. The recipient opted out of this message category.')
+            ).toBeInTheDocument()
+            expect(logic.values.isModalOpen).toBe(true)
+        })
+
         it('does not offer the PostHog test sender for a sensitive template', async () => {
             render(
                 <Provider>
