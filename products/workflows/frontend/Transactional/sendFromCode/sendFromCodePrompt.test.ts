@@ -24,9 +24,11 @@ describe('sendFromCodePrompt', () => {
 
         expect(prompt).toContain('Send the PostHog email with the template key "password-reset" from our server code.')
         expect(prompt).toContain('- the template key "password-reset", exactly as it is')
-        expect(prompt).toContain("PostHog picks the project's sender")
         expect(prompt).toContain(
-            'an idempotency key of at most 255 characters that is new for each email and stays the same when you send that email again'
+            "If our code already sends this email with a from address, keep that address. Otherwise leave out the from address, so PostHog picks the project's sender."
+        )
+        expect(prompt).toContain(
+            'an idempotency key of at most 255 characters, with no spaces and only plain ASCII, that is new for each email and stays the same when you send that email again'
         )
         expect(prompt).not.toContain('No sending domain is verified')
     })
