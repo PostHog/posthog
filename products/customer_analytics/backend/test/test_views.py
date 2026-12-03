@@ -514,6 +514,44 @@ class TestAccountViewSet(APIBaseTest):
         assert status_date is not None
         self.assertEqual(status_date.isoformat(), "2026-08-01T12:30:00+00:00")
 
+    @parameterized.expand([("session", False), ("environment_key", True)])
+    def test_account_endpoints_only_use_rows_from_the_requested_environment(self, _name: str, use_key: bool) -> None:
+        account = self._create_account(name="Parent account", external_id="parent-account")
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        headers = {}
+        if use_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Environment account editor",
+                user=self.user,
+                secure_value=hash_key_value(token),
+                scopes=["account:write"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            headers["authorization"] = f"Bearer {token}"
+
+        accounts_url = f"/api/environments/{environment.id}/accounts/"
+        detail_url = f"{accounts_url}{account.id}/"
+        response = self.client.get(accounts_url, headers=headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["results"] == []
+        assert self.client.get(detail_url, headers=headers).status_code == status.HTTP_404_NOT_FOUND
+        assert (
+            self.client.get(
+                f"{accounts_url}by_external_id/", {"external_id": account.external_id}, headers=headers
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert (
+            self.client.patch(detail_url, {"name": "Changed"}, format="json", headers=headers).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert self.client.delete(detail_url, headers=headers).status_code == status.HTTP_404_NOT_FOUND
+        account.refresh_from_db()
+        assert account.name == "Parent account"
+
     def test_list(self):
         a1 = self._create_account(name="Account 1")
         a2 = self._create_account(name="Account 2")
