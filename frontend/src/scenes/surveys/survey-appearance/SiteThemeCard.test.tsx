@@ -87,7 +87,7 @@ describe('SiteThemeCard', () => {
 
     it.each([
         ['no_recording', 'Needs a recording of your site from the last 4 weeks. Try a preset.'],
-        ['recording_restricted', 'Needs access to session recordings. Try a preset.'],
+        ['rate_limited', 'Too many requests this hour. Try again later or pick a preset.'],
     ] as const)('explains and reports an unavailable snapshot: %s', async (reason, copy) => {
         const capture = jest.spyOn(posthog, 'capture').mockImplementation()
         mockRetrieve.mockImplementation(async () => ({

@@ -40,7 +40,6 @@ const UNSUGGESTED_COPY: Record<Exclude<SiteThemeOutcome, 'suggested'>, string> =
     no_recording: 'Needs a recording of your site from the last 4 weeks. Try a preset.',
     replay_off: 'Needs session replay turned on. Try a preset.',
     page_urls_restricted: 'Needs access to page URLs. Try a preset.',
-    recording_restricted: 'Needs access to session recordings. Try a preset.',
     rate_limited: 'Too many requests this hour. Try again later or pick a preset.',
     render_failed: UNREADABLE_COPY,
     unreadable: UNREADABLE_COPY,

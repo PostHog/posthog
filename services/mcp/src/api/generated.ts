@@ -127787,7 +127787,6 @@ export namespace Schemas {
      * * `page_urls_restricted` - page_urls_restricted
      * * `rate_limited` - rate_limited
      * * `no_recording` - no_recording
-     * * `recording_restricted` - recording_restricted
      * * `render_failed` - render_failed
      */
     export type SnapshotUnavailableReasonEnum = typeof SnapshotUnavailableReasonEnum[keyof typeof SnapshotUnavailableReasonEnum];
@@ -127798,7 +127797,6 @@ export namespace Schemas {
       PageUrlsRestricted: 'page_urls_restricted',
       RateLimited: 'rate_limited',
       NoRecording: 'no_recording',
-      RecordingRestricted: 'recording_restricted',
       RenderFailed: 'render_failed',
     } as const;
 
@@ -127831,13 +127829,12 @@ export namespace Schemas {
        * * `rendering` - rendering
        * * `ready` - ready */
       status: SnapshotStatusEnum;
-      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks. `recording_restricted`: the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
+      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
        *
        * * `replay_off` - replay_off
        * * `page_urls_restricted` - page_urls_restricted
        * * `rate_limited` - rate_limited
        * * `no_recording` - no_recording
-       * * `recording_restricted` - recording_restricted
        * * `render_failed` - render_failed */
       unavailable_reason: SnapshotUnavailableReasonEnum | null;
       /**

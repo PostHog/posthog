@@ -1,7 +1,7 @@
 import re
 import json
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from django.core.cache import BaseCache, caches
@@ -33,13 +33,16 @@ from products.exports.backend.facade.api import (
 from products.surveys.backend.models import Survey, SurveyMatchType
 
 SNAPSHOT_WINDOW = timedelta(days=7)
-# Recordings are kept for at least 30 days, so a visit inside this window still has its recording when it renders.
+# A snapshot expires with its recording, so it never shows a frame from a recording that retention has removed.
+SHORTEST_RECORDING_RETENTION = timedelta(days=30)
+# A visit inside this window still has its recording when it renders.
 WIDE_SNAPSHOT_WINDOW = timedelta(days=28)
 LONGEST_RECORDING = timedelta(days=1)
 NO_SNAPSHOT_TTL = timedelta(minutes=10)
 # Surveys with the same targeting share a snapshot, so a failed render is retried soon rather than blocking them all.
 FAILED_RENDER_RETRY_AFTER = timedelta(minutes=5)
-RENDER_CLAIM_TTL = timedelta(minutes=1)
+# Outlasts both fallback searches at HogQL's 60-second query limit, so a slow search keeps its claim to the end.
+RENDER_CLAIM_TTL = timedelta(minutes=3)
 # Each cold snapshot runs a ClickHouse query and a browser render. Callers choose the URL targeting, so a budget per
 # team, not per target, bounds how many they can start.
 COLD_SNAPSHOTS_PER_TEAM_PER_HOUR = 30
@@ -68,7 +71,6 @@ class SnapshotUnavailableReason(models.TextChoices):
     PAGE_URLS_RESTRICTED = "page_urls_restricted", "page_urls_restricted"
     RATE_LIMITED = "rate_limited", "rate_limited"
     NO_RECORDING = "no_recording", "no_recording"
-    RECORDING_RESTRICTED = "recording_restricted", "recording_restricted"
     RENDER_FAILED = "render_failed", "render_failed"
 
 
@@ -97,6 +99,7 @@ URL_MATCH_TEMPLATES: dict[SurveyMatchType, str] = {
 @frozen
 class SnapshotMoment:
     session_id: str
+    recording_started_at: datetime
     offset_seconds: int
     page_url: str
     viewport_width: int
@@ -227,6 +230,7 @@ def find_snapshot_moment(
             """
             SELECT
                 r.session_id,
+                r.started_at,
                 least(
                     greatest(dateDiff('second', r.started_at, p.timestamp), 0) + {paint_delay},
                     dateDiff('second', r.started_at, r.ended_at)
@@ -272,9 +276,10 @@ def find_snapshot_moment(
             return None
     if not response.results:
         return None
-    session_id, offset_seconds, page_url, viewport_width, viewport_height = response.results[0]
+    session_id, recording_started_at, offset_seconds, page_url, viewport_width, viewport_height = response.results[0]
     return SnapshotMoment(
         session_id=session_id,
+        recording_started_at=recording_started_at,
         offset_seconds=int(offset_seconds),
         page_url=page_url,
         viewport_width=viewport_width,
@@ -457,10 +462,8 @@ def _pages_snapshot(
             return _snapshot_of(cached)
 
     no_snapshot_key = _snapshot_cache_key("none", team, key)
-    if _cache().get(no_snapshot_key):
+    if _cache().get(no_snapshot_key) or _cache().get(_denied_cache_key(team, user, key)):
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
-    if _cache().get(_denied_cache_key(team, user, key)):
-        return _unavailable(SnapshotUnavailableReason.RECORDING_RESTRICTED)
     render_claim_key = _snapshot_cache_key("claim", team, key)
     if not _cache().add(render_claim_key, True, timeout=RENDER_CLAIM_TTL.total_seconds()):
         return SiteSnapshot(status=SnapshotStatus.RENDERING)
@@ -494,7 +497,10 @@ def _start_snapshot(
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
     if not _may_view_recording(user_access_control, team, moment.session_id):
         _cache().set(_denied_cache_key(team, user, key), True, timeout=NO_SNAPSHOT_TTL.total_seconds())
-        return _unavailable(SnapshotUnavailableReason.RECORDING_RESTRICTED)
+        # The same answer as no recording, so a caller probing URL targets cannot learn which recordings exist.
+        return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
+    now = timezone.now()
+    expires_at = min(now + SNAPSHOT_WINDOW, moment.recording_started_at + SHORTEST_RECORDING_RETENTION)
     asset = create_export_asset_async(
         team=team,
         created_by=user,
@@ -506,9 +512,10 @@ def _start_snapshot(
             "height": moment.viewport_height,
             "read_site_style": True,
         },
-        expires_after=timezone.now() + SNAPSHOT_WINDOW,
+        expires_after=expires_at,
         is_system=True,
     )
-    _cache().set(_page_url_cache_key(asset), moment.page_url, timeout=SNAPSHOT_WINDOW.total_seconds())
-    _cache().set(_snapshot_asset_cache_key(team, key), asset.id, timeout=SNAPSHOT_WINDOW.total_seconds())
+    lifetime_seconds = (expires_at - now).total_seconds()
+    _cache().set(_page_url_cache_key(asset), moment.page_url, timeout=lifetime_seconds)
+    _cache().set(_snapshot_asset_cache_key(team, key), asset.id, timeout=lifetime_seconds)
     return _snapshot_of(asset)
