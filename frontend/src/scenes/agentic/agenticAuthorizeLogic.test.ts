@@ -88,6 +88,11 @@ describe('agenticAuthorizeLogic', () => {
             403,
             'Only organization admins can create projects in this organization. Ask an admin to connect the requesting app.',
         ],
+        [
+            'exclusive_membership',
+            403,
+            "An organization you belong to doesn't let its members create other organizations, so PostHog cannot create one for the requesting app. Ask an admin of that organization for help.",
+        ],
     ])('maps the %s error to a specific message', async (code, status, message) => {
         confirmResponse = [status as number, { error: code }]
         startConfirm()

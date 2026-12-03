@@ -105,6 +105,10 @@ const CONFIRM_FAILURES: Record<string, (partnerName: string) => ConfirmFailureCo
         message: `Only organization admins can create projects in this organization. Ask an admin to connect ${partnerName}.`,
         retryable: false,
     }),
+    exclusive_membership: (partnerName) => ({
+        message: `An organization you belong to doesn't let its members create other organizations, so PostHog cannot create one for ${partnerName}. Ask an admin of that organization for help.`,
+        retryable: false,
+    }),
 }
 
 // Turn a confirm failure into a specific reason the user can act on. A timeout aborts the
