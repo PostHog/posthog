@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -12,14 +13,16 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.models.integration import Integration
 from posthog.models.integration.github_readiness import GitHubAccessUnavailable, GitHubReadiness, GitHubReadinessStatus
+from posthog.models.team.team import Team
 
 from products.signals.backend.github_readiness import (
     check_report_github_readiness,
     enabled_recovery_signals,
     github_blocked_reports,
 )
-from products.signals.backend.github_readiness_tasks import resume_github_blocked_reports
-from products.signals.backend.models import SignalReport, SignalScoutConfig
+from products.signals.backend.github_readiness_tasks import resume_github_blocked_reports, sweep_github_outage_reports
+from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalTeamConfig
+from products.signals.backend.tasks import sweep_stuck_research_reports
 from products.signals.backend.temporal.buffer_backlog import _can_group_signals
 from products.signals.backend.temporal.types import SignalData
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
@@ -139,6 +142,80 @@ class TestGitHubReadiness(BaseTest):
         capture.assert_not_called()
         report.refresh_from_db()
         assert report.research_blocked_reason == "not_connected"
+
+    def test_sweep_recovers_quiet_reports_after_a_prolonged_outage(self) -> None:
+        outage = GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE
+        blocked_at = timezone.now() - timedelta(hours=2)
+
+        def candidate(reason: str | None, *, hours_ago: int = 2) -> SignalReport:
+            return SignalReport.objects.create(
+                team=self.team,
+                status=SignalReport.Status.CANDIDATE,
+                research_blocked_reason=reason,
+                research_blocked_at=timezone.now() - timedelta(hours=hours_ago) if reason else None,
+            )
+
+        recoverable = [candidate(outage), candidate(outage)]
+        candidate(None)
+        candidate(GitHubReadinessStatus.NOT_CONNECTED)
+        candidate(outage, hours_ago=48)
+        SignalReport.objects.create(
+            team=self.team,
+            status=SignalReport.Status.IN_PROGRESS,
+            research_blocked_reason=outage,
+            research_blocked_at=blocked_at,
+        )
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        client = Mock(start_workflow=AsyncMock())
+        with (
+            patch.object(sweep_github_outage_reports, "delay", side_effect=sweep_github_outage_reports.run),
+            patch.object(resume_github_blocked_reports, "delay", side_effect=resume_github_blocked_reports.run),
+            patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False),
+            patch(
+                "products.signals.backend.github_readiness_tasks.get_team_github_readiness",
+                side_effect=[GitHubReadiness(status=outage), GitHubReadiness(status=GitHubReadinessStatus.READY)],
+            ),
+        ):
+            sweep_stuck_research_reports()
+            client.start_workflow.assert_not_awaited()
+            with time_machine.travel(timezone.now() + timedelta(minutes=15), tick=False):
+                sweep_stuck_research_reports()
+
+        self.assertCountEqual(
+            [call.kwargs["id"] for call in client.start_workflow.await_args_list],
+            [f"signals-report:{self.team.id}:{report.id}" for report in recoverable],
+        )
+
+    def test_sweep_continues_past_an_environment_awaiting_disconnect_confirmation(self) -> None:
+        other = Team.objects.create(organization=self.organization)
+        episode = uuid4()
+        config, _ = SignalTeamConfig.objects.update_or_create(
+            team=self.team, defaults={"github_disconnect_id": episode}
+        )
+        for team in (self.team, other):
+            SignalReport.objects.create(
+                team=team,
+                status=SignalReport.Status.CANDIDATE,
+                research_blocked_reason=GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE,
+                research_blocked_at=timezone.now(),
+            )
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        client = Mock(start_workflow=AsyncMock())
+        with (
+            patch("products.signals.backend.github_readiness_tasks.SWEEP_TEAM_BATCH_SIZE", 1),
+            patch.object(sweep_github_outage_reports, "delay", side_effect=sweep_github_outage_reports.run),
+            patch.object(resume_github_blocked_reports, "delay", side_effect=resume_github_blocked_reports.run),
+            patch("products.signals.backend.github_readiness_tasks.async_connect", new=AsyncMock(return_value=client)),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=True),
+        ):
+            sweep_github_outage_reports()
+        client.start_workflow.assert_awaited_once()
+        assert client.start_workflow.await_args.args[1].team_id == other.id
+        config.refresh_from_db()
+        assert config.github_disconnect_id == episode
 
     def test_returning_to_potential_clears_the_recovery_deadline(self) -> None:
         report = SignalReport.objects.create(
