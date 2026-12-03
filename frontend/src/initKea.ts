@@ -189,6 +189,9 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
     loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
     loadExpensivePeoplePage: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home's most expensive users section shows the error with a retry
+    loadToReview: 'products.ai_observability.frontend.redesign.home.homeToReviewLogic', // Home's To review section shows the error with a retry, or its no access message
+    loadEvalsToInspect: 'products.ai_observability.frontend.redesign.home.homeEvalsLogic', // Home's Evals to inspect section shows the error with a retry, or its no access message
+    loadLatestClusterRun: 'products.ai_observability.frontend.redesign.home.homeTopicsLogic', // Home's Top topics section shows the error with a retry, or its no access message
     loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
     loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
     loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark

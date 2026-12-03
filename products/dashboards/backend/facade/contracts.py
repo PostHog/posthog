@@ -663,6 +663,10 @@ class BoardNotFound(Exception):
     """No live board in this team has the uid."""
 
 
+class BoardUidTaken(Exception):
+    """A live board already holds the uid of the deleted board being brought back."""
+
+
 class BoardSpecInvalid(Exception):
     """The board document is not one this code can read, or is over the size cap. The message says why."""
 
