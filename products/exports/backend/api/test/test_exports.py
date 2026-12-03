@@ -1569,6 +1569,26 @@ class TestExports(APIBaseTest):
         if "/content" in url_template:
             self.assertEqual(response.content, b"png-bytes")
 
+    @parameterized.expand(
+        [
+            ("retrieve", "/api/projects/{team_id}/exports/{export_id}"),
+            ("content", "/api/projects/{team_id}/exports/{export_id}/content"),
+        ]
+    )
+    def test_recording_export_is_denied_when_no_product_checks_recording_access(self, _name, url_template) -> None:
+        export = ExportedAsset.objects.create(
+            team=self.team,
+            export_format="image/png",
+            export_context={"session_recording_id": "no-session-recording-row"},
+            created_by=self.user,
+            content=b"png-bytes",
+        )
+
+        with patch.dict("products.exports.backend.source_access._export_source_access", clear=True):
+            response = self.client.get(url_template.format(team_id=self.team.id, export_id=export.id))
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_list_exports_with_session_recording_only_shows_own_matching_exports(self) -> None:
         from posthog.session_recordings.models.session_recording import SessionRecording
 
