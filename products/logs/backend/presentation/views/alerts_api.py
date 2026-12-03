@@ -148,6 +148,7 @@ from products.logs.backend.facade.platform_ownership import (
     creates_native_alert,
     delete_alert,
     delete_native,
+    locked_alert_view,
     native_alert_keys,
     native_alert_view,
     native_alert_views,
@@ -2088,9 +2089,12 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         return alert
 
     def _require_pipeline_log_access(self, alert: LogsAlertConfiguration) -> None:
-        # The logs row of an alert the platform owns keeps its old filters.
-        (shown,) = _shown_from_copies([alert])
-        require_pipeline_log_access(team_id=alert.team_id, user=self.request.user, filters=shown.filters or {})
+        # The logs row of an alert the platform owns keeps its old filters, and only the platform's copy is
+        # locked against an edit through the platform API.
+        filters = alert.filters
+        if alert.platform_owned and (view := locked_alert_view(team_id=alert.team_id, alert_id=alert.id)):
+            filters = LogsAlertConfiguration.from_platform_view(view, team_id=alert.team_id, now=timezone.now()).filters
+        require_pipeline_log_access(team_id=alert.team_id, user=self.request.user, filters=filters or {})
 
     def _row_or_native(self, queryset: QuerySet, *, lock: bool) -> LogsAlertConfiguration | None:
         """The alert under the URL's id: its logs row, or the platform's alert with no logs row. With

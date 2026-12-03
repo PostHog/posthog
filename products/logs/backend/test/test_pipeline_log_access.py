@@ -245,12 +245,18 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("threshold", {"threshold_count": 7}, True),
-            ("enable_what_another_member_turned_off", {"enabled": True}, False),
+            ("threshold", {"threshold_count": 7}, True, None),
+            ("enable_what_another_member_turned_off", {"enabled": True}, False, None),
+            (
+                "delete_a_destination",
+                {"hog_function_ids": [str(uuid4())], "destination_ids": [str(uuid4())]},
+                True,
+                "destinations/delete",
+            ),
         ]
     )
     def test_restricted_member_edit_rechecks_a_handed_over_alert_moved_onto_pipeline_logs_meanwhile(
-        self, _name: str, change: dict, still_enabled: bool
+        self, _name: str, change: dict, still_enabled: bool, action: str | None
     ) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=True):
             alert = LogsAlertConfiguration.objects.create(
@@ -275,9 +281,11 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                 return replace(view, enabled=still_enabled, source_config={**view.source_config, "filters": filters})
 
             with patch.object(native_alerts, "_platform_view", side_effect=moved_onto_pipeline_logs):
-                response = self.client.patch(
-                    f"/api/projects/{self.team.pk}/logs/alerts/{alert.id}/", change, format="json"
-                )
+                url = f"/api/projects/{self.team.pk}/logs/alerts/{alert.id}/"
+                if action is None:
+                    response = self.client.patch(url, change, format="json")
+                else:
+                    response = self.client.post(f"{url}{action}/", change, format="json")
 
         assert response.status_code == 403, response.json()
 

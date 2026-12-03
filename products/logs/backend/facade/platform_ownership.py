@@ -13,6 +13,7 @@ from products.logs.backend.models import LogsAlertConfiguration
 from products.logs.backend.native_alerts import (
     create_native,
     delete_native,
+    locked_alert_view,
     native_alert_keys,
     native_alert_view,
     native_alert_views,
@@ -27,6 +28,7 @@ __all__ = [
     "delete_alert",
     "delete_native",
     "native_alert_keys",
+    "locked_alert_view",
     "native_alert_view",
     "native_alert_views",
     "on_created",
