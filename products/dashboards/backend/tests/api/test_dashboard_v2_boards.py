@@ -1,45 +1,22 @@
-import json
-from pathlib import Path
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
-
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
+from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
+from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
-from products.dashboards.backend.v2.board_schema import CURRENT_SCHEMA_VERSION, upgrade
-
-_FIXTURES = Path(__file__).parent.parent / "fixtures"
-
-
-class TestBoardSchemaUpgrade(SimpleTestCase):
-    @parameterized.expand([(path.name,) for path in sorted(_FIXTURES.glob("dashboard_v2_board_schema_*.json"))])
-    def test_a_stored_board_upgrades_to_the_current_schema_and_keeps_its_content(self, fixture: str) -> None:
-        stored = json.loads((_FIXTURES / fixture).read_text())
-
-        upgraded = upgrade(stored)
-
-        assert upgraded["version"] == CURRENT_SCHEMA_VERSION
-        assert upgraded["aFieldFromANewerClient"] == {"kept": True}
-        assert [tab["id"] for tab in upgraded["tabs"]] == [tab["id"] for tab in stored["tabs"]]
-        tiles = upgraded["tabs"][0]["tiles"]
-        assert [tile["id"] for tile in tiles] == ["t-stat", "t-shared", "s-more"]
-        assert list(upgraded["panels"]) == ["shared-count"] and "widgets" not in upgraded
-        nested = tiles[2]["panel"]["tiles"]
-        assert all("panel" in tile and "widget" not in tile for tile in [*tiles, *nested])
-        assert nested[0]["panel"]["config"] == {"text": "Hello"}
 
 
 def _nested(value: Any, depth: int) -> Any:
@@ -105,6 +82,29 @@ class TestDashboardV2Boards(APIBaseTest):
         assert undeleted.status_code == status.HTTP_200_OK, undeleted.json()
         assert self.client.get(self._url(uid)).json()["title"] == "Renamed"
         assert self.client.post(f"{self._url(uid)}undelete/").status_code == status.HTTP_404_NOT_FOUND
+
+    def test_create_update_and_delete_are_in_the_activity_log(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
+        self.client.delete(self._url(uid))
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard").order_by("created_at")
+        assert [row.activity for row in rows] == ["created", "updated", "deleted"]
+        updated = rows[1].detail
+        assert updated is not None
+        renamed = {change["field"]: change for change in updated["changes"]}
+        assert "spec" not in renamed
+        assert (renamed["name"]["before"], renamed["name"]["after"]) == ("First", "Second")
+        assert (updated["type"], updated["short_id"]) == ("dashboard_v2", uid)
+        assert rows[2].user == self.user
+
+    def test_a_save_outside_a_request_is_logged(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
+        assert [row.user for row in rows] == [self.user]
 
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}
@@ -235,6 +235,8 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(hidden["uid"])).status_code in (403, 404)
         patched = self.client.put(self._url(hidden["uid"]), {"spec": _board("x")}, format="json")
         assert patched.status_code in (403, 404)
+        activity = self.client.get(f"/api/projects/{self.team.id}/activity_log/?scope=Dashboard").json()["results"]
+        assert {row["detail"]["name"] for row in activity} == {"Shown"}
 
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)

@@ -99,7 +99,9 @@ async def test_async_base_records_a_total_deadline_timeout() -> None:
 
     raised = False
     try:
-        await client.request(session, "GET", "https://example.com", source="test", scope="scope")
+        await client.request(
+            session, "GET", "https://example.com", source="test", scope="scope", priority=Priority.NORMAL
+        )
     except TimeoutError:
         raised = True
 
@@ -113,7 +115,9 @@ async def test_async_base_span_records_the_final_response_host() -> None:
     session.request.return_value.url = URL("https://redirected.example.com/final")
 
     with _captured_spans() as exporter:
-        await client.request(session, "GET", "https://example.com/start", source="test", scope="scope")
+        await client.request(
+            session, "GET", "https://example.com/start", source="test", scope="scope", priority=Priority.NORMAL
+        )
 
     span = exporter.get_finished_spans()[0]
     assert span.attributes is not None
@@ -127,7 +131,9 @@ async def test_async_base_span_records_the_admission_decision(granted: bool) -> 
     client = _StubAsyncEgressClient(granted=granted)
 
     with _captured_spans() as exporter:
-        await client.request(_fake_session(), "GET", "https://example.com", source="test", scope="scope")
+        await client.request(
+            _fake_session(), "GET", "https://example.com", source="test", scope="scope", priority=Priority.CRITICAL
+        )
 
     attributes = exporter.get_finished_spans()[0].attributes
     assert attributes is not None
@@ -140,10 +146,22 @@ async def test_async_base_span_marks_a_gate_error() -> None:
 
     with _captured_spans() as exporter, patch.object(client, "_consume", AsyncMock(side_effect=RuntimeError)):
         with pytest.raises(RuntimeError):
-            await client.request(session, "GET", "https://example.com", source="test", scope="scope")
+            await client.request(
+                session, "GET", "https://example.com", source="test", scope="scope", priority=Priority.NORMAL
+            )
 
     session.request.assert_not_called()
     span = exporter.get_finished_spans()[0]
     assert span.attributes is not None
     assert span.attributes["error.type"] == "RuntimeError"
     assert span.status.status_code.name == "ERROR"
+
+
+async def test_async_base_refuses_a_call_with_no_scope() -> None:
+    client = _StubAsyncEgressClient(granted=True)
+    session = _fake_session()
+
+    with pytest.raises(ValueError, match="stub egress call has no scope"):
+        await client.request(session, "GET", "https://example.com", source="test", priority=Priority.NORMAL)
+
+    session.request.assert_not_called()

@@ -6,12 +6,12 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 
 ## The parts a host supplies
 
-| Part                | What it is                                                         | Where it comes from                                              |
-| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                 |
-| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-panel-types` |
-| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`         |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                       |
+| Part                | What it is                                                         | Where it comes from                                          |
+| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL             |
+| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content` |
+| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`     |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                   |
 
 Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
@@ -120,6 +120,9 @@ function MyEditableDashboard({ initial }: { initial: Dashboard }): JSX.Element {
 
 To save, write `dashboard` wherever your product keeps it. `dashboard/saved/savedDashboardLogic.ts` is one way to save it as a board, not a requirement.
 
+When your product's backend stores the document, check it first with `prepare` from `products.board_specs.backend.facade.api`. It runs the checks in the order that is safe and raises `BoardSpecInvalid` for a document a board would refuse.
+Import these from `board_specs`, never from `dashboards`. `board_specs` is a foundation product, so it imports no feature product and closes no package cycle.
+
 ## Filters and the time range
 
 `useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.
@@ -174,11 +177,11 @@ const errorRate = {
 
 A chart's query and its drawing are separate: `config.viz.type` picks a kind of chart, and every kind draws the same `DataFrame`s.
 Add a kind when your product needs a chart no built-in kind draws, such as a heatmap with its own latency buckets. `DEFAULT_VIZ_TYPES` in `panels/chart/createChartPanel.tsx` lists the built-in kinds.
-Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-panel-types` for that.
+Add a panel type instead only when the content is not a query result, such as a list of traces with its own loading. Use `/adding-dashboard-v2-content` for that.
 
 ## Your own component in a tile
 
-Use `/adding-dashboard-v2-custom-content` to add one or to migrate an existing component.
+Use `/adding-dashboard-v2-content` to add one or to migrate an existing component.
 
 To show your product's own React components in tiles, put them in a content package in your product's own folder, pass `createCustomPanel({ packages })` in the panel list, and name a content in the tile's `config.content` as `<namespace>/<name>`:
 

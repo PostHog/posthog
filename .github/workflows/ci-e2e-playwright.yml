@@ -683,6 +683,15 @@ jobs:
                   # GITHUB_TOKEN in .git/config where that code could read it — the report step
                   # below receives the token explicitly via its GITHUB_TOKEN env instead.
                   persist-credentials: false
+            # The workflow comes from the merge with master and the compose file from the PR head.
+            # The master Node image cannot start the layout of a head that predates the ingestion split.
+            - name: Require the split ingestion layout
+              shell: bash
+              run: |
+                  if ! grep -q '^    ingestion-analytics-processor:' docker-compose.base.yml; then
+                      echo "::error::This branch predates the ingestion split (#146058). Merge master into it to run Playwright."
+                      exit 1
+                  fi
             # Fail fast (seconds, before the stack boot) when the spec-selection
             # map has drifted: a target pointing at a renamed/deleted spec, or a new spec
             # no map entry reaches. Without this gate the selector silently falls open to
@@ -1076,25 +1085,17 @@ jobs:
 
             - name: Start PostHog web, Celery worker, Temporal worker & ingestion
               run: |
-                  # The workflow comes from the merge with master, the compose file from the PR head. A head
-                  # that predates the split still defines one combined service and writes persons to Postgres.
-                  compose_services="$(COMPOSE_FILE=docker-compose.dev.yml COMPOSE_PROFILES=capture,ingestion docker compose config --services)"
-                  if grep -qx ingestion-analytics-processor <<< "$compose_services"; then
-                      ingestion_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer personhog-leader personhog-writer personhog-publisher personhog-changelog-relay"
-                      ingestion_ready_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai"
-                      # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
-                      export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
-                  else
-                      ingestion_services="ingestion-general"
-                      ingestion_ready_services="ingestion-general"
-                  fi
+                  ingestion_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer personhog-leader personhog-writer personhog-publisher personhog-changelog-relay"
+                  ingestion_ready_services="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor ingestion-ai"
+                  # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
+                  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
                   echo "INGESTION_READY_SERVICES=$ingestion_ready_services" >> "$GITHUB_ENV"
                   python manage.py run_autoreload_celery --type=worker &> /tmp/celery.log &
                   python manage.py start_temporal_worker --task-queue analytics-platform-task-queue &> /tmp/temporal-worker.log &
                   python -m granian --interface asgi posthog.asgi:application --host 0.0.0.0 --port 8000 --log-level debug --workers "$GRANIAN_WORKERS" &> /tmp/server.log &
                   # Start the Node.js containers now that the database exists and migrations have run.
                   # plugins: CDP (no mode = default capabilities)
-                  # $ingestion_services: event ingestion. On the split, one Node processor per pipeline fed by one
+                  # $ingestion_services: event ingestion. One Node processor per pipeline fed by one
                   # Rust consumer per topic, with persons going through the personhog services
                   # ingestion-ai: AI event ingestion incl. multimodal blob offload
                   # ingestion-sessionreplay: session replay ingestion (recordings-blob-ingestion-v2 mode)
@@ -1445,7 +1446,7 @@ jobs:
         needs: [changes, playwright]
         name: Playwright tests pass
         # Same runner choice as `changes`.
-        runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && (github.repository != 'PostHog/posthog' || startsWith(github.head_ref, 'trunk-merge/'))) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

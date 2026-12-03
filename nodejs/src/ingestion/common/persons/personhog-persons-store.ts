@@ -119,7 +119,9 @@ export interface PersonhogPersonsStoreOptions {
      * How long a flush writes a lane again after a retriable transport error, counted from the start
      * of the first lane write that fails this way. Zero turns the retry off, and the first such error
      * fails the flush. A flush that retries holds the consumer's request open, so this budget plus one
-     * call in progress must end before the consumer's revoke drain timeout.
+     * call in progress must end before the consumer's revoke drain timeout. The budget bounds only the
+     * transport retries. After the transport recovers, a lane that a lifecycle op still fences waits
+     * for the fence wait budget instead, and that wait can end after the revoke drain timeout.
      */
     flushTransientRetryBudgetMs: number
     settleSamePersonMergesTeamAllowlist: string
@@ -198,6 +200,7 @@ interface TransientRetryBudget {
     disabled: boolean
     expiresAt?: number
     lastError?: unknown
+    transportRecovered?: boolean
 }
 
 interface CapturedLane {
@@ -1537,6 +1540,9 @@ export class PersonhogPersonsStore implements PersonsStore {
         for (;;) {
             const pass: WritePass = { deferrals: 0, fenced: 0, transientFailures: 0 }
             await this.writeEligibleLanes(pass, retryBudget)
+            if (pass.transientFailures === 0) {
+                retryBudget.transportRecovered = true
+            }
             if (pass.deferrals === 0 && pass.transientFailures === 0) {
                 // No FlushResults: the leader's changelog is the person
                 // feed, so a flush publishes nothing.
@@ -1592,7 +1598,7 @@ export class PersonhogPersonsStore implements PersonsStore {
     }
 
     private transientBudgetExpired(budget: TransientRetryBudget): boolean {
-        return budget.expiresAt !== undefined && Date.now() >= budget.expiresAt
+        return !budget.transportRecovered && budget.expiresAt !== undefined && Date.now() >= budget.expiresAt
     }
 
     /**
@@ -1622,6 +1628,7 @@ export class PersonhogPersonsStore implements PersonsStore {
             }
             // From the write's start, because the time the failing write took also holds the request open.
             budget.expiresAt ??= startedAt + this.options.flushTransientRetryBudgetMs
+            budget.transportRecovered = false
             budget.lastError = error
             pass.transientFailures += 1
         }
@@ -1857,6 +1864,7 @@ export class PersonhogPersonsStore implements PersonsStore {
                 .catch((error: unknown) => {
                     if (retryBudget !== undefined && this.retriesTransportError(error, retryBudget)) {
                         retryBudget.expiresAt ??= startedAt + this.options.flushTransientRetryBudgetMs
+                        retryBudget.transportRecovered = false
                     }
                     throw error
                 })

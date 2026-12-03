@@ -4280,6 +4280,27 @@ class TestTicketAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["count"], 2)
 
+    def test_ai_handoff_counts_exclude_tickets_blocked_at_object_level(self) -> None:
+        handoff = {"status": "done", "result": "suggested"}
+        blocked = Ticket.objects.create_with_number(
+            team=self.team,
+            channel_source=Channel.WIDGET,
+            widget_session_id="ac-handoff-blocked",
+            distinct_id="user-ac-handoff",
+            status=Status.OPEN,
+            ai_triage=handoff,
+        )
+        self.ticket.status = Status.OPEN
+        self.ticket.ai_triage = handoff
+        self.ticket.save(update_fields=["status", "ai_triage"])
+        self._set_resource_level("viewer")
+        self._grant_object_level(blocked, "none")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/ai_handoff_counts/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["total"], 1)
+
     def test_object_access_controls_endpoint_exists(self) -> None:
         # The per-ticket access_controls route (side-panel object permissions) is wired by the mixin.
         self._set_resource_level("viewer")
