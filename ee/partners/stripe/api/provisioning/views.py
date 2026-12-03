@@ -42,7 +42,6 @@ from posthog.models.user import User
 from posthog.models.utils import generate_random_oauth_access_token, generate_random_oauth_refresh_token
 from posthog.utils import get_instance_region
 
-from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
 from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
@@ -54,6 +53,7 @@ from ee.partners.stripe.api.provisioning.constants import (
     PAY_AS_YOU_GO_SERVICE_ID,
     STRIPE_CONTRACTED_SCOPES,
     SUPPORTED_VERSIONS,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.core import (
     ProjectIdCollisionError,

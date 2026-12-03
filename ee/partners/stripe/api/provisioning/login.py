@@ -29,10 +29,9 @@ from posthog.helpers.normal_login import normal_login_required_reason, normal_lo
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON
+from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, provisioning_cache
 from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path
 
 logger = structlog.get_logger(__name__)

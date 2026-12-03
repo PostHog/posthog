@@ -6,16 +6,19 @@ import hashlib
 import secrets
 import dataclasses
 from typing import TYPE_CHECKING
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.conf import settings
+from django.core.cache import caches
+from django.test import override_settings
 from django.utils import timezone
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from django_redis.cache import RedisCache
 from rest_framework.test import APIClient
 
 from posthog.api.oauth.client_assertion import (
@@ -28,12 +31,15 @@ from posthog.models.oauth import CIMDVerificationToken, normalize_cimd_url
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.utils import hash_key_value, mask_key_value
+from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_prefix
 
 from products.access_control.backend.models.access_control import AccessControl
 
 from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PROVISIONING_CACHE_ALIAS, provisioning_cache
 
 if TYPE_CHECKING:
+    from unittest import TestCase
+
     from rest_framework.response import _MonkeyPatchedResponse
 
     from posthog.models.oauth import OAuthApplication
@@ -109,18 +115,25 @@ def patched_budget(view_cls, method: str, endpoint: str, budget, *, multipliers=
     return patch.dict(budgets, {endpoint: dataclasses.replace(budgets[endpoint], **changes)})
 
 
-def lagging_replica_caches() -> dict[str, dict]:
-    redis_url = urlparse(settings.REDIS_URL)
-    primary_db = int(redis_url.path.strip("/") or 0)
-    # The test writes only to the primary database, so a read of a key it wrote misses on this one, as it does on a
-    # replica that is behind the primary.
-    replica_url = f"{redis_url.scheme}://{redis_url.netloc}/{(primary_db + 1) % 16}"
-    redis_cache = {"BACKEND": "django_redis.cache.RedisCache", "KEY_PREFIX": "posthog"}
-    return {
-        **settings.CACHES,
-        "default": {**redis_cache, "LOCATION": [settings.REDIS_URL, replica_url]},
-        PROVISIONING_CACHE_ALIAS: {**redis_cache, "LOCATION": settings.REDIS_URL},
-    }
+def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> None:
+    # Call this after super().setUp(). APIBaseTest.setUp clears the default cache, and on Redis a clear flushes the
+    # whole database.
+    lagging = lagging_reader_caches(unique_key_prefix("provisioning"))
+    primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL}
+    test.enterContext(override_settings(CACHES={**settings.CACHES, **lagging, PROVISIONING_CACHE_ALIAS: primary_only}))
+    test.addCleanup(_delete_lagging_replica_keys)
+    # A code or token that reads as missing gets forwarded to the other region, so any forward fails the test.
+    test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
+    test.enterContext(
+        patch(f"{region_proxy_module}.requests.request", side_effect=AssertionError("forwarded to the other region"))
+    )
+
+
+def _delete_lagging_replica_keys() -> None:
+    for alias in ("default", "throttle_history"):
+        redis_cache = caches[alias]
+        assert isinstance(redis_cache, RedisCache)
+        redis_cache.delete_pattern("*")
 
 
 class ProvisioningTestBase(APIBaseTest):

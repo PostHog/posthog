@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import re
 
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
+
+provisioning_cache = ConnectionProxy(caches, "provisioning")
+
 SUPPORTED_VERSIONS = ["0.1d"]
 MAX_TIMESTAMP_DRIFT_SECONDS = 300
 

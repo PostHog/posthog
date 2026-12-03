@@ -33,9 +33,9 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_token
 from posthog.utils import get_instance_region
 
-from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_region_proxy_event
+from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 
 logger = structlog.get_logger(__name__)
 

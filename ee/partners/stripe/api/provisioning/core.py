@@ -48,7 +48,6 @@ from posthog.tasks.email import send_provisioning_welcome
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
-from ee.api.agentic_provisioning.constants import provisioning_cache
 from ee.billing.billing_manager import BillingManager
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
@@ -61,6 +60,7 @@ from ee.partners.stripe.api.provisioning.constants import (
     PROVISIONED_PAT_LABEL_MAX_LENGTH,
     PROVISIONED_PAT_LABEL_PREFIX_MAX_LENGTH,
     STRIPE_CONTRACTED_SCOPES,
+    provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.exceptions import SpecError
 
