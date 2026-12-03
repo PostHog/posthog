@@ -1360,6 +1360,7 @@ async fn a_resolved_issue_follows_its_resolve_mode(db: PgPool) {
         ("next_occurrence", Some(older), "active", Some(older)),
         ("new_release", None, "active", Some(older)),
         ("new_release", Some(newer), "active", Some(newer)),
+        ("new_release", Some(newer), "resolved", Some(newer)),
     ];
     for (resolved_until, release, expected_status, expected_latest) in cases {
         harness.resolve(issue_id, resolved_until).await;
