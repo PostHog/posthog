@@ -340,6 +340,15 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
+        # The view picks the scopes from the raw body, which can name a target that validation drops.
+        target = ExportTarget(
+            export_format=validated_data.get("export_format"),
+            has_insight=validated_data.get("insight") is not None,
+            has_dashboard=validated_data.get("dashboard") is not None,
+            export_context=validated_data.get("export_context") or {},
+        )
+        if missing := scopes_caller_lacks(request, required_scopes_for_export_target(target)):
+            raise PermissionDenied(f"API key missing required scope '{missing[0]}'")
         self._assert_may_export_session_recording(validated_data)
         self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
@@ -721,8 +730,8 @@ class ExportedAssetViewSet(
         export_format = data.get("export_format")
         return ExportTarget(
             export_format=export_format if isinstance(export_format, str) else None,
-            has_insight=data.get("insight") is not None,
-            has_dashboard=data.get("dashboard") is not None,
+            has_insight=data.get("insight") not in (None, ""),
+            has_dashboard=data.get("dashboard") not in (None, ""),
             export_context=export_context if isinstance(export_context, dict) else None,
         )
 
