@@ -168,8 +168,9 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
         )
     except Exception as error:
         # Experiments refuses a ship for lost flag access or an approval policy, which won't clear by itself,
-        # so the job stops and the creator ships it. Approvals has no facade to import its exception from.
-        if not isinstance(error, APIException) and type(error).__name__ != "ApprovalRequired":
+        # so the job stops and the creator ships it. Approvals has no facade to import its exceptions from.
+        refused = isinstance(error, APIException) and error.status_code < 500
+        if not refused and type(error).__name__ not in {"ApprovalRequired", "PolicyConflict"}:
             raise
         # The notice is idempotent, so an evicted key costs only one more try.
         cache.set(_refused_key(experiment_id), True, timeout=REFUSED_TIMEOUT)

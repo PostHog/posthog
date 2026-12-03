@@ -12,14 +12,14 @@ from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseValidated, ExperimentVariantResultBayesian
 
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.user import User
 
-from products.approvals.backend.exceptions import ApprovalRequired
+from products.approvals.backend.exceptions import ApprovalRequired, PolicyConflict
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_test_autoship import MetricResult, autoship_workflow_ab_tests, pick_winner
 from products.workflows.backend.tasks.ab_tests import autoship_workflow_ab_tests_task, notify_workflow_ab_test_shipped
@@ -220,23 +220,25 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "a refusal tells the creator and stops",
-                PermissionDenied(),
-                ["Your A/B test in Onboarding has a winner to ship"],
-                1,
-            ),
+            ("lost flag access tells the creator and stops", PermissionDenied(), True),
             (
                 "an approval policy tells the creator and stops",
                 ApprovalRequired(change_request=None, message="Needs approval", required_approvers={}),
-                ["Your A/B test in Onboarding has a winner to ship"],
-                1,
+                True,
             ),
-            ("a passing error tries again", OperationalError(), [], 2),
+            (
+                "overlapping approval policies tell the creator and stop",
+                PolicyConflict(conflicting_policies=[], message="Split the change", guidance=""),
+                True,
+            ),
+            ("a database error ships on the next run", OperationalError(), False),
+            ("a server error ships on the next run", APIException(), False),
         ]
     )
     @override_settings(EMAIL_HOST="localhost")
-    def test_a_failed_ship(self, _name: str, error: Exception, emails: list[str], tries: int) -> None:
+    def test_a_failed_ship(self, _name: str, error: Exception, refused: bool) -> None:
+        from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
+
         experiment_id = self._experiment()
         self._flow(experiment_id, holdout=False)
         self.addCleanup(cache.clear)
@@ -244,16 +246,25 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         def runner(*, query: Any, team: Any) -> MagicMock:
             return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary")))
 
+        errors = [error]
+
+        def ship(**kwargs: Any) -> Any:
+            if errors:
+                raise errors.pop()
+            return ship_variant(**kwargs)
+
         with (
             patch(f"{MODULE}.ab_tests_enabled", return_value=True),
             patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
-            patch("products.experiments.backend.facade.lifecycle.ship_variant", side_effect=error) as ship,
+            patch("products.experiments.backend.facade.lifecycle.ship_variant", side_effect=ship),
         ):
             autoship_workflow_ab_tests_task()
             autoship_workflow_ab_tests_task()
 
-        assert [message.subject for message in mail.outbox] == emails
-        assert ship.call_count == tries
+        experiment = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment_id}/").json()
+        assert experiment["conclusion"] == (None if refused else "won")
+        subject = "Your A/B test in Onboarding has a winner" + (" to ship" if refused else "")
+        assert [message.subject for message in mail.outbox] == [subject]
 
     @parameterized.expand([("a member", True), ("someone who left the organization", False)])
     @override_settings(EMAIL_HOST="localhost")
