@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import base64
@@ -90,6 +91,11 @@ def private_pem_to_public_pem(private_key_pem: str) -> str:
 
 
 MCP_RESOURCE_PARAM = "&resource=https%3A%2F%2Fmcp.posthog.com%2Fmcp"
+
+
+def _region_tag(credential: str) -> str | None:
+    match = re.fullmatch(rf"(us|eu)[{BASE57}]{{44}}", credential)
+    return match.group(1) if match else None
 
 
 class TestOAuthAPI(APIBaseTest):
@@ -5598,80 +5604,26 @@ class TestOAuthAPI(APIBaseTest):
         self.assertTrue(response["Location"].startswith(f"{scheme}://posthog/callback"))
         self.assertIn("error=unsupported_response_type", response["Location"])
 
-    @time_machine.travel("2025-01-01 00:00:00", tick=False)
-    @override_settings(CLOUD_DEPLOYMENT="US", SITE_URL="https://us.posthog.com")
-    def test_token_response_includes_region_for_us_cloud(self):
-        grant = OAuthGrant.objects.create(
-            application=self.confidential_application,
-            user=self.user,
-            code="test_region_us_code",
-            code_challenge=self.code_challenge,
-            code_challenge_method="S256",
-            redirect_uri="https://example.com/callback",
-            expires=timezone.now() + timedelta(minutes=5),
-            scoped_organizations=[],
-            scoped_teams=[],
-        )
-
-        response = self.post("/oauth/token/", {**self.base_token_body, "code": grant.code})
+    @parameterized.expand(
+        [
+            ("us_cloud", "US", "https://us.posthog.com", "us"),
+            ("eu_cloud", "EU", "https://eu.posthog.com", "eu"),
+            ("self_hosted", None, None, None),
+        ]
+    )
+    def test_region_names_itself_in_its_codes_tokens_and_token_responses(
+        self, _name: str, cloud_deployment: str | None, site_url: str | None, region: str | None
+    ) -> None:
+        with override_settings(CLOUD_DEPLOYMENT=cloud_deployment, SITE_URL=site_url or settings.SITE_URL):
+            code = self._authorize_and_get_code()
+            response = self._exchange_code(code)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
-        self.assertEqual(data["posthog_region"], "us")
-        self.assertEqual(data["posthog_base_url"], "https://us.posthog.com")
-
-    @time_machine.travel("2025-01-01 00:00:00", tick=False)
-    @override_settings(CLOUD_DEPLOYMENT="EU", SITE_URL="https://eu.posthog.com")
-    def test_token_response_includes_region_for_eu_cloud(self):
-        grant = OAuthGrant.objects.create(
-            application=self.confidential_application,
-            user=self.user,
-            code="test_region_eu_code",
-            code_challenge=self.code_challenge,
-            code_challenge_method="S256",
-            redirect_uri="https://example.com/callback",
-            expires=timezone.now() + timedelta(minutes=5),
-            scoped_organizations=[],
-            scoped_teams=[],
-        )
-
-        response = self.post("/oauth/token/", {**self.base_token_body, "code": grant.code})
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        data = response.json()
-        self.assertEqual(data["posthog_region"], "eu")
-        self.assertEqual(data["posthog_base_url"], "https://eu.posthog.com")
-
-    @time_machine.travel("2025-01-01 00:00:00", tick=False)
-    @override_settings(CLOUD_DEPLOYMENT=None)
-    def test_token_response_excludes_region_for_self_hosted(self):
-        grant = OAuthGrant.objects.create(
-            application=self.confidential_application,
-            user=self.user,
-            code="test_region_none_code",
-            code_challenge=self.code_challenge,
-            code_challenge_method="S256",
-            redirect_uri="https://example.com/callback",
-            expires=timezone.now() + timedelta(minutes=5),
-            scoped_organizations=[],
-            scoped_teams=[],
-        )
-
-        response = self.post("/oauth/token/", {**self.base_token_body, "code": grant.code})
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        data = response.json()
-        self.assertNotIn("posthog_region", data)
-        self.assertNotIn("posthog_base_url", data)
-
-    @override_settings(CLOUD_DEPLOYMENT="EU")
-    def test_eu_cloud_issues_region_tagged_code_and_refresh_token(self) -> None:
-        code = self._authorize_and_get_code()
-        response = self._exchange_code(code)
-
-        self.assertRegex(code, rf"^eu[{BASE57}]{{44}}$")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertRegex(response.json()["refresh_token"], r"^phr_eu")
+        self.assertEqual(data.get("posthog_region"), region)
+        self.assertEqual(data.get("posthog_base_url"), site_url)
+        self.assertEqual(_region_tag(code), region)
+        self.assertEqual(_region_tag(data["refresh_token"].removeprefix("phr_")), region)
 
     def _create_first_party_app(self, *, slug: str, is_first_party: bool = True) -> OAuthApplication:
         return OAuthApplication.objects.create(

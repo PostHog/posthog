@@ -120,7 +120,7 @@ class TestTokenGeneration:
             body = token[len(prefix) :]
             assert min_digits <= len(body) <= max_digits, f"Expected {min_digits}-{max_digits} digits, got {len(body)}"
 
-    @parameterized.expand([("US", "us"), ("EU", "eu")])
+    @parameterized.expand([("US", "us"), ("EU", "eu"), ("DEV", "")])
     def test_oauth_refresh_token_carries_cloud_region_tag(self, cloud_deployment: str, tag: str) -> None:
         with override_settings(CLOUD_DEPLOYMENT=cloud_deployment):
             token = generate_random_oauth_refresh_token(None)

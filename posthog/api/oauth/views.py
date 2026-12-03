@@ -90,6 +90,7 @@ from posthog.api.oauth.oauthlib_core import translate_scope_param
 from posthog.api.oauth.step_up import resolve_step_up_grant
 from posthog.api.oauth.toolbar_service import sync_toolbar_scope_ceiling_on_refresh
 from posthog.auth import IDJagAccessTokenAuthentication, OAuthAccessTokenAuthentication, SessionAuthentication
+from posthog.cloud_utils import cloud_region
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated_session
 from posthog.helpers.oauth_pending_connection import (
     PendingOAuthConnection,
@@ -127,7 +128,7 @@ from posthog.scopes.checks import downgrade_scopes_to_read_only
 from posthog.scopes.oauth import ALWAYS_ALLOWED_SCOPES, EMA_ISSUER_MANAGE_SCOPE
 from posthog.security.url_validation import has_ambiguous_authority
 from posthog.user_permissions import UserPermissions
-from posthog.utils import absolute_uri, get_instance_region, get_trusted_client_ip, render_template
+from posthog.utils import absolute_uri, get_trusted_client_ip, render_template
 from posthog.views import login_required
 from posthog.workload_identity import token_exchange as workload_token_exchange
 
@@ -166,12 +167,6 @@ _IMPERSONATOR_CACHE_UNSET: object = object()
 # issuer or the token_endpoint advertised in discovery is accepted (RFC 7523 section 3).
 # Both slash forms are listed because opt_slash_path serves the route with and without one.
 STANDARD_TOKEN_ENDPOINT_PATHS = ("/oauth/token/", "/oauth/token")
-
-
-def cloud_region() -> str | None:
-    """`US` or `EU` when running on PostHog Cloud, else None."""
-    cloud = get_instance_region()
-    return cloud if cloud in ("US", "EU") else None
 
 
 def get_region_info() -> dict | None:
@@ -1329,9 +1324,8 @@ class OAuthValidator(OAuth2Validator):
     def save_authorization_code(
         self, client_id: str, code: dict[str, str], request: OauthlibRequest, *args: object, **kwargs: object
     ) -> None:
-        if region_tag := oauth_region_tag():
-            # oauthlib builds the client's redirect from this dict after this call, so the client receives this code.
-            code["code"] = region_tag + generate_random_token()
+        # oauthlib builds the client's redirect from this dict after this call, so the client receives this code.
+        code["code"] = oauth_region_tag() + generate_random_token()
         super().save_authorization_code(client_id, code, request, *args, **kwargs)
 
     def _create_authorization_code(self, request, code, expires=None):

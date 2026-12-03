@@ -21,6 +21,7 @@ from django.db.models import Q, QuerySet, Subquery, UniqueConstraint
 from django.db.models.constraints import BaseConstraint
 from django.utils.text import slugify
 
+from posthog.cloud_utils import cloud_region
 from posthog.constants import MAX_SLUG_LENGTH
 from posthog.uuidt import UUIDT, uuid7
 
@@ -212,7 +213,7 @@ def generate_random_token_heatmap_screenshot() -> str:
 
 
 def oauth_region_tag() -> str:
-    return {"US": "us", "EU": "eu"}.get(settings.CLOUD_DEPLOYMENT or "", "")
+    return (cloud_region() or "").lower()
 
 
 def generate_random_oauth_access_token(_request) -> str:
