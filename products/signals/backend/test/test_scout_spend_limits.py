@@ -211,6 +211,22 @@ class TestScoutSpendLimitAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
 
+    def test_listing_limited_scouts_reads_the_flag_once_while_it_is_off(self) -> None:
+        for name in ("signals-scout-foo", "signals-scout-bar"):
+            SignalScoutConfig.objects.update_or_create(
+                team=self.team,
+                skill_name=name,
+                defaults={"spend_limit_usd": Decimal("5.00"), "spend_limit_window": "week"},
+            )
+
+        with patch(_READ_ENABLED, return_value=False) as flag:
+            response = self.client.get(f"/api/projects/{self.team.id}/signals/scout/configs/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        limited = [row for row in response.json() if row["spend_limit_usd"] is not None]
+        assert [(row["spend_in_window_usd"], row["spend_limit_reached"]) for row in limited] == [(None, False)] * 2
+        assert flag.call_count == 1
+
     def test_run_now_is_refused_at_the_limit_until_the_limit_is_raised(self) -> None:
         _record_run(self.config, cents=500, age=timedelta(days=1))
         run_url = f"/api/projects/{self.team.id}/signals/scout/configs/{self.config.id}/run/"

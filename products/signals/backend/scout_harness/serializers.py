@@ -4671,12 +4671,14 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         if not has_spend_limit(obj):
             return None
         # A list reads the spend of every row with a limit in one query, on the first row that needs it.
-        cache: dict[Any, ScoutSpendLimitState] = self.context.setdefault("_spend_limit_states", {})
+        # A row with no state is cached too. With the flag off no row has one, and the batch must not be read again per row.
+        cache: dict[Any, ScoutSpendLimitState | None] = self.context.setdefault("_spend_limit_states", {})
         if obj.pk not in cache:
             batch = [obj]
             if isinstance(self.parent, serializers.ListSerializer) and self.parent.instance is not None:
                 batch += [row for row in self.parent.instance if row.pk != obj.pk and row.pk not in cache]
-            cache.update(spend_limit_states(batch))
+            states = spend_limit_states(batch)
+            cache.update({row.pk: states.get(row.pk) for row in batch})
         return cache.get(obj.pk)
 
     @extend_schema_field(serializers.FloatField(allow_null=True))

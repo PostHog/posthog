@@ -48,7 +48,7 @@
             "type": "string"
         },
         "lifecycle_locked": {
-            "description": "Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker.",
+            "description": "Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic pause.",
             "type": "boolean"
         },
         "max_report_actions_per_day": {
@@ -273,7 +273,7 @@
                     "type": "null"
                 }
             ],
-            "description": "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null."
+            "description": "Most this scout may spend per window, in USD. Null means no limit. One run can go over it."
         },
         "spend_limit_window": {
             "anyOf": [
@@ -286,7 +286,7 @@
                     "type": "null"
                 }
             ],
-            "description": "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n* `day` - Day\n* `week` - Week\n* `month` - Month"
+            "description": "Rolling window for `spend_limit_usd`. Set both fields, or set both to null."
         },
         "structured_output_schema": {
             "anyOf": [
