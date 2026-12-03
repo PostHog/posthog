@@ -560,7 +560,7 @@ async def _run_cdc_post_load(
                         primary_keys=schema.primary_key_columns,
                         incremental_field=schema.incremental_field,
                     )
-                    if schema.is_incremental and schema.keeps_history
+                    if schema.is_incremental
                     else None
                 ),
             )

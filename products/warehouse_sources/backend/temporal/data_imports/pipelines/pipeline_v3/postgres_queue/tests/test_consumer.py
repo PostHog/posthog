@@ -40,6 +40,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.writers.postgres import (
     CONNECTION_CLOSED_DETAIL,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HISTORY_PROJECTION_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
@@ -5044,6 +5047,7 @@ class TestIsRetryableError:
                 "Role-based AWS access is not available: BATCH_EXPORT_S3_EXTERNAL_ROLE_ARN is not set.",
                 False,
             ),
+            (f"{HISTORY_PROJECTION_ERROR}: orders keeps a history table, which needs a date and time", False),
             ("connection reset by peer", True),
             # A destination's own server dropping the connection mid-handshake — the
             # customer's infrastructure being briefly unreachable, not a bug — must stay

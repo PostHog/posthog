@@ -1,18 +1,24 @@
 from typing import Any
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import pyarrow as pa
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING, LEGACY_HISTORY_NAMING
 from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import pin_history_naming
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HISTORY_PROJECTION_ERROR,
     HistoryProjection,
+    HistoryProjectionError,
+    stage_history_projection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     SCD2_VALID_FROM_COLUMN_KEY,
 )
+
+_MODULE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection"
 
 
 def _schema(*, naming: Any, valid_from_column: str | None) -> MagicMock:
@@ -46,3 +52,13 @@ class TestHistoryProjection:
 
         assert projection.table.resource_name == "orders_history"
         assert projection.staging.resource_name.startswith("orders_history")
+
+    def test_a_batch_whose_version_times_cannot_be_read_fails_without_retries(self) -> None:
+        schema = _schema(naming=HISTORY_NAMING, valid_from_column="updated_at")
+        signal = MagicMock(primary_keys=["id"])
+        with (
+            patch(f"{_MODULE}.is_batch_already_processed", return_value=False),
+            patch(f"{_MODULE}.read_parquet", return_value=pa.table({"id": [1], "updated_at": [5]})),
+            pytest.raises(HistoryProjectionError, match=HISTORY_PROJECTION_ERROR),
+        ):
+            stage_history_projection(signal, MagicMock(), schema, None, attempt=1)

@@ -48,6 +48,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     DestinationDeliveryError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HISTORY_PROJECTION_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
@@ -228,6 +231,8 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     # an earlier batch of the run did not load, and a retry of the final batch cannot load it
     INCOMPLETE_RUN_ERROR,
+    # the history settings or the batch's version times are wrong, which no retry changes
+    HISTORY_PROJECTION_ERROR,
 )
 
 # The specific upstream shapes of a destination connect exhausting its own internal retries

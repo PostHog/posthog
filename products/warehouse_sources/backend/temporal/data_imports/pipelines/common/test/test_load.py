@@ -100,6 +100,7 @@ async def _run_post_load(
     register_companion: AsyncMock | None = None,
     row_count: int = 10,
     results: list[PostLoadResult] | None = None,
+    writes_history: bool = False,
 ) -> tuple[AsyncMock, AsyncMock]:
     job = MagicMock()
     job.id = uuid.uuid4()
@@ -133,6 +134,7 @@ async def _run_post_load(
             logger=logger,
             resource=resource,
             cdc_write_mode=cdc_write_mode,
+            writes_history=writes_history,
         )
     if results is not None:
         results.append(result)
@@ -370,6 +372,24 @@ class TestPublishQueryableFilesDoubleBuffer:
         assert prepare_s3.await_args.kwargs["existing_queryable_folder"] == "orders__query_a"
         assert prepare_s3.await_args.kwargs["double_buffer"] is True
         assert prepare_s3.await_args.kwargs["pointer_history"] == expected_history
+
+
+class TestHistoryTableRegistration:
+    @pytest.mark.asyncio
+    async def test_a_history_table_hides_columns_the_user_stopped_syncing(self) -> None:
+        # Its batches can still be queued after the schema stops keeping history, and the table keeps old values.
+        schema = _make_schema(is_cdc=False)
+        schema.is_incremental = True
+        schema.keeps_history = False
+        schema.enabled_columns = ["id"]
+        schema.primary_key_columns = ["id"]
+        schema.incremental_field = "updated_at"
+        register = AsyncMock()
+
+        await _run_post_load(schema, _make_helper(), writes_history=True, register_companion=register)
+
+        registered = register.call_args.kwargs["project_columns"]({"id": 1, "secret": 2, "updated_at": 3})
+        assert registered == {"id": 1, "updated_at": 3}
 
 
 class TestCdcCompanionSeeding:

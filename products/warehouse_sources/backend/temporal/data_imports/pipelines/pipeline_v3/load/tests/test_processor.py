@@ -69,6 +69,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     promote_loaded_prefixes,
     promote_staged_cursor,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HistoryProjectionError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     CDC_BATCH_ROWS,
     CDC_FRESHNESS_SECONDS,
@@ -579,6 +582,7 @@ class TestProcessMessageProjections:
             ("unknown_projection", {"projections": [IDENTITY_PROJECTION, "every_version_twice"]}),
             # A change stream keeps its history through its own write mode until it moves to the projection.
             ("change_stream_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "cdc"}),
+            ("append_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "append"}),
         ]
     )
     @patch(f"{_PROCESSOR}.posthoganalytics")
@@ -601,6 +605,31 @@ class TestProcessMessageProjections:
             process_message(_message(**overrides))
 
         mock_writer_cls.return_value.write.assert_not_called()
+
+
+class TestHistoryOnlyRunWithDestinations:
+    @patch(f"{_DELIVERY}.warehouse_is_a_destination", return_value=True)
+    @patch(f"{_DELIVERY}.external_destinations_for", return_value=[MagicMock()])
+    @patch(f"{_PROCESSOR}.stage_history_projection")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_is_refused_before_it_stages(
+        self,
+        _close: MagicMock,
+        _job_model: MagicMock,
+        _helper_cls: MagicMock,
+        _analytics: MagicMock,
+        mock_stage: MagicMock,
+        _external: MagicMock,
+        _warehouse: MagicMock,
+    ) -> None:
+        # Destinations take only the table, so the run would complete owing them every row.
+        with pytest.raises(HistoryProjectionError):
+            process_message(_message(projections=[SCD2_PROJECTION]))
+
+        mock_stage.assert_not_called()
 
 
 class TestMarkJobCompleted:
