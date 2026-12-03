@@ -10,8 +10,8 @@ import aioboto3
 from aiobotocore.credentials import AioRefreshableCredentials
 from botocore.credentials import ReadOnlyCredentials
 
-from products.batch_exports.backend.service import AWSCredentials
-from products.batch_exports.backend.temporal.destinations.s3_batch_export import (
+from posthog.storage.customer_s3 import (
+    AWSCredentials,
     ExternalRoleArnNotConfiguredError,
     RefreshCoroutine,
     get_credentials_using_user_aws_role,

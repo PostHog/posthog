@@ -4075,6 +4075,7 @@ dependencies = [
  "object_store",
  "parquet",
  "percent-encoding",
+ "proptest",
  "serde_json",
  "sqlparser",
  "tempfile",
@@ -4088,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -9968,9 +9969,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.14.0"
+version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dab11e606824efe2e9c571ddf5575f6221fae5e18e687e3fd1cc41161f210360"
+checksum = "b52524806eee343964475b93c839716e83d125c98fb31be6eee361918d0b9283"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",

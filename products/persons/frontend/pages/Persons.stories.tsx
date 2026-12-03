@@ -18,6 +18,7 @@ const meta: Meta = {
 export default meta
 
 type Story = StoryObj<{}>
+const PERSONS_TOTAL = 2
 export const PersonsEmpty: Story = { parameters: { pageUrl: urls.persons() } }
 
 export const Persons: Story = {
@@ -61,6 +62,9 @@ export const Persons: Story = {
                                 query_status: null,
                             },
                         ]
+                    }
+                    if (query?.kind === 'HogQLQuery' && query.query.includes('raw_persons')) {
+                        return [200, { results: [[PERSONS_TOTAL]] }]
                     }
                     // Fallback for other POST /api/query calls that might not be DataTableNode
                     // For example, if other components on this page make different query calls.

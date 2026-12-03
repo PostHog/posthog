@@ -5,7 +5,7 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -160,6 +160,7 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
+_EVER_OBSERVED_LOOKBACK_ROWS = 200
 
 
 def _consume_the_launch_marker(instance: ReplayScanner, validated_data: dict[str, Any], *, was_enabled: bool) -> None:
@@ -706,6 +707,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 if s.enabled
                 and s.sampling_rate > 0
                 and no_matches_possible(s.updated_at, s.sweep_state.last_swept_at, now)
+                # Without the date its version last changed, the lookup below would read an edited scanner's whole history; a never-edited one matches on its first observation.
+                and (s.version_changed_at is not None or s.scanner_version == 1)
                 # Its observations are filtered out below for this viewer, so any answer would read as matching nothing.
                 and self._can_view_scanner_experiment(s)
             ]
@@ -728,7 +731,16 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                                 snapshot_version=OuterRef("scanner_version"),
                             )
                         ),
-                        ever=Exists(observations),
+                        # Looked for among the newest rows only, because the access filter reads snapshots no index covers and a scanner whose history the viewer cannot see would otherwise be read in full.
+                        ever=Exists(
+                            observations.filter(
+                                pk__in=Subquery(
+                                    ReplayObservation.objects.filter(scanner_id=OuterRef(OuterRef("pk")))
+                                    .order_by("-created_at")
+                                    .values("pk")[:_EVER_OBSERVED_LOOKBACK_ROWS]
+                                )
+                            )
+                        ),
                     )
                     .values_list("id", "current", "ever")
                 )

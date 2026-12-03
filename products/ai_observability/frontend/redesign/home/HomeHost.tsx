@@ -67,6 +67,7 @@ export function HomeHost(): JSX.Element {
                     tile={openChart}
                     bucketStarts={metrics.bucketStarts}
                     bucketSize={metrics.bucketSize}
+                    lastBucketPartial={metrics.lastBucketPartial}
                     dateFrom={dateFrom}
                     dateTo={dateTo}
                     timezone={timezone}
