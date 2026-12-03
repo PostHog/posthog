@@ -6,7 +6,7 @@ import type { MenuAction } from '../../menu/menuAction'
 import type { Dashboard, DashboardDocument } from '../document/dashboardTypes'
 import { isSectionPanel } from '../document/dashboardTypes'
 import { saveDashboard } from '../document/sharedPanels'
-import { findTile } from '../document/tileTree'
+import { everyTile, findTile } from '../document/tileTree'
 
 // The filters stay, because the tile's queries may read their values.
 export function tileDocument(dashboard: Dashboard, id: string): DashboardDocument | null {
@@ -15,11 +15,17 @@ export function tileDocument(dashboard: Dashboard, id: string): DashboardDocumen
         return null
     }
     const title = isSectionPanel(tile.panel) ? tile.panel.title : tile.panel.title || dashboard.title
+    // A tab and a tile can't share an id, and a tile may already be called `main`.
+    const tileIds = new Set(everyTile([tile]).map((each) => each.id))
+    let tabId = 'main'
+    while (tileIds.has(tabId)) {
+        tabId += '-tab'
+    }
     return exportDocument({
         ...dashboard,
         title,
         description: undefined,
-        tabs: [{ id: 'main', title: 'Main', tiles: [{ ...tile, place: { ...tile.place, x: 0, y: 0 } }] }],
+        tabs: [{ id: tabId, title: 'Main', tiles: [{ ...tile, place: { ...tile.place, x: 0, y: 0 } }] }],
     })
 }
 
@@ -29,41 +35,37 @@ export function exportDocument(dashboard: Dashboard): DashboardDocument {
     return rest
 }
 
-export function jsonActions({
+/** `.json` entries for the `copy` and `download` submenus that `exportActions` builds. */
+export function jsonEntries({
     dataAttrPrefix,
+    section,
     document,
 }: {
     dataAttrPrefix: string
+    section: string
     /** Built only when picked, so the menu doesn't serialize the board on every render. */
     document: () => DashboardDocument | null
-}): MenuAction[] {
-    return [
-        {
-            key: 'copy-json',
-            label: 'Copy as JSON',
-            dataAttr: `${dataAttrPrefix}-copy-json`,
-            group: 'view',
-            disabledReason: null,
-            onSelect: () => {
-                const doc = document()
-                if (doc) {
-                    void copyToClipboard(JSON.stringify(doc, null, 2), 'JSON')
-                }
-            },
+}): { copy: MenuAction[]; download: MenuAction[] } {
+    const entry = (kind: 'copy' | 'download', onSelect: (doc: DashboardDocument) => void): MenuAction => ({
+        key: 'json',
+        label: '.json',
+        section,
+        dataAttr: `${dataAttrPrefix}-${kind}-json`,
+        disabledReason: null,
+        onSelect: () => {
+            const doc = document()
+            if (doc) {
+                onSelect(doc)
+            }
         },
-        {
-            key: 'download-json',
-            label: 'Download as JSON',
-            dataAttr: `${dataAttrPrefix}-download-json`,
-            group: 'view',
-            disabledReason: null,
-            onSelect: () => {
-                const doc = document()
-                if (doc) {
-                    const name = `${slugify(doc.title) || 'dashboard'}.json`
-                    downloadFile(new File([JSON.stringify(doc, null, 2)], name, { type: 'application/json' }))
-                }
-            },
-        },
-    ]
+    })
+    return {
+        copy: [entry('copy', (doc) => void copyToClipboard(JSON.stringify(doc, null, 2), 'JSON'))],
+        download: [
+            entry('download', (doc) => {
+                const name = `${slugify(doc.title) || 'dashboard'}.json`
+                downloadFile(new File([JSON.stringify(doc, null, 2)], name, { type: 'application/json' }))
+            }),
+        ],
+    }
 }

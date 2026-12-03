@@ -250,6 +250,7 @@ function DashboardV2(): JSX.Element {
             <ImportDashboardDialog
                 open={importing}
                 filterKinds={filterKinds}
+                panels={panels}
                 onClose={() => setImporting(false)}
                 onOpenBoard={(imported) => {
                     openDashboard(imported)

@@ -154,23 +154,9 @@ function withCsv(action: MenuAction, panel: ContentPanel<ChartConfig>): MenuActi
         const download = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-download-csv' }
         return { ...action, submenu: [...action.submenu, { ...download, onSelect: () => downloadCsv(panel) }] }
     }
-    if (action.key === 'copy' && action.onSelect) {
-        const { onSelect, ...copy } = action
-        return {
-            ...copy,
-            label: 'Copy as',
-            submenu: [
-                {
-                    key: 'png',
-                    label: '.png',
-                    section: 'Image',
-                    dataAttr: `${action.dataAttr}-png`,
-                    disabledReason: action.disabledReason,
-                    onSelect,
-                },
-                { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv', onSelect: () => copyCsv(panel) },
-            ],
-        }
+    if (action.key === 'copy' && action.submenu) {
+        const copy = { ...csv, key: 'csv', dataAttr: 'dashboard-v2-chart-copy-csv' }
+        return { ...action, submenu: [...action.submenu, { ...copy, onSelect: () => copyCsv(panel) }] }
     }
     return action
 }
