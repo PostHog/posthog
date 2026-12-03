@@ -2,6 +2,7 @@ import * as WebBrowser from 'expo-web-browser'
 import { Linking, Platform } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { redirectSystemPath } from '../../app/+native-intent'
+import { openInBrowserApp } from '../../modules/system-browser'
 import { HANDOFF_PARAM, handoffId, handoffMarker, takeHandoff } from '../../shared/handoffProtocol'
 import { setAnalyticsClient } from './analytics'
 import { openPostHogUrl, receiveSessionHandoff } from './sessionHandoff'
@@ -10,8 +11,8 @@ jest.mock('@/auth/authStore', () => ({ useAuthStore: { getState: jest.fn() } }))
 jest.mock('./environment', () => ({ isInternalBuild: true }))
 jest.mock('expo-web-browser', () => ({
     openBrowserAsync: jest.fn().mockResolvedValue({ type: 'opened' }),
-    getCustomTabsSupportingBrowsersAsync: jest.fn(),
 }))
+jest.mock('../../modules/system-browser', () => ({ openInBrowserApp: jest.fn() }))
 jest.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }))
 
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -79,7 +80,7 @@ describe('session handoff', () => {
         'https://eu.posthog.com/project/3/inbox/reports/abc-123?link_source=slack',
     ])('opens the app link %s in an in-app browser', async (url) => {
         await openPostHogUrl(url)
-        expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith(expect.stringContaining(url), undefined)
+        expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith(expect.stringContaining(url))
         expect(Linking.openURL).not.toHaveBeenCalled()
     })
 
@@ -98,13 +99,10 @@ describe('session handoff', () => {
         await expect(openPostHogUrl('https://us.posthog.com/project/2/inbox/reports/abc-123')).resolves.toBeUndefined()
     })
 
-    it('falls back to the system browser when no in-app browser is available', async () => {
+    it('falls back to Linking when no browser can open the app link', async () => {
         const restore = Platform.OS
         Platform.OS = 'android'
-        jest.mocked(WebBrowser.getCustomTabsSupportingBrowsersAsync).mockResolvedValue({
-            browserPackages: [],
-            servicePackages: [],
-        })
+        jest.mocked(openInBrowserApp).mockRejectedValueOnce(new Error('No Activity found to handle Intent'))
         try {
             await openPostHogUrl('https://us.posthog.com/project/2/inbox/reports/abc-123')
         } finally {

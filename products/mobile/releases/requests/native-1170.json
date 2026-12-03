@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "native-1170",
+    "kind": "native",
+    "runtimeVersion": "1.17.0",
+    "previousRelease": "ota-1160-inbox-chat-20261201",
+    "notes": "On Android, Open in PostHog on a report and the other web report links open in the default browser app, not back in the app. Verify on Android that Open in PostHog in a report's details, Open in browser on a report from another project, and a report link in a chat open the browser app. Check that iOS still opens them in the in-app browser."
+}

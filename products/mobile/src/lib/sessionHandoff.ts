@@ -5,9 +5,9 @@ import { useAuthStore } from '@/auth/authStore'
 import { CLOUD_REGIONS } from '@/auth/regions'
 import { HANDOFF_PARAM, handoffMarker, isMobileHandoffUrl, takeHandoff } from '../../shared/handoffProtocol'
 import { track, trackWhenReady } from './analytics'
+import { openInBrowser } from './browser'
 import { webLinkTarget } from './deepLinkKind'
 import { isInternalBuild } from './environment'
-import { openInAppBrowser } from './inAppBrowser'
 
 function enabled(): boolean {
     return isInternalBuild && process.env.EXPO_PUBLIC_POSTHOG_HANDOFF === '1'
@@ -68,8 +68,8 @@ function opensInThisApp(path: string): boolean {
 export function openPostHogUrl(path: string): Promise<unknown> {
     const target = enabled() ? withHandoff(path) : path
     if (opensInThisApp(target)) {
-        // The system browser would hand this link straight back to the app. Without an in-app browser it still opens.
-        return openInAppBrowser(target).catch(() => Linking.openURL(target))
+        // Linking.openURL would hand this link straight back to the app. When no browser can open it, it still opens here.
+        return openInBrowser(target).catch(() => Linking.openURL(target))
     }
     return Linking.openURL(target)
 }

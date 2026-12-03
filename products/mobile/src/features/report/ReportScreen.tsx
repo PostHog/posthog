@@ -11,8 +11,8 @@ import { useViewer } from '@/auth/useViewer'
 import { useDataMode } from '@/demo/demoMode'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
+import { openInBrowser } from '@/lib/browser'
 import { isReportId } from '@/lib/ids'
-import { openInAppBrowser } from '@/lib/inAppBrowser'
 import type { ReportPriority, ReportView } from '@/model/types'
 import {
     DISMISSAL_REASON_OPTIONS,
@@ -171,10 +171,10 @@ function ReportElsewhere({ reportId, link }: { reportId: string; link: ReportLin
     useEffect(() => {
         track('mobile_report_load_failed', { report_id: reportId, kind: 'other_project' })
     }, [reportId])
-    // An in-app browser, because Linking.openURL can hand an associated link straight back to this app.
+    // Not Linking.openURL, which can hand an associated link straight back to this app.
     const openWeb = (): void => {
         if (webUrl) {
-            openInAppBrowser(webUrl).catch(() => undefined)
+            openInBrowser(webUrl).catch(() => undefined)
         }
     }
     return (
@@ -318,7 +318,7 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const followReportProject = (): boolean => followLinkProject(link?.projectId)
     const openReportOnWeb = (): void => {
         if (report.webUrl) {
-            openInAppBrowser(report.webUrl).catch(() => undefined)
+            openInBrowser(report.webUrl).catch(() => undefined)
         }
     }
     const openTaskChat = (entry: TaskChatEntry): void => {

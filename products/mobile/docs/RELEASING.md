@@ -121,6 +121,11 @@ It includes Live on Home, the visitor map, clearer Live states, header pause con
 The request creates a new runtime and submits to TestFlight and Google Play internal testing.
 Test those builds before public-store promotion.
 
+Version `1.17.0` requests both native builds through `native-1170`, following `ota-1160-inbox-chat-20261201`.
+It adds the Android `system-browser` module, so web report links open in the default browser app and not back in the app.
+The Android fingerprint changes and the iOS fingerprint does not, but the request creates a new runtime for both platforms.
+Test those builds before public-store promotion.
+
 The native receipt records the certificate fingerprint. An OTA request must match it as well as the native fingerprints; a receipt without a certificate fingerprint cannot authorize an OTA.
 Rotate the key and certificate together, retain the old material securely for older runtimes, and raise the app version in a new native release before publishing updates with the new key.
 
