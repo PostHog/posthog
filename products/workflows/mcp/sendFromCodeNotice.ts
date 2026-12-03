@@ -87,34 +87,46 @@ function sentValues(send: QueuedSend): string[] {
         : []
 }
 
+function lead(send: QueuedSend): string {
+    const handOff = "offer to move this send into the user's server code."
+    return send.fromTestSender
+        ? `The test sender only reaches the user's organization. First verify a sending domain with the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}), then ${handOff}`
+        : `PostHog queued this email with the user's personal PostHog access. Now ${handOff}`
+}
+
+function sendFacts(send: QueuedSend, form: NoticeForm): string[] {
+    return [
+        ...(form.sentValues ? sentValues(send) : []),
+        ...(send.fromTestSender && send.from ? ['- The test sender ignored your from. Use the verified domain.'] : []),
+    ]
+}
+
+function fieldsLine(send: QueuedSend): string {
+    return send.templateId
+        ? '   - from your test: template_id (templateId/TemplateID). Per request: to, distinct_id and message_data (templateData/template_data/TemplateData)'
+        : "   - from your test: template_key, from, reply_to, sensitive, and tracking or capture_engagement. Per request: to, distinct_id and that email's subject, html or text"
+}
+
 function notice(send: QueuedSend, project: SendProject, form: NoticeForm): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
     const sendOrigin = form.compact ? KEY_LINK_ORIGIN : appOrigin
-    const handOff = "offer to move this send into the user's server code."
     return [
-        send.fromTestSender
-            ? `The test sender only reaches the user's organization. First verify a sending domain with the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}), then ${handOff}`
-            : `PostHog queued this email with the user's personal PostHog access. Now ${handOff}`,
+        lead(send),
         'Facts',
-        ...(form.sentValues ? sentValues(send) : []),
-        ...(send.fromTestSender && send.from
-            ? ['- The test sender ignored your from address. Use the verified domain.']
-            : []),
+        ...sendFacts(send, form),
         ...hostFacts(host, host === appOrigin ? appOrigin : null).map((line) =>
             form.compact ? line.replace(appOrigin, KEY_LINK_ORIGIN) : line
         ),
         `- PostHog project token: ${(!form.tokenInSettings && project.apiToken) || 'shown in the project settings'}`,
         SECRET_KEY_FACT,
-        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Keep it out of git and browsers.`,
+        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Keep it out of git, browsers and this chat.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        `   Deno or Supabase Edge: fetch POST JSON to ${sendOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
+        `   Deno or Supabase Edge: POST JSON to ${sendOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
-        send.templateId
-            ? '   - from your test: template_id (templateId/TemplateID). Per request: to, distinct_id and message_data (templateData/template_data/TemplateData)'
-            : "   - from your test: template_key, from, sensitive and tracking. Per request: to, distinct_id and that email's subject, html or text",
+        fieldsLine(send),
         `   - ${IDEMPOTENCY_KEY_FIELD}`,
         `3. ${RETRY_STEP}`,
         `4. ${HANDLE_ERROR_STEP}`,

@@ -44,8 +44,13 @@ const OTHER_PROJECT_TOKEN = 'phc_example_other_project_token'
 const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi', html: '<p>Hi</p>' }
 const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
 const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
+const LARGEST_PROJECT_ID = '9223372036854775807'
 const LONGEST_HOSTNAME = [...['a', 'b', 'c'].map((label) => label.repeat(63)), 'd'.repeat(57), 'com'].join('.')
-const CODE_SEND_FACTS = ['template_key "welcome", from "hello@example.com"', 'Per request: to, distinct_id']
+const CODE_SEND_FACTS = [
+    'template_key "welcome", from "hello@example.com"',
+    'reply_to, sensitive, and tracking or capture_engagement',
+    'Per request: to, distinct_id',
+]
 const TEMPLATE_SEND_FACTS = [
     `template_id "${templateSend.template_id}"`,
     'templateId/TemplateID',
@@ -289,7 +294,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             for (const pointer of ['agent_action', 'integrations-email-create', 'integrations-email-status-retrieve']) {
                 expect(firstLine).toContain(pointer)
             }
-            expect(notice).toContain('The test sender ignored your from address')
+            expect(notice).toContain('The test sender ignored your from. Use the verified domain.')
         }
     )
 
@@ -315,14 +320,10 @@ describe('the send-from-code notice after an MCP test send', () => {
     it.each([
         [
             'a long origin',
-            `https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`,
+            `https://${'a'.repeat(60)}.example.com`,
             PROJECT_TOKEN,
             codeSendFromSandbox,
-            [
-                `AppHost: https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`,
-                'template_key "welcome"',
-                PROJECT_TOKEN,
-            ],
+            [`AppHost: https://${'a'.repeat(60)}.example.com`, 'template_key "welcome"', PROJECT_TOKEN],
         ],
         [
             'a longer origin',
@@ -331,7 +332,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             codeSendFromSandbox,
             [
                 "AppHost: the key link's origin",
-                "the key link's origin/api/projects/42/",
+                `the key link's origin/api/projects/${LARGEST_PROJECT_ID}/`,
                 'template_key "welcome"',
                 PROJECT_TOKEN,
             ],
@@ -348,19 +349,24 @@ describe('the send-from-code notice after an MCP test send', () => {
             `http://${LONGEST_HOSTNAME}:65535`,
             'phc_'.padEnd(200, 'x'),
             templateSendFromSandbox,
-            ['Use https: http sends the key unencrypted', 'PostHog project token: shown in the project settings'],
+            ['Use https to keep the key encrypted', 'PostHog project token: shown in the project settings'],
         ],
     ])(
         'keeps every step under the guidance text cap on a self-hosted app with %s',
         (_case, origin, apiToken, send, kept) => {
-            const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken })
+            const notice = sendFromCodeNotice(send, {
+                id: LARGEST_PROJECT_ID,
+                url: `${origin}/project/${LARGEST_PROJECT_ID}`,
+                apiToken,
+            })
 
             expect(notice.length).toBeLessThanOrEqual(2000)
             for (const fact of [
-                `${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`,
+                `${origin}/project/${LARGEST_PROJECT_ID}/settings/project-secret-api-keys?preset=transactional_email`,
                 'Deno or Supabase Edge',
                 'Authorization: Bearer <key>, Idempotency-Key',
                 'posthog-go',
+                'Keep it out of git, browsers and this chat',
                 ...kept,
             ]) {
                 expect(notice).toContain(fact)
