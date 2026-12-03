@@ -76,3 +76,12 @@ def team_may_compute(team_id: int) -> bool:
     """The consent check that every run repeats for each team, because the setting can change after the list was read."""
     # A team deleted after the list was read gets no run, so its step ends without a retry.
     return Team.objects.filter(id=team_id, organization__is_ai_data_processing_approved=True).exists()
+
+
+def project_is_eligible(team_id: int) -> bool:
+    """The whole rule for one project team: the compute list and the consent.
+
+    Raises ComputeListUnavailable instead of returning a guess.
+    """
+    organization_id = Team.objects.values_list("organization_id", flat=True).get(id=team_id)
+    return organization_id in compute_list() and team_may_compute(team_id)
