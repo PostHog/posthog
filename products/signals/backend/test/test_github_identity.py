@@ -326,6 +326,14 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             role_created_by_sync=True,
         )
 
+        with (
+            patch("products.signals.backend.github_identity.service._MAX_TEAM_PAGES", 1),
+            patch.object(GitHubIntegration, "list_teams", return_value=([{"id": 3002, "slug": "other"}], True)),
+            patch.object(GitHubIntegration, "list_team_members", return_value={"success": True, "logins": []}),
+        ):
+            sync_organization_github_identity(organization_id=self.organization.id, allow_sandbox=False)
+        assert RoleExternalReference.objects.filter(id=stale_ref.id, orphaned_at__isnull=True).exists()
+
         agent_output = GitHubIdentityAgentOutput(
             matches=[
                 AgentMemberDecision(
@@ -629,19 +637,15 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         list_during_sync = self.client.get(self._api_url())
         assert list_during_sync.json()["sync_in_progress"] is True
 
-        with patch(
-            "products.signals.backend.github_identity.service.sync_organization_github_identity",
-        ) as mock_run_sync:
+        with (
+            patch.object(GitHubIntegration, "list_teams", return_value=([], False)),
+            patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
+        ):
             sync_organization_github_identity_task(
                 organization_id=str(self.organization.id),
                 force=True,
                 allow_sandbox=True,
             )
-        mock_run_sync.assert_called_once_with(
-            organization_id=str(self.organization.id),
-            force=True,
-            allow_sandbox=True,
-        )
         assert self.client.get(self._api_url()).json()["sync_in_progress"] is False
 
     def test_webhook_reconciles_auto_role_immediately_and_batches_unknown_team(self) -> None:

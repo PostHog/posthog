@@ -3005,6 +3005,7 @@ class TestTimeSensitivePermissions(APIBaseTest):
                 "post",
                 "/api/projects/@current/workload_trust_policy_requests/00000000-0000-0000-0000-000000000001/approve/",
             ),
+            ("github_identity_role_sync", "post", "/api/projects/@current/signals/github_identity/apply_role_sync/"),
             ("cli_authorize", "post", "/api/cli-auth/authorize/"),
             ("oauth_device_approve", "post", "/api/oauth_device/approve/"),
         ]
@@ -3026,6 +3027,7 @@ class TestTimeSensitivePermissions(APIBaseTest):
                 "patch",
                 "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/",
             ),
+            ("github_identity_list", "get", "/api/projects/@current/signals/github_identity/"),
             ("passkey_list", "get", "/api/webauthn/credentials/"),
             ("connected_app_list", "get", "/api/oauth/connected-apps"),
             ("personal_integration_list", "get", "/api/users/@me/integrations/"),

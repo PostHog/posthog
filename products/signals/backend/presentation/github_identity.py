@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.models.user import User
-from posthog.permissions import APIScopePermission
+from posthog.permissions import APIScopePermission, TimeSensitiveActionPermission
 
 from products.signals.backend.facade.github_identity import (
     ExternalRoleReferenceNotFoundError,
@@ -219,7 +219,12 @@ def _parse_uuid_pk(raw: object) -> UUID:
 class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     serializer_class = GitHubMemberMappingSerializer
     authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
-    permission_classes = [IsAuthenticated, APIScopePermission, ScoutCanonicalTeamAccessPermission]
+    permission_classes = [
+        IsAuthenticated,
+        APIScopePermission,
+        TimeSensitiveActionPermission,
+        ScoutCanonicalTeamAccessPermission,
+    ]
     scope_object = "inbox"
     requires_resource_level_access = True
     pagination_class = None

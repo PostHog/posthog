@@ -59,15 +59,11 @@ class Migration(migrations.Migration):
                 ),
                 (
                     "reason",
-                    models.CharField(
-                        blank=True, db_default="", default="", max_length=500
-                    ),
+                    models.CharField(blank=True, db_default="", default="", max_length=500),
                 ),
                 (
                     "rejected_organization_member_ids",
-                    django.contrib.postgres.fields.ArrayField(
-                        base_field=models.UUIDField(), blank=True, default=list
-                    ),
+                    django.contrib.postgres.fields.ArrayField(base_field=models.UUIDField(), blank=True, default=list),
                 ),
                 ("last_evaluated_at", models.DateTimeField(blank=True, null=True)),
                 ("created_at", models.DateTimeField(auto_now_add=True)),

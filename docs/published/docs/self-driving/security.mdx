@@ -33,6 +33,12 @@ These controls reduce risk. They do not guarantee that an agent will detect ever
 
 Network access depends on the task environment. Restricted access is the default for Self-driving agents. A restricted environment allows approved destinations. An environment configured for full network access permits unrestricted outbound connections. See [sandbox network access](/handbook/engineering/ai/sandboxed-agents#network-access) for the available settings.
 
+## GitHub team and member mappings
+
+In **Settings → Self-driving → Code access**, you can see which GitHub usernames map to PostHog members and which GitHub teams map to roles. The GitHub App needs read access to organization members to sync team rosters.
+
+Self-driving can use repository history and CODEOWNERS in a sandbox to suggest matches. For an existing PostHog role, an organization admin can choose **Sync once** to replace its membership with mapped members of the GitHub team, or **Keep in sync** to apply future roster changes too. New roles created for GitHub teams sync automatically.
+
 ## GitHub permissions
 
 During [GitHub installation](/docs/libraries/github#all-repositories-or-selected-repositories), choose **Only select repositories** to limit the repositories that PostHog can access.

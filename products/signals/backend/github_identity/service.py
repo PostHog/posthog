@@ -67,6 +67,7 @@ class OrgReconcileCounts:
 class _TeamSnapshotsFetchResult:
     snapshots: list[GitHubTeamSnapshot] | None
     missing_permission: bool
+    complete_org_team_list: bool = False
 
 
 @frozen
@@ -122,27 +123,23 @@ def _suppress_role_created_trigger() -> Iterator[None]:
         _creating_synced_role.reset(token)
 
 
-def _list_raw_github_org_teams(github: GitHubIntegration) -> list[Mapping[str, object]] | None:
+def _list_raw_github_org_teams(github: GitHubIntegration) -> tuple[list[Mapping[str, object]], bool]:
     raw_teams: list[Mapping[str, object]] = []
-    offset = 0
-    for _ in range(_MAX_TEAM_PAGES):
-        try:
-            page, has_more = github.list_teams(limit=_TEAM_PAGE_SIZE, offset=offset)
-        except GitHubIntegrationError:
-            return None
+    for page_number in range(_MAX_TEAM_PAGES):
+        page, has_more = github.list_teams(limit=_TEAM_PAGE_SIZE, offset=page_number * _TEAM_PAGE_SIZE)
         raw_teams.extend(page)
         if not has_more or not page:
-            break
-        offset += _TEAM_PAGE_SIZE
-    return raw_teams
+            return raw_teams, not has_more
+    return raw_teams, False
 
 
 def _fetch_github_org_team_snapshots(
     github: GitHubIntegration,
     github_org: str,
 ) -> _TeamSnapshotsFetchResult:
-    raw_teams = _list_raw_github_org_teams(github)
-    if raw_teams is None:
+    try:
+        raw_teams, complete_org_team_list = _list_raw_github_org_teams(github)
+    except GitHubIntegrationError:
         return _TeamSnapshotsFetchResult(snapshots=None, missing_permission=True)
 
     snapshots: list[GitHubTeamSnapshot] = []
@@ -172,7 +169,9 @@ def _fetch_github_org_team_snapshots(
                 member_logins=parse_clean_team_logins(members_resp.get("logins")),
             )
         )
-    return _TeamSnapshotsFetchResult(snapshots=snapshots, missing_permission=False)
+    return _TeamSnapshotsFetchResult(
+        snapshots=snapshots, missing_permission=False, complete_org_team_list=complete_org_team_list
+    )
 
 
 def _upsert_evaluated_member_mapping(
@@ -687,7 +686,7 @@ def sync_organization_github_identity(
             github=github,
             team_id=record.team_id,
             snapshots=fetch_result.snapshots,
-            complete_org_team_list=True,
+            complete_org_team_list=fetch_result.complete_org_team_list,
             allow_sandbox=sandbox_permitted,
             force=run_force,
         )
