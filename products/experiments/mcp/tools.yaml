@@ -274,8 +274,7 @@ tools:
                 description: >
                     The "Require completed conversion or retention window" setting. When true, metrics leave out
                     participants whose conversion or retention window hasn't elapsed yet. Metrics without a window are
-                    unaffected. Omit to use the project's default. Stored as false when exposure_criteria use a
-                    warehouse-native exposure.
+                    unaffected. Omit to use the project's default.
             feature_flag:
                 description: >
                     Variant split, rollout scope, payloads, and experience continuity for the auto-created feature flag,
@@ -1568,14 +1567,19 @@ tools:
                to a known event is the expected default; flipping
                the flag is the exception.
 
-            6. If changing only_count_matured_users on a launched
-               (non-draft) experiment, you MUST warn the user
-               BEFORE making the change and get explicit
-               confirmation. The change resets the results: the
+            6. If changing only_count_matured_users ("Require
+               completed conversion or retention window") on a
+               launched (non-draft) experiment, you MUST warn the
+               user BEFORE making the change and get explicit
+               confirmation: every metric computes again, and the
                results and chart history from before the change
-               stop showing, and new results use the new setting.
-               Do NOT silently apply the change — even if the
-               user asked directly.
+               stop showing. Recalculation can be refused for an
+               experiment that started more than 180 days ago, so
+               its results may stay hidden. Do NOT silently apply
+               the change — even if the user asked directly. After
+               the change, call
+               experiment-metrics-recalculation-create, as the
+               experiment page does.
 
 
             Update an experiment by ID. If you don't have the ID, load the finding-experiments skill to resolve the

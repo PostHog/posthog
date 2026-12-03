@@ -5947,7 +5947,7 @@
             "type": "string"
         },
         "only_count_matured_users": {
-            "description": "The \"Require completed conversion or retention window\" setting. When true, metrics leave out participants whose conversion or retention window hasn't elapsed yet. Metrics without a window are unaffected. Omit to use the project's default. Stored as false when exposure_criteria use a warehouse-native exposure.",
+            "description": "The \"Require completed conversion or retention window\" setting. When true, metrics leave out participants whose conversion or retention window hasn't elapsed yet. Metrics without a window are unaffected. Omit to use the project's default.",
             "type": "boolean"
         },
         "running_time_calculation": {
