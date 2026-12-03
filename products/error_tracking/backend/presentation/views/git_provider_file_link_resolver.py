@@ -19,7 +19,12 @@ from posthog.egress.github.limiter import POSTHOG_SHARED_TOKEN_SCOPE_ID
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord
-from posthog.models.integration import GitHubIntegration, GitLabIntegration, GitLabIntegrationError
+from posthog.models.integration import (
+    GitHubIntegration,
+    GitHubIntegrationError,
+    GitLabIntegration,
+    GitLabIntegrationError,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -316,7 +321,12 @@ class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             github = GitHubIntegration(integration, source="error_tracking", priority=Priority.NORMAL)
 
             if github.access_token_expired():
-                github.refresh_access_token()
+                try:
+                    github.refresh_access_token()
+                except GitHubIntegrationError:
+                    # The fallback is optional, so a failed token mint reads as not found instead of a 500.
+                    logger.warning("github_file_link_token_refresh_failed", team_id=self.team.id)
+                    return Response({"found": False})
 
             token = github.integration.sensitive_config.get("access_token")
             if token:

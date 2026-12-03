@@ -13,7 +13,7 @@ from requests.structures import CaseInsensitiveDict
 from posthog.egress.github.limiter import POSTHOG_SHARED_TOKEN_SCOPE_ID
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
-from posthog.models.integration import Integration
+from posthog.models.integration import GitHubIntegration, GitHubIntegrationError, Integration
 
 from products.error_tracking.backend.presentation.views.git_provider_file_link_resolver import (
     _PUBLIC_TOKEN_CIRCUIT_OPEN_KEY,
@@ -123,6 +123,28 @@ class TestGitProviderFileLinksResolveGithub(APIBaseTest):
 
         assert response.status_code == 200
         assert response.json() == {"found": True, "url": "https://github.com/o/r/private.py"}
+
+    def test_failed_token_refresh_in_the_fallback_reads_as_not_found(self) -> None:
+        Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="98765",
+            config={},
+            sensitive_config={"access_token": "installation-token"},
+        )
+
+        with (
+            patch(
+                "posthog.egress.github.transport.consume_github_installation_sync",
+                side_effect=lambda scope, **kwargs: scope != POSTHOG_SHARED_TOKEN_SCOPE_ID,
+            ),
+            patch.object(GitHubIntegration, "access_token_expired", return_value=True),
+            patch.object(GitHubIntegration, "refresh_access_token", side_effect=GitHubIntegrationError("mint failed")),
+        ):
+            response = self.client.get(self._url(), self._query())
+
+        assert response.status_code == 200
+        assert response.json() == {"found": False}
 
     def test_malformed_success_body_degrades_to_not_found(self) -> None:
         # A 200 with a non-JSON body must not escape as a 500 — parsing lives inside the guard.
