@@ -16,7 +16,13 @@ import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { AvailableFeature } from '~/types'
 
 import type { GuardAvailableFeatureFn } from '../../lib/components/UpgradeModal/upgradeModalLogic'
-import type { OrganizationBasicType, OrganizationType, PendingInviteForCurrentUser, PreflightStatus } from '../../types'
+import type {
+    OrganizationBasicType,
+    OrganizationType,
+    PendingInviteForCurrentUser,
+    PreflightStatus,
+    UserType,
+} from '../../types'
 
 export type OrgMenuActionKey = 'invite-members' | 'billing' | 'org-settings' | 'new-org'
 
@@ -30,6 +36,7 @@ export interface todayOrgMenuLogicValues {
     guardAvailableFeature: GuardAvailableFeatureFn // upgradeModalLogic
     isSwitchingOrganization: boolean // userLogic
     otherOrganizations: OrganizationBasicType[] // userLogic
+    user: UserType | null // userLogic
     invites: PendingInviteForCurrentUser[]
     orgMenuActions: OrgMenuActionKey[]
     orgSearchValue: string
@@ -89,7 +96,8 @@ export interface todayOrgMenuLogicMeta {
         orgMenuActions: (
             isCloudOrDev: boolean | undefined,
             billingEntryUrl: string | null,
-            preflight: PreflightStatus | null
+            preflight: PreflightStatus | null,
+            user: any
         ) => OrgMenuActionKey[]
     }
 }
@@ -109,7 +117,7 @@ export const todayOrgMenuLogic = kea<todayOrgMenuLogicType>([
             organizationLogic,
             ['currentOrganization'],
             userLogic,
-            ['otherOrganizations', 'isSwitchingOrganization'],
+            ['otherOrganizations', 'isSwitchingOrganization', 'user'],
             pendingInvitesLogic,
             ['pendingInvites'],
             preflightLogic,
@@ -166,16 +174,17 @@ export const todayOrgMenuLogic = kea<todayOrgMenuLogicType>([
                 pendingInvites.filter((invite) => matchesSwitcherSearch(invite.organization_name, orgSearchValue)),
         ],
         orgMenuActions: [
-            (s) => [s.isCloudOrDev, s.billingEntryUrl, s.preflight],
+            (s) => [s.isCloudOrDev, s.billingEntryUrl, s.preflight, s.user],
             (
                 isCloudOrDev: boolean | undefined,
                 billingEntryUrl: string | null,
-                preflight: PreflightStatus | null
+                preflight: PreflightStatus | null,
+                user: UserType | null
             ): OrgMenuActionKey[] => [
                 'invite-members',
                 ...(isCloudOrDev && billingEntryUrl ? ['billing' as const] : []),
                 'org-settings',
-                ...(preflight?.can_create_org ? ['new-org' as const] : []),
+                ...(preflight?.can_create_org && user?.can_create_organization !== false ? ['new-org' as const] : []),
             ],
         ],
     }),

@@ -1172,13 +1172,26 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.enforce_exclusive_membership = initial_value
         self.organization.save()
 
-        response = self.client.patch(
-            f"/api/organizations/{self.organization.id}/", {"enforce_exclusive_membership": new_value}
-        )
+        with patch("posthoganalytics.capture") as mock_capture:
+            response = self.client.patch(
+                f"/api/organizations/{self.organization.id}/", {"enforce_exclusive_membership": new_value}
+            )
 
         self.assertEqual(response.status_code, expected_status, response.json())
         if expected_status == status.HTTP_400_BAD_REQUEST:
             self.assertEqual(response.json()["code"], "payment_required")
+        else:
+            mock_capture.assert_any_call(
+                "organization exclusive membership toggled",
+                distinct_id=self.user.distinct_id,
+                properties={
+                    "enabled": new_value,
+                    "organization_id": str(self.organization.id),
+                    "organization_name": self.organization.name,
+                    "user_role": OrganizationMembership.Level.ADMIN,
+                },
+                groups={"instance": ANY, "organization": str(self.organization.id)},
+            )
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.enforce_exclusive_membership, expected_value)
 
