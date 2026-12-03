@@ -16,8 +16,7 @@ from products.access_control.backend.facade.user_access_control import (
 )
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
-from products.authorization.backend.facade.enums import Action
-from products.authorization.backend.presentation.resources import resource_for_object
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 # The API error codes for a write refused because the owner can no longer run the resource, one per cause.
 # Shared by subscriptions and alerts; the frontend offers to take ownership when it sees either.
@@ -74,37 +73,46 @@ def assert_creator_can_run(user: Optional[User], team: Team, *objects: Model | O
             raise UserAccessControlError(resource, "viewer", str(obj.pk))
 
 
-def object_ids_creator_cannot_view(user: Optional[User], team: Team, objects: Iterable[Model]) -> set[Any]:
-    """The primary keys of `objects` that `user` cannot view. Empty for an ownerless job, which has no user to check.
+def insight_ids_creator_cannot_view(user: Optional[User], team: Team, insights: Iterable[Model]) -> set[Any]:
+    """The primary keys of `insights` that `user` cannot view. Empty for an ownerless job, which has no user to check.
 
     A background render loads a dashboard's tiles directly, so nothing else applies each tile's own access rules.
     """
-    objects = list(objects)
-    if user is None or not objects:
+    insights = list(insights)
+    if user is None or not insights:
         return set()
     if not user.is_active:
-        return {obj.pk for obj in objects}
+        return {insight.pk for insight in insights}
     subject = Subject(user_id=user.pk)
+    resources = [
+        Resource(
+            type=ResourceType.INSIGHT,
+            id=str(insight.pk),
+            project_id=getattr(insight, "team_id", None),
+            created_by_id=getattr(insight, "created_by_id", None),
+        )
+        for insight in insights
+    ]
     with authorization.authorization_session():
         in_project, *viewable = authorization.check(
             [
                 CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-                for resource in (Resource.project(team.pk), *(resource_for_object(obj) for obj in objects))
+                for resource in (Resource.project(team.pk), *resources)
             ]
         )
-    return {obj.pk for obj, can_view in zip(objects, viewable) if not (in_project and can_view)}
+    return {insight.pk for insight, can_view in zip(insights, viewable) if not (in_project and can_view)}
 
 
-def hidden_from_creator(user: Optional[User], team: Team, objects: Iterable[Model]) -> Callable[[Model], bool]:
-    """A test for whether `user` cannot view an object. `objects` are checked now, in one batch; any other on demand."""
-    objects = list(objects)
-    known = {obj.pk for obj in objects}
-    hidden = object_ids_creator_cannot_view(user, team, objects)
+def insight_hidden_from_creator(user: Optional[User], team: Team, insights: Iterable[Model]) -> Callable[[Model], bool]:
+    """A test for whether `user` cannot view an insight. `insights` are checked now, in one batch; any other on demand."""
+    insights = list(insights)
+    known = {insight.pk for insight in insights}
+    hidden = insight_ids_creator_cannot_view(user, team, insights)
 
-    def is_hidden(obj: Model) -> bool:
-        if obj.pk in known:
-            return obj.pk in hidden
-        return bool(object_ids_creator_cannot_view(user, team, [obj]))
+    def is_hidden(insight: Model) -> bool:
+        if insight.pk in known:
+            return insight.pk in hidden
+        return bool(insight_ids_creator_cannot_view(user, team, [insight]))
 
     return is_hidden
 

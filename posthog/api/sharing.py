@@ -49,7 +49,7 @@ from posthog.models import SessionRecording, SharePassword, SharingConfiguration
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.resource_transfer.visitors.insight import InsightVisitor
 from posthog.models.user import User
-from posthog.query_creator_access import hidden_from_creator
+from posthog.query_creator_access import insight_hidden_from_creator
 from posthog.rate_limit import (
     BurstRateThrottle,
     SharePasswordThrottle,
@@ -1208,7 +1208,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                     if tile.insight is not None
                 ]
                 if is_export_render and isinstance(resource, ExportedAsset):
-                    is_hidden = hidden_from_creator(resource.created_by, resource.team, dashboard_insights)
+                    is_hidden = insight_hidden_from_creator(resource.created_by, resource.team, dashboard_insights)
                     dashboard_context["is_insight_hidden"] = is_hidden
                     dashboard_insights = [insight for insight in dashboard_insights if not is_hidden(insight)]
                     dashboard = copy(dashboard)
