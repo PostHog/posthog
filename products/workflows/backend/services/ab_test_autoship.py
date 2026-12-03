@@ -38,6 +38,13 @@ class MetricResult:
     test_higher: bool
 
 
+@frozen
+class ShippedTest:
+    flow: HogFlow
+    experiment_id: int
+    variant: str
+
+
 def pick_winner(
     *, age: timedelta, window: timedelta, primary: MetricResult, guardrails: list[MetricResult]
 ) -> str | None:
@@ -53,7 +60,7 @@ def pick_winner(
     return TEST if test_wins else CONTROL
 
 
-def autoship_workflow_ab_tests(now: datetime) -> list[tuple[HogFlow, int, str]]:
+def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
     """Ship every clear winner among the live workflows' A/B tests, and return each workflow, experiment and variant."""
     shipped = []
     enabled: dict[int, bool] = {}
@@ -75,7 +82,7 @@ def autoship_workflow_ab_tests(now: datetime) -> list[tuple[HogFlow, int, str]]:
                 logger.exception("workflow_ab_test_autoship_failed", team_id=flow.team_id, experiment_id=experiment_id)
                 continue
             if variant:
-                shipped.append((flow, experiment_id, variant))
+                shipped.append(ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant))
     return shipped
 
 

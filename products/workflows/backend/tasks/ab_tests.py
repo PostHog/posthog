@@ -27,9 +27,12 @@ logger = get_logger(__name__)
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit
 def autoship_workflow_ab_tests_task() -> None:
-    for flow, experiment_id, variant in autoship_workflow_ab_tests(timezone.now()):
+    for shipped in autoship_workflow_ab_tests(timezone.now()):
         notify_workflow_ab_test_shipped.delay(
-            team_id=flow.team_id, hog_flow_id=str(flow.id), experiment_id=experiment_id, variant=variant
+            team_id=shipped.flow.team_id,
+            hog_flow_id=str(shipped.flow.id),
+            experiment_id=shipped.experiment_id,
+            variant=shipped.variant,
         )
 
 
