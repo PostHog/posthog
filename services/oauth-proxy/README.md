@@ -22,8 +22,8 @@ The one exception is the OpenID Connect ID token: the worker verifies the region
 | `GET`  | `/oauth/callback/<regional_client_id>`    | Receives the regional callback and forwards it to the client's `redirect_uri`      |
 | `POST` | `/oauth/token`, `/token`                  | Token exchange, routed by region                                                   |
 | `POST` | `/oauth/revoke`                           | Routed by the token's tag or record, else by `client_id`, else tries both regions  |
-| `POST` | `/oauth/introspect`                       | US first, then EU (a 200 with `active: false` counts as a miss)                    |
-| `GET`  | `/oauth/userinfo`                         | Tries both regions with the bearer token                                           |
+| `POST` | `/oauth/introspect`                       | Routed by the token's tag, else US then EU (`active: false` counts as a miss)      |
+| `GET`  | `/oauth/userinfo`                         | Routed by the bearer token's tag, else tries both regions                          |
 | `GET`  | `/oauth/scopes`                           | The grantable API scopes and what each covers, fetched from US (10m cache)         |
 | `GET`  | `/static/fonts/*.woff2`                   | RoundHog faces for the region picker, bundled from `@posthog/brand`                |
 
@@ -69,8 +69,8 @@ Clients registered directly against a region keep their own `redirect_uri` and f
   A region selection keyed by `client_id` can't do this on its own: an integration that registers once and
   shares the `client_id` across its users would have a later user's authorize overwrite an
   earlier user's region before their code is exchanged.
-- Each region starts the codes and refresh tokens it issues with its region: a code is `eu` or `us` and 44 base57 characters, and a refresh token is `phr_eu` or `phr_us` and 44.
-  A tagged code or refresh token goes only to that region, even when that region rejects it. So does a revoke that names one. For a client with a mapping that sends its credentials in the body, the proxy swaps in that region's `client_id` and secret.
+- Each region starts the codes and tokens it issues with its region: a code is `eu` or `us` and 44 base57 characters, and an access or refresh token is `pha_` or `phr_`, then `eu` or `us`, and 44.
+  A tagged code or refresh token goes only to that region, even when that region rejects it. So does a revoke, introspection or userinfo request that names one. For a client with a mapping that sends its credentials in the body, the proxy swaps in that region's `client_id` and secret.
   An untagged code or refresh token never has that length, so it never reads as tagged.
 - Refresh tokens issued before the tags carry none, and CIMD and DCR refresh tokens do not rotate.
   So each token response to a client without a mapping records the region that issued an untagged `refresh_token`, read from `posthog_region`, and a refresh or revoke with a record goes only to that region.

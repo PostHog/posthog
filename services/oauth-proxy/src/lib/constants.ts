@@ -19,7 +19,8 @@ export function isRegion(value: unknown): value is Region {
     return value === 'us' || value === 'eu'
 }
 
-// Matches OAUTH_REFRESH_TOKEN_PREFIX in posthog/models/utils.py.
+// Matches OAUTH_ACCESS_TOKEN_PREFIX and OAUTH_REFRESH_TOKEN_PREFIX in posthog/models/utils.py.
+export const OAUTH_ACCESS_TOKEN_PREFIX = 'pha_'
 export const OAUTH_REFRESH_TOKEN_PREFIX = 'phr_'
 
 // A regional server starts each code and refresh token it issues with its region, then the 44 base57

@@ -1,4 +1,11 @@
-import { OAUTH_REFRESH_TOKEN_PREFIX, type Region, clientCallbackUrl, proxyOrigin, regionTag } from '@/lib/constants'
+import {
+    OAUTH_ACCESS_TOKEN_PREFIX,
+    OAUTH_REFRESH_TOKEN_PREFIX,
+    type Region,
+    clientCallbackUrl,
+    proxyOrigin,
+    regionTag,
+} from '@/lib/constants'
 import { getCallbackRedirectUri, getClientMapping, getRefreshRoute, resolveMappingRewrite } from '@/lib/kv'
 import { proxyPostWithClientId, proxyToRegion } from '@/lib/proxy'
 
@@ -14,6 +21,15 @@ export async function refreshTokenRegion(kv: KVNamespace, refreshToken: string):
     }
     const recorded = await getRefreshRoute(kv, refreshToken)
     return recorded ? { region: recorded, source: 'refresh_token' } : null
+}
+
+export function tokenTag(token: string | null): Region | null {
+    return regionTag(token, OAUTH_ACCESS_TOKEN_PREFIX) ?? regionTag(token, OAUTH_REFRESH_TOKEN_PREFIX)
+}
+
+export async function revokedTokenRegion(kv: KVNamespace, token: string): Promise<IssuingRegion | null> {
+    const accessTag = regionTag(token, OAUTH_ACCESS_TOKEN_PREFIX)
+    return accessTag ? { region: accessTag, source: 'tag' } : refreshTokenRegion(kv, token)
 }
 
 export function proxyWithRewrite(

@@ -1,6 +1,12 @@
-import { POSTHOG_EU_BASE_URL, POSTHOG_US_BASE_URL, type Region } from '@/lib/constants'
+import {
+    OAUTH_ACCESS_TOKEN_PREFIX,
+    POSTHOG_EU_BASE_URL,
+    POSTHOG_US_BASE_URL,
+    type Region,
+    regionTag,
+} from '@/lib/constants'
 import { type SigningKeyEnv, proxyJwks } from '@/lib/idtoken'
-import { proxyToIssuingRegion, refreshTokenRegion } from '@/lib/issuing-region'
+import { proxyToIssuingRegion, revokedTokenRegion, tokenTag } from '@/lib/issuing-region'
 import { getClientMapping, getRegionSelection } from '@/lib/kv'
 import { proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { errorResponse } from '@/lib/validation'
@@ -15,7 +21,7 @@ const JWKS_CACHE_TTL_MS = 600 * 1000
 let cachedJwks: { body: string; cachedUntil: number } | null = null
 
 /**
- * Revoke token — route to the region that issued a refresh token when its tag or record names one,
+ * Revoke token — route to the region that issued the token when its tag or refresh record names one,
  * otherwise by client_id, with a fallback to try-both.
  */
 export async function handleRevoke(request: Request, kv: KVNamespace): Promise<Response> {
@@ -46,7 +52,7 @@ export async function handleRevoke(request: Request, kv: KVNamespace): Promise<R
             body,
         })
 
-    const issuing = token ? await refreshTokenRegion(kv, token) : null
+    const issuing = token ? await revokedTokenRegion(kv, token) : null
     if (issuing) {
         const response = await proxyToIssuingRegion(rebuild(), kv, clientId, issuing.region, '/oauth/revoke/')
         console.info(
@@ -71,6 +77,20 @@ export async function handleRevoke(request: Request, kv: KVNamespace): Promise<R
  */
 export async function handleIntrospect(request: Request): Promise<Response> {
     const body = await request.text()
+
+    const tagged = tokenTag(new URLSearchParams(body).get('token'))
+    if (tagged) {
+        const response = await proxyToRegion(
+            new Request(request.url, { method: request.method, headers: request.headers, body }),
+            tagged,
+            '/oauth/introspect/'
+        )
+        console.info(
+            JSON.stringify({ handler: 'introspect', region_source: 'tag', region: tagged, status: response.status })
+        )
+        return response
+    }
+
     const headers = new Headers(request.headers)
     headers.delete('host')
     headers.delete('content-length')
@@ -108,6 +128,16 @@ export async function handleIntrospect(request: Request): Promise<Response> {
  * UserInfo — try both regions with the Bearer token.
  */
 export async function handleUserInfo(request: Request): Promise<Response> {
+    const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? null
+    const tagged = regionTag(bearer, OAUTH_ACCESS_TOKEN_PREFIX)
+    if (tagged) {
+        const response = await proxyToRegion(request, tagged, '/oauth/userinfo/')
+        console.info(
+            JSON.stringify({ handler: 'userinfo', region_source: 'tag', region: tagged, status: response.status })
+        )
+        return response
+    }
+
     const { response } = await tryBothRegions(request, '/oauth/userinfo/')
     return response
 }

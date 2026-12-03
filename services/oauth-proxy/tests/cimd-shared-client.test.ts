@@ -32,11 +32,12 @@ interface IssuedCode {
 
 class RegionalServers {
     readonly tokenCalls: { region: Region; credential: string | null }[] = []
-    readonly revokeCalls: { region: Region; token: string | null }[] = []
+    readonly passthroughCalls: { path: string; region: Region; token: string | null }[] = []
     readonly unreachable = new Set<Region>()
     tagsCredentials = true
     private readonly codes: Record<Region, Map<string, IssuedCode>> = { us: new Map(), eu: new Map() }
     private readonly refreshTokens: Record<Region, Set<string>> = { us: new Set(), eu: new Set() }
+    private readonly accessTokens: Record<Region, Set<string>> = { us: new Set(), eu: new Set() }
 
     consent(regionalAuthorizeUrl: string): { region: Region; code: string } {
         const url = new URL(regionalAuthorizeUrl)
@@ -58,6 +59,12 @@ class RegionalServers {
         return refreshToken
     }
 
+    issueAccessToken(region: Region): string {
+        const accessToken = this.tagsCredentials ? `pha_${region}${base57(44)}` : `pha_${base57(44)}`
+        this.accessTokens[region].add(accessToken)
+        return accessToken
+    }
+
     regionsThatSaw(credential: string): Region[] {
         return this.tokenCalls.filter((call) => call.credential === credential).map((call) => call.region)
     }
@@ -74,6 +81,12 @@ class RegionalServers {
         )
         if (url.pathname === '/oauth/revoke/') {
             return this.revoke(region, body.get('token'))
+        }
+        if (url.pathname === '/oauth/introspect/') {
+            return this.introspect(region, body.get('token'))
+        }
+        if (url.pathname === '/oauth/userinfo/') {
+            return this.userinfo(region, headers.get('authorization')?.replace(/^Bearer /, '') ?? null)
         }
         expect(url.pathname).toBe('/oauth/token/')
         const grantType = body.get('grant_type')
@@ -92,7 +105,7 @@ class RegionalServers {
             return Response.json({ error: 'invalid_grant' }, { status: 400 })
         }
         return Response.json({
-            access_token: `pha_${crypto.randomUUID()}`,
+            access_token: this.issueAccessToken(region),
             // A CIMD client's refresh token does not rotate (rotate_refresh_token in posthog/api/oauth/views.py).
             refresh_token: grantType === 'refresh_token' ? credential : this.issueRefreshToken(region),
             token_type: 'Bearer',
@@ -102,9 +115,24 @@ class RegionalServers {
 
     // RFC 7009 answers 200 whether or not the region knew the token.
     private revoke(region: Region, token: string | null): Response {
-        this.revokeCalls.push({ region, token })
+        this.passthroughCalls.push({ path: '/oauth/revoke/', region, token })
         this.refreshTokens[region].delete(token ?? '')
+        this.accessTokens[region].delete(token ?? '')
         return new Response(null, { status: 200 })
+    }
+
+    private introspect(region: Region, token: string | null): Response {
+        this.passthroughCalls.push({ path: '/oauth/introspect/', region, token })
+        return Response.json({
+            active: this.accessTokens[region].has(token ?? '') || this.refreshTokens[region].has(token ?? ''),
+        })
+    }
+
+    private userinfo(region: Region, token: string | null): Response {
+        this.passthroughCalls.push({ path: '/oauth/userinfo/', region, token })
+        return this.accessTokens[region].has(token ?? '')
+            ? Response.json({ sub: 'user' })
+            : Response.json({ error: 'invalid_token' }, { status: 401 })
     }
 
     private async redeemCode(region: Region, body: URLSearchParams): Promise<boolean> {
@@ -205,6 +233,26 @@ function revoke(token: string): Promise<Response> {
     )
 }
 
+function introspect(token: string): Promise<Response> {
+    return worker.fetch(
+        new Request('https://oauth.posthog.com/oauth/introspect/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token }).toString(),
+        }),
+        env
+    )
+}
+
+function userinfo(accessToken: string): Promise<Response> {
+    return worker.fetch(
+        new Request('https://oauth.posthog.com/oauth/userinfo/', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+        }),
+        env
+    )
+}
+
 async function refreshTokenIssuedBy(response: Response, region: Region): Promise<string> {
     expect(response.status).toBe(200)
     const payload = (await response.json()) as Record<string, string>
@@ -289,23 +337,53 @@ describe('a CIMD client shared by users in both regions', () => {
         expect(regions.regionsThatSaw(refreshToken)).toEqual(['eu'])
     })
 
-    it.each<{ scenario: string; issue: () => Promise<string> }>([
-        { scenario: 'a tagged token', issue: async () => regions.issueRefreshToken('eu') },
+    it.each<{ scenario: string; issue: () => Promise<string>; use: (token: string) => Promise<Response> }>([
+        { scenario: 'a tagged refresh token', issue: async () => regions.issueRefreshToken('eu'), use: refresh },
         {
-            scenario: 'an untagged token with a recorded region',
+            scenario: 'an untagged refresh token with a recorded region',
             issue: async () => {
                 const refreshToken = regions.issueRefreshToken('eu', `phr_${base57(44)}`)
                 await refreshTokenIssuedBy(await refresh(refreshToken), 'eu')
                 return refreshToken
             },
+            use: refresh,
         },
-    ])('revokes a refresh token only in the region that issued it: $scenario', async ({ issue }) => {
-        const refreshToken = await issue()
+        { scenario: 'a tagged access token', issue: async () => regions.issueAccessToken('eu'), use: userinfo },
+    ])('revokes a token only in the region that issued it: $scenario', async ({ issue, use }) => {
+        const token = await issue()
 
-        expect((await revoke(refreshToken)).status).toBe(200)
+        expect((await revoke(token)).status).toBe(200)
 
-        expect(regions.revokeCalls).toEqual([{ region: 'eu', token: refreshToken }])
-        expect((await refresh(refreshToken)).status).toBe(400)
+        expect(regions.passthroughCalls).toEqual([{ path: '/oauth/revoke/', region: 'eu', token }])
+        expect((await use(token)).ok).toBe(false)
+    })
+
+    it.each<{ scenario: string; issue: () => string; send: (token: string) => Promise<Response>; path: string }>([
+        {
+            scenario: 'userinfo for a tagged access token',
+            issue: () => regions.issueAccessToken('eu'),
+            send: userinfo,
+            path: '/oauth/userinfo/',
+        },
+        {
+            scenario: 'an introspection of a tagged access token',
+            issue: () => regions.issueAccessToken('eu'),
+            send: introspect,
+            path: '/oauth/introspect/',
+        },
+        {
+            scenario: 'an introspection of a tagged refresh token',
+            issue: () => regions.issueRefreshToken('eu'),
+            send: introspect,
+            path: '/oauth/introspect/',
+        },
+    ])('asks only the issuing region for $scenario', async ({ issue, send, path }) => {
+        const token = issue()
+
+        const response = await send(token)
+
+        expect(response.ok).toBe(true)
+        expect(regions.passthroughCalls).toEqual([{ path, region: 'eu', token }])
     })
 
     it('reads no region from a refresh token that starts like a tag but has the untagged length', async () => {
