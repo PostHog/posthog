@@ -733,3 +733,32 @@ class TestPerformanceGroupListings:
         assert len(rows) == 101
         assert {row["project_id"] for row in rows} == {"p2"}
         assert rows[-1] == {"id": "g100", "organization_id": "o1", "project_id": "p2"}
+
+
+class TestSavedSearchUsageSummaries:
+    @parameterized.expand([("deleted_saved_search", 404), ("feature_not_enabled", 403)])
+    def test_one_row_per_saved_search_and_skips_unavailable_ones(self, _name: str, status_code: int) -> None:
+        # The endpoint answers with the summary object itself, which carries no id, so the row is
+        # only joinable through the injected saved search id. A saved search that answers 403 or 404
+        # contributes nothing instead of failing the table for the others.
+        saved_searches_url = "https://api.bugsnag.com/projects/p1/saved_searches?per_page=100"
+        summary = {
+            "project_notifications_count": 2,
+            "current_user_using_for_email_notification": False,
+            "collaborator_email_notifications_count": 1,
+            "performance_monitor_count": 0,
+        }
+        responses = {
+            _ORGS_URL: _make_response(200, body=[{"id": "o1"}]),
+            _PROJECTS_URL: _make_response(200, body=[{"id": "p1"}]),
+            saved_searches_url: _make_response(200, body=[{"id": "ss1"}, {"id": "ss2"}]),
+            "https://api.bugsnag.com/saved_searches/ss1/usage_summary": _make_response(
+                status_code, body={"errors": ["Saved Search not found"]}
+            ),
+            "https://api.bugsnag.com/saved_searches/ss2/usage_summary": _make_response(200, body=summary),
+        }
+        with pytest.MonkeyPatch.context() as mp:
+            rows, _requested = _collect_via_responses(
+                "saved_search_usage_summaries", responses, _FakeResumableManager(), mp
+            )
+        assert rows == [{**summary, "organization_id": "o1", "project_id": "p1", "saved_search_id": "ss2"}]

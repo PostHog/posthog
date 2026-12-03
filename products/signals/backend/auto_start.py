@@ -38,6 +38,7 @@ from products.signals.backend.billing import (
     mark_report_billing_exempt,
     system_billing_exempt_reason,
 )
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.default_owner import resolve_signals_enabler
 from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.free_trial import capture_signal_report_free_trial_paused, self_driving_free_trial_enabled
@@ -54,6 +55,7 @@ from products.signals.backend.models import (
     SignalReportArtefact,
     SignalTeamConfig,
     SignalUserAutonomyConfig,
+    effective_autostart_priority,
 )
 from products.signals.backend.pipeline_identity import AI_STAGE_IMPLEMENTATION
 from products.signals.backend.quota import (
@@ -63,6 +65,7 @@ from products.signals.backend.quota import (
 )
 from products.signals.backend.report_assignments import release_claim
 from products.signals.backend.report_claims import get_active_claim
+from products.signals.backend.report_content_gates import team_may_be_in_research_reviewer_selection
 from products.signals.backend.report_generation.research import (
     ActionabilityAssessment,
     ActionabilityChoice,
@@ -223,7 +226,7 @@ def _report_meets_team_autostart_threshold(report_priority: Priority, team_defau
 
     Gates the reviewer-less fallback so a team that set ``default_autostart_priority`` (e.g. P2)
     doesn't get autonomous PRs for lower-priority reports. Lower rank = higher priority; the team
-    default is P4 ("all priorities") when the team has no config row, so the gate is a no-op then.
+    default comes from ``effective_autostart_priority``.
     Per-user autostart priorities are intentionally not consulted — the fallback has no named user.
     """
     return _priority_rank(report_priority) <= _priority_rank(team_default_priority)
@@ -1254,6 +1257,7 @@ def _resolve_autostart_assignee(
     team_default_priority: Priority,
     live_owner_identities: ReviewerIdentitySet | None = None,
     confirmed_research_user_uuids: set[str] | None = None,
+    exclude_scout_picks: bool = False,
 ) -> User | None:
     """Return the first suggested reviewer whose effective priority threshold allows auto-start.
 
@@ -1272,9 +1276,17 @@ def _resolve_autostart_assignee(
     identity time) is excluded too — an owner added after the stamp must not slip through as a stale
     ``False``.
 
+    A scout's best-match pick (its ``reason`` starts with `BEST_MATCH_REASON_PREFIX`) is excluded
+    too: it names someone near the affected file or team, not someone tied to the behavior, so it
+    routes the report without becoming the runner.
+
+    With *exclude_scout_picks* (teams that may be in the reviewer-selection trial, which includes a
+    team whose flag read failed), every entry a scout run wrote (``source_skill`` set) is excluded. The trial lets a scout route on weaker evidence, and
+    the label above is scout-written, so a pick that omits it must not select the runner either.
+
     Walks *reviewers_content* in order (most relevant first). A reviewer's effective threshold is
-    their personal autonomy setting when present, otherwise the team default (itself "all
-    priorities"/P4 when the team has no config row). A lower rank means higher priority. Returns
+    their personal autonomy setting when present, otherwise the team default from
+    ``effective_autostart_priority``. A lower rank means higher priority. Returns
     the first matching ``User``, or ``None`` if no reviewer maps to an org member.
     """
     # Owner-stamped entries — by the stored stamp or the live owner set — never select the task
@@ -1287,6 +1299,8 @@ def _resolve_autostart_assignee(
         for r in reviewers_content
         if not r.get("is_skill_owner")
         and not r.get("is_default_owner")
+        and not (r.get("reason") or "").lstrip().lower().startswith(BEST_MATCH_REASON_PREFIX.lower())
+        and not (exclude_scout_picks and r.get("source_skill"))
         and (not r.get("is_research_selected") or r.get("user_uuid") in confirmed_uuids)
         and not owners.covers(user_uuid=r.get("user_uuid"), github_login=r.get("github_login"))
     ]
@@ -1325,8 +1339,7 @@ def _resolve_autostart_assignee(
         return None
 
     # Personal autonomy configs are optional: load any that exist to honor a reviewer's own
-    # threshold. A reviewer with no config falls back to the team default, which is itself
-    # "all priorities" (P4) when the team has no config row (set by the caller).
+    # threshold. A reviewer with no config falls back to the team default that the caller passes.
     configs = {
         c.user_id: c for c in SignalUserAutonomyConfig.objects.filter(user_id__in=[u.id for u in candidate_users])
     }
@@ -1550,7 +1563,7 @@ async def maybe_autostart_implementation_task(
             team_id=team_id, report_id=report_id, skip_reason=SKIP_AUTOSTART_DISABLED
         )
         return AutostartOutcome(status="blocked", reason="Autostart is disabled")
-    team_default_priority = Priority(team_config.default_autostart_priority) if team_config else Priority.P4
+    team_default_priority = Priority(effective_autostart_priority(team_config))
     if await database_sync_to_async(ResearchAccessPolicy.enabled)(team_id):
         repository_reachable = await database_sync_to_async(
             ResearchAccessPolicy.repository_available, thread_sensitive=False
@@ -1627,6 +1640,9 @@ async def maybe_autostart_implementation_task(
             if any(entry.get("is_research_selected") for entry in reviewers_content)
             else set()
         )
+        exclude_scout_picks = any(entry.get("source_skill") for entry in reviewers_content) and (
+            await database_sync_to_async(team_may_be_in_research_reviewer_selection, thread_sensitive=False)(team_id)
+        )
         task_user = await database_sync_to_async(_resolve_autostart_assignee, thread_sensitive=False)(
             team_id,
             priority.priority,
@@ -1634,6 +1650,7 @@ async def maybe_autostart_implementation_task(
             team_default_priority,
             live_owner_identities,
             confirmed_uuids,
+            exclude_scout_picks,
         )
         if task_user is None and _report_meets_team_autostart_threshold(priority.priority, team_default_priority):
             # No suggested reviewer resolved to a connected-GitHub member, but the report meets the

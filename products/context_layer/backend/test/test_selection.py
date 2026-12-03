@@ -44,6 +44,7 @@ from products.context_layer.backend.selection import (
     SelectionInput,
     SelectionUnavailable,
     bounded_request,
+    mentioned_names,
     prepare_context_selection,
     selection_flag,
 )
@@ -100,6 +101,7 @@ class TestSelection(SimpleTestCase):
         self.model.decide.side_effect = self.decide
         self.skill: dict[str, object] = {"name": "activation-guide", "description": "Activation definition"}
         self.rows: dict[str, list[dict[str, object]]] = {"llm_skills/search/": [self.skill]}
+        self.skills_by_name: list[dict[str, object]] = [self.skill]
         self.status = 200
         self.states: list[dict[str, Any]] = []
         self.requests: list[httpx.Request] = []
@@ -122,6 +124,9 @@ class TestSelection(SimpleTestCase):
         path = request.url.path.split("/42/")[1]
         status = 200 if path == "llm_skills/search/" else self.status
         rows = self.rows.get(path, [])
+        if path == "llm_skills/by_names/":
+            names = json.loads(request.content)["names"]
+            rows = [skill for skill in self.skills_by_name if skill["name"] in names]
         return httpx.Response(
             status,
             headers={"Location": "https://other.example.com/"} if status == 302 else {},
@@ -215,7 +220,7 @@ class TestSelection(SimpleTestCase):
             if long_source == "certification":
                 self.rows[path][0]["proposed_status"] = "deprecated"
         result = self.selector.prepare(time.monotonic() + 60)
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
         self.assertEqual(result.context.count('"reference":'), 5)
         self.assertIn(f"skill_name={self.skill['name']}", result.context)
         self.assertNotIn("version=", result.context)
@@ -250,6 +255,9 @@ class TestSelection(SimpleTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer fake-sandbox-token")
             self.assertTrue(request.url.path.startswith("/api/projects/42/"))
             self.assertEqual(request.url.host, "posthog.example.com")
+            if request.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual(json.loads(request.content)["names"], sorted(mentioned_names(prompt)))
+                continue
             parameter = "query" if "search/" in request.url.path else "search"
             query = request.url.params[parameter]
             self.assertLessEqual(len(query), 200)
@@ -284,6 +292,9 @@ class TestSelection(SimpleTestCase):
         )
         self.selector.prepare(time.monotonic() + 60)
         for sent in self.requests:
+            if sent.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual("reply" in json.loads(sent.content)["names"], origin != Task.OriginProduct.SLACK)
+                continue
             query = sent.url.params["query" if "search/" in sent.url.path else "search"]
             self.assertEqual("Reply in this thread" in query, origin != Task.OriginProduct.SLACK)
         self.assertEqual(self.states[0]["user_request"], request)
@@ -294,12 +305,15 @@ class TestSelection(SimpleTestCase):
             ("named", "see /phs activation-guide", True, False),
             ("named_in_a_list", "use activation-guide,retention-guide", True, False),
             ("named_and_the_rerank_fails", "see /phs activation-guide", True, True),
+            ("named_outside_the_search_results", "see /phs activation-guide", True, False, False),
             ("not_named", "how is activation defined?", False, False),
         ]
     )
     def test_a_skill_named_in_the_request_is_injected_without_the_rerank(
-        self, name: str, prompt: str, named: bool, rerank_fails: bool
+        self, name: str, prompt: str, named: bool, rerank_fails: bool, searched: bool = True
     ) -> None:
+        if not searched:
+            self.rows["llm_skills/search/"] = []
         if rerank_fails:
             self.rows["llm_skills/search/"] = [self.skill, {**self.skill, "name": "slow-guide"}]
         self.selector = ContextSelector(
@@ -323,13 +337,56 @@ class TestSelection(SimpleTestCase):
         self.assertEqual(explicit, [1.0] if named else [])
         self.assertEqual(capture.call_args.kwargs["properties"]["error_type"], "ReadTimeout" if rerank_fails else None)
 
+    @parameterized.expand(
+        [
+            ("same_url", "https://docs.example.com/self-host", frozenset(), "https://docs.example.com/self-host"),
+            ("different_urls", "https://docs.example.com/runbook/jobs", frozenset(), ""),
+            (
+                "one_copy_injected_before",
+                "https://docs.example.com/runbook/jobs",
+                frozenset({"business_knowledge:copy"}),
+                None,
+            ),
+        ]
+    )
+    def test_a_passage_stored_under_several_documents_is_one_candidate(
+        self, name: str, copy_url: str, exclude: frozenset[str], injected_url: str | None
+    ) -> None:
+        self.selector = ContextSelector(
+            self.run_record,
+            self.selector.actor,
+            SelectionInput(message_id="m", prompt="What is our activation?", exclude=exclude),
+            "Bearer fake",
+        )
+        passage: dict[str, object] = {
+            "chunk_id": "page",
+            "document_title": "Self-host",
+            "content": "Self-host passage",
+            "is_generated": False,
+            "document_id": "page-doc",
+            "ordinal": 0,
+            "url": "https://docs.example.com/self-host",
+        }
+        self.rows["business_knowledge/documents/search/"] = [
+            passage,
+            {**passage, "chunk_id": "copy", "document_id": "copy-doc", "url": copy_url},
+        ]
+        result = self.selector.prepare(time.monotonic() + 60)
+        reranked = self.states[-1]["candidates"].values()
+        self.assertEqual([c["kind"] for c in reranked].count("business_knowledge"), 1)
+        rendered = [json.loads(line) for line in result.context.splitlines() if line.startswith("{")]
+        self.assertEqual(
+            [record["url"] for record in rendered if record["kind"] == "business_knowledge"],
+            [] if injected_url is None else [injected_url],
+        )
+
     @parameterized.expand([(403,), (404,), (429,), (503,), (302,)])
     def test_denied_or_failed_sources_preserve_other_results(self, status: int) -> None:
         self.status = status
         result = self.selector.prepare(time.monotonic() + 60)
         self.assertIn("Activation definition", result.context)
         self.assertEqual(result.reason, "selected")
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
 
     @parameterized.expand(
         [
@@ -432,6 +489,16 @@ class TestSelection(SimpleTestCase):
         self.assertEqual(self.selector.actor.is_staff, False)
         if expected == "treatment":
             self.assertEqual(self.flag.call_args.args[1], str(self.run_record.task_id))
+
+    @parameterized.expand(
+        [
+            ("person", "Why did signups drop?", "treatment"),
+            ("sandbox_prompt", "[sandbox_prompt:repo_selection] Choose a repository", "disabled"),
+        ]
+    )
+    def test_title_eligibility(self, name, title, expected) -> None:
+        self.run_record.task.title = title
+        self.assertEqual(selection_flag(self.run_record, self.selector.actor).mode, expected)
 
     def test_gate_failure_preserves_delivery(self) -> None:
         self.model.decide.side_effect = RuntimeError
@@ -545,6 +612,9 @@ class TestSelection(SimpleTestCase):
         serialized = json.dumps(properties)
         self.assertNotIn("Secret", serialized)
         self.assertEqual(metric_id in serialized, not privacy_mode)
+
+    def test_mentioned_names_skip_words_longer_than_a_skill_name(self) -> None:
+        self.assertEqual(mentioned_names(f"/phs self-driving-dwh {'a' * 65} --"), {"phs", "self-driving-dwh"})
 
 
 class TestSelectionPermissions(SimpleTestCase):

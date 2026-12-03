@@ -1,8 +1,11 @@
 import re
 import copy
 import json
+import time
 import threading
+from collections.abc import Callable, Iterator
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,20 +13,27 @@ from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
 import pytest
+import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from botocore.exceptions import ClientError
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 
+from posthog.constants import AvailableFeature
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.organization import OrganizationMembership
+from posthog.rate_limit import EmailSenderCreateThrottle
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cohorts.backend.models.cohort import Cohort
-from products.messaging.backend.facade.provider_imports import get_provider_import_run
+from products.messaging.backend.facade.provider_imports import check_domain_setup, get_provider_import_run
 from products.messaging.backend.models.email_hard_bounce import EmailHardBounce
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
@@ -32,10 +42,11 @@ from products.messaging.backend.models.message_preferences import (
 )
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
-from products.messaging.backend.models.provider_import_run import ProviderImportRun
+from products.messaging.backend.models.provider_import_run import ProviderImportRun, ProviderImportStatus
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.provider_imports import contacts, resend, runs
 from products.messaging.backend.provider_imports.base import (
+    ImportAccessLost,
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
     ImportStepBlocked,
@@ -70,6 +81,16 @@ def _sync_email_template() -> None:
             "inputs_schema": [{"key": "email", "type": "native_email", "label": "Email", "required": True}],
         }
     )
+
+
+def _import_contacts() -> dict[str, float]:
+    return {
+        outcome: REGISTRY.get_sample_value(
+            "messaging_provider_import_contacts_total", {"provider": "resend", "step": "contacts", "outcome": outcome}
+        )
+        or 0
+        for outcome in ("imported", "failed")
+    }
 
 
 class FakeResend:
@@ -129,17 +150,24 @@ class TestResendImport(BaseTest):
         self.resend = FakeResend()
         _sync_email_template()
         client = "products.messaging.backend.services.resend_client"
-        self.sleep = self._patch(f"{client}.time.sleep")
+        self.sleep = self._patch(f"{client}.ResendClient._sleep")
         self.start_workflow = self._patch(
             "products.messaging.backend.provider_imports.runs.start_provider_import_workflow"
         )
         self._patch(f"{client}.requests.get", self.resend.get)
         self._patch(f"{client}.REQUESTS_PER_SECOND", 100000)
+        # The organization outlives each test and the throttle's cache isn't rolled back, so other tests' senders count.
+        throttle = EmailSenderCreateThrottle()
+        throttle.cache.delete(throttle.organization_key(str(self.organization.id)))
 
     def _patch(self, target: str, *replacement: Any) -> Any:
         patcher = patch(target, *replacement)
         self.addCleanup(patcher.stop)
         return patcher.start()
+
+    def _make_project_admin(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
 
     def _run(self, steps: list[str] | None = None, api_key: str = API_KEY) -> ProviderImportRun:
         run = runs.start_run(self.team.id, "resend", steps or ALL_STEPS, api_key, self.user.id)
@@ -184,7 +212,7 @@ class TestResendImport(BaseTest):
     def test_opt_outs_read_contacts_without_creating_people(self) -> None:
         run = self._run(["topics", "opt_outs", "topic_opt_outs"])
 
-        assert run.progress["topics"]["counts"] == {"created": 2, "already_present": 0, "private": 1}
+        assert run.progress["topics"]["counts"] == {"created": 2, "matched": 0, "already_present": 0, "private": 1}
         assert not MessageCategory.objects.filter(team_id=self.team.id, name__startswith="Beta invitations").exists()
         preferences = {
             row.identifier: row.preferences for row in MessageRecipientPreference.objects.filter(team_id=self.team.id)
@@ -652,6 +680,158 @@ class TestResendImport(BaseTest):
         assert run.progress["automations"]["counts"] == {"already_present": len(FIXTURES["automations"])}
         assert not Cohort.objects.filter(team_id=self.team.id, is_static=True).exists()
 
+    def test_domain_setup_adds_verified_domains_that_imported_templates_then_send_from(self) -> None:
+        self._make_project_admin()
+        create_ses_domain = self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+
+        run = self._run(["domains", "domain_setup", "templates"])
+
+        assert run.steps == ["domain_setup", "templates"]
+        senders = {
+            sender.config["domain"]: sender for sender in IntegrationManager.email.credentials.list(self.team.id)
+        }
+        assert {domain: sender.config["mail_from_subdomain"] for domain, sender in senders.items()} == {
+            "example.com": "feedback",
+            "mail.example.org": "bounce",
+        }
+        assert all(not sender.config["verified"] for sender in senders.values())
+        assert sorted(
+            (call.args[0], call.kwargs["mail_from_subdomain"]) for call in create_ses_domain.call_args_list
+        ) == [("example.com", "feedback"), ("mail.example.org", "bounce")]
+        assert run.progress["domain_setup"]["counts"] == {"created": 2, "not_verified": 1}
+        welcome = MessageTemplate.objects.get(team_id=self.team.id, key="welcome-email")
+        assert welcome.content["email"]["from"]["integrationId"] == senders["example.com"].id
+
+        again = self._run(["domain_setup"])
+
+        assert again.progress["domain_setup"]["counts"] == {"pending": 2, "not_verified": 1}
+        assert len(IntegrationManager.email.credentials.list(self.team.id)) == 2
+        assert create_ses_domain.call_count == 2
+
+    @parameterized.expand([("no_longer_a_project_admin",), ("integration_access_lowered",)])
+    def test_domain_setup_stops_when_its_creator_loses_access(self, lost: str) -> None:
+        self._make_project_admin()
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        run = runs.start_run(self.team.id, "resend", ["domain_setup"], API_KEY, self.user.id)
+        if lost == "no_longer_a_project_admin":
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+        else:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save(update_fields=["available_product_features"])
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            AccessControl.objects.create(
+                team=self.team,
+                resource="project",
+                resource_id=str(self.team.id),
+                organization_member=self.organization_membership,
+                access_level="admin",
+            )
+            AccessControl.objects.create(
+                team=self.team, resource="integration", resource_id=None, access_level="viewer"
+            )
+
+        with self.assertRaises(ImportAccessLost):
+            runs.run_step(self.team.id, run.id, "domain_setup", attempt=1)
+
+        assert IntegrationManager.email.credentials.list(self.team.id) == []
+
+    def test_domain_check_stops_reading_once_its_time_runs_out(self) -> None:
+        self.resend.page_size = 1
+        run_out: list[Callable[[], None]] = []
+
+        class FakeTimer:
+            def __init__(self, _seconds: float, stop: Callable[[], None]) -> None:
+                run_out.append(stop)
+
+            def start(self) -> None:
+                pass
+
+            def cancel(self) -> None:
+                pass
+
+        def get_then_run_out(url: str, params: dict | None = None, **kwargs: Any) -> MagicMock:
+            response = self.resend.get(url, params, **kwargs)
+            run_out[0]()
+            return response
+
+        self._patch("products.messaging.backend.provider_imports.resend.threading.Timer", FakeTimer)
+        self._patch("products.messaging.backend.services.resend_client.requests.get", get_then_run_out)
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "resend", API_KEY)
+
+        assert (check.checked_all, list(check.fits), list(check.wont_fit)) == (False, ["example.com"], [])
+
+    def test_domain_setup_shares_the_hourly_limit_on_new_senders(self) -> None:
+        self._make_project_admin()
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        throttle = EmailSenderCreateThrottle()
+        for _ in range(cast(int, throttle.num_requests) - 1):
+            assert throttle.allow_for_organization(str(self.organization.id))
+
+        run = self._run(["domain_setup"])
+
+        assert run.progress["domain_setup"]["counts"] == {"created": 1, "rate_limited": 1, "not_verified": 1}
+        assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
+            "example.com"
+        ]
+
+    def test_an_ses_error_on_one_domain_keeps_the_others_it_added(self) -> None:
+        self._make_project_admin()
+
+        def create_ses_domain(domain: str, **_: Any) -> None:
+            if domain == "mail.example.org":
+                raise ClientError({"Error": {"Code": "TooManyRequestsException"}}, "CreateTenant")
+
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain", create_ses_domain)
+
+        run = self._run(["domain_setup"])
+
+        assert run.status == ProviderImportStatus.COMPLETED
+        assert run.progress["domain_setup"]["counts"] == {"created": 1, "failed": 1, "not_verified": 1}
+        assert [sender.config["domain"] for sender in IntegrationManager.email.credentials.list(self.team.id)] == [
+            "example.com"
+        ]
+
+    @parameterized.expand(
+        [
+            ("no_slots_left", 3, [], ["example.com", "mail.example.org"]),
+            ("a_partial_fit", 2, ["example.com"], ["mail.example.org"]),
+            ("everything_fits", 0, ["example.com", "mail.example.org"], []),
+        ]
+    )
+    def test_domain_setup_check_says_which_domains_the_organization_limit_leaves_out(
+        self, _name: str, pending: int, fits: list[str], wont_fit: list[str]
+    ) -> None:
+        self._make_project_admin()
+        self._patch("products.workflows.backend.facade.api.create_ses_email_domain")
+        for index in range(pending):
+            domain = f"pending-{index}.example"
+            IntegrationManager.email.credentials.create(
+                self.team.id,
+                external_id=f"hello@{domain}",
+                config={"email": f"hello@{domain}", "domain": domain, "verified": False},
+                sensitive_config={},
+                created_by_id=self.user.id,
+            )
+
+        check = check_domain_setup(self.team.id, str(self.organization.id), "resend", API_KEY)
+
+        assert (list(check.fits), list(check.wont_fit)) == (fits, wont_fit)
+        assert check.unverified_slots_left == 3 - pending
+
+        run = self._run(["domain_setup"])
+
+        items = run.progress["domain_setup"]["items"]
+        assert run.status == ProviderImportStatus.COMPLETED
+        assert [item["label"] for item in items if item["status"] == "created"] == fits
+        assert [
+            item["label"] for item in items if any("once one of them verifies" in note for note in item["notes"])
+        ] == wont_fit
+
     def test_run_state_exposes_summary_for_the_ui(self) -> None:
         run = self._run(["suppressions", "domains"])
 
@@ -662,6 +842,68 @@ class TestResendImport(BaseTest):
         assert [item.label for item in domains.items] == [domain["name"] for domain in FIXTURES["domains"]]
         org_domain = next(item for item in domains.items if item.label == "mail.example.org")
         assert any("feedback" in note for note in org_domain.notes)
+
+    def test_a_step_that_reads_contacts_one_at_a_time_says_how_long_it_has_left(self) -> None:
+        self.resend.page_size = 2
+        self.resend.failures["/contacts/c0000000-0000-4000-8000-000000000003/topics"] = [(503, {})] * 4
+        run = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+
+        def steps() -> list[tuple[int, int | None, int | None]]:
+            state = get_provider_import_run(self.team.id, run.id)
+            assert state is not None
+            return [(step.processed, step.total, step.seconds_left) for step in state.steps]
+
+        def edit_progress(edit: Callable[[dict[str, Any]], None]) -> None:
+            stored = ProviderImportRun.objects.unscoped().get(id=run.id)
+            edit(stored.progress["topic_opt_outs"])
+            stored.save(update_fields=["progress"])
+
+        with time_machine.travel(timezone.now(), tick=False) as clock:
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=1)
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, run.id, "topic_opt_outs", attempt=1)
+            clock.shift(timedelta(minutes=1))
+
+            assert steps() == [(4, None, None), (2, 4, None)]
+
+            # The next attempt read the first half in a minute, so the other half should take one too.
+            edit_progress(
+                lambda progress: progress.update(
+                    reading_since={"at": (timezone.now() - timedelta(minutes=1)).isoformat(), "processed": 0}
+                )
+            )
+            assert steps() == [(4, None, None), (2, 4, 60)]
+
+            # A worker from before this field existed still shows the total, with no time left.
+            edit_progress(lambda progress: progress.pop("reading_since"))
+            assert steps() == [(4, None, None), (2, 4, None)]
+
+    def test_no_time_left_when_the_step_it_counts_from_continued_an_earlier_import(self) -> None:
+        self.resend.page_size = 1
+        first = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+        read = self.resend.get
+
+        def fail_second_page(url: str, params: dict | None = None, **kwargs: Any) -> MagicMock:
+            if urlparse(url).path == "/contacts" and params and params.get("after"):
+                return FakeResend._response(503, {"name": "service_unavailable", "message": "Down"})
+            return read(url, params, **kwargs)
+
+        with patch("products.messaging.backend.services.resend_client.requests.get", fail_second_page):
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, first.id, "opt_outs", attempt=1)
+        runs.finish_run(self.team.id, first.id)
+        self.resend.failures = {"/contacts/c0000000-0000-4000-8000-000000000003/topics": [(503, {})] * 4}
+        second = runs.start_run(self.team.id, "resend", ["opt_outs", "topic_opt_outs"], API_KEY, self.user.id)
+
+        runs.run_step(self.team.id, second.id, "opt_outs", attempt=1)
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, second.id, "topic_opt_outs", attempt=1)
+        state = get_provider_import_run(self.team.id, second.id)
+
+        assert state is not None
+        opt_outs, topic_opt_outs = state.steps
+        assert (opt_outs.processed, topic_opt_outs.processed) == (3, 2)
+        assert (topic_opt_outs.total, topic_opt_outs.seconds_left) == (None, None)
 
 
 class TestResendContacts(ClickhouseTestMixin, BaseTest):
@@ -688,11 +930,21 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             team_id=self.team.id, identifier="happy@example.com", preferences={"$all": "OPTED_OUT"}
         )
 
+        stored_before_the_opt_out: list[bool] = []
+
+        def write(key: str, content: str) -> None:
+            carried = MessageRecipientPreference.objects.filter(team_id=self.team.id, identifier="Happy@Example.com")
+            stored_before_the_opt_out.append(not carried.exists())
+            self.people.stored[key] = content
+
+        # Storing a list is slow, and a preference written before it stays locked until the save commits.
+        self.people.storage.write.side_effect = write
         run = runs.start_run(self.team.id, "resend", [*OPT_OUT_STEPS, "contacts"], API_KEY, self.user.id)
         with self.captureOnCommitCallbacks(execute=True):
             for step in run.steps:
                 runs.run_step(self.team.id, run.id, step, attempt=1)
 
+        assert len(stored_before_the_opt_out) == 2 and all(stored_before_the_opt_out)
         preferences = dict(
             MessageRecipientPreference.objects.filter(team_id=self.team.id).values_list("identifier", "preferences")
         )
@@ -741,6 +993,37 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             assert run.progress["contact_properties"]["status"] == "completed"
             assert not any(re.fullmatch(r"/contacts/[^/]+", call) for call in self.resend.calls)
 
+    def test_a_retry_after_a_failed_read_continues_after_the_last_saved_page(self) -> None:
+        _create_person(team=self.team, distinct_ids=["user-hal"], properties={"email": "Happy@Example.com"})
+        flush_persons_and_events()
+        self.resend.page_size = 2
+        run = runs.start_run(
+            self.team.id, "resend", [*OPT_OUT_STEPS, "contacts", "contact_properties"], API_KEY, self.user.id
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            for step in run.steps[:-1]:
+                runs.run_step(self.team.id, run.id, step, attempt=1)
+        happy = "/contacts/c0000000-0000-4000-8000-000000000003"
+        self.resend.failures[happy] = [(503, {})] * 4
+
+        with patch("products.messaging.backend.services.resend_client.ResendClient._sleep"):
+            with self.assertRaises(ImportProviderUnavailable):
+                runs.run_step(self.team.id, run.id, "contact_properties", attempt=1)
+        run.refresh_from_db()
+        assert run.progress["contact_properties"]["checkpoint"] == {"after": FIXTURES["contacts"][1]["id"]}
+        assert self.people.events == []
+
+        self.resend.calls.clear()
+        runs.run_step(self.team.id, run.id, "contact_properties", attempt=2)
+
+        run.refresh_from_db()
+        assert run.progress["contact_properties"]["counts"] == {"people": 1, "contacts": 4}
+        assert [event["distinct_id"] for event in self.people.events] == ["user-hal"]
+        assert [call for call in self.resend.calls if re.fullmatch(r"/contacts/[^/]+", call)] == [
+            happy,
+            "/contacts/c0000000-0000-4000-8000-000000000004",
+        ]
+
     @parameterized.expand([("ended_long_ago",), ("run_deleted",)])
     def test_the_hourly_sweep_deletes_contacts_any_ended_run_left_behind(self, state: str) -> None:
         steps = [*OPT_OUT_STEPS, "contacts", "new_people"]
@@ -769,12 +1052,20 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             created_at=timezone.now() - runs.STALE_RUN_AGE * 2
         )
 
+        contacts_before = _import_contacts()
         # Storage fails during the first sweep, and the next hourly sweep deletes the contacts.
-        with patch.object(self.people.storage, "delete_objects", side_effect=ConnectionError("storage is down")):
+        with (
+            patch.object(self.people.storage, "delete_objects", side_effect=ConnectionError("storage is down")),
+            patch("products.messaging.backend.provider_imports.runs.report_user_action") as report,
+        ):
             assert runs.close_stale_runs() == 1
         assert self.people.stored != {}
+        properties = report.call_args.args[2]
+        assert (properties["stage"], properties["error_class"]) == ("failed", "PeopleImportFailed")
+        assert properties["counts"]["contacts"] == {"imported": 0, "skipped": 1, "failed": 3}
         runs.close_stale_runs()
 
+        assert _import_contacts() == {**contacts_before, "failed": contacts_before["failed"] + 3}
         run.refresh_from_db()
         plans = run.progress["contacts"]["people_imports"]
         cohorts = Cohort.objects.filter(id__in=[plan["cohort_id"] for plan in plans])
@@ -959,6 +1250,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 2,
                     "not_sent": 0,
                     "skipped_new_people": 0,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 False,
@@ -973,6 +1265,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 0,
                     "not_sent": 0,
                     "skipped_new_people": 2,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 False,
@@ -987,6 +1280,7 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
                     "new_people": 0,
                     "not_sent": 3,
                     "skipped_new_people": 0,
+                    "unsendable": 1,
                     "dropped": 1,
                 },
                 True,
@@ -1003,6 +1297,15 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
     ) -> None:
         _create_person(team=self.team, distinct_ids=["user-hal"], properties={"email": "Happy@Example.com"})
         flush_persons_and_events()
+        self.resend.data["contacts"] += [
+            {"id": f"c0000000-0000-4000-8000-00000000000{n}", "email": email, "unsubscribed": False}
+            for n, email in (
+                (5, "HAPPY@example.com"),
+                (6, " left-a-topic@example.com "),
+                (7, "not-an-email"),
+                (8, "zoë@bad_domain"),
+            )
+        ]
 
         run = runs.start_run(self.team.id, "resend", steps, API_KEY, self.user.id)
         with self.captureOnCommitCallbacks(execute=True):
@@ -1029,8 +1332,17 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
             outcome = {"sent": sent.people, "new_people": sent.new_people, "failed_lists": 0}
         except ContactsCaptureFailed:
             outcome = {"sent": 0, "new_people": 0, "failed_lists": 1}
+        assert set(plan) == {"cohort_id", "storage_prefix", "chunks", "send_events", "created_by_id"}
+        [everyone_plan, _] = runs.run_step(self.team.id, run.id, "contacts", attempt=2)
+        assert (everyone_plan.provider, everyone_plan.step) == ("resend", "contacts")
+        contacts_before = _import_contacts()
         runs.record_people_import(self.team.id, run.id, "contacts", outcome)
-        runs.finish_run(self.team.id, run.id)
+        runs.record_people_import(self.team.id, run.id, "contacts", outcome)
+        outcomes = {"imported": counts["people"], "failed": counts["not_sent"]}
+        assert {key: _import_contacts()[key] - contacts_before[key] for key in outcomes} == outcomes
+        with patch("products.messaging.backend.provider_imports.runs.report_user_action") as report:
+            runs.finish_run(self.team.id, run.id)
+        assert outcomes.items() <= report.call_args.args[2]["counts"]["contacts"].items()
         run.refresh_from_db()
         assert run.progress["contacts"]["last_error"] == (
             "3 contacts didn't reach PostHog, so their people weren't created or updated. Import again to retry."
@@ -1040,7 +1352,15 @@ class TestResendContacts(ClickhouseTestMixin, BaseTest):
         assert (Cohort.objects.get(id=plan["cohort_id"]).name, plan["send_events"]) == ("Resend contacts", True)
         assert [(person["distinct_id"], person.get("member", True)) for person in people] == staged
         assert people[-1]["properties"] == {"email": "happy@example.com", "first_name": "Hal", "last_name": "Happy"}
-        assert run.progress["contacts"]["counts"] == counts
+        assert run.progress["contacts"]["processed"] == 8
+        assert run.progress["contacts"]["counts"] == {**counts, "repeats_merged": 2, "invalid_skipped": 1}
+        notes = run.progress["contacts"]["items"][0]["notes"]
+        assert {
+            "2 contacts had the same email as another contact, ignoring capital letters and spaces, so they were "
+            "merged with that contact.",
+            "1 contact had no valid email, so it was skipped.",
+            "1 contact had a character like é before the @, which PostHog can't send to, so it was skipped.",
+        } <= set(notes)
         segment_cohorts = Cohort.objects.filter(team_id=self.team.id, description="Imported from Resend segment seg-1.")
         assert segment_cohorts.count() == 1
         # The segment's list only sets its cohort's members, so its contacts' events go out once, with the list above.
@@ -1195,7 +1515,7 @@ class TestResendClientPace(SimpleTestCase):
         client_module = "products.messaging.backend.services.resend_client"
         with (
             patch(f"{client_module}.time.monotonic", side_effect=lambda: clock[0]),
-            patch(f"{client_module}.time.sleep", side_effect=sleep),
+            patch(f"{client_module}.ResendClient._sleep", side_effect=sleep),
             patch(f"{client_module}.requests.get", side_effect=get),
         ):
             client = resend_client.ResendClient(API_KEY)
@@ -1230,7 +1550,7 @@ class TestResendClientPace(SimpleTestCase):
                 clock[0] += seconds
 
             client.get("/domains")
-            with patch(f"{client_module}.time.sleep", side_effect=sleep):
+            with patch(f"{client_module}.ResendClient._sleep", side_effect=sleep):
                 client.get("/domains")
 
         assert sent_at[2] >= sent_at[1] + 2
@@ -1249,7 +1569,7 @@ class TestResendClientPace(SimpleTestCase):
 
         client_module = "products.messaging.backend.services.resend_client"
         with (
-            patch(f"{client_module}.time.sleep"),
+            patch(f"{client_module}.ResendClient._sleep"),
             patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
             patch(f"{client_module}.requests.get", side_effect=get),
         ):
@@ -1258,6 +1578,89 @@ class TestResendClientPace(SimpleTestCase):
                 client.each(lambda contact_id: client.get(f"/contacts/{contact_id}"), [f"c{i}" for i in range(100)])
 
         assert len(reads) < 10
+
+    def test_a_stopped_import_skips_the_rest_of_the_page_it_was_reading(self) -> None:
+        reads: list[str] = []
+        second_page_started = threading.Event()
+
+        def get(url: str, **_: Any) -> MagicMock:
+            reads.append(url)
+            if url.endswith("/contacts/p1-c0"):
+                second_page_started.set()
+            threading.Event().wait(0.01)
+            return FakeResend._response(200, {"properties": {"plan": "pro"}})
+
+        pages = iter(
+            resend_client.ResendPage(data=[{"id": f"p{page}-c{i}"} for i in range(100)], next_after=None)
+            for page in range(2)
+        )
+        client_module = "products.messaging.backend.services.resend_client"
+        with (
+            patch(f"{client_module}.ResendClient._sleep"),
+            patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
+            patch(f"{client_module}.requests.get", side_effect=get),
+        ):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages, partial(resend._read_page_properties, client))
+            next(batches)
+            assert second_page_started.wait(timeout=5)
+            # What a failed save does: the step stops taking pages.
+            batches.close()
+
+        assert len([url for url in reads if "/contacts/p1-" in url]) < 10
+
+    def test_reading_pauses_while_a_save_outlasts_the_time_it_may_read_ahead(self) -> None:
+        taken: list[int] = []
+
+        def pages() -> Iterator[resend_client.ResendPage]:
+            for page in range(30):
+                taken.append(page)
+                threading.Event().wait(0.05)
+                yield resend_client.ResendPage(data=[], next_after=None)
+
+        client_module = "products.messaging.backend.services.resend_client"
+        with patch(f"{client_module}.MAX_SECONDS_AHEAD", 0.3):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages(), lambda page: None)
+            next(batches)
+            # A save that takes much longer than reading may run ahead.
+            threading.Event().wait(1.5)
+            read_during_save = len(taken)
+            batches.close()
+
+        assert read_during_save < 9
+
+    def test_a_stopped_import_ends_a_rate_limit_wait_without_another_request(self) -> None:
+        reads: list[str] = []
+        waiting = threading.Event()
+
+        def get(url: str, **_: Any) -> MagicMock:
+            reads.append(url)
+            if url.endswith("/contacts/p1-c0"):
+                waiting.set()
+                return FakeResend._response(429, {"name": "rate_limit_exceeded"}, {"retry-after": "60"})
+            return FakeResend._response(200, {"properties": {"plan": "pro"}})
+
+        pages = iter(
+            resend_client.ResendPage(data=[{"id": f"p{page}-c{i}"} for i in range(5)], next_after=None)
+            for page in range(2)
+        )
+        client_module = "products.messaging.backend.services.resend_client"
+        with (
+            patch(f"{client_module}.REQUESTS_PER_SECOND", 100000),
+            patch(f"{client_module}.MAX_PARALLEL_REQUESTS", 1),
+            patch(f"{client_module}.requests.get", side_effect=get),
+        ):
+            client = resend_client.ResendClient(API_KEY)
+            batches = resend_client.read_ahead(client, pages, partial(resend._read_page_properties, client))
+            next(batches)
+            assert waiting.wait(timeout=5)
+            reads_while_waiting = len(reads)
+            started = time.monotonic()
+            batches.close()
+
+        assert time.monotonic() - started < 5
+        assert len(reads) == reads_while_waiting
 
 
 class TestResendImportBudget(SimpleTestCase):

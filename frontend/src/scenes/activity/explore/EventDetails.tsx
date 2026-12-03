@@ -20,9 +20,6 @@ import { PropertyDefinitionType } from '~/types'
 
 import { ConversationDisplay } from 'products/ai_observability/frontend/ConversationDisplay/ConversationDisplay'
 import { EvaluationDisplay } from 'products/ai_observability/frontend/ConversationDisplay/EvaluationDisplay'
-import { TagDisplay } from 'products/ai_observability/frontend/ConversationDisplay/TagDisplay'
-
-import { MCPEventView } from './MCPEventView'
 
 interface EventDetailsProps {
     event: ErrorPropertyTabEvent
@@ -95,12 +92,6 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                 <EvaluationDisplay eventProperties={properties} />
                             </div>
                         )
-                    case 'tag':
-                        return (
-                            <div className="mx-3 -mt-2 mb-2">
-                                <TagDisplay eventProperties={properties} />
-                            </div>
-                        )
                     case 'error_display':
                         return (
                             <div className="mx-3">
@@ -124,8 +115,6 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                 />
                             </div>
                         )
-                    case 'mcp':
-                        return <MCPEventView properties={properties} />
                     case 'exception_properties':
                         return (
                             <div className="mx-3 -mt-4">
@@ -211,11 +200,7 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                     sortProperties
                                     // metadata is so short, that serachable is wasted space
                                     searchable={tabKey !== 'metadata'}
-                                    parent={
-                                        tabKey === 'properties'
-                                            ? (event.event as KNOWN_PROMOTED_PROPERTY_PARENTS)
-                                            : undefined
-                                    }
+                                    parent={event.event as KNOWN_PROMOTED_PROPERTY_PARENTS}
                                     collapsible
                                 />
                             </div>

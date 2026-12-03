@@ -26,11 +26,13 @@ export function RecordingTitleBlock({
     actions,
     trailingActions,
     compact = false,
+    stacked = false,
     hideProperties = false,
 }: {
     actions?: ReactNode
     trailingActions?: ReactNode
     compact?: boolean
+    stacked?: boolean
     hideProperties?: boolean
 }): JSX.Element {
     const { logicProps, sessionPlayerMetaData } = useValues(sessionRecordingPlayerLogic)
@@ -42,7 +44,10 @@ export function RecordingTitleBlock({
 
     const actionBar = (
         <div
-            className={clsx('ml-auto flex items-center gap-2', compact ? 'shrink-0' : 'flex-wrap')}
+            className={clsx(
+                'ml-auto flex items-center gap-2',
+                compact && !stacked ? 'shrink-0' : 'flex-wrap justify-end'
+            )}
             data-attr="watch-panel-title-actions"
         >
             {actions}
@@ -53,7 +58,7 @@ export function RecordingTitleBlock({
 
     if (loading) {
         return compact ? (
-            <div data-quill className="flex items-center gap-2 h-full px-2">
+            <div data-quill className={clsx('flex items-center gap-2 px-2', stacked ? 'flex-wrap pt-2' : 'h-full')}>
                 <Skeleton className="w-6 h-6 rounded-full" />
                 <Skeleton className="w-1/3 h-4" />
                 {actionBar}
@@ -104,7 +109,10 @@ export function RecordingTitleBlock({
         return (
             <div
                 data-quill
-                className="@container/title-bar flex items-center gap-2 h-full min-w-0 px-2 text-foreground"
+                className={clsx(
+                    '@container/title-bar flex items-center gap-2 min-w-0 px-2 text-foreground',
+                    stacked ? 'flex-wrap pt-2' : 'h-full'
+                )}
                 data-attr="watch-panel-collapsed"
             >
                 {sessionPerson && <PersonIcon person={sessionPerson} size="sm" className="mr-0 shrink-0" />}
@@ -129,7 +137,10 @@ export function RecordingTitleBlock({
     return (
         <div
             data-quill
-            className="flex items-center gap-3 min-w-0 flex-wrap text-foreground"
+            className={clsx(
+                'flex items-center gap-3 min-w-0 flex-wrap text-foreground',
+                stacked && '@container/title-bar'
+            )}
             data-attr="watch-panel-title"
         >
             {sessionPerson && <PersonIcon person={sessionPerson} size="lg" className="mr-0 shrink-0" />}

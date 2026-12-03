@@ -44,6 +44,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_person_leaf_shape_hash,
 )
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 from products.cohorts.backend.realtime_teams import is_processing_team, realtime_level, team_honors_readiness_stamps
 
 if TYPE_CHECKING:
@@ -404,6 +405,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             previous_person_shape_hash = stored_person_shape_hash
             previous_shape_hash = None
             previous_person_composition_hash = None
+            previously_excluded = False
+
+            holds_readiness_stamp = any(
+                (
+                    self.last_backfill_events_at,
+                    self.last_backfill_person_properties_at,
+                    self.last_realtime_cohort_calculation_at,
+                )
+            )
 
             if not self._state.adding:
                 persisted_query = Cohort.objects.filter(id=self.pk, team_id=self.team_id)
@@ -411,9 +421,12 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     stored_shape_hash is not None
                     and stored_behavioral_shape_hash is not None
                     and stored_person_shape_hash is not None
+                    and holds_readiness_stamp
                 ):
                     # Check equality in Postgres: a stale instance can overwrite a concurrent edit.
                     # Matching rows need no JSONB transfer or rehash; legacy hashes still fall through.
+                    # A cohort without a stamp always reads the old filters. It can be leaving a
+                    # structural exclusion that no shape hash records, such as a leaf missing its bytecode.
                     persisted_query = persisted_query.exclude(filters_shape_hash=new_shape_hash)
                 persisted = persisted_query.values(
                     "filters",
@@ -427,6 +440,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     try:
                         previous_shape_hash = extract_leaf_shape_hash(persisted["filters"])
                         previous_person_composition_hash = extract_person_composition_hash(persisted["filters"])
+                        previously_excluded = structural_exclusion(persisted["filters"]) is not None
                     except Exception:
                         # A malformed baseline must not disable invalidation for a valid replacement.
                         previous_shape_hash = None
@@ -477,6 +491,21 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             repair_kinds = current_shape.composition_repair_kinds(previous_shape, self.filters)
             behavioral_shape_changed |= "behavioral" in repair_kinds
             person_shape_changed |= "person_property" in repair_kinds
+            excluded = (
+                not self._state.adding
+                and (previously_excluded or shape_hash_needs_update or holds_readiness_stamp)
+                and structural_exclusion(self.filters) is not None
+            )
+            if (previously_excluded and not excluded) or (
+                excluded and (shape_hash_needs_update or holds_readiness_stamp)
+            ):
+                # The stream processor does not maintain membership for a cohort that its own tree excludes.
+                # The repair kinds above can miss an edit into or out of that state. A person hash that moves in
+                # the same save suppresses the behavioral repair. An edit into it must null every stamp, because
+                # the flags service routes on the events stamp alone. An edit out of it must rebuild both kinds,
+                # because the exclusion cleared both stamps.
+                behavioral_shape_changed = True
+                person_shape_changed = True
 
             self.filters_shape_hash = new_shape_hash
             self.behavioral_filters_shape_hash = new_behavioral_shape_hash
@@ -616,6 +645,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         if self._has_filter_type("behavioral"):
             stamps[CohortBackfillKind.BEHAVIORAL.value] = self.last_backfill_events_at
         return stamps
+
+    def pending_backfill_kinds(self) -> set[str]:
+        return {kind for kind, stamp in self._required_backfill_stamps().items() if stamp is None}
 
     @property
     def is_flag_compatible(self) -> bool:

@@ -8,7 +8,9 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework.test import APIRequestFactory
+from social_django.models import UserSocialAuth
 
+from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.user_integration import UserIntegration
@@ -234,6 +236,95 @@ class TestExperimentCleanupPr(APIBaseTest):
         experiment.refresh_from_db()
         self.assertEqual(mock_create_task.call_args.kwargs["repository"], "acme/api")
         self.assertEqual(experiment.repository, "acme/api")
+
+    @parameterized.expand(
+        [
+            # (name, social_auth_login, team_integration_login, expected_assign_command or None)
+            ("own_github_login", "octo-dev", None, "gh pr edit --add-assignee octo-dev"),
+            ("no_github_login", None, None, None),
+            ("only_team_integration_login", None, "installer-dev", None),
+            ("malformed_login", "octo-dev; rm -rf /", None, None),
+        ]
+    )
+    @patch("products.experiments.backend.experiment_service.report_user_action")
+    @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")
+    @patch("products.tasks.backend.facade.repo_selection.team_repository_names")
+    def test_cleanup_pr_is_assigned_to_the_user_who_ended_the_experiment(
+        self,
+        _name,
+        social_auth_login,
+        team_integration_login,
+        expected_assign_command,
+        mock_repository_names,
+        mock_create_task,
+        _mock_report,
+    ):
+        mock_repository_names.return_value = {"posthog/posthog": "posthog/posthog"}
+        mock_create_task.return_value = SimpleNamespace(task_id=uuid4())
+        if social_auth_login:
+            UserSocialAuth.objects.create(
+                user=self.user, provider="github", uid="12345", extra_data={"login": social_auth_login}
+            )
+        if team_integration_login:
+            Integration.objects.create(
+                team=self.team,
+                kind="github",
+                integration_id="inst-1",
+                config={"connecting_user_github_login": team_integration_login},
+                sensitive_config={},
+                created_by=self.user,
+            )
+        experiment = self._running_experiment(repository="posthog/posthog")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            ExperimentService(team=self.team, user=self.user).end_experiment(
+                experiment,
+                conclusion="won",
+                open_cleanup_pr=True,
+                request=self._make_request(),
+            )
+
+        description = mock_create_task.call_args.kwargs["description"]
+        if expected_assign_command:
+            self.assertIn(expected_assign_command, description)
+        else:
+            self.assertNotIn("--add-assignee", description)
+
+    @patch("products.experiments.backend.experiment_service.report_user_action")
+    @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")
+    @patch("products.tasks.backend.facade.repo_selection.team_repository_names")
+    def test_shipping_a_variant_keeps_it_in_the_cleanup_pr(
+        self,
+        mock_repository_names,
+        mock_create_task,
+        _mock_report,
+    ):
+        mock_repository_names.return_value = {"posthog/posthog": "posthog/posthog"}
+        mock_create_task.return_value = SimpleNamespace(task_id=uuid4())
+        experiment = self._running_experiment(repository="posthog/posthog")
+        experiment.feature_flag.filters = {
+            "groups": [{"properties": [], "rollout_percentage": 100}],
+            "multivariate": {
+                "variants": [
+                    {"key": "control", "rollout_percentage": 50},
+                    {"key": "test", "rollout_percentage": 50},
+                ]
+            },
+        }
+        experiment.feature_flag.save()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            ExperimentService(team=self.team, user=self.user).ship_variant(
+                experiment,
+                "test",
+                conclusion="inconclusive",
+                open_cleanup_pr=True,
+                request=self._make_request(),
+            )
+
+        description = mock_create_task.call_args.kwargs["description"]
+        self.assertIn('- Keep the code path for variant "test".', description)
+        self.assertIn('- Remove the code paths for variant(s): "control".', description)
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     @patch("products.experiments.backend.experiment_service.tasks_facade.create_and_run_task")

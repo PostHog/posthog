@@ -7,9 +7,9 @@ import type {
     TracePreviewApi,
     TraceSentimentItemApi,
 } from '../../generated/api.schemas'
+import type { TraceCellLoad } from '../shared/cellLoads'
 import type { TracesTableCells } from './components/TracesTableColumns'
 import type { TraceCellRead } from './traceCellsLogic'
-import type { TraceCellLoad } from './types'
 
 export const TRACE_CELL_URLS: Record<TraceCellRead, string> = {
     previews: '/api/projects/:team_id/ai_observability/traces/previews/',
@@ -32,12 +32,14 @@ export function makeTraceListItem(overrides: Partial<TraceListItemApi> = {}): Tr
             latencyMs: 2310,
         },
         hasError: false,
+        isSlow: false,
         errorCount: 0,
         defaultNodeId: 'gen-1',
         firstError: null,
         toolsCalled: [],
         isSupportTrace: false,
         totalsPartial: false,
+        costAndLatencyPartial: false,
         review: null,
         ...overrides,
     }
@@ -48,6 +50,7 @@ export function makeTraceListPage(ids: string[], overrides: Partial<TraceListApi
         items: ids.map((id) => makeTraceListItem({ id })),
         counts: null,
         nextCursor: null,
+        slowAfterMs: 10000,
         ...overrides,
     }
 }

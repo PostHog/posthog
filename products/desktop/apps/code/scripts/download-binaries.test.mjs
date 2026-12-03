@@ -88,12 +88,13 @@ describe("download binaries", () => {
     fetchMock
       .mockResolvedValueOnce(errorResponse(503, "Service Unavailable"))
       .mockResolvedValueOnce(errorResponse(504, "Gateway Time-out"))
+      .mockResolvedValueOnce(errorResponse(618, "jwt:expired"))
       .mockResolvedValueOnce(okResponse());
 
     await downloadFile("u", "/tmp/bin");
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(sleep).toHaveBeenCalledTimes(3);
   });
 
   it("fails fast on non-retriable HTTP statuses", async () => {

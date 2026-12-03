@@ -41,16 +41,20 @@
 
     /*
      * Input wrapper acts as the popup's search header — but ONLY when
-     * rendered inside a popover (`.quill-autocomplete__content`) or a
-     * dialog (`[data-slot='dialog-content']`). When used standalone on a
+     * rendered inside its own popup (`.quill-autocomplete__content`), a
+     * dialog (`[data-slot='dialog-content']`), or an inline list in a
+     * Popover (`[data-slot='popover-content']`). When used standalone on a
      * page (e.g. the Combobox-style Grouped story where the input is a
      * sibling of the popover), the wrapper stays bare so it reads as a
-     * normal page-level input.
+     * normal page-level input. `surface="field"` keeps that look inside a
+     * dialog or popover too, for a form field whose list opens in its own
+     * popup.
      *
      * `:where()` keeps specificity at 0,1,0 so consumers can still
      * override per-instance via className.
      */
-    :where(.quill-autocomplete__content, [data-slot='dialog-content']) [data-slot='autocomplete-input-group-wrapper'] {
+    :where(.quill-autocomplete__content, [data-slot='dialog-content'], [data-slot='popover-content'])
+        [data-slot='autocomplete-input-group-wrapper']:where(:not([data-surface='field'])) {
         position: sticky;
         top: 0;
         z-index: 1;
@@ -59,17 +63,26 @@
         border-bottom: 1px solid var(--border);
     }
 
+    /* The popover doesn't clip its children, so the square header would paint over its rounded top corners. */
+    :where([data-slot='popover-content'])
+        [data-slot='autocomplete-input-group-wrapper']:where(:not([data-surface='field'])) {
+        border-start-start-radius: calc(var(--radius-md) - 1px);
+        border-start-end-radius: calc(var(--radius-md) - 1px);
+    }
+
     /* When AutocompleteStatus immediately follows the input wrapper, the
        Status acts as the divider — drop the wrapper's border-bottom so we
        don't double-up. */
-    :where(.quill-autocomplete__content, [data-slot='dialog-content'])
-        [data-slot='autocomplete-input-group-wrapper']:has(+ [data-slot='autocomplete-status']) {
+    :where(.quill-autocomplete__content, [data-slot='dialog-content'], [data-slot='popover-content'])
+        [data-slot='autocomplete-input-group-wrapper']:where(:not([data-surface='field'])):has(
+            + [data-slot='autocomplete-status']
+        ) {
         padding-bottom: 0;
         border-bottom: none;
     }
 
-    :where(.quill-autocomplete__content, [data-slot='dialog-content'])
-        [data-slot='autocomplete-input-group-wrapper']
+    :where(.quill-autocomplete__content, [data-slot='dialog-content'], [data-slot='popover-content'])
+        [data-slot='autocomplete-input-group-wrapper']:where(:not([data-surface='field']))
         [data-slot='input-group'] {
         height: 1.75rem;
         background-color: color-mix(in oklab, var(--input) 20%, transparent);
@@ -120,6 +133,10 @@
 
     .quill-autocomplete__item {
         width: 100%;
+    }
+
+    .quill-autocomplete__row .quill-autocomplete__item {
+        width: auto;
     }
 
     .quill-autocomplete__item[data-disabled] {

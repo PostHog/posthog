@@ -330,8 +330,8 @@ export function CohortEdit({ id, attachTo }: CohortEditProps): JSX.Element {
 
                         <ButtonPrimitive
                             onClick={() => {
-                                captureMessageAudienceClicked('cohort', 'workflow')
-                                router.actions.push(urlForCohortWorkflow(cohort))
+                                const attemptId = captureMessageAudienceClicked('cohort', 'workflow')
+                                router.actions.push(urlForCohortWorkflow(cohort, attemptId))
                             }}
                             disabledReasons={{
                                 'Save the cohort first': isNewCohort,
@@ -692,7 +692,7 @@ export function CohortEdit({ id, attachTo }: CohortEditProps): JSX.Element {
                                                             <LemonCheckbox
                                                                 checked={!!value}
                                                                 onChange={onChange}
-                                                                label="Turn on realtime"
+                                                                label="Turn on real-time"
                                                                 data-attr="cohort-create-realtime"
                                                             />
                                                         )}

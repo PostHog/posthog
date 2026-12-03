@@ -20,9 +20,9 @@ import { DeepPartialMap, ValidationErrorType, forms } from 'kea-forms'
 import type { DeepPartial, FieldName } from 'kea-forms'
 import { loaders } from 'kea-loaders'
 import { beforeUnload, combineUrl, router, urlToAction } from 'kea-router'
+import type { LocationChangedPayload } from 'kea-router/lib/types'
 import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
-import { toast } from 'react-toastify'
 
 import api, { PaginatedResponse, isAbortError } from 'lib/api'
 import { isAccessDeniedError, isApprovalRequiredError, isRollbackReasonRequiredError } from 'lib/api-error'
@@ -45,7 +45,6 @@ import { capitalizeFirstLetter, humanList, slugify } from 'lib/utils/strings'
 import { showApprovalRequiredToast } from 'scenes/approvals/ApprovalRequiredBanner'
 import { dispatchChangeRequestCreated } from 'scenes/approvals/utils'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { percentageDistribution } from 'scenes/experiments/utils'
 import {
     FeatureFlagsTab,
     carriedListFilterParams,
@@ -101,6 +100,7 @@ import { cohortsList, cohortsRetrieve } from 'products/cohorts/frontend/generate
 import { cohortsActivityRetrieve } from 'products/cohorts/frontend/generated/api'
 import type { CohortApi } from 'products/cohorts/frontend/generated/api.schemas'
 import { NEW_EARLY_ACCESS_FEATURE } from 'products/early_access_features/frontend/earlyAccessFeatureLogic'
+import { percentageDistribution } from 'products/experiments/frontend/utils'
 import { deletedCohortFilters, withCohortAnnotationsFrom } from 'products/feature_flags/frontend/deletedCohortFilters'
 import {
     FeatureFlagConfigFormat,
@@ -338,6 +338,12 @@ function liveFlagToastOptions(
     // Toasts with the same message share an id and a visible one swallows the next, which would drop this button.
     return { button, toastId: `feature-flag-live-${flagId}` }
 }
+
+const COHORT_REFUSAL_ERROR_CODES = new Set([
+    'behavioral_cohort_found',
+    'realtime_cohort_not_ready',
+    'cohort_does_not_exist',
+])
 
 function reportFailedToCreateFeatureFlagWithCohort(code: string, detail: string): void {
     posthog.capture('failed to create feature flag with cohort', { detail, code })
@@ -743,7 +749,7 @@ export function validateFeatureFlagKey(key: string): string | undefined {
 }
 
 // Mirrors RESERVED_NEW_VARIANT_KEYS in products/feature_flags/backend/reserved_variant_keys.py.
-const RESERVED_NEW_VARIANT_KEYS: readonly string[] = ['null']
+const RESERVED_NEW_VARIANT_KEYS: readonly string[] = ['null', 'true', 'false']
 
 /** Check whether a string is a valid variant key. If not, a reason string is returned - otherwise undefined.
  * Wider than flag keys: dots and slashes are allowed because variant keys often carry values SDKs consume
@@ -767,7 +773,7 @@ function getVariantRolloutSum(variants: MultivariateFlagVariant[] = []): number 
 
 // Absorbs float drift (0.01/64.04/35.95 adds up to 100.00000000000001) while staying below the
 // 0.01 this form can express. Mirrored by products/feature_flags/backend/variant_rollout.py.
-const ROLLOUT_SUM_TOLERANCE = 1e-9
+export const ROLLOUT_SUM_TOLERANCE = 1e-9
 
 /** Reason string when variant rollouts do not add up, otherwise undefined.
  * Boolean flags carry no variants and are exempt. */
@@ -866,7 +872,8 @@ function showFlagCohortOutcome(
     cohort: CohortApi,
     flagId: FeatureFlagLogicProps['id'],
     flagKey: string,
-    source: string
+    source: string,
+    attemptId: string
 ): void {
     if (cohort.errors_calculating > 0) {
         lemonToast.error("Couldn't find the people who have this flag. Try again in a few minutes.")
@@ -890,7 +897,8 @@ function showFlagCohortOutcome(
             properties: cohortAudienceProperties(cohort),
             broadcastName: `${flagKey} announcement`,
         },
-        'broadcast'
+        'broadcast',
+        attemptId
     )
     if (isOnFeatureFlagPage(flagId)) {
         router.actions.push(broadcastUrl)
@@ -1239,13 +1247,117 @@ function agentRefreshFailedToastId(id: FeatureFlagLogicProps['id'], attempt: num
     return `feature-flag-agent-refresh-failed-${id}-${attempt}`
 }
 
-// Plain toast.dismiss, not lemonToast.dismiss, because the latter marks the id cancelled and would
-// swallow the notice for the next agent change on this flag.
 function dismissAgentNotices(id: FeatureFlagLogicProps['id'], cache: Record<string, any>): void {
-    toast.dismiss(agentChangeToastId(id))
+    lemonToast.dismiss(agentChangeToastId(id))
     if (cache.agentRefreshFailedToastId) {
-        toast.dismiss(cache.agentRefreshFailedToastId)
+        lemonToast.dismiss(cache.agentRefreshFailedToastId)
     }
+}
+
+// Each raise gets its own id, for the same react-toastify reason as the agent refresh failure notice.
+function saveConflictToastId(id: FeatureFlagLogicProps['id'], attempt: number): string {
+    return `feature-flag-save-conflict-${id}-${attempt}`
+}
+
+function nextSaveConflictToastId(id: FeatureFlagLogicProps['id'], cache: Record<string, any>): string {
+    cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
+    cache.saveConflictToastId = saveConflictToastId(id, cache.saveConflictAttempt)
+    return cache.saveConflictToastId
+}
+
+function dismissSaveConflictNotice(cache: Record<string, any>): void {
+    if (cache.saveConflictToastId) {
+        lemonToast.dismiss(cache.saveConflictToastId)
+    }
+}
+
+// Payloads are keyed by variant index in the working copy, so they only make sense with their own variants.
+const FILTER_PARTS_KEPT_TOGETHER = [['multivariate', 'payloads']]
+
+function filterParts(...filters: Record<string, unknown>[]): string[][] {
+    const together = new Set(FILTER_PARTS_KEPT_TOGETHER.flat())
+    const keys = new Set(filters.flatMap((part) => Object.keys(part)))
+    return [...FILTER_PARTS_KEPT_TOGETHER, ...[...keys].filter((key) => !together.has(key)).map((key) => [key])]
+}
+
+function overridesMissingVariant(filters: Record<string, unknown>): boolean {
+    const multivariate = filters.multivariate as { variants?: { key: string }[] } | null | undefined
+    const variantKeys = new Set((multivariate?.variants ?? []).map((variant) => variant.key))
+    const groups = (filters.groups ?? []) as { variant?: string | null }[]
+    return groups.some((group) => !!group.variant && !variantKeys.has(group.variant))
+}
+
+function filtersRecord(flag: FeatureFlagType | null): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(flag?.filters ?? {}))
+}
+
+interface FlagEditsRebase {
+    flag: FeatureFlagType
+    keptParts: string[]
+    replacedParts: string[]
+}
+
+// Puts the reader's unsaved edits onto a newer server flag. A part only the reader changed keeps the
+// edit. A part the server also changed takes the server's value: the next save carries the server's
+// `version`, so the stale-write check can no longer refuse an edit that overwrites that change.
+// `filters` is compared part by part, so an edit to the variants does not take back newer release conditions.
+function rebaseEditsOntoServerFlag(
+    featureFlag: FeatureFlagType,
+    baseline: FeatureFlagType,
+    serverFlag: FeatureFlagType
+): FlagEditsRebase {
+    // `local`, `server` and their filters are in the baseline's shape: payloads keyed by variant key and groups
+    // without `sort_key`. Kept values come from `featureFlag` and `workingFilters`, which key payloads by
+    // variant index, so writing `local[field]` into the form would store variant-keyed payloads.
+    const local = toFeatureFlagBaseline(featureFlag)
+    const server = toFeatureFlagBaseline(serverFlag)
+    const fields = new Set([...Object.keys(local ?? {}), ...Object.keys(baseline)]) as Set<keyof FeatureFlagType>
+    fields.delete('version')
+    fields.delete('filters')
+    const rebased: Record<string, unknown> = { ...serverFlag }
+    let keptParts: string[] = []
+    let replacedParts: string[] = []
+    for (const field of fields) {
+        if (objectsEqual(local?.[field], baseline[field])) {
+            continue
+        }
+        if (objectsEqual(server?.[field], baseline[field])) {
+            rebased[field] = featureFlag[field]
+            keptParts.push(field)
+        } else {
+            replacedParts.push(field)
+        }
+    }
+    const [localFilters, baselineFilters, serverFilters] = [local, baseline, server].map(filtersRecord)
+    const workingFilters = filtersRecord(featureFlag)
+    let rebasedFilters = filtersRecord(serverFlag)
+    for (const keys of filterParts(localFilters, baselineFilters, serverFilters)) {
+        const part = `filters.${keys.join('+')}`
+        if (keys.every((key) => objectsEqual(localFilters[key], baselineFilters[key]))) {
+            continue
+        }
+        if (keys.some((key) => !objectsEqual(serverFilters[key], baselineFilters[key]))) {
+            replacedParts.push(part)
+            continue
+        }
+        for (const key of keys) {
+            if (key in workingFilters) {
+                rebasedFilters[key] = workingFilters[key]
+            } else {
+                delete rebasedFilters[key]
+            }
+        }
+        keptParts.push(part)
+    }
+    // A kept variant edit and a newer release condition can disagree: the newer condition may override a
+    // variant the edit removed. Neither part is valid alone, so the server's whole `filters` wins.
+    if (keptParts.some((part) => part.startsWith('filters.')) && overridesMissingVariant(rebasedFilters)) {
+        rebasedFilters = filtersRecord(serverFlag)
+        keptParts = keptParts.filter((part) => !part.startsWith('filters.'))
+        replacedParts = [...replacedParts.filter((part) => !part.startsWith('filters.')), 'filters']
+    }
+    rebased.filters = rebasedFilters
+    return { flag: rebased as unknown as FeatureFlagType, keptParts, replacedParts }
 }
 
 // Shape a freshly-loaded server flag into the `originalFeatureFlag` baseline the dirty check
@@ -1341,6 +1453,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1395,6 +1508,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1845,8 +1959,9 @@ export interface featureFlagLogicActions {
         flagId: number
         teamId: number
     }
-    refreshFeatureFlag: (payload?: { afterAgentChange?: boolean }) => {
+    refreshFeatureFlag: (payload?: { afterAgentChange?: boolean; afterConflict?: boolean }) => {
         afterAgentChange?: boolean
+        afterConflict?: boolean
     }
     refreshFeatureFlagAfterAgentChange: () => {
         value: true
@@ -1862,11 +1977,13 @@ export interface featureFlagLogicActions {
         featureFlagRefresh: FeatureFlagType | null,
         payload?: {
             afterAgentChange?: boolean
+            afterConflict?: boolean
         }
     ) => {
         featureFlagRefresh: FeatureFlagType | null
         payload?: {
             afterAgentChange?: boolean
+            afterConflict?: boolean
         }
     }
     removeVariant: (index: number) => {
@@ -1895,6 +2012,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -1934,6 +2052,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2102,6 +2221,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2142,6 +2262,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2285,6 +2406,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2324,6 +2446,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2364,6 +2487,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2403,6 +2527,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2470,6 +2595,7 @@ export interface featureFlagLogicActions {
         via?: FeatureFlagArchivedSource
     }) => {
         archived: boolean
+        /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
         via?: FeatureFlagArchivedSource
     }
     updateFeatureFlagArchivedFailure: (
@@ -2483,12 +2609,14 @@ export interface featureFlagLogicActions {
         featureFlagActiveUpdate: FeatureFlagType,
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     ) => {
         featureFlagActiveUpdate: FeatureFlagType
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     }
@@ -2658,6 +2786,32 @@ export interface featureFlagLogicMeta {
             id: string
             name: string
         }>
+    }
+    __keaTypeGenInternalReducerActions: {
+        'location changed (kea.router)': ({
+            method,
+            pathname,
+            search,
+            searchParams,
+            hash,
+            hashParams,
+            initial,
+            url,
+            routerState,
+        }: LocationChangedPayload) => {
+            payload: {
+                hash: string
+                hashParams: Record<string, any>
+                initial: boolean
+                method: 'POP' | 'PUSH' | 'REPLACE'
+                pathname: string
+                routerState: Record<string, any>
+                search: string
+                searchParams: Record<string, any>
+                url: string
+            }
+            type: 'location changed (kea.router)'
+        }
     }
 }
 
@@ -3773,7 +3927,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     savedFlag.id && refreshTreeItem('feature_flag', String(savedFlag.id))
                     return variantKeyToIndexFeatureFlagPayloads(savedFlag)
                 } catch (error: any) {
-                    if (error.code === 'behavioral_cohort_found' || error.code === 'cohort_does_not_exist') {
+                    if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
                     } else if (isAccessDeniedError(error)) {
                         // Mirror the load path's access-denied handling instead of the generic
@@ -3817,7 +3971,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
 
                     return variantKeyToIndexFeatureFlagPayloads(savedFlag)
                 } catch (error: any) {
-                    if (error.code === 'behavioral_cohort_found' || error.code === 'cohort_does_not_exist') {
+                    if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
                     }
                     throw error
@@ -3910,10 +4064,14 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
         featureFlagRefresh: [
             null as FeatureFlagType | null,
             {
-                // `refreshFeatureFlagSuccess` also reads `afterAgentChange` off the payload. The
+                // `refreshFeatureFlagSuccess` also reads `afterAgentChange` and `afterConflict` off the payload,
+                // and `afterConflict` also raises save-conflict notices. The
                 // `= {}` default keeps the generated action's payload optional, so the mount-path
                 // `refreshFeatureFlag()` call still typechecks once kea-typegen regenerates.
-                refreshFeatureFlag: async (payload: { afterAgentChange?: boolean } = {}, breakpoint) => {
+                refreshFeatureFlag: async (
+                    payload: { afterAgentChange?: boolean; afterConflict?: boolean } = {},
+                    breakpoint
+                ) => {
                     if (!props.id || props.id === 'new' || props.id === 'link') {
                         return null
                     }
@@ -3923,6 +4081,23 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     try {
                         retrievedFlag = await api.featureFlags.get(props.id)
                     } catch (error) {
+                        if (payload.afterConflict) {
+                            breakpoint()
+                            dismissSaveConflictNotice(cache)
+                            lemonToast.error(
+                                "We couldn't load the latest version of this flag. Your edits are still here.",
+                                {
+                                    autoClose: false,
+                                    toastId: nextSaveConflictToastId(props.id, cache),
+                                    button: {
+                                        label: 'Try again',
+                                        action: () => actions.refreshFeatureFlag({ afterConflict: true }),
+                                        dataAttr: 'feature-flag-save-conflict-refresh-failed-reload',
+                                    },
+                                }
+                            )
+                            return null
+                        }
                         // A mount-path failure stays silent, because that path is a background
                         // reconciliation. An agent-path failure cannot: PostHog AI has already told
                         // the reader the flag changed.
@@ -4034,6 +4209,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             null as CohortApi | null,
             {
                 findOrCreateBroadcastCohort: async (source: string = FLAG_BROADCAST_SOURCE, breakpoint) => {
+                    const attemptId = captureMessageAudienceClicked(source, 'broadcast')
                     if (!props.id || props.id === 'new' || props.id === 'link' || !values.currentProjectId) {
                         return null
                     }
@@ -4081,7 +4257,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     // The cohort fills in the background. Opening the broadcast earlier would let it send to no one.
                     const status = await waitForFlagCohort(projectId, cohortId)
                     dismissBroadcastProgress(cache)
-                    showFlagCohortOutcome(status, props.id, flag.key, source)
+                    showFlagCohortOutcome(status, props.id, flag.key, source, attemptId)
                     return status
                 },
             },
@@ -4564,6 +4740,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 )
             )
             dismissAgentNotices(props.id, cache)
+            dismissSaveConflictNotice(cache)
             actions.setFeatureFlag(featureFlag)
             // Whole flag just persisted — the baseline is now the saved state, so the form reads clean.
             actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlag))
@@ -4654,11 +4831,27 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
 
             if (errorObject?.status === 409) {
-                // A version conflict. Keep the editor open, so the edit survives until the user reloads.
-                lemonToast.error(
+                // A version conflict. Keep the editor open, so the edit survives the reload below.
+                const message =
                     errorObject.detail ||
-                        'This flag changed after you started editing it. Refresh the page and try again.'
-                )
+                    'This flag changed since you started editing it. Load the latest version and save again.'
+                if (!values.isEditingFlag) {
+                    // A save from outside the editor holds no form edits, so the reload has nothing to keep.
+                    lemonToast.error(message)
+                    actions.refreshFeatureFlag()
+                    return
+                }
+                dismissSaveConflictNotice(cache)
+                lemonToast.error(message, {
+                    // Every save fails until the page loads the newer version, so the way out has to stay.
+                    autoClose: false,
+                    toastId: nextSaveConflictToastId(props.id, cache),
+                    button: {
+                        label: 'Reload and keep my edits',
+                        action: () => actions.refreshFeatureFlag({ afterConflict: true }),
+                        dataAttr: 'feature-flag-save-conflict-reload',
+                    },
+                })
                 return
             }
 
@@ -4778,6 +4971,12 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.loadFeatureFlagStatus()
             }
         },
+        // The scene cache keeps this logic mounted after the reader leaves the flag, so `beforeUnmount` cannot close these notices.
+        [router.actionTypes.locationChanged]: () => {
+            if (!isOnFeatureFlagPage(props.id)) {
+                dismissSaveConflictNotice(cache)
+            }
+        },
         refreshFeatureFlagAfterAgentChange: () => {
             actions.refreshFeatureFlag({ afterAgentChange: true })
             // The stale banner is a server verdict, so it outlives the change without this.
@@ -4789,23 +4988,25 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
             reportFlagWithDeletedCohortLoaded(featureFlagRefresh, cache)
             const afterAgentChange = !!payload?.afterAgentChange
+            if (payload?.afterConflict) {
+                // The conflict notice, or the failed-reload notice a retry answers, is stale once the reload lands.
+                dismissSaveConflictNotice(cache)
+            }
             if (afterAgentChange && cache.agentRefreshFailedToastId) {
                 // This response carries what the failed one missed, so its notice is now wrong.
-                toast.dismiss(cache.agentRefreshFailedToastId)
+                lemonToast.dismiss(cache.agentRefreshFailedToastId)
             }
             const baseline = values.originalFeatureFlag
-            // Replacing the whole flag would discard an edit made during the request and re-baseline
-            // over it, leaving the guard clean. An agent change on a clean form is the one refresh
-            // safe to take whole, and it has to be: it can have rewritten any field.
+            let rebase: FlagEditsRebase | null = null
+            const configChanged = !isV1FeatureFlagConfig(featureFlagRefresh.filters)
+            // A clean form has no edits to keep, so it takes the whole refresh. Folding only some
+            // fields would pair the current `version` with older values for the rest, which a later
+            // full save sends back without tripping the server's stale-write check.
             // A row in another config version never has form edits to keep, so it always takes the whole refresh.
-            if (
-                !baseline ||
-                !isV1FeatureFlagConfig(values.featureFlag.filters) ||
-                (afterAgentChange && !values.isFormDirty)
-            ) {
+            if (!baseline || !isV1FeatureFlagConfig(values.featureFlag.filters) || !values.isFormDirty) {
                 actions.setFeatureFlag(featureFlagRefresh)
                 actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
-            } else {
+            } else if (afterAgentChange) {
                 // Keep the loaded `version` after an agent change. The server runs its stale-write
                 // check only when the submitted version is behind the stored row, and that check is
                 // what stops these unsaved edits from overwriting the fields the agent rewrote.
@@ -4817,7 +5018,6 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 const persisted = {
                     ...(isEditedLocally('active') ? {} : { active: featureFlagRefresh.active }),
                     ...(isEditedLocally('archived') ? {} : { archived: featureFlagRefresh.archived }),
-                    ...(afterAgentChange ? {} : { version: featureFlagRefresh.version }),
                 }
                 // A list-cached flag can carry cohort markers from before a cohort was deleted or restored.
                 actions.setFeatureFlag(
@@ -4826,22 +5026,50 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.setOriginalFeatureFlag(
                     withCohortAnnotationsFrom({ ...baseline, ...persisted }, featureFlagRefresh)
                 )
-                if (afterAgentChange) {
-                    lemonToast.info(
-                        'PostHog AI changed this flag. The page kept your unsaved edits, so it does not show the saved version.',
-                        {
-                            // This notice is the only signal that the page and the server disagree,
-                            // so it waits to be acted on instead of closing on the container's timer.
-                            autoClose: false,
-                            toastId: agentChangeToastId(props.id),
-                            button: {
-                                label: 'Discard edits and reload',
-                                action: () => actions.loadFeatureFlag(),
-                                dataAttr: 'feature-flag-agent-change-reload',
-                            },
-                        }
-                    )
-                }
+                lemonToast.info(
+                    'PostHog AI changed this flag. The page kept your unsaved edits, so it does not show the saved version.',
+                    {
+                        // This notice is the only signal that the page and the server disagree,
+                        // so it waits to be acted on instead of closing on the container's timer.
+                        autoClose: false,
+                        toastId: agentChangeToastId(props.id),
+                        button: {
+                            label: 'Discard edits and reload',
+                            action: () => actions.loadFeatureFlag(),
+                            dataAttr: 'feature-flag-agent-change-reload',
+                        },
+                    }
+                )
+            } else if (configChanged) {
+                // v1 edits cannot be put onto a flag in another config version. Leave the form and its
+                // stale `version` alone, so the edits stay on screen and the leave guard still holds them.
+                lemonToast.warning(
+                    "This flag now uses a condition format this editor can't change, so your edits can't be saved. Copy anything you need, then reload the page.",
+                    { autoClose: false }
+                )
+            } else {
+                rebase = rebaseEditsOntoServerFlag(values.featureFlag, baseline, featureFlagRefresh)
+                actions.setFeatureFlag(withCohortAnnotationsFrom(rebase.flag, featureFlagRefresh))
+                actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
+            }
+            if (payload?.afterConflict) {
+                posthog.capture('feature flag save conflict reloaded', {
+                    kept_parts: rebase?.keptParts ?? [],
+                    replaced_parts: rebase?.replacedParts ?? [],
+                    config_changed: configChanged,
+                })
+            }
+            if (rebase?.replacedParts.length) {
+                lemonToast.warning(
+                    rebase.keptParts.length
+                        ? 'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.'
+                        : 'Loaded the latest version. The settings you edited also changed there, so they now show the newer values. Make those edits again before you save.',
+                    { autoClose: false, toastId: nextSaveConflictToastId(props.id, cache) }
+                )
+            } else if (rebase && payload?.afterConflict) {
+                lemonToast.info(
+                    'Loaded the latest version and kept your edits on top of it. Check the flag, then save again.'
+                )
             }
             // Keep the list cache in sync with the server state either way, so the two views agree.
             actions.updateFlag(featureFlagRefresh)
@@ -4851,7 +5079,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
         refreshFeatureFlagFailure: () => {
             // This notice supersedes the one a successful refresh left open, and both reload the
             // same flag, so stacking them would offer the reader two buttons for one action.
-            toast.dismiss(agentChangeToastId(props.id))
+            lemonToast.dismiss(agentChangeToastId(props.id))
             cache.agentRefreshFailedAttempt = (cache.agentRefreshFailedAttempt ?? 0) + 1
             cache.agentRefreshFailedToastId = agentRefreshFailedToastId(props.id, cache.agentRefreshFailedAttempt)
             // The button retries this refresh rather than running the full loader, because the full
@@ -5128,8 +5356,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.loadCopyDependencyRequirements()
             }
         },
-        findOrCreateBroadcastCohort: (source = FLAG_BROADCAST_SOURCE) => {
-            captureMessageAudienceClicked(source, 'broadcast')
+        findOrCreateBroadcastCohort: () => {
             dismissBroadcastProgress(cache)
             cache.broadcastToastId = lemonToast.loading(FINDING_FLAG_PEOPLE_MESSAGE, {
                 // A fresh id per click: a dismissed id stays cancelled, which would hide the next click's toast.
@@ -6209,6 +6436,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
     beforeUnmount(({ props, cache }) => {
         // A notice that survives navigation has a button that reloads an unmounted logic.
         dismissAgentNotices(props.id, cache)
+        dismissSaveConflictNotice(cache)
         dismissBroadcastProgress(cache)
     }),
 ])

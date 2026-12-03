@@ -5,16 +5,27 @@ require a team-security review for every change to this file.
 """
 
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit
+import json
+import math
+import time
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+from uuid import UUID
 
 from django.conf import settings
+from django.http import HttpRequest, HttpResponse
 
 from posthog.cloud_utils import get_api_host, is_cloud, is_hobby
 from posthog.constants import POSTHOG_JS_CLOUD_HOST, POSTHOG_JS_CLOUD_TOKEN
+from posthog.dataclasses import frozen
 from posthog.models.utils import generate_random_token
 from posthog.ph_client import PH_US_API_KEY, PH_US_HOST
 
 _POSTHOG_CSP_REPORT_ENDPOINT = f"{PH_US_HOST}/report/?token={PH_US_API_KEY}&v=2"
+
+# posthog-js replaces a session after 30 minutes idle (its default, which the app keeps) or after 24 hours.
+# The header is built before posthog-js runs, so a session past either limit is about to be replaced.
+POSTHOG_JS_SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000
+POSTHOG_JS_SESSION_LENGTH_LIMIT_MS = 24 * 60 * 60 * 1000
 
 
 def csp_report_endpoint(**params: str) -> str:
@@ -34,6 +45,65 @@ def csp_report_endpoint(**params: str) -> str:
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query.update(params)
     return parts._replace(query=urlencode(query)).geturl()
+
+
+@frozen
+class PosthogJsSession:
+    id: str
+    last_activity_ms: float
+    started_ms: float
+
+    def is_live(self, now_ms: float) -> bool:
+        idle_ms = now_ms - self.last_activity_ms
+        age_ms = now_ms - self.started_ms
+        return idle_ms <= POSTHOG_JS_SESSION_IDLE_TIMEOUT_MS and age_ms <= POSTHOG_JS_SESSION_LENGTH_LIMIT_MS
+
+
+def parse_posthog_js_session(cookie: str) -> PosthogJsSession | None:
+    """Reads `$sesid` from a posthog-js cookie, which is URL-encoded JSON.
+
+    `$sesid` holds [last activity in ms, session id, session start in ms].
+    """
+    try:
+        last_activity_ms, session_id, started_ms = json.loads(unquote(cookie))["$sesid"]
+
+        # The browser controls the cookie and the id lands in a response header, so only a UUID passes.
+        session = PosthogJsSession(
+            id=str(UUID(session_id)),
+            last_activity_ms=float(last_activity_ms),
+            started_ms=float(started_ms),
+        )
+    # A cookie-sized integer can overflow a float, and deeply nested JSON exhausts the recursion limit.
+    # Both must give None here, because an exception would turn every HTML response into a 500.
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        return None
+
+    # json.loads accepts Infinity and NaN, and an infinite last activity would keep a session live forever.
+    if not (math.isfinite(session.last_activity_ms) and math.isfinite(session.started_ms)):
+        return None
+
+    return session
+
+
+def posthog_js_session_id(request: HttpRequest, report_endpoint: str) -> str | None:
+    """The live posthog-js session in this browser for the project that `report_endpoint` reports to.
+
+    This is best effort, because the header is fixed when the document loads and the server sees only
+    the cookie. A session that posthog-js rotates later in the same document keeps the old id. When
+    another subdomain wrote a different session to the shared cookie, the app keeps its localStorage
+    session, so that document's reports join the other subdomain's recording.
+    """
+    # posthog-js names its cookie after the project token, so only that project's session is read.
+    token = dict(parse_qsl(urlsplit(report_endpoint).query)).get("token")
+    cookie = request.COOKIES.get(f"ph_{token}_posthog") if token else None
+    if not cookie:
+        return None
+
+    session = parse_posthog_js_session(cookie)
+    if session is None or not session.is_live(now_ms=time.time() * 1000):
+        return None
+
+    return session.id
 
 
 def object_storage_upload_source() -> str:
@@ -58,6 +128,20 @@ def object_storage_upload_source() -> str:
         return ""
     scheme = parts.scheme if settings.DEBUG or settings.TEST else "https"
     return f"{scheme}://{parts.netloc}/{bucket}"
+
+
+# Admin pages that mount a React app. Each one widens the admin policy, so adding a page here goes through review
+# of this file. A page also has to mark its response with `admit_admin_bundle`.
+ADMIN_BUNDLE_PATHS = frozenset({"/admin/console/tools/agent-release-pipeline/"})
+
+
+def admit_admin_bundle(response: HttpResponse) -> HttpResponse:
+    """Let this staff page load the frontend bundle from `JS_URL`, for an admin page in `ADMIN_BUNDLE_PATHS`.
+
+    The JSON responses on the same URL stay unmarked, so only the HTML shell gets the wider policy.
+    """
+    response.admits_admin_bundle = True  # type: ignore[attr-defined]
+    return response
 
 
 # The full path, matched exactly. Django sends every unmatched path to the app catch-all, so a
@@ -106,8 +190,8 @@ def is_embeddable_document(path: str) -> bool:
 # The hosted survey view sets its own policy, so the app policy reaches `/external_surveys/` only on
 # a response that the view did not build. No report shows how such a response behaves under an
 # enforced policy.
-# The auth page serves password login on both paths without a reload
-RADAR_SIGNALS_DOCUMENT_PATHS = frozenset({"/login", "/login/", "/signup", "/signup/"})
+# The auth page serves password login on both paths without a reload, and an invite link opens /signup/<invite id>
+RADAR_SIGNALS_DOCUMENT_PATHS = re.compile(r"/(?:login|signup)/?|/signup/[0-9a-fA-F-]{36}/?")
 
 REPORT_ONLY_ROUTES = re.compile(r"/exporter|/external_surveys/[^/]+/?")
 
@@ -262,16 +346,15 @@ class CSPMiddleware:
         # connect-src, so the app's own analytics and feature flag requests are refused.
         is_admin_view = getattr(settings, "ADMIN_PORTAL_ENABLED", False) and request.path.startswith("/admin/")
         if is_admin_view:
-            django_loginas_inline_script_hash = "sha256-2bSkJXtgXFhxZUhgXzWsEsKImxJEQsqjns0vi3KiSrI="
             admin_bundle_origin = ""
-            if request.path == "/admin/tasks/task/infrastructure/":
+            if request.path in ADMIN_BUNDLE_PATHS and getattr(response, "admits_admin_bundle", False):
                 bundle_url = urlsplit(settings.JS_URL)
                 if bundle_url.scheme in ("http", "https") and bundle_url.netloc:
                     admin_bundle_origin = f"{bundle_url.scheme}://{bundle_url.netloc}"
             csp_parts = [
                 "default-src 'self'",
                 f"style-src 'self' 'unsafe-inline' {admin_bundle_origin}".rstrip(),
-                f"script-src 'self' 'nonce-{nonce}' '{django_loginas_inline_script_hash}' {admin_bundle_origin}".rstrip(),
+                f"script-src 'self' 'nonce-{nonce}' {admin_bundle_origin}".rstrip(),
                 "font-src data: https://fonts.gstatic.com",
                 # Without this the directive falls back to `default-src 'self'`, which drops the
                 # `data:` icons Django admin and our own admin pages render, and the `blob:` images
@@ -340,7 +423,7 @@ class CSPMiddleware:
             report_sample = " 'report-sample'" if request.path == "/exporter" else ""
             # Only the auth documents run the WorkOS Radar signals script, which posts to the WorkOS
             # API from our page. WorkOS serves the script itself, so no other document trusts it.
-            is_radar_document = request.path in RADAR_SIGNALS_DOCUMENT_PATHS
+            is_radar_document = bool(RADAR_SIGNALS_DOCUMENT_PATHS.fullmatch(request.path))
             radar_script_src = " https://js.workos.com/radar/" if is_radar_document else ""
             radar_connect_src = " https://api.workos.com" if is_radar_document else ""
             csp_parts = [
@@ -500,13 +583,19 @@ class CSPMiddleware:
 
             report_params: dict[str, str] = {"v": NARROWED_APP_POLICY_REPORT_VERSION} if narrowed else {}
             report_uri = csp_report_endpoint(**report_params)
+            # A report body never names the person or the session, and a crash report arrives after the
+            # tab already died, so only the URL can carry them. Without them, the report endpoint mints a
+            # random id for each, and the report never joins the person's recording.
+            identity: dict[str, str] = {}
+            if distinct_id:
+                identity["distinct_id"] = distinct_id
+
+            session_id = posthog_js_session_id(request, report_uri) if report_uri else None
+            if session_id:
+                identity["session_id"] = session_id
+
             if report_uri:
-                report_endpoint = report_uri
-                if distinct_id:
-                    # A report body never names the person, and a crash report arrives after the tab
-                    # already died, so only the URL can carry the distinct_id. Without it, the report
-                    # endpoint mints a random id for every report.
-                    report_endpoint = csp_report_endpoint(**report_params, distinct_id=distinct_id)
+                report_endpoint = csp_report_endpoint(**report_params, **identity) if identity else report_uri
                 # The policy has no `report-to` directive, even though CSP3 marks `report-uri` as
                 # deprecated. While a policy names `report-to`, browsers ignore its `report-uri` and
                 # send reports only through the Reporting API. That API drops violations raised in
@@ -519,9 +608,7 @@ class CSPMiddleware:
             header_name = app_csp_header_name(request.path)
             response.headers[header_name] = "; ".join(csp_parts)
             for version, shadow_parts in shadows.items():
-                shadow_params = {"v": version}
-                if distinct_id:
-                    shadow_params["distinct_id"] = distinct_id
+                shadow_params = {"v": version, **identity}
                 shadow_uri = csp_report_endpoint(**shadow_params)
                 if shadow_uri:
                     # One header can carry several policies separated by commas, and the browser checks

@@ -8,6 +8,7 @@ an insight alert means, and the hooks other sources use to reach this product's 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
@@ -216,6 +217,8 @@ class MovedAlertRuntime:
     state: AlertState
     next_check_at: datetime | None
     last_notified_at: datetime | None
+    # Keyed by the client's name, such as "terraform".
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
 
 @frozen
@@ -281,6 +284,17 @@ class MovedAlertSettings:
     fields: Mapping[str, Any]
     threshold: dict[str, Any] | None
     schedule_start_time: str | None
+    created_by_id: int | None = None
+    threshold_name: str | None = None
+
+
+@frozen
+class NewAlertThreshold:
+    """The threshold an insight API create asked for, before it is known whether the platform takes the alert."""
+
+    configuration: dict[str, Any]
+    name: str
+    created_by_id: int | None
 
 
 class PlatformCannotOwn(ValueError):
