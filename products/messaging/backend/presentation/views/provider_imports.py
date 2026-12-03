@@ -277,10 +277,23 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             ]
         return super().get_throttles()
 
-    def throttled(self, request: Request, wait: float | None) -> None:
-        if self.action == "domain_setup_check":
-            raise DomainCheckThrottled(wait)
-        super().throttled(request, wait)
+    def check_throttles(self, request: Request) -> None:
+        if self.action != "domain_setup_check":
+            return super().check_throttles(request)
+        waits: list[float | None] = []
+        project_limit_hit = False
+        for throttle in self.get_throttles():
+            if not throttle.allow_request(request, self):
+                waits.append(throttle.wait())
+                project_limit_hit |= isinstance(
+                    throttle, EmailImportDomainCheckBurstRateThrottle | EmailImportDomainCheckSustainedRateThrottle
+                )
+        if waits:
+            wait = max((w for w in waits if w is not None), default=None)
+            # Only the project's own limit gets the project message; a per-key limit keeps DRF's.
+            if project_limit_hit:
+                raise DomainCheckThrottled(wait)
+            self.throttled(request, wait)
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"

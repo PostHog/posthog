@@ -9,7 +9,7 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
-from posthog.rate_limit import EmailImportDomainCheckBurstRateThrottle
+from posthog.rate_limit import BurstRateThrottle, EmailImportDomainCheckBurstRateThrottle
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -341,6 +341,22 @@ class TestProviderImportsAPI(APIBaseTest):
         )
         assert throttled.headers["Retry-After"]
         assert other_actions.status_code == status.HTTP_200_OK
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_a_per_key_limit_on_the_domain_check_does_not_blame_the_project(
+        self, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        cache.clear()
+        key = self.create_personal_api_key_with_scopes(["hog_flow:read"])
+        self.client.logout()
+        body = {"provider": "customerio", "api_key": "app-key"}
+
+        with patch.object(BurstRateThrottle, "rate", "1/minute"):
+            self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+            throttled = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert throttled.json()["detail"].startswith("Request was throttled.")
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
