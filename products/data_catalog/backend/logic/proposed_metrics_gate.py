@@ -97,3 +97,12 @@ def team_may_compute(team_id: int) -> bool:
     except ComputeListUnavailable:
         logger.warning("data_catalog_proposed_metrics_compute_list_unavailable", team_id=team_id, exc_info=True)
         return False
+
+
+def project_is_eligible(team_id: int) -> bool:
+    """The whole rule for one project team: the compute list and the consent.
+
+    Raises ComputeListUnavailable instead of returning a guess.
+    """
+    organization_id = Team.objects.values_list("organization_id", flat=True).get(id=team_id)
+    return organization_id in compute_list() and team_consents(team_id)
