@@ -219,6 +219,15 @@ class WidgetAttachmentUploadSerializer(WidgetAuthSerializer):
         return value
 
 
+class WidgetAttachmentSerializer(serializers.Serializer):
+    """An uploaded file that waits for a message. It has no URL, because the file is not served yet."""
+
+    id = serializers.CharField(help_text="ID to send in a message's attachment_ids. It expires after one hour.")
+    name = serializers.CharField(help_text="File name with unsafe characters removed.")
+    content_type = serializers.CharField(help_text="Content type read from the file's bytes.")
+    size = serializers.IntegerField(help_text="File size in bytes.")
+
+
 class WidgetMessagesQuerySerializer(WidgetAuthSerializer):
     """Serializer for fetching messages from a ticket."""
 

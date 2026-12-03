@@ -17,7 +17,11 @@ from posthog.auth import WidgetAuthentication
 from posthog.models import Team
 from posthog.rate_limit import WidgetUploadIPThrottle
 
-from products.conversations.backend.api.serializers import WidgetAttachmentUploadSerializer, validate_origin
+from products.conversations.backend.api.serializers import (
+    WidgetAttachmentSerializer,
+    WidgetAttachmentUploadSerializer,
+    validate_origin,
+)
 from products.conversations.backend.api.widget import (
     IdentityVerificationFailed,
     _request_identity_secrets,
@@ -100,7 +104,4 @@ class WidgetAttachmentView(APIView):
                 {"error": "Could not store the file. Try again."}, status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
-        return Response(
-            {"id": staged.id, "name": staged.name, "content_type": staged.content_type, "size": staged.size},
-            status=status.HTTP_201_CREATED,
-        )
+        return Response(WidgetAttachmentSerializer(instance=staged).data, status=status.HTTP_201_CREATED)
