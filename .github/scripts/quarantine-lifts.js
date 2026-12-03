@@ -9,6 +9,10 @@
 // `complete: false`, which widens the plan.
 
 const { execFileSync } = require('child_process')
+
+// The repo files this producer reads besides the diff. PostMono's producer registry reads the line after the marker.
+// postmono: producer-inputs
+const PRODUCER_INPUTS = ['.github/scripts/quarantine-skips.js', '.github/scripts/postmono-evidence.js']
 const { parseFlags, writeStampedEvidence } = require('./postmono-evidence')
 const { headQuarantinedSkipNames, revisionQuarantinedSkipNames } = require('./quarantine-skips')
 
@@ -45,7 +49,7 @@ function main() {
     writeStampedEvidence(flags.out, answer, { base: flags.base, head: flags.head })
 }
 
-module.exports = { dashedName, liftReach }
+module.exports = { dashedName, liftReach, PRODUCER_INPUTS }
 
 if (require.main === module) {
     main()

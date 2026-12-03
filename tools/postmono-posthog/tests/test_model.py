@@ -10,8 +10,9 @@ from postmono_posthog.cli import EXIT_NO_MODEL, Cli
 from postmono_posthog.django_argv import DjangoArgvReader, RunElsewhere, RunElsewhereCheck
 from postmono_posthog.django_matrix import DjangoMatrixCheck
 from postmono_posthog.hoglint_config import HoglintConfigReader
-from postmono_posthog.model import GroupComposer, glob_overlap
+from postmono_posthog.model import GroupComposer, ModelBuilder, glob_overlap
 from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
+from postmono_posthog.producer_registry import ProducerRegistry
 from postmono_posthog.pytest_config import PytestConfigReader
 from postmono_posthog.unit_tests import UnitTestFileCheck
 from postmono_posthog.unit_tree import UnitTreeReader
@@ -73,6 +74,7 @@ def test_model_carries_no_adapter_only_key(built_model: Path) -> None:
     model = json.loads(built_model.read_text())
     assert "model" not in model and "producers" not in model
     assert "extra_tests" not in model["units"] and "exclude" not in model["shared"]
+    assert "reach_too" not in model["shared"]
 
 
 def workflow(tmp_path: Path, filters: str) -> WorkflowText:
@@ -228,7 +230,7 @@ def test_model_writes_no_file_when_a_reader_refuses(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "old, new, refusal",
     [
-        ("[producers]\n", '[producers]\npath = ["tools/x.py"]\n', "[producers] has unknown keys path"),
+        ("[model]\n", '[model]\npath = "tools/x.py"\n', "[model] has unknown keys path"),
         ('extra_tests = ["', 'extra_tests = ["../outside/*.ambr", "', "'../outside/*.ambr', which is no relative path"),
         ('extra_tests = ["', 'extra_tests = ["!', "which is no relative path"),
     ],
@@ -310,3 +312,70 @@ def test_unit_test_check_refuses_a_test_directory_without_a_test_module(tmp_path
     }
     with pytest.raises(DiscoveryError, match="products/alpha"):
         UnitTestFileCheck(git_repo(tmp_path, files), ("test_*.py",)).testless("products")
+
+
+PLAN_JOB = """jobs:
+    plan:
+        steps:
+            - name: Resolve the stage
+              # postmono: facts --facts
+              run: node .github/scripts/facts.js --facts "$PM/facts.json"
+            - name: Read the graph
+              # postmono: producer graph --out
+              run: uv run --no-project .github/scripts/graph.py --out "$PM/tmp/graph.json" && mv a b
+"""
+PRODUCERS = {
+    ".github/scripts/facts.js": "// postmono: producer-inputs\nconst PRODUCER_INPUTS = ['.github/scripts/skips.js']\n",
+    ".github/scripts/skips.js": "",
+    ".github/scripts/graph.py": "PRODUCER_INPUTS = []\n",
+}
+
+
+def test_producer_registry_reads_the_marked_steps(tmp_path: Path) -> None:
+    root = git_repo(tmp_path, {**PRODUCERS, "ci.yml": PLAN_JOB})
+    producers = ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"})
+    assert [(p.name, p.script, p.inputs) for p in producers] == [
+        ("facts", ".github/scripts/facts.js", (".github/scripts/skips.js",)),
+        ("graph", ".github/scripts/graph.py", ()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "old, new, evidence",
+    [
+        ("", "", {"graph": "graph.json", "links": "links.json"}),
+        ("# postmono: producer graph --out", "# postmono: producer graph --path", {"graph": "graph.json"}),
+        ('"$PM/tmp/graph.json"', '"$PM/tmp/other.json"', {"graph": "graph.json"}),
+        ("uv run", "node .github/scripts/facts.js && uv run", {"graph": "graph.json"}),
+        ("graph.py --out", "missing.py --out", {"graph": "graph.json"}),
+    ],
+    ids=["evidence-without-producer", "wrong-output-flag", "wrong-output-file", "two-scripts", "script-missing"],
+)
+def test_producer_registry_refuses_a_step_it_cannot_tie_to_its_evidence(
+    tmp_path: Path, old: str, new: str, evidence: dict[str, str]
+) -> None:
+    root = git_repo(tmp_path, {**PRODUCERS, "ci.yml": PLAN_JOB.replace(old, new, 1) if old else PLAN_JOB})
+    with pytest.raises(DiscoveryError):
+        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read(evidence)
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["import os\n", "PRODUCER_INPUTS = ['.github/scripts/gone.py']\n"],
+    ids=["no-inputs-list", "input-not-tracked"],
+)
+def test_producer_registry_refuses_an_undeclared_or_missing_input(tmp_path: Path, script: str) -> None:
+    root = git_repo(tmp_path, {**PRODUCERS, ".github/scripts/graph.py": script, "ci.yml": PLAN_JOB})
+    with pytest.raises(DiscoveryError):
+        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"})
+
+
+@pytest.mark.parametrize(
+    "files, globs",
+    [([".github/scripts/graph.py"], ()), (["posthog/api.py"], ("tools/postmono/**",)), (["posthog/README.md"], ())],
+    ids=["producer-not-started", "self-path-not-listed", "excluded"],
+)
+def test_model_refuses_a_producer_the_backend_filter_never_starts(files: list[str], globs: tuple[str, ...]) -> None:
+    backend = FilterGroup("backend", ("posthog/**",), ("**/*.md",))
+    with pytest.raises(DiscoveryError, match="backend filter"):
+        ModelBuilder(REPO_ROOT)._check_started(backend, files, globs)

@@ -1,19 +1,11 @@
 # PostMono's policy for PostHog's backend tests: the decisions only. tools/postmono/README.md documents the format.
 # tools/postmono-posthog builds the full model from this file and the repo (the backend paths filter, pytest.ini,
-# the Django matrix, the schema filter, products/). Stage rows defer kinds to later stages.
+# the Django matrix, the producers' marked steps, products/). Stage rows defer kinds to later stages.
+# The plan job in .depot/workflows/ci-backend.yml builds the model and runs `postmono pick`; repo-checks builds it
+# too, so a policy that cannot be built fails its own pull request.
 
 [model]
 builder = "uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json"
-
-[producers]
-# The evidence and facts producers. A change to one runs everything through [run_all].
-paths = [
-  "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
-  ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
-  ".github/scripts/hoglint_run.py", ".github/scripts/postmono_links.py",
-  # schema-impact.js runs this scanner for the importers it names.
-  ".github/scripts/schema_usage_scan.py",
-]
 
 [admit]
 # No backend test acts on these files, so alone they run nothing. Beside a product test they still make the

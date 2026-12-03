@@ -28,6 +28,10 @@
 //         DISABLE_BACKEND_TEST_SELECTION, SKIP_PRODUCT_TESTS, and the head .test_quarantine.json.
 
 const { execFileSync } = require('child_process')
+
+// The repo files this producer reads besides the diff. PostMono's producer registry reads the line after the marker.
+// postmono: producer-inputs
+const PRODUCER_INPUTS = ['.github/scripts/quarantine-skips.js']
 const fs = require('fs')
 const path = require('path')
 const { headQuarantinedSkipNames } = require('./quarantine-skips')
@@ -176,6 +180,7 @@ module.exports = {
     FULL_RUN_EXTERNAL_ID,
     GATE_APP_ID,
     GATE_CHECK_NAME,
+    PRODUCER_INPUTS,
 }
 
 // -> the pull request's queue entry, or null when Trunk has none for it. Throws on any other answer.

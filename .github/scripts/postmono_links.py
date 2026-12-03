@@ -30,7 +30,7 @@ MAX_HOPS = 40
 SYMLINK_MODE = "120000"
 # The repo files this producer reads besides the diff and the links themselves. PostMono's producer registry reads
 # this literal list by AST.
-PRODUCER_INPUTS: list[str] = []
+PRODUCER_INPUTS = []
 
 
 class LinkReader:

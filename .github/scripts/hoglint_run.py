@@ -20,5 +20,9 @@ site-packages, so Django is a dependency here too, at the version uv.lock locks.
 import sys
 import runpy
 
+# PostMono's producer registry reads this: the CI step installs Hoglint's fact database with this script before
+# Hoglint runs, so a change to it can change the graph evidence.
+PRODUCER_INPUTS = [".github/scripts/hoglint_fact_cache.py"]
+
 sys.argv = ["hoglint", *sys.argv[1:]]
 runpy.run_module("hoglint", run_name="__main__")

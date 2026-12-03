@@ -6,13 +6,14 @@ reader that cannot read its source raises DiscoveryError, and no model is writte
 
 import copy
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from postmono_posthog.django_argv import DjangoArgvReader, RunElsewhere, RunElsewhereCheck
 from postmono_posthog.django_matrix import DjangoMatrixCheck
 from postmono_posthog.hoglint_config import HoglintConfigReader
 from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
+from postmono_posthog.producer_registry import ProducerRegistry
 from postmono_posthog.pytest_config import PytestConfigReader
 from postmono_posthog.unit_tests import UnitTestFileCheck
 from postmono_posthog.unit_tree import UnitTreeReader
@@ -23,6 +24,7 @@ WORKFLOW = ".depot/workflows/ci-backend.yml"
 FILTER_JOB = "changes"
 FILTER_STEP = "filter"
 MATRIX_JOB = "build_django_matrix"
+PLAN_JOB = "turbo-discover"
 DJANGO_JOB = "django"
 BACKEND_FILTER = "backend"
 # Files the backend tests read at runtime, which the backend filter's Markdown excludes would veto.
@@ -33,9 +35,9 @@ DJANGO_SUITE = "django"
 # PostMono's own policy and code: a change to them never judges itself.
 SELF_PATHS = ("postmono.toml", "tools/postmono/**", "tools/postmono-posthog/**")
 # Tables the builder consumes and drops, so the core's unknown-key check never sees them.
-ADAPTER_TABLES = {"model": ("builder",), "producers": ("paths",)}
+ADAPTER_TABLES = {"model": ("builder",)}
 # Lists of path globs the builder places itself, adding any `!`, so the core sees them only after they moved.
-ADAPTER_LISTS = (("producers", "paths"), ("units", "extra_tests"), ("shared", "exclude"))
+ADAPTER_LISTS = (("units", "extra_tests"), ("shared", "exclude"), ("shared", "reach_too"))
 # Keys of [suites.django] that only the builder reads.
 RUN_ELSEWHERE_KEYS = ("by", "job", "empty_ok")
 
@@ -122,8 +124,10 @@ class ModelBuilder:
             f"{entry.path}/{kind}" for entry in run_elsewhere if entry.empty_ok for kind in empty_ok_kinds
         ]
 
-        producers = self._pop_strings(model, "producers", "paths")
-        del model["producers"]
+        evidence_files = {name: source.get("file") for name, source in model.get("evidence", {}).items()}
+        registered = ProducerRegistry(self.root, workflow, PLAN_JOB).read(evidence_files)
+        producers = sorted({path for producer in registered for path in (producer.script, *producer.inputs)})
+        self._check_started(backend, [*producers, *pytest.plugin_files], SELF_PATHS)
         inert = [pattern.removeprefix("**/") for pattern in backend.excludes if pattern.startswith("**/*.")]
 
         schema = model.get("evidence", {}).get(SCHEMA_EVIDENCE)
@@ -148,11 +152,12 @@ class ModelBuilder:
 
         shared = model.setdefault("shared", {})
         shared_excludes = self._pop_strings(model, "shared", "exclude")
+        reach_too = set(self._pop_strings(model, "shared", "reach_too"))
         triggers = [
             pattern
             for source in model.get("evidence", {}).values()
             for pattern in source.get("triggers", [])
-            if not pattern.startswith("!")
+            if not pattern.startswith("!") and pattern not in reach_too
         ]
         # A row without a path is left for the core's check to refuse.
         inputs = [row["path"] for row in model.get("inputs", []) if isinstance(row.get("path"), str)]
@@ -210,6 +215,18 @@ class ModelBuilder:
                 raise DiscoveryError(f"{where} run_elsewhere {path!r} has a malformed job or empty_ok")
             entries.append(RunElsewhere(path=path, workflow=workflow, job=job, empty_ok=empty_ok))
         return entries
+
+    def _check_started(self, backend: FilterGroup, files: list[str], globs: tuple[str, ...]) -> None:
+        """Refuses a producer, a declared input, a pytest plugin or a PostMono path that the backend filter would not
+        start the workflow for: a change to it alone would never run the plan job, so a broken one would land green."""
+        for file in files:
+            path = PurePosixPath(file)
+            started = any(path.full_match(include) for include in backend.includes)
+            if not started or any(path.full_match(exclude) for exclude in backend.excludes):
+                raise DiscoveryError(f"the backend filter does not start the workflow for {file}")
+        for glob in globs:
+            if glob not in backend.includes:
+                raise DiscoveryError(f"the backend filter does not list {glob}")
 
     def _pop_strings(self, model: dict[str, Any], table: str, key: str) -> list[str]:
         return model[table].pop(key)
