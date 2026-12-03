@@ -33,9 +33,9 @@ test('switching to a same-named project in another organization updates Settings
     fireEvent.press(screen.getByTestId('settings-switch-project'))
     expect(screen.getAllByRole('radio')).toHaveLength(1)
     fireEvent.press(screen.getByText('Browse organizations'))
-    fireEvent.press(screen.getByRole('button', { name: 'Example Press' }))
+    fireEvent.press(screen.getByText('Example Press'))
     expect(useAuthStore.getState().projectId).toBe(1)
-    fireEvent.press(screen.getByRole('radio', { name: 'Production, Example Press' }))
+    fireEvent.press(screen.getByLabelText('Production, Example Press'))
 
     expect(useAuthStore.getState()).toMatchObject({ projectId: 2, recentProjectIds: [2, 1] })
     fireEvent.press(screen.getByTestId('settings-switch-project'))
