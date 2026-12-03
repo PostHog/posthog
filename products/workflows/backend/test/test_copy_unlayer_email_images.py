@@ -417,6 +417,11 @@ class TestCopyUnlayerEmailImages(BaseTest):
             ("an address that isn't on unlayer", "https://evil.example.com/x.png", None),
             ("a copy address that would match every upload", BANNER, ""),
             ("a customer's own upload", BANNER, "own"),
+            (
+                "a real copy with its unlayer address inside another address",
+                f"https://evil.example.com/#{BANNER}",
+                "real",
+            ),
         ]
     )
     def test_revert_refuses_an_entry_that_is_not_a_copy_and_reverts_nothing(
@@ -433,6 +438,8 @@ class TestCopyUnlayerEmailImages(BaseTest):
             copy = own.get_absolute_url()
         elif copy == "":
             copy = base + "/"
+        elif copy == "real":
+            copy = UploadedMedia.objects.get(team=self.team, created_by__isnull=True).get_absolute_url()
         entry = {"team_id": self.team.id, "kind": "image", "status": "copied", "source": source}
         with open(report, "a") as file:
             file.write(json.dumps({**entry, "media_url": copy or f"{base}/{uuid.uuid4()}"}) + "\n")

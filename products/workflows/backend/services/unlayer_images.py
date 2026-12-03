@@ -365,8 +365,7 @@ def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> 
 
     with defer_hog_flow_reloads():
         for target in TARGETS:
-            # Only rows holding one of these copies are locked and rewritten, not every row with any upload.
-            row_ids = sorted({row_id for copy in copies for row_id in find_row_ids(target, copy, team_ids=team_ids)})
+            row_ids = find_row_ids(target, media_base_url() + "/", team_ids=team_ids)
             for row_id in row_ids:
                 outcome = RowOutcome(target=target, row_id=str(row_id), status="unchanged")
                 try:
@@ -393,7 +392,9 @@ def check_revertible(team: Team, copies: dict[str, str]) -> set[str]:
     base = media_base_url()
     taken_down: set[str] = set()
     for copy, source in copies.items():
-        keys = find_source_keys(source)
+        key = source_key(source)
+        # The source is written back into emails as is, so it must be exactly an Unlayer address, not contain one.
+        keys = [key] if key and source in (key, key.replace("/projects/", "//projects/", 1)) else []
         media_id = copy.removeprefix(base + "/") if copy.startswith(base + "/") else ""
         try:
             UUID(media_id)
