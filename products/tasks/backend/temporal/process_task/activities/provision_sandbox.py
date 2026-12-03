@@ -54,6 +54,7 @@ from products.tasks.backend.logic.services.network_policy import (
     compile_network_policy,
 )
 from products.tasks.backend.logic.services.sandbox import (
+    MODAL_LOCAL_BUILD_PROVIDERS,
     ExecutionResult,
     SandboxBase,
     SandboxConfig,
@@ -128,6 +129,10 @@ logger = logging.getLogger(__name__)
 SANDBOX_CREATION_CANCELLATION_WAIT_SECONDS = 10
 SANDBOX_CREATION_HEARTBEAT_SECONDS = 1
 REPOSITORY_CLONE_RETRY_DELAYS_SECONDS = (1, 2, 16, 32, 64)
+# A 429 from the egress proxy means another transfer holds the slot, not that the clone
+# is broken. Wait out the ordinary clone delays' budget instead of exhausting every
+# attempt while the peer transfers are still inside their own transfer deadline.
+EGRESS_CAPACITY_RETRY_DELAYS_SECONDS = (10, 30, 60, 90)
 GITHUB_TOKEN_RETRY_DELAYS_SECONDS = (1, 2, 16, 32, 64)
 
 NETWORK_RESTRICTED_AGENT_ENV = {
@@ -607,7 +612,7 @@ def _get_image_source_label(
     if provider == "docker":
         return "docker_base_image", "local Docker sandbox image"
 
-    if provider and provider.upper() in ("MODAL_DOCKER", "MODAL_EVALS"):
+    if provider and provider.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
         return "modal_local_build", "local Modal Dockerfile build"
 
     if settings.DEBUG and not has_repo:
@@ -653,7 +658,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)
@@ -1372,6 +1378,16 @@ def clone_repository_in_sandbox(input: CloneRepositoryInSandboxInput) -> CloneRe
                     },
                 )
                 retry_delay = _clone_retry_delay(activity.info().attempt)
+                if _is_egress_capacity_clone_error(clone_result):
+                    capacity_delay = (
+                        _retry_delay(EGRESS_CAPACITY_RETRY_DELAYS_SECONDS, activity.info().attempt) or retry_delay
+                    )
+                    raise RepositoryCloneError(
+                        f"Could not clone {input.repository}: the Git egress proxy is at capacity",
+                        error_context,
+                        cause=RuntimeError("Git egress transfer capacity refused the clone"),
+                        next_retry_delay=capacity_delay,
+                    )
                 if _is_repository_access_denied_clone_error(clone_result):
                     installation = _installation_behind_sandbox_token(ctx) if github_token else None
                     installation_unavailable = installation is not None and installation.installation_unavailable()
@@ -1472,6 +1488,16 @@ def _is_repository_access_denied_clone_error(result: ExecutionResult) -> bool:
     output = f"{result.stdout}\n{result.stderr}".casefold()
     # A repository-not-found response can be transient, so leave it to the bounded clone retry policy.
     return "could not read username" in output or "authentication failed for" in output
+
+
+def _is_egress_capacity_clone_error(result: ExecutionResult) -> bool:
+    """The Git egress proxy refused the transfer because its transfer slots were full."""
+    if result.exit_code == 0:
+        return False
+
+    output = f"{result.stdout}\n{result.stderr}".casefold()
+    # curl reports "The requested URL returned error: 429"; HTTP/2 git reports "HTTP 429".
+    return "returned error: 429" in output or "http 429" in output
 
 
 def _is_missing_remote_branch_clone_error(result: ExecutionResult) -> bool:
@@ -1700,6 +1726,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

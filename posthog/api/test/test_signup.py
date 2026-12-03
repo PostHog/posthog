@@ -25,9 +25,11 @@ from rest_framework import status
 from social_core.exceptions import AuthFailed
 from social_django.models import Partial
 
+from posthog.api.email_verification import EmailVerificationCodeUndeliverable
 from posthog.api.signup import _save_session_with_recovery, lookup_invite_for_saml, process_social_invite_signup
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.constants import AvailableFeature
+from posthog.helpers.ai_signup_attribution import AI_SIGNUP_CLIENT_PROPERTY, AI_SIGNUP_SOURCE_PROPERTY
 from posthog.helpers.oauth_pending_connection import (
     PENDING_OAUTH_CONNECTION_COOKIE,
     PendingOAuthConnection,
@@ -36,7 +38,6 @@ from posthog.helpers.oauth_pending_connection import (
 from posthog.inbox_providers import InboxProvider
 from posthog.models import Organization, Team, User
 from posthog.models.identity_provider_config import IdentityProviderConfig
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
@@ -54,6 +55,7 @@ MOCK_GITLAB_SSO_RESPONSE = {
 }
 
 VALID_TEST_PASSWORD = "mighty-strong-secure-1337!!"
+AI_REFERRING_DOMAIN = "chatgpt.com"
 
 
 def _store_social_signup_partial(session: SessionBase) -> None:
@@ -106,6 +108,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -175,10 +178,12 @@ class TestSignupAPI(APIBaseTest):
         self.assertEqual(event_props["$set"]["referral_source_ai_prompt"], "What is the best product analytics tool?")
         self.assertEqual(event_props["$set"]["referral_source_influencer"], "The Hedgehog Dev channel")
 
+    @parameterized.expand([("code_sent", None), ("address_refused", EmailVerificationCodeUndeliverable())])
     @patch("posthog.api.signup.is_email_available", return_value=True)
     @patch("posthog.api.signup.email_verification_code_verifier.send_code")
     @patch.dict("posthog.inbox_providers._INBOX_PROVIDERS_BY_DOMAIN", {"posthog.com": InboxProvider.GMAIL})
-    def test_api_sign_up_requires_verification(self, mock_email_verifier, mock_is_email_available):
+    def test_api_sign_up_requires_verification(self, _name, send_error, mock_email_verifier, mock_is_email_available):
+        mock_email_verifier.side_effect = send_error
         # Ensure the internal system metrics org doesn't prevent org-creation
         Organization.objects.create(name="PostHog Internal Metrics", for_internal_metrics=True)
 
@@ -209,6 +214,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": f"/verify_email/{user.uuid}",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": "gmail",
             },
@@ -261,6 +267,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -605,6 +612,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -868,6 +876,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -1785,11 +1794,11 @@ class TestSignupAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("plain_signup", "plain", PendingOAuthFlow.AUTHORIZE, "connector", True),
-            ("device_login_signup", "plain", PendingOAuthFlow.DEVICE, "device_login", True),
-            ("social_signup", "social", PendingOAuthFlow.AUTHORIZE, "connector", True),
-            ("invite_signup", "invite", PendingOAuthFlow.AUTHORIZE, "connector", False),
-            ("delegated_invite_signup", "delegated_invite", PendingOAuthFlow.AUTHORIZE, None, False),
+            ("plain_signup", "plain", PendingOAuthFlow.AUTHORIZE, "connector", True, "connector"),
+            ("device_login_signup", "plain", PendingOAuthFlow.DEVICE, "device_login", True, "device_login"),
+            ("social_signup", "social", PendingOAuthFlow.AUTHORIZE, "connector", True, "connector"),
+            ("invite_signup", "invite", PendingOAuthFlow.AUTHORIZE, "connector", False, None),
+            ("delegated_invite_signup", "delegated_invite", PendingOAuthFlow.AUTHORIZE, None, False, None),
         ]
     )
     @patch("posthoganalytics.group_identify")
@@ -1801,6 +1810,7 @@ class TestSignupAPI(APIBaseTest):
         flow: PendingOAuthFlow,
         expected_skip_reason: str | None,
         expect_project_marked: bool,
+        expected_ai_signup_source: str | None,
         mock_capture,
         mock_group_identify,
     ):
@@ -1818,6 +1828,9 @@ class TestSignupAPI(APIBaseTest):
                     "email": email,
                     "password": VALID_TEST_PASSWORD,
                     "role_at_organization": "product",
+                    # The form prefills the client name, and the referrer is weaker evidence, so neither wins
+                    "referral_source": "Claude",
+                    "initial_referring_domain": AI_REFERRING_DOMAIN,
                 },
             )
         elif signup_path == "social":
@@ -1877,6 +1890,111 @@ class TestSignupAPI(APIBaseTest):
             )
         else:
             self.assertEqual(project_calls, [])
+
+        ai_organization_calls = [
+            c
+            for c in mock_group_identify.call_args_list
+            if c.args[0] == "organization" and AI_SIGNUP_SOURCE_PROPERTY in c.kwargs["properties"]
+        ]
+        if expected_ai_signup_source is not None:
+            assert user.organization is not None
+            expected_ai_properties = {
+                AI_SIGNUP_SOURCE_PROPERTY: expected_ai_signup_source,
+                AI_SIGNUP_CLIENT_PROPERTY: "Claude",
+            }
+            self.assertEqual(
+                ai_organization_calls,
+                [mock.call("organization", str(user.organization.id), properties=expected_ai_properties)],
+            )
+            self.assertLessEqual(expected_ai_properties.items(), properties.items())
+        else:
+            self.assertEqual(ai_organization_calls, [])
+            self.assertNotIn(AI_SIGNUP_SOURCE_PROPERTY, properties)
+
+    @parameterized.expand(
+        [
+            (
+                "said_ai",
+                "plain",
+                {"referral_source": "ChatGPT recommended it"},
+                {AI_SIGNUP_SOURCE_PROPERTY: "said_ai", AI_SIGNUP_CLIENT_PROPERTY: "chatgpt"},
+            ),
+            (
+                "ai_referring_domain",
+                "plain",
+                {"initial_referring_domain": AI_REFERRING_DOMAIN, "initial_utm_source": "newsletter"},
+                {AI_SIGNUP_SOURCE_PROPERTY: "ai_referrer", AI_SIGNUP_CLIENT_PROPERTY: AI_REFERRING_DOMAIN},
+            ),
+            (
+                "ai_utm_source_on_social_signup",
+                "social",
+                {"initial_referring_domain": "$direct", "initial_utm_source": "perplexity.ai"},
+                {AI_SIGNUP_SOURCE_PROPERTY: "ai_referrer", AI_SIGNUP_CLIENT_PROPERTY: "perplexity.ai"},
+            ),
+            (
+                "said_ai_beats_ai_referrer",
+                "plain",
+                {"referral_source": "Gemini", "initial_referring_domain": AI_REFERRING_DOMAIN},
+                {AI_SIGNUP_SOURCE_PROPERTY: "said_ai", AI_SIGNUP_CLIENT_PROPERTY: "gemini"},
+            ),
+            (
+                "non_ai_answer",
+                "plain",
+                {"referral_source": "a colleague", "initial_referring_domain": "www.google.com"},
+                None,
+            ),
+            ("no_signal", "social", {}, None),
+        ]
+    )
+    @patch("posthoganalytics.group_identify")
+    @patch("posthoganalytics.capture")
+    def test_api_sign_up_marks_organizations_ai_sent(
+        self,
+        _name: str,
+        signup_path: str,
+        signal_fields: dict[str, str],
+        expected_ai_properties: dict[str, str] | None,
+        mock_capture,
+        mock_group_identify,
+    ):
+        email = "ai-signup@example.com"
+
+        if signup_path == "plain":
+            response = self.client.post(
+                "/api/signup/",
+                {
+                    "first_name": "Jane",
+                    "email": email,
+                    "password": VALID_TEST_PASSWORD,
+                    "role_at_organization": "product",
+                    **signal_fields,
+                },
+            )
+        else:
+            session = self.client.session
+            session["backend"] = "google-oauth2"
+            session["email"] = email
+            _store_social_signup_partial(session)
+            session.save()
+            response = self.client.post(
+                "/api/social_signup/", {"first_name": "Jane", "organization_name": "Jane's Org", **signal_fields}
+            )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        user = User.objects.get(email=email)
+        signup_calls = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "user signed up"]
+        event_properties = signup_calls[0].kwargs["properties"]
+        organization_calls = [c for c in mock_group_identify.call_args_list if c.args[0] == "organization"]
+        if expected_ai_properties is None:
+            self.assertNotIn(AI_SIGNUP_SOURCE_PROPERTY, event_properties)
+            self.assertEqual(organization_calls, [])
+        else:
+            assert user.organization is not None
+            self.assertLessEqual(expected_ai_properties.items(), event_properties.items())
+            self.assertEqual(
+                organization_calls,
+                [mock.call("organization", str(user.organization.id), properties=expected_ai_properties)],
+            )
 
     @pytest.mark.skip_on_multitenancy
     @patch("posthog.utils.get_ip_address", return_value="192.168.1.100")
@@ -2753,6 +2871,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "Engineering",
             },
         )
@@ -2947,7 +3066,7 @@ class TestInviteSignupAPI(APIBaseTest):
             target_email="test+100@posthog.com", organization=self.organization
         )
 
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             with self.settings(
                 EMAIL_ENABLED=True,
                 SITE_URL="http://test.posthog.com",
@@ -2969,7 +3088,7 @@ class TestInviteSignupAPI(APIBaseTest):
         self.assertListEqual(mail.outbox[0].to, ['"Alice" <test+100@posthog.com>'])
 
     def test_api_invite_sign_up_member_joined_email_is_sent_for_next_members(self):
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             initial_user = User.objects.create_and_join(self.organization, "test+420@posthog.com", None)
 
             invite: OrganizationInvite = OrganizationInvite.objects.create(
@@ -3004,7 +3123,7 @@ class TestInviteSignupAPI(APIBaseTest):
             target_email="test+100@posthog.com", organization=self.organization
         )
 
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             with self.settings(
                 EMAIL_ENABLED=True,
                 SITE_URL="http://test.posthog.com",
@@ -3063,6 +3182,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": None,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
             },
         )
@@ -3142,6 +3262,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": None,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": None,
             },  # note the unchanged attributes
         )

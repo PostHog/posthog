@@ -1,3 +1,5 @@
+import { urls } from 'scenes/urls'
+
 import {
     BillingAlertConfigurationStateEnumApi as PlatformAlertStateApi,
     CalendarUnitEnumApi,
@@ -8,6 +10,7 @@ import {
     PlatformAlertConfigurationStatus,
     PlatformAlertListRow,
     PlatformAlertStateCount,
+    SOURCE_KINDS,
     configurationListRows,
     configurationStateCounts,
     configurationStatus,
@@ -20,6 +23,7 @@ import {
     groupSnoozeLockedByAlert,
     describeSchedule,
     listRowMute,
+    listRowFiringSince,
     groupLabels,
     ruleMetadataEntriesError,
 } from './platformAlertFormat'
@@ -37,6 +41,7 @@ function makeConfiguration(overrides: Partial<PlatformAlertConfigurationApi> = {
         state_timeline: [],
         destination_types: [],
         source_kind: 'logs',
+        alert_kind: 'threshold',
         source_config: {},
         check_interval_minutes: 1,
         recurrence_unit: null,
@@ -44,6 +49,7 @@ function makeConfiguration(overrides: Partial<PlatformAlertConfigurationApi> = {
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         cooldown_minutes: 0,
+        send_resolved: true,
         schedule_restriction: null,
         next_check_at: null,
         consecutive_failures: 0,
@@ -168,6 +174,42 @@ describe('platformAlertFormat', () => {
         expect(listRowMute(row, new Date('2026-10-05T12:00:00Z'))).toEqual(expected)
     })
 
+    const firing = (at: string): [PlatformAlertStateApi, string | null] => [PlatformAlertStateApi.Firing, at]
+    test.each<[string, boolean, [PlatformAlertStateApi, string | null][], number | null, string | null]>([
+        ['an alert with one group', true, [firing('2026-10-05T11:00:00Z')], null, '2026-10-05T11:00:00Z'],
+        ['an alert with one group that is not firing', true, [[PlatformAlertStateApi.NotFiring, null]], null, null],
+        [
+            'an alert with one group that errored while firing',
+            true,
+            [[PlatformAlertStateApi.Errored, '2026-10-05T11:00:00Z']],
+            null,
+            null,
+        ],
+        ['a disabled alert with one group', false, [firing('2026-10-05T11:00:00Z')], null, null],
+        [
+            'an alert with two groups',
+            true,
+            [firing('2026-10-05T10:00:00Z'), firing('2026-10-05T11:00:00Z')],
+            null,
+            null,
+        ],
+        [
+            'a group row',
+            true,
+            [firing('2026-10-05T10:00:00Z'), firing('2026-10-05T11:00:00Z')],
+            1,
+            '2026-10-05T11:00:00Z',
+        ],
+    ])('listRowFiringSince: %s', (_, enabled, groups, groupIndex, expected) => {
+        const alerts = groups.map(([state, firing_started_at]) => ({ ...makeAlert(state), firing_started_at }))
+        const configuration = makeConfiguration({ enabled, alerts })
+        const row: PlatformAlertListRow =
+            groupIndex === null
+                ? { kind: 'alert', configuration }
+                : { kind: 'group', configuration, group: alerts[groupIndex] }
+        expect(listRowFiringSince(row)).toEqual(expected)
+    })
+
     test.each<[string, Partial<PlatformAlertConfigurationApi>, boolean]>([
         ['a grouped alert the platform owns', { owner: 'platform' }, true],
         ['a grouped alert its source owns', { owner: 'source' }, false],
@@ -179,6 +221,7 @@ describe('platformAlertFormat', () => {
             },
             false,
         ],
+        ['a grouped insight alert the platform owns', { owner: 'platform', source_kind: 'insight' }, false],
     ])('canSnoozeGroups: %s', (_, overrides, expected) => {
         const grouping: PlatformAlertConfigurationApi['grouping'] = {
             mode: 'by_result_labels',
@@ -208,8 +251,24 @@ describe('platformAlertFormat', () => {
         ],
         ['a source alert with no source row', { owner: 'source', legacy_configuration_id: null }, false],
         ['a source alert', { owner: 'source', legacy_configuration_id: '0192a5b0-0000-7000-8000-000000000001' }, false],
+        ['an insight alert the platform owns', { owner: 'platform', source_kind: 'insight' }, false],
     ])('canChangeFromList: %s', (_, overrides, expected) => {
         expect(canChangeFromList(makeConfiguration(overrides))).toEqual(expected)
+    })
+
+    test.each<[string, string | null, string]>([
+        [
+            'with a source row links to it',
+            '0192a5b0-0000-7000-8000-000000000001',
+            urls.alert('0192a5b0-0000-7000-8000-000000000001'),
+        ],
+        ['with no source row links by its own id', null, urls.alert('configuration-id')],
+    ])('an insight alert %s', (_, legacyConfigurationId, expected) => {
+        const configuration = makeConfiguration({
+            source_kind: 'insight',
+            legacy_configuration_id: legacyConfigurationId,
+        })
+        expect(SOURCE_KINDS.insight.alertUrl(configuration)).toEqual(expected)
     })
 
     test.each<[string, Partial<PlatformAlertConfigurationApi>, PlatformAlertStateCount[]]>([

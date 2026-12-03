@@ -323,7 +323,178 @@
           ]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "exact and is_not compare text, and an absent or null operator means exact: a string, a boolean, or a non-empty list of strings and booleans.",
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "person",
+                  "group"
+                ]
+              },
+              "operator": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "exact",
+                      "is_not"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "array"
+                ],
+                "minItems": 1,
+                "items": {
+                  "type": [
+                    "string",
+                    "boolean"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "These operators read a string: text, a pattern, a version or a date.",
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "person",
+                  "group"
+                ]
+              },
+              "operator": {
+                "enum": [
+                  "icontains",
+                  "not_icontains",
+                  "starts_with",
+                  "not_starts_with",
+                  "ends_with",
+                  "not_ends_with",
+                  "regex",
+                  "not_regex",
+                  "semver_gt",
+                  "semver_gte",
+                  "semver_lt",
+                  "semver_lte",
+                  "semver_eq",
+                  "semver_neq",
+                  "semver_tilde",
+                  "semver_caret",
+                  "semver_wildcard",
+                  "is_date_exact",
+                  "is_date_after",
+                  "is_date_before"
+                ]
+              }
+            },
+            "required": [
+              "operator"
+            ]
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "description": "icontains_multi and not_icontains_multi read a list of strings.",
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "person",
+                  "group"
+                ]
+              },
+              "operator": {
+                "enum": [
+                  "icontains_multi",
+                  "not_icontains_multi"
+                ]
+              }
+            },
+            "required": [
+              "operator"
+            ]
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "gt, gte, lt and lte read a number, or a string that the evaluator reads as one.",
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "person",
+                  "group"
+                ]
+              },
+              "operator": {
+                "enum": [
+                  "gt",
+                  "gte",
+                  "lt",
+                  "lte"
+                ]
+              }
+            },
+            "required": [
+              "operator"
+            ]
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "type": [
+                  "number",
+                  "string"
+                ]
+              }
+            }
+          }
+        }
+      ]
     },
     "targeting": {
       "type": "object",

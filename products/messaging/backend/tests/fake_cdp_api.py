@@ -157,6 +157,8 @@ def _accepted_send(tracking: Check, *, takes_sensitive: bool, takes_attachments:
             "replyTo": _Key(_array(_string()), optional=True),
             "cc": copies,
             "bcc": copies,
+            "headers": _Key(_record, optional=True),
+            "tags": _Key(_record, optional=True),
             **sensitive,
             **attachments,
             "tracking": _Key(tracking),
@@ -282,7 +284,11 @@ class FakeCdpApi:
             {
                 **send["content"],
                 "captureEngagement": send["tracking"]["captureEngagement"],
-                **{name: send[name] for name in ("from", "replyTo", "cc", "bcc", "attachments") if name in send},
+                **{
+                    name: send[name]
+                    for name in ("from", "replyTo", "cc", "bcc", "attachments", "headers", "tags")
+                    if name in send
+                },
             }
             for send in self.queued_sends
         ]

@@ -112,6 +112,16 @@ def _customer_fixable_setup_message(exc: BaseException) -> str | None:
             "The table doesn't exist on your database — it may have been renamed or dropped "
             "since PostHog last synced the schema. Refresh the schema and try again."
         )
+    # ALTER PUBLICATION ADD/DROP TABLE raises this when the publication itself is gone — the same
+    # condition the streaming path classifies as PUBLICATION_MISSING, but this call site (adding a
+    # table to the capture set) reaches psycopg directly rather than through classify_postgres_cdc_error.
+    if isinstance(exc, psycopg.errors.UndefinedObject) and "publication" in message:
+        return (
+            f"Could not add this table to change data capture: {exc} "
+            "The publication used for change data capture no longer exists on your database. "
+            "Recreate it (self-managed), or use Repair CDC (PostHog-managed) to recreate it, then "
+            "try again."
+        )
     return None
 
 
@@ -206,7 +216,8 @@ class PostgresCDCAdapter:
         drop_slot_and_publication(conn, cdc_config.slot_name, cdc_config.publication_name)
 
     def stream_exists(self, conn: Any, source: ExternalDataSource) -> bool:
-        return slot_exists(conn, self.parse_cdc_config(source).slot_name)
+        with client_side_deadline(conn, LAG_CHECK_CLIENT_DEADLINE_SECONDS):
+            return slot_exists(conn, self.parse_cdc_config(source).slot_name)
 
     def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
         # The connect timeout ends at the handshake, and a server that then stops answering would hold

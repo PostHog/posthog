@@ -1,6 +1,7 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 pub mod issue;
+pub(crate) mod receipt;
 pub mod rule_suppression;
 pub mod suppression;
 
@@ -11,6 +12,7 @@ use crate::{
     app_context::AppContext,
     issue_resolution::Issue,
     metric_consts::LINKING_STAGE,
+    modes::processing::team_db_slots::ConnectionLimits,
     stages::{
         linking::{
             issue::IssueLinker, rule_suppression::RuleSuppression, suppression::IssueSuppression,
@@ -34,6 +36,8 @@ pub struct LinkingStage {
     // single batch resolve the Issue exactly once. moka's `try_get_with` also deduplicates
     // concurrent misses for the same key inside the same batch.
     pub batch_issue_cache: Cache<(TeamId, String), Issue>,
+    pub budget_deadline: Option<Instant>,
+    pub limits: ConnectionLimits,
 }
 
 impl Stage for LinkingStage {
@@ -72,6 +76,8 @@ impl From<&Arc<AppContext>> for LinkingStage {
             app_context: ctx.clone(),
             issue_cache: ctx.issue_cache.clone(),
             batch_issue_cache: CacheBuilder::new(10_000).build(),
+            budget_deadline: None,
+            limits: ConnectionLimits::default(),
         }
     }
 }

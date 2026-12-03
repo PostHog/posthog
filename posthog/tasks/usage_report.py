@@ -78,12 +78,7 @@ from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.feature_flags.backend.flag_analytics import USAGE_EVENT_NAMES, billable_feature_flag_requests
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.billing import (
-    get_replay_vision_credits_by_team,
-    get_replay_vision_observations_by_team,
-)
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.quota import unreported_spend_by_org
+from products.replay_vision.backend.facade import api as replay_vision_api
 from products.signals.backend.facade.billing import (
     TeamSignalsCredits,
     credited_refund_credits_for_org,
@@ -380,6 +375,8 @@ class UsageReportCounters:
 
     # AI Billing Credits (PostHog AI feature usage)
     ai_credits_used_in_period: int
+    # The sandbox compute share, already inside ai_credits_used_in_period
+    ai_compute_credits_used_in_period: int
 
     # Signals Billing Credits (flat credits per report whose implementation shipped a PR)
     signals_credits_used_in_period: int
@@ -1417,20 +1414,20 @@ def get_teams_with_heatmap_count_in_period(begin: datetime, end: datetime) -> li
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_credits_used_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Billed from the ReplayObservationUsage receipt ledger, the same source the in-product quota meter reads.
-    return get_replay_vision_credits_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.credits_used_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_observation_count_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Counted from the same ReplayObservationUsage receipt ledger the credits sum over, so it stays consistent.
-    return get_replay_vision_observations_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.observations_billed_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_spend_projection(begin: datetime, end: datetime) -> ReplayVisionSpendProjection:
-    spend_by_org = unreported_spend_by_org(report_cutoff=end)
+    spend_by_org = replay_vision_api.unreported_spend_by_org(report_cutoff=end)
     scanners: TeamUsageRows = []
     backfills: TeamUsageRows = []
     if not spend_by_org:
@@ -2433,6 +2430,10 @@ def get_teams_with_billable_sandbox_compute_usage_in_period(
 
 
 def combine_posthog_code_credits(token_credits: int, compute_credits: int) -> int:
+    return token_credits + compute_credits
+
+
+def combine_ai_credits(token_credits: int, compute_credits: int) -> int:
     return token_credits + compute_credits
 
 
@@ -3457,12 +3458,8 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_ff_active_count": list(
             FeatureFlag.objects.filter(active=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
         ),
-        "teams_with_replay_vision_scanner_count": list(
-            ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
-        "teams_with_replay_vision_scanner_active_count": list(
-            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
+        "teams_with_replay_vision_scanner_count": replay_vision_api.scanner_count_by_team(),
+        "teams_with_replay_vision_scanner_active_count": replay_vision_api.enabled_scanner_count_by_team(),
         **_replay_vision_spend_projection_rows(period_start, period_end),
         "teams_with_issues_created_total": [
             {"team_id": team_id, "total": total} for team_id, total in error_tracking_api.get_issue_counts_by_team()
@@ -3663,6 +3660,8 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
     ai_overage_bytes_in_period = all_data["teams_with_ai_overage_bytes_in_period"].get(team.id, 0)
     logs_bytes_in_period = all_data["teams_with_logs_bytes_in_period"].get(team.id, 0)
     apm_tracing_bytes_in_period = all_data["teams_with_apm_tracing_bytes_in_period"].get(team.id, 0)
+    # Absent from counter reports and query results saved before the key existed.
+    ai_compute_credits_used_in_period = all_data.get("teams_with_ai_compute_credits_used_in_period", {}).get(team.id, 0)
     return UsageReportCounters(
         event_count_in_period=all_data["teams_with_event_count_in_period"].get(team.id, 0),
         enhanced_persons_event_count_in_period=all_data["teams_with_enhanced_persons_event_count_in_period"].get(
@@ -3850,7 +3849,10 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
         business_knowledge_queries_in_period=all_data["teams_with_business_knowledge_queries_in_period"].get(
             team.id, 0
         ),
-        ai_credits_used_in_period=all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0),
+        ai_credits_used_in_period=combine_ai_credits(
+            all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0), ai_compute_credits_used_in_period
+        ),
+        ai_compute_credits_used_in_period=ai_compute_credits_used_in_period,
         signals_credits_used_in_period=all_data["teams_with_signals_credits_used_in_period"].get(team.id, 0),
         signals_spend_credits_used_in_period=all_data["teams_with_signals_spend_credits_used_in_period"].get(
             team.id, 0

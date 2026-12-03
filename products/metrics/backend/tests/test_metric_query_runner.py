@@ -1007,6 +1007,7 @@ class TestOutputUnit(SimpleTestCase):
             ("unitless_without_rate", "", MetricAggregation.SUM, None, None),
             ("rate_of_disagreeing_units", None, MetricAggregation.RATE, None, None),
             ("count_rate_is_observations_per_second", "s", MetricAggregation.COUNT_RATE, None, "1/s"),
+            ("count_rate_of_disagreeing_units", None, MetricAggregation.COUNT_RATE, None, "1/s"),
             ("count_increase_is_a_plain_number", "s", MetricAggregation.COUNT_INCREASE, None, None),
             (
                 "unitless_seconds_histogram_quantile",
@@ -1630,6 +1631,49 @@ class TestRateIncrease(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(len(rows), 1)
         self.assertAlmostEqual(rows[0]["value"], expected)
 
+    @parameterized.expand([("any_type", None, 43.0), ("histogram", "histogram", 23.0)])
+    def test_count_increase_reads_classic_count_rows_of_a_histogram_capture_could_not_fold(
+        self, _name: str, metric_type: str | None, expected: float
+    ):
+        for offset, count in [(-300, 1000), (20, 1020)]:
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="http_latency_seconds",
+                metric_type="summary",
+                points=[(self.anchor + dt.timedelta(seconds=offset), 1.0)],
+                labels={"pod": "web-1"},
+                count=count,
+            )
+        for offset, count in [(-420, 10), (30, 40)]:
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="http_latency_seconds",
+                metric_type="histogram",
+                points=[(self.anchor + dt.timedelta(seconds=offset), 1.0)],
+                labels={"pod": "web-1"},
+                histogram_bounds=[0.1, 1.0],
+                histogram_counts=[count, 0, 0],
+                count=count,
+            )
+        seed_metric(
+            team_id=self.team.id,
+            metric_name="http_latency_seconds_count",
+            metric_type="sum",
+            is_monotonic=True,
+            points=[(self.anchor - dt.timedelta(seconds=120), 20.0)],
+            labels={"pod": "web-1"},
+        )
+        seed_metric(
+            team_id=self.team.id,
+            metric_name="http_latency_seconds_count",
+            metric_type="sum",
+            is_monotonic=True,
+            points=[(self.anchor - dt.timedelta(seconds=120), 5.0), (self.anchor + dt.timedelta(seconds=30), 8.0)],
+            labels={"pod": "web-2"},
+        )
+        rows = self._run("count_increase", metric_name="http_latency_seconds", metric_type=metric_type)
+        self.assertEqual([row["value"] for row in rows], [expected])
+
     @parameterized.expand(
         [
             ("with_range_function", {"metric_type": "histogram", "range_function": "rate"}),
@@ -1886,18 +1930,19 @@ class TestHistogramQuantileRunner(ClickhouseTestMixin, APIBaseTest):
         rows = self._run(group_by=(MetricGroupBy(key="service_name"),))
         self.assertEqual(sorted(row["labels"]["service_name"] for row in rows), ["svc-a", "svc-b"])
 
-    def test_delta_histogram_p50(self):
+    @parameterized.expand([("apart", 30), ("same_timestamp", 0)])
+    def test_delta_histogram_combines_every_distribution(self, _name: str, second_offset_seconds: int) -> None:
         self._seed_histogram(
             [
-                (self.anchor + dt.timedelta(seconds=0), [10, 10, 10, 0]),
-                (self.anchor + dt.timedelta(seconds=30), [10, 10, 10, 0]),
+                (self.anchor, [10, 0, 0, 0]),
+                (self.anchor + dt.timedelta(seconds=second_offset_seconds), [0, 0, 10, 0]),
             ],
             temporality="delta",
         )
-        rows = self._run(0.5)
-        # The combined p50 is the second-bucket midpoint.
+        rows = self._run(0.25)
+        # Either distribution alone puts p25 at 0.025 or 0.625.
         self.assertEqual(len(rows), 1)
-        self.assertAlmostEqual(rows[0]["value"], 0.3)
+        self.assertAlmostEqual(rows[0]["value"], 0.05)
 
     def test_cumulative_histogram_diffs_per_series(self):
         # The first cumulative sample contributes nothing.
@@ -1912,6 +1957,37 @@ class TestHistogramQuantileRunner(ClickhouseTestMixin, APIBaseTest):
         # The window p50 is 0.3.
         self.assertEqual(len(rows), 1)
         self.assertAlmostEqual(rows[0]["value"], 0.3)
+
+    @parameterized.expand(
+        [
+            ("bucket_rows", {"0.1": 110, "0.5": 210, "1": 310, "+Inf": 310}, None, None),
+            ("partial_fold", {"0.1": 110, "0.5": 210}, [1.0], None),
+            ("partial_fold_histogram_type", {"0.1": 110, "0.5": 210}, [1.0], "histogram"),
+        ]
+    )
+    def test_reads_classic_bucket_rows_of_a_histogram_capture_could_not_fold(
+        self, _name: str, bucket_rows: dict[str, int], folded_bounds: list[float] | None, metric_type: str | None
+    ):
+        later = self.anchor + dt.timedelta(seconds=30)
+        self._seed_histogram([(self.anchor, [100, 100, 100, 0])], labels={"pod": "web-1"})
+        if folded_bounds is not None:
+            self._seed_histogram([(later, [310, 0])], bounds=folded_bounds, labels={"pod": "web-1"})
+        for le, cumulative in bucket_rows.items():
+            seed_metric(
+                team_id=self.team.id,
+                metric_name="latency_bucket",
+                metric_type="sum",
+                is_monotonic=True,
+                points=[(later, float(cumulative))],
+                labels={"pod": "web-1", "le": le},
+            )
+        self._seed_histogram([(self.anchor, [0, 0, 1000, 0]), (later, [0, 0, 1010, 0])], labels={"pod": "web-2"})
+
+        rows = self._run(0.25, metric_type=metric_type)
+
+        # web-1 adds [10, 0, 0, 0] and web-2 adds [0, 0, 10, 0], so p25 is halfway into the first bucket.
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["value"], 0.05)
 
     @parameterized.expand(
         [

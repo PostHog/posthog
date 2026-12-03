@@ -73,7 +73,7 @@ class TestDashboardImportAPI(APIBaseTest):
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
         self.url = f"/api/projects/{self.team.id}/metrics/dashboard_imports/"
-        self.flags = {"metrics", "metrics-dashboard-import", SNUFFLE_API_FEATURE_FLAG}
+        self.flags = {"metrics-dashboard-import", SNUFFLE_API_FEATURE_FLAG}
         self.enterContext(
             patch("posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key in self.flags)
         )
@@ -197,7 +197,7 @@ class TestDashboardImportAPI(APIBaseTest):
         assert task.profile == "metrics.dashboard_import"
         assert run.state["pending_dispatch"]["posthog_mcp_scopes"] == AGENT_MCP_SCOPES
         assert "docs-search" in run.state["mcp_exclude_tools"]
-        assert {artifact["name"] for artifact in run.artifacts} == {"brief.json", "grafana-dashboard.json"}
+        assert {artifact["name"] for artifact in run.artifacts} == {"brief.json"}
         assert run.state["pending_user_artifact_ids"] == [artifact["id"] for artifact in run.artifacts]
         brief = json.loads(self.storage.write.call_args_list[0].args[1])
         assert [panel["key"] for panel in brief["panels_to_convert"]] == ["p3"]

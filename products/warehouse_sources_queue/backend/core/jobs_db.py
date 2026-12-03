@@ -32,7 +32,6 @@ from posthog.dataclasses import frozen
 
 BATCH_TABLE = "sourcebatch"
 STATUS_TABLE = "sourcebatchstatus"
-STATUS_VIEW = "v_latest_source_batch_status"
 LEASE_TABLE = "sourcegrouplease"
 
 # Lock order for `sourcegrouplease`: a statement that locks more than one lease row
@@ -2409,18 +2408,23 @@ class BatchQueue:
         *,
         job_id: str,
         reason: str,
+        exclude_sync_types: list[str] | None = None,
     ) -> int:
         """Mark every non-terminal batch of a job as failed, across all its runs.
 
         Takeover uses this before force-failing the job: leftover claimable
         batches would otherwise load after the takeover and stale-overwrite
         newer data or flip the FAILED job back to COMPLETED via the final batch.
+
+        ``exclude_sync_types`` leaves batches of those sync types for the loader to decide.
         """
+        scope_sql, scope_params = sync_type_scope_sql(exclude_sync_types=exclude_sync_types)
         cursor = conn.execute(
-            _bulk_fail_dual_write_sql("b.job_id = %(job_id)s"),
+            _bulk_fail_dual_write_sql(f"b.job_id = %(job_id)s {scope_sql}"),
             {
                 "job_id": job_id,
                 "error_response": json.dumps({"error": reason}),
+                **scope_params,
             },
         )
         return cursor.rowcount or 0

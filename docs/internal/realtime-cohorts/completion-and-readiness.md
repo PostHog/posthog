@@ -236,15 +236,20 @@ An edit that clears a stamp makes the cohort report again once it is rebuilt, an
 The realtime cohorts gate (`is_realtime_cohort_flag_targeting_enabled`) is open for a team whose access row is `serving`, and for a team on `REALTIME_COHORT_TEAM_ALLOWLIST` when the realtime targeting rollout flag is on for the user.
 That list also holds load-test teams, which is why the flag still decides there.
 The flag API accepts a cohort with event-based criteria, or one that depends on such a cohort, only when the gate is open and every such cohort is flag-compatible.
+Inside the gate, it refuses a realtime cohort that is off or not yet ready with the code `realtime_cohort_not_ready`, and any other such cohort with `behavioral_cohort_found`.
+The survey API adds its event-trigger and static-copy advice to the second code only.
 The same gate lets the flag editor's cohort picker list these cohorts, and the team's `realtime_cohorts` field tells the frontend about it.
 Under each condition set, the flag editor lists the cohorts the set targets that flags can't target yet, and turns realtime on for an `off` one through the cohort API's `realtime` action, the same action the cohort page calls.
+The survey wizard's audience rules show the same list and turn-on for the cohorts they target, but the wizard's picker lists cohorts with event-based criteria for every team, inside the gate or not.
 For a team inside the gate, that field also carries how many of the project's cohorts hold a slot and the plan's slot limit, and it carries nulls for every other team.
 
 Behind the same gate, for teams at the `serving` level, the cohort API's `realtime` field reports one state per cohort that has event or person criteria: `static`, `person_properties`, `daily`, `off`, `building`, `rebuilding`, `ready`, or `needs_attention`.
 `off` is a cohort with event criteria that could be realtime and that nobody turned realtime on for.
 An `off` cohort whose criteria look back further than the [plan's history limit](definitions-and-eligibility.md#plan-limits) carries `reason: history_over_limit`, because it can't be turned on.
 An `off` or `needs_attention` cohort carries `reason: unsupported_time_range` when the pipeline drops one of its event criteria for its time range, such as an event counted several times since a fixed date.
-The reason is read at request time with the leaf rule a turn-on checks, so an `off` cohort with this reason is one a turn-on refuses, and the reason wins over `history_over_limit`, because a turn-on checks the pipeline first.
+It carries `reason: negated_criteria` when its root is [negated](definitions-and-eligibility.md#eligibility-which-cohorts-the-processor-composes), so that some people match it only through negated criteria, and the processor finds no dropped leaf or empty group first.
+Both reasons are read at request time with the rules a turn-on checks, so an `off` cohort with either reason is one a turn-on refuses.
+Either reason wins over `history_over_limit`, because a turn-on checks the pipeline first, and `unsupported_time_range` wins over `negated_criteria`, because the processor excludes a cohort for a dropped leaf before it checks for a negated root.
 The converse does not hold: an `off` cohort with no reason can still be refused, because the reason reads only the cohort's own criteria, not the cohorts it includes, and covers none of a turn-on's other refusals.
 A `daily` cohort carries the first check of the [realtime decision](definitions-and-eligibility.md#the-realtime-decision) that kept it off realtime, in the order the save applies them.
 The reason is read at request time from what the save stored, with no query and no second compile:

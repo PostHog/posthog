@@ -5,14 +5,14 @@ import posthog from 'posthog-js'
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconWarning, IconX } from '@posthog/icons'
-import { LemonModal, LemonTag, Spinner } from '@posthog/lemon-ui'
+import { LemonModal, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { useDebouncedValue } from 'lib/hooks/useDebouncedValue'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
-import { LemonMenu, LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu/LemonMenu'
+import { LemonMenu } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
@@ -43,7 +43,10 @@ import { MaterializationLoading } from 'products/data_warehouse/frontend/shared/
 import { MaterializationRunActions } from 'products/data_warehouse/frontend/shared/components/MaterializationRunActions'
 import { ViewLinkModal } from 'products/data_warehouse/frontend/shared/components/ViewLinkModal'
 import { WarehouseTableAccessControlModal } from 'products/data_warehouse/frontend/shared/components/WarehouseTableAccessControlModal'
-import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
+import {
+    type ConnectionSelectorConfig,
+    connectionSelectorLogic,
+} from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { aiChartRecommendationLogic } from 'products/data_warehouse/frontend/sql_editor/aiChartRecommendationLogic'
 import {
     LemonSaveAsMenuContent,
@@ -123,6 +126,8 @@ interface SQLEditorProps {
     /** Leave out the toolbar's AI buttons. */
     hideAiTools?: boolean
     hideConnectionSelector?: boolean
+    connectionSelectorConfig?: ConnectionSelectorConfig
+    allowRawSql?: boolean
     captureQueryTelemetry?: boolean
     /** Adds an "Open in SQL editor" button to the query toolbar. */
     showOpenInSqlEditor?: boolean
@@ -157,6 +162,8 @@ export function SQLEditor({
     hideFilters,
     hideAiTools,
     hideConnectionSelector,
+    connectionSelectorConfig,
+    allowRawSql,
     captureQueryTelemetry,
     showOpenInSqlEditor,
     hostSync,
@@ -256,6 +263,7 @@ export function SQLEditor({
         singleStatement,
         hideAgentHints,
         captureQueryTelemetry,
+        allowRawSql,
     })
 
     const { sourceQuery, dataLogicKey, activeTab } = useValues(logic)
@@ -338,7 +346,15 @@ export function SQLEditor({
                             <BindLogic logic={outputPaneLogic} props={{ tabId }}>
                                 <BindLogic
                                     logic={sqlEditorLogic}
-                                    props={{ tabId, mode, monaco, editor, singleStatement, hideAgentHints }}
+                                    props={{
+                                        tabId,
+                                        mode,
+                                        monaco,
+                                        editor,
+                                        singleStatement,
+                                        hideAgentHints,
+                                        allowRawSql,
+                                    }}
                                 >
                                     {showQueryPanel ? <VariablesQuerySync /> : null}
                                     {hostSync}
@@ -361,6 +377,8 @@ export function SQLEditor({
                                                             tabId={tabId || ''}
                                                             extraTreeSections={extraTreeSections}
                                                             embedded={isEmbeddedSQLEditorMode(mode)}
+                                                            hideConnectionSelector={hideConnectionSelector}
+                                                            connectionSelectorConfig={connectionSelectorConfig}
                                                         />
                                                     )}
                                                     <div
@@ -394,6 +412,7 @@ export function SQLEditor({
                                                                 hideFilters={hideFilters}
                                                                 hideAiTools={hideAiTools}
                                                                 hideConnectionSelector={hideConnectionSelector}
+                                                                connectionSelectorConfig={connectionSelectorConfig}
                                                                 captureQueryTelemetry={captureQueryTelemetry}
                                                                 showOpenInSqlEditor={showOpenInSqlEditor}
                                                                 canExpandDatabaseTree={showDatabaseTree !== false}
@@ -580,13 +599,13 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         reportAIQueryPromptOpen,
         setEditingInsightName,
         setEditingInsightDescription,
-        discardChanges,
+        confirmDiscardChanges,
+        reviewEditorChanges,
     } = useActions(sqlEditorLogic)
     const { editingMetricName, metricUpdating, viewUpdateInProgress } = useValues(sqlEditorLogic)
     const { response, responseError, responseLoading } = useValues(dataNodeLogic)
     const { updatingDataWarehouseSavedQuery } = useValues(dataWarehouseViewsLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const saveAsChooserEnabled = useFeatureFlag('SQL_EDITOR_SAVE_AS_CHOOSER')
 
     const debouncedQueryInput = useDebouncedValue(queryInput, MAX_TOOL_CONTEXT_DEBOUNCE_MS)
     const debouncedSourceQuery = useDebouncedValue(sourceQuery, MAX_TOOL_CONTEXT_DEBOUNCE_MS)
@@ -740,27 +759,6 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         }
     }
 
-    const secondarySaveMenuItems = saveAsMenuItems.secondary.map((item) => ({
-        ...item,
-        onClick: () => onSaveAsTargetSelect(item.action),
-        disabledReason: saveAsDisabledReasons[item.action](),
-    }))
-
-    const legacySaveMenuItems = [
-        { action: 'insight' as const, label: 'Save as new insight...' },
-        { action: 'view' as const, label: 'Save as new view...' },
-        { action: 'endpoint' as const, label: 'Save as endpoint...' },
-        { action: 'cohort' as const, label: 'Save as cohort...' },
-    ].map((item) => ({
-        ...item,
-        onClick: () => onSaveAsTargetSelect(item.action),
-        disabledReason: saveAsDisabledReasons[item.action](),
-    }))
-
-    const onPrimarySaveClick = (): void =>
-        confirmSave((candidates) => saveAsTarget(saveAsMenuItems.primary.action, candidates))
-    const primarySaveDisabledReason = saveAsDisabledReasons[saveAsMenuItems.primary.action]()
-
     const {
         disabledReason: editingViewDisabledReason,
         loading: editingViewLoading,
@@ -794,17 +792,6 @@ function SQLEditorSceneTitle(): JSX.Element | null {
             Continue in a notebook
         </LemonButton>
     )
-    const continueInNotebookMenuItem = {
-        label: 'Continue in a notebook',
-        icon: <IconNotebook />,
-        onClick: () => convertToNotebook(),
-        disabledReason: notebooksLoading
-            ? 'Creating notebook...'
-            : queryInput?.trim()
-              ? continueInNotebookAccessDisabledReason
-              : 'Write a SQL query before continuing',
-        'data-attr': 'sql-editor-continue-in-notebook-button',
-    }
     const lemonSaveAsTargetMenuItems = getLemonSaveAsTargetMenuItems({
         targets: saveAsTargets,
         onSelect: onSaveAsTargetSelect,
@@ -813,7 +800,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         <LemonButton
             type="secondary"
             size="small"
-            onClick={() => discardChanges()}
+            onClick={() => confirmDiscardChanges()}
             disabledReason={
                 insightLoading || viewUpdateInProgress || updatingDataWarehouseSavedQuery
                     ? 'Wait for the current operation to finish'
@@ -825,6 +812,19 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         >
             Discard changes
         </LemonButton>
+    )
+
+    const editedTag = (
+        <Tooltip title="Unsaved changes. Click to compare with the saved version.">
+            <button
+                type="button"
+                className="cursor-pointer"
+                onClick={() => reviewEditorChanges('edited_tag')}
+                data-attr="sql-editor-edited-tag"
+            >
+                <LemonTag type="warning">Edited</LemonTag>
+            </button>
+        </Tooltip>
     )
 
     return (
@@ -875,7 +875,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                 noBorder
                 noPadding
                 {...titleSectionProps}
-                nameSuffix={hasEditorChanges ? <LemonTag type="warning">Edited</LemonTag> : undefined}
+                nameSuffix={hasEditorChanges ? editedTag : undefined}
                 {...(editingInsight && {
                     onNameChange: setEditingInsightName,
                     onDescriptionChange: setEditingInsightDescription,
@@ -922,14 +922,9 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                             saveAsInsightDisabledReason={saveAsInsightDisabledReason}
                             saveAsDisabledReason={saveAsDisabledReason}
                             continueInNotebookAccessDisabledReason={continueInNotebookAccessDisabledReason}
-                            secondarySaveMenuItems={secondarySaveMenuItems}
-                            legacySaveMenuItems={legacySaveMenuItems}
                             saveAsTargets={saveAsTargets}
                             onSaveAsTargetSelect={onSaveAsTargetSelect}
                             onSaveAsMenuOpen={openSaveAsMenu}
-                            onPrimarySaveClick={onPrimarySaveClick}
-                            primarySaveDisabledReason={primarySaveDisabledReason}
-                            saveAsChooserEnabled={saveAsChooserEnabled}
                         />
                     ) : (
                         <div className="flex flex-wrap items-center gap-2">
@@ -944,7 +939,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                         History
                                     </LemonButton>
                                     {discardChangesButton}
-                                    {saveAsChooserEnabled && continueInNotebookButton}
+                                    {continueInNotebookButton}
                                     <AccessControlAction
                                         resourceType={AccessControlResourceType.WarehouseObjects}
                                         minAccessLevel={AccessControlLevel.Editor}
@@ -960,18 +955,12 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                                 icon: <IconChevronDown />,
                                                 dropdown: {
                                                     placement: 'bottom-end',
-                                                    className: saveAsChooserEnabled ? 'w-80' : undefined,
-                                                    onVisibilityChange: saveAsChooserEnabled
-                                                        ? onSaveAsMenuVisibilityChange
-                                                        : undefined,
-                                                    overlay: saveAsChooserEnabled ? (
+                                                    className: 'w-80',
+                                                    onVisibilityChange: onSaveAsMenuVisibilityChange,
+                                                    overlay: (
                                                         <LemonSaveAsMenuContent
                                                             targets={saveAsTargets}
                                                             onSelect={onSaveAsTargetSelect}
-                                                        />
-                                                    ) : (
-                                                        <LemonMenuOverlay
-                                                            items={[continueInNotebookMenuItem, ...legacySaveMenuItems]}
                                                         />
                                                     ),
                                                 },
@@ -1008,7 +997,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                         History
                                     </LemonButton>
                                     {discardChangesButton}
-                                    {saveAsChooserEnabled && continueInNotebookButton}
+                                    {continueInNotebookButton}
                                     <LemonButton
                                         disabledReason={
                                             saveAsInsightDisabledReason ??
@@ -1023,18 +1012,12 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                             'data-attr': 'sql-editor-save-options-button',
                                             dropdown: {
                                                 placement: 'bottom-end',
-                                                className: saveAsChooserEnabled ? 'w-80' : undefined,
-                                                onVisibilityChange: saveAsChooserEnabled
-                                                    ? onSaveAsMenuVisibilityChange
-                                                    : undefined,
-                                                overlay: saveAsChooserEnabled ? (
+                                                className: 'w-80',
+                                                onVisibilityChange: onSaveAsMenuVisibilityChange,
+                                                overlay: (
                                                     <LemonSaveAsMenuContent
                                                         targets={saveAsTargets}
                                                         onSelect={onSaveAsTargetSelect}
-                                                    />
-                                                ) : (
-                                                    <LemonMenuOverlay
-                                                        items={[continueInNotebookMenuItem, ...legacySaveMenuItems]}
                                                     />
                                                 ),
                                             },
@@ -1055,7 +1038,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                 </>
                             ) : editingMetricName ? (
                                 <>
-                                    {saveAsChooserEnabled && continueInNotebookButton}
+                                    {continueInNotebookButton}
                                     <LemonButton
                                         type="primary"
                                         size="small"
@@ -1067,17 +1050,13 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                             icon: <IconChevronDown />,
                                             dropdown: {
                                                 placement: 'bottom-end',
-                                                className: saveAsChooserEnabled ? 'w-80' : undefined,
-                                                onVisibilityChange: saveAsChooserEnabled
-                                                    ? onSaveAsMenuVisibilityChange
-                                                    : undefined,
-                                                overlay: saveAsChooserEnabled ? (
+                                                className: 'w-80',
+                                                onVisibilityChange: onSaveAsMenuVisibilityChange,
+                                                overlay: (
                                                     <LemonSaveAsMenuContent
                                                         targets={saveAsTargets}
                                                         onSelect={onSaveAsTargetSelect}
                                                     />
-                                                ) : (
-                                                    <LemonMenuOverlay items={secondarySaveMenuItems} />
                                                 ),
                                             },
                                         }}
@@ -1096,48 +1075,27 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                                 </>
                             ) : (
                                 <>
-                                    {(saveAsChooserEnabled || saveAsMenuItems.primary.action === 'insight') &&
-                                        continueInNotebookButton}
-                                    {saveAsChooserEnabled ? (
-                                        <LemonMenu
-                                            items={[
-                                                {
-                                                    title: 'Save query as',
-                                                    items: lemonSaveAsTargetMenuItems,
-                                                },
-                                            ]}
-                                            placement="bottom-end"
-                                            className="w-80"
-                                            onVisibilityChange={onSaveAsMenuVisibilityChange}
-                                        >
-                                            <LemonButton
-                                                type="primary"
-                                                size="small"
-                                                data-attr="sql-editor-save-options-button"
-                                            >
-                                                <span>Save as</span>
-                                                {saveWarning}
-                                            </LemonButton>
-                                        </LemonMenu>
-                                    ) : (
+                                    {continueInNotebookButton}
+                                    <LemonMenu
+                                        items={[
+                                            {
+                                                title: 'Save query as',
+                                                items: lemonSaveAsTargetMenuItems,
+                                            },
+                                        ]}
+                                        placement="bottom-end"
+                                        className="w-80"
+                                        onVisibilityChange={onSaveAsMenuVisibilityChange}
+                                    >
                                         <LemonButton
                                             type="primary"
                                             size="small"
-                                            onClick={onPrimarySaveClick}
-                                            disabledReason={primarySaveDisabledReason}
-                                            sideAction={{
-                                                icon: <IconChevronDown />,
-                                                'data-attr': 'sql-editor-save-options-button',
-                                                dropdown: {
-                                                    placement: 'bottom-end',
-                                                    overlay: <LemonMenuOverlay items={secondarySaveMenuItems} />,
-                                                },
-                                            }}
+                                            data-attr="sql-editor-save-options-button"
                                         >
-                                            <span>{saveAsMenuItems.primary.label}</span>
+                                            <span>Save as</span>
                                             {saveWarning}
                                         </LemonButton>
-                                    )}
+                                    </LemonMenu>
                                 </>
                             )}
                         </div>

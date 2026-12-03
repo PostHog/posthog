@@ -1,12 +1,19 @@
 import time
 from dataclasses import dataclass
+from datetime import timedelta
+
+from django.utils import timezone
 
 import structlog
 from temporalio import activity
 
 from posthog.temporal.common.utils import asyncify
 
-from products.tasks.backend.constants import DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH, RESUME_SNAPSHOT_KIND
+from products.tasks.backend.constants import (
+    DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
+    RESUME_SNAPSHOT_KIND,
+)
 from products.tasks.backend.exceptions import (
     SandboxNotRunningError,
     SnapshotFileLimitExceededError,
@@ -27,6 +34,7 @@ class CreateResumeSnapshotInput:
     snapshot_mount_path: str = DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH
     reason: str = "teardown"
     allow_pruning: bool = True
+    ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,7 @@ class CreateResumeSnapshotOutput:
     snapshot_mount_path: str | None = None
     error: str | None = None
     duration_ms: int | None = None
+    expires_at: str | None = None
 
 
 @activity.defn
@@ -98,8 +107,10 @@ def create_resume_snapshot(input: CreateResumeSnapshotInput) -> CreateResumeSnap
         )
 
     outcome = "created"
+    ttl = timedelta(days=input.ttl_days)
+    expires_at = (timezone.now() + ttl).isoformat()
     try:
-        external_id = sandbox.create_directory_snapshot(snapshot_mount_path)
+        external_id = sandbox.create_directory_snapshot(snapshot_mount_path, ttl_seconds=int(ttl.total_seconds()))
     except SnapshotFileLimitExceededError as e:
         outcome = "file_limit_exceeded"
         duration_ms = int((time.perf_counter() - started_at) * 1000)
@@ -177,6 +188,7 @@ def create_resume_snapshot(input: CreateResumeSnapshotInput) -> CreateResumeSnap
             "snapshot_external_id": external_id,
             "snapshot_kind": RESUME_SNAPSHOT_KIND,
             "snapshot_mount_path": snapshot_mount_path,
+            "snapshot_expires_at": expires_at,
         }
         TaskRun.update_state_atomic(input.run_id, updates=updates)
     except Exception as e:
@@ -218,4 +230,5 @@ def create_resume_snapshot(input: CreateResumeSnapshotInput) -> CreateResumeSnap
         external_id=external_id,
         snapshot_mount_path=snapshot_mount_path,
         duration_ms=duration_ms,
+        expires_at=expires_at,
     )

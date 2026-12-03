@@ -107,7 +107,7 @@ from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.facade.billing import TeamSignalsCredits
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
@@ -355,22 +355,14 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                 deleted=True,
             )
 
-            ReplayScanner.objects.create(
-                team=self.org_1_team_1,
-                name="Enabled scanner",
-                scanner_type=ScannerType.MONITOR,
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=True,
-                estimated_monthly_observations=100,
-            )
-            ReplayScanner.objects.create(
-                team=self.org_1_team_1,
-                name="Disabled scanner",
-                scanner_type=ScannerType.MONITOR,
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=False,
-                estimated_monthly_observations=100,
-            )
+            for name, enabled in [("Enabled scanner", True), ("Disabled scanner", False)]:
+                replay_vision_testing.create_scanner(
+                    team=self.org_1_team_1,
+                    name=name,
+                    scanner_config={},
+                    enabled=enabled,
+                    estimated_monthly_observations=100,
+                )
 
             ErrorTrackingIssue.objects.create(team=self.org_1_team_1)
 
@@ -5664,6 +5656,39 @@ class TestPostHogCodeComputeUsageReport(SimpleTestCase):
         from posthog.tasks.usage_report import combine_posthog_code_credits
 
         assert combine_posthog_code_credits(123, 45) == 168
+
+    def test_ai_compute_credits_add_to_ai_credits_and_not_to_posthog_code(self) -> None:
+        from collections import defaultdict
+
+        from posthog.tasks.usage_report import _get_team_report
+
+        team = Team(id=7)
+        all_data: dict[str, dict[int, int]] = defaultdict(dict)
+        all_data["teams_with_ai_credits_used_in_period"] = {team.id: 120}
+        all_data["teams_with_ai_compute_credits_used_in_period"] = {team.id: 45}
+        all_data["teams_with_posthog_code_credits_used_in_period"] = {team.id: 10}
+        all_data["teams_with_sandbox_compute_credits_used_in_period"] = {team.id: 3}
+
+        report = _get_team_report(all_data, team)
+
+        assert report.ai_credits_used_in_period == 165
+        assert report.ai_compute_credits_used_in_period == 45
+        assert report.posthog_code_credits_used_in_period == 13
+        assert report.sandbox_compute_credits_used_in_period == 3
+
+    def test_ai_credits_are_unchanged_without_an_ai_compute_key(self) -> None:
+        from collections import defaultdict
+
+        from posthog.tasks.usage_report import _get_team_report
+
+        team = Team(id=7)
+        all_data: dict[str, dict[int, int]] = defaultdict(dict)
+        all_data["teams_with_ai_credits_used_in_period"] = {team.id: 120}
+
+        report = _get_team_report(all_data, team)
+
+        assert report.ai_credits_used_in_period == 120
+        assert report.ai_compute_credits_used_in_period == 0
 
     @patch("posthog.tasks.usage_report.capture_exception")
     @patch("posthog.tasks.usage_report.get_billable_sandbox_compute_usage_by_team")

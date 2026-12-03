@@ -45,6 +45,7 @@ from products.context_layer.backend.pages import (
     proposed_channel_page_path,
     resolve_channel_page,
     resolve_page_channel,
+    slack_channel_page_path,
     write_page,
 )
 from products.context_layer.backend.proposals import (
@@ -130,6 +131,7 @@ __all__ = [
     "resolve_channel_page",
     "resolve_page_channel",
     "sandbox_environment_variables",
+    "slack_channel_page_path",
     "write_page",
 ]
 
@@ -138,7 +140,7 @@ __all__ = [
 class ContextLayerMount:
     """Everything a provisioner needs to clone the wiki into a sandbox."""
 
-    bundle_url: str
+    bundle: bytes
     head_sha: str
 
 
@@ -166,11 +168,8 @@ def sandbox_environment_variables(organization_id: uuid.UUID | str, team_id: int
 
 
 def get_sandbox_mount(organization_id: uuid.UUID | str) -> ContextLayerMount | None:
-    """A short-lived bundle URL for cloning the wiki into a sandbox, or None
-    when the organization has no wiki. The presign is minted here, at clone
-    time, so the sandbox never holds storage credentials."""
     try:
-        export = store.get_bundle_export(organization_id)
+        bundle = store.read_bundle(organization_id)
     except store.ContextLayerStoreError:
         return None
-    return ContextLayerMount(bundle_url=export.url, head_sha=export.head_sha)
+    return ContextLayerMount(bundle=bundle.content, head_sha=bundle.head_sha)

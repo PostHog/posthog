@@ -432,6 +432,38 @@ export interface CopyFlagsDependencyRequirementsResponseApi {
     reason: string
 }
 
+export interface DeleteFlagInProjectsRequestApi {
+    /** Key of the feature flag to delete */
+    feature_flag_key: string
+    /**
+     * IDs of the projects to delete the flag from. All of them must belong to this organization.
+     * @minItems 1
+     * @maxItems 50
+     */
+    project_ids: number[]
+}
+
+export interface DeletedFlagInProjectApi {
+    /** Project the flag was deleted from */
+    project_id: number
+    /** ID of the deleted feature flag */
+    flag_id: number
+}
+
+export interface FailedFlagDeleteInProjectApi {
+    /** Project where the flag was not deleted */
+    project_id: number
+    /** Why the flag was not deleted from this project */
+    error_message: string
+}
+
+export interface DeleteFlagInProjectsResponseApi {
+    /** Projects the flag was deleted from */
+    deleted: DeletedFlagInProjectApi[]
+    /** Projects where the flag was not deleted */
+    failed: FailedFlagDeleteInProjectApi[]
+}
+
 export interface OrganizationFeatureFlagRowApi {
     /** ID of the representative feature flag for this key */
     id: number
@@ -515,6 +547,17 @@ export interface FeatureFlagRequestUsageResponseApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -558,6 +601,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -578,6 +626,11 @@ export interface FeatureFlagExperimentSetMetadataApi {
     name: string
     /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
     is_running: boolean
+    /**
+     * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+     * @nullable
+     */
+    feature_flag_rule_id: string | null
 }
 
 /**
@@ -706,7 +759,7 @@ export interface FeatureFlagApi {
     _create_in_folder?: string
     /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
     readonly is_used_in_replay_settings: boolean
-    /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+    /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
     readonly is_eligible_for_experiment: boolean
 }
 
@@ -1110,6 +1163,11 @@ export interface FeatureFlagConditionGroupSchemaApi {
      * @nullable
      */
     aggregation_group_type_index?: number | null
+    /**
+     * Display-only name for this release condition group. It does not affect evaluation.
+     * @nullable
+     */
+    description?: string | null
 }
 
 export interface FeatureFlagMultivariateVariantSchemaApi {
@@ -1806,6 +1864,7 @@ export interface CohortHistoryBuildApi {
  * * `members_over_limit` - Members over limit
  * * `test_account_filter` - Test account filter
  * * `unsupported_time_range` - Unsupported time range
+ * * `negated_criteria` - Negated criteria
  */
 export type CohortRealtimeUnavailableReasonEnumApi =
     (typeof CohortRealtimeUnavailableReasonEnumApi)[keyof typeof CohortRealtimeUnavailableReasonEnumApi]
@@ -1819,6 +1878,7 @@ export const CohortRealtimeUnavailableReasonEnumApi = {
     MembersOverLimit: 'members_over_limit',
     TestAccountFilter: 'test_account_filter',
     UnsupportedTimeRange: 'unsupported_time_range',
+    NegatedCriteria: 'negated_criteria',
 } as const
 
 export interface CohortRealtimeReadinessApi {
@@ -1840,7 +1900,7 @@ export interface CohortRealtimeReadinessApi {
     ready_at: string | null
     /** The build preparing the cohort. Null unless the state is `building` or `rebuilding`. */
     build: CohortHistoryBuildApi | null
-    /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+    /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
      *
      * * `history_over_limit` - History over limit
      * * `too_large_to_build` - Too large to build
@@ -1849,7 +1909,8 @@ export interface CohortRealtimeReadinessApi {
      * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
-     * * `unsupported_time_range` - Unsupported time range */
+     * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria */
     reason: CohortRealtimeUnavailableReasonEnumApi | null
     /**
      * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
@@ -2769,7 +2830,7 @@ export type FeatureFlagsListParams = {
      */
     deleted?: FeatureFlagsListDeleted
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment
     /**

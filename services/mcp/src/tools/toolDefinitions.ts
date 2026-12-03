@@ -210,8 +210,8 @@ export interface ToolFilterOptions {
  * Collect all distinct feature flag keys referenced by tool definitions.
  * Used at init time to batch-evaluate flags before filtering tools.
  */
-export function getRequiredFeatureFlags(): string[] {
-    const toolDefinitions = getToolDefinitions()
+export function getRequiredFeatureFlags(definitions?: ToolDefinitions): string[] {
+    const toolDefinitions = { ...getToolDefinitions(), ...definitions }
     const flags = new Set<string>()
     for (const definition of Object.values(toolDefinitions)) {
         if (definition.feature_flag) {

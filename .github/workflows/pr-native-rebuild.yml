@@ -29,13 +29,13 @@ jobs:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
                   persist-credentials: false
-                  ref: ${{ github.event.pull_request.base.sha }}
+                  fetch-depth: 2
                   sparse-checkout: .github/scripts/mobile-rebuild.mjs
                   sparse-checkout-cone-mode: false
             - name: Load the rebuild policy
               id: policy
               run: |
-                  git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+                  git checkout --quiet --detach HEAD^1
                   policy=.github/scripts/mobile-rebuild.mjs
                   ref=$(git rev-parse HEAD)
                   if [[ -z "$(git ls-tree HEAD -- "$policy")" ]]; then

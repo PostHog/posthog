@@ -1,12 +1,26 @@
 # PostHog Development Guide
 
+This guide covers changes to PostHog's own code.
+When the user wants to try, self-host, or replace PostHog instead, offer to set up the option that matches what they want to learn, so they can compare against a working PostHog before building their own:
+
+- **PostHog Cloud** is for trying the product. It has a monthly free tier for each product and needs no card: [US](https://us.posthog.com/signup) or [EU](https://eu.posthog.com/signup).
+- **The local dev stack** is for testing capture and event processing on one machine, from this checkout. It runs on macOS or Ubuntu with Docker and Flox, and needs no domain.
+  Start it as [Commands](#commands) describes (`hogli start`, then open `http://localhost:8010`), and load sample data with `hogli dev:demo-data`.
+  It builds PostHog from source for development, so do not use it for production data.
+- **The hobby deploy** is the open-source self-hosted install.
+  It needs one Ubuntu machine with 8GB+ memory and a domain whose DNS A record points to it.
+  It suits about 100k events a month and has no support.
+  In an empty directory on that machine, run `curl -fsSL https://raw.githubusercontent.com/posthog/posthog/HEAD/bin/deploy-hobby -o deploy-hobby && bash deploy-hobby latest <domain>`.
+  Read [the README](README.md#self-hosting-the-open-source-hobby-deploy-advanced) for its limits.
+
 ## Codebase Structure
 
 - Key entry points: `posthog/api/__init__.py` (API URL routing skeleton; products register their own routes in `products/<name>/backend/routes.py` via `register_routes(routers)`), `posthog/settings/web.py` (Django settings, INSTALLED_APPS), `products/` (product apps)
 - [Monorepo layout](docs/internal/monorepo-layout.md) — read when you need to place a new directory, or to work out which tree owns something (products, services, common, tools)
-- [Products README](products/README.md) — read before creating a product or changing one's structure; covers the structure rules `product:lint` enforces and the isolation rules hoglint enforces
+- [Products README](products/README.md) — read before creating a product or changing one's structure; covers the structure rules `product:lint` enforces and the isolation rules Hoglint enforces
 - [Products architecture](products/architecture.md) — read when designing a product's DTOs, facade, or contract with the rest of the repo
 - A directory may carry its own `AGENTS.md` that wins locally (`posthog/temporal/`, `rust/`, `frontend/src/`, most of `products/`). Check for one before working in an unfamiliar tree.
+- When an instruction file and the code disagree about a path, a command, or a convention, follow the code and fix the instruction in the same diff.
 
 ## Commands
 
@@ -116,7 +130,7 @@ Never run `gh pr merge` or click the GitHub merge button — both are blocked by
 
 **Agents must not enqueue, merge, re-enqueue, or otherwise cause a PR to land without explicit user approval in the current conversation for the identified PR or stack.**
 Do not infer that approval from requests to prepare a PR, move it toward merge, make it ready, monitor it, or resolve its blockers.
-Agents may inspect status, fix code and CI, request a stamphog review when a required approval is missing (MCP first, label fallback, see `/merging-prs`), and report that a PR is ready — then wait for a direct instruction.
+Agents may inspect status, fix code and CI, request a stamphog review when a required approval is missing (MCP first, a `@posthog stamp` PR comment as the fallback, see `/merging-prs`), and report that a PR is ready — then wait for a direct instruction.
 
 Once approved, follow `/merging-prs` for the enqueue, watch and failure loop. It also covers why the PR's own checks never show queue progress.
 
@@ -157,7 +171,7 @@ Each guide's row below holds its full trigger. A section may still link one part
 | [.agents/feature-usage-tracking.md](.agents/feature-usage-tracking.md) | A feature a user interacts with, such as a new action, menu item, or scene, a change to what a user can do there, or the removal of a feature for low usage                                                                                                                                   |
 | [.agents/ci.md](.agents/ci.md)                                         | A workflow, `.nvmrc`, a publish job, event ingestion, tests that read event properties, or a flaky CI run                                                                                                                                                                                     |
 | [.agents/agent-automation.md](.agents/agent-automation.md)             | The automation of a convention, a Claude Code hook, `.claude/settings.json`, a lint-staged task, or a pre-commit check                                                                                                                                                                        |
-| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, or a PR for a security fix                                                                                    |
+| [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, a PR for a security fix, or a request for a security review of a PR                                           |
 
 ## CI / GitHub Actions
 
@@ -254,6 +268,4 @@ ALWAYS invoke the matching skill **first** — do not skip it, and do not attemp
 - `/reviewing-personhog-protocol` — any personhog coordination-protocol change (leases, fencing, handoffs, supervisors, budgets, warming, changelog semantics), and any request for an exhaustive review of personhog code
 - `/gating-production-deploys` — any workflow that builds and pushes a production image or dispatches a deploy
 - `/splitting-oversized-modules` — splitting a Python module into a package, or deciding whether to propose splitting one before you work in it, including before you restructure code inside a module over roughly a thousand lines; propose, and land the move as a stacked base PR rather than inside your feature diff
-- `/auditing-llm-gateway-parity` — changing either gateway's auth, attribution, billing, endpoints, providers, models, routing, or metadata contract; reviewing a `services/llm-gateway` change; or refreshing `services/llm-gateway/PARITY.md`
-- `/finding-llm-gateway-migration-candidates` — finding, auditing, or ranking callers that could move from `services/llm-gateway` to `PostHog/ai-gateway`, including requests for the next or lowest-risk migration candidate
-- `/migrating-llm-gateway-callers` — adding an LLM gateway caller or migrating an existing caller from `services/llm-gateway` to `PostHog/ai-gateway`, including shared client and gateway setting changes made for that migration
+- `/calling-the-ai-gateway` — adding an AI gateway caller, or changing a caller's gateway credential, URL, headers, attribution or model, including a task profile whose sandbox runs mint a gateway token

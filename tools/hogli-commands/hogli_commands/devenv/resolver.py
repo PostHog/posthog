@@ -110,6 +110,7 @@ class ResolvedEnvironment:
     skip_autostart: set[str] = field(default_factory=set)  # units to include but not auto-start
     enable_autostart: set[str] = field(default_factory=set)  # units to enable autostart (override source)
     always_required: set[str] = field(default_factory=set)
+    unknown_excluded_units: list[str] = field(default_factory=list)  # exclusions that name no process
 
     def get_unit_list(self) -> list[str]:
         """Get sorted list of units for consistent output."""
@@ -236,6 +237,7 @@ class IntentResolver:
             skip_autostart=set(skip_autostart),
             enable_autostart=set(enable_autostart),
             always_required=set(self.intent_map.always_required),
+            unknown_excluded_units=sorted(excluded_set - set(self.registry.get_processes())),
         )
 
     def _intents_to_capabilities(self, intents: list[str]) -> set[str]:
