@@ -32,7 +32,8 @@ export function VisionHomeScene(): JSX.Element {
     const { emptyReason, feedItems } = useValues(highlightFeedLogic)
 
     return (
-        <SceneContent>
+        // Past this width the three feed columns grow cards taller than the screen, so the page stops widening.
+        <SceneContent className="mx-auto w-full max-w-[112rem]">
             <SceneTitleSection
                 name="Replay vision"
                 description="Set up AI scanners that automatically analyze new session recordings as they come in. Each result emits a queryable event."
