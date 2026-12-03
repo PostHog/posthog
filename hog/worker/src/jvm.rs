@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     node,
-    sources::read_source_file,
+    sources::{read_source_file, REFUSED_TOO_LARGE},
     upload::{content_hash, Container},
 };
 
@@ -86,6 +86,12 @@ fn read_source(path: &Path) -> Source {
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
         Err(reason) => return Source::Skipped(reason),
     };
+    // Each byte that is not valid UTF-8 becomes a three-byte replacement character, so the text
+    // can be larger than the file. A reader refuses the whole bundle when one source is over the
+    // limit, so the file is left out instead.
+    if content.len() > MAX_JVM_SOURCE_FILE_BYTES {
+        return Source::Skipped(REFUSED_TOO_LARGE.to_string());
+    }
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -460,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn a_large_file_is_skipped_and_a_file_that_is_not_utf8_is_kept() {
+    fn files_over_the_size_limit_are_skipped_and_a_file_that_is_not_utf8_is_kept() {
         let root = &scratch();
         let large = write_file(
             root,
@@ -469,11 +475,18 @@ mod tests {
         );
         let latin1 = root.join("Cafe.java");
         fs::write(&latin1, b"class Caf\xe9 {}\n").unwrap();
+        let expands = root.join("Expands.java");
+        fs::write(&expands, vec![0xe9; MAX_JVM_SOURCE_FILE_BYTES / 2]).unwrap();
         let kept = write_file(root, "Kept.java", "class Kept {}\n");
 
         let output = scratch();
         let bundled = bundle(
-            &[large, latin1.to_string_lossy().into_owned(), kept],
+            &[
+                large,
+                latin1.to_string_lossy().into_owned(),
+                expands.to_string_lossy().into_owned(),
+                kept,
+            ],
             Some(&output),
         )
         .unwrap();
@@ -489,11 +502,7 @@ mod tests {
             .iter()
             .map(|skip| skip.reason.as_str())
             .collect();
-        assert_eq!(reasons.len(), 1, "{reasons:?}");
-        assert!(
-            reasons[0].contains("exceeds the source file size limit"),
-            "{reasons:?}"
-        );
+        assert_eq!(reasons, ["exceeds the source file size limit"; 2]);
     }
 
     #[test]

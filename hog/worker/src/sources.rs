@@ -24,7 +24,7 @@ const MAX_DISAMBIGUATION_ROUNDS: usize = 10;
 
 const REFUSED_SYMLINK: &str = "path is a symlink";
 const REFUSED_NOT_A_FILE: &str = "not a regular file";
-const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
+pub(crate) const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
 
 // Short root-level names that Apple's linker writes as placeholder compile unit names for system
 // frameworks. They are not files, and they would drag the project prefix down to `/`.
