@@ -19,8 +19,10 @@ import type {
     BulkAddSuppressionsResultApi,
     BulkRemoveSuppressionsRequestApi,
     BulkRemoveSuppressionsResponseApi,
+    CheckDomainSetupApi,
     CodeEmailApi,
     CodeEmailSourceCandidatesApi,
+    DomainSetupCheckApi,
     EmailStatusApi,
     GenerateLinkRequestApi,
     ImportProviderOptionApi,
@@ -131,7 +133,7 @@ export const getMessagingSendPushCreateUrl = (projectId: string) => {
 }
 
 /**
- * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
+ * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope.
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreate = async (
@@ -840,6 +842,30 @@ export const messagingProviderImportsRetrieve = async (
     return apiMutator<ProviderImportRunApi>(getMessagingProviderImportsRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getMessagingProviderImportsDomainSetupCheckCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/messaging_provider_imports/domain_setup_check/`
+}
+
+/**
+ * Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
+ * suppressions and unsubscribes.
+ *
+ * A run executes outside the request, so a long provider list does not time out. Poll a run to show its progress.
+ * @summary Check which sending domains an import would add
+ */
+export const messagingProviderImportsDomainSetupCheckCreate = async (
+    projectId: string,
+    checkDomainSetupApi: CheckDomainSetupApi,
+    options?: RequestInit
+): Promise<DomainSetupCheckApi> => {
+    return apiMutator<DomainSetupCheckApi>(getMessagingProviderImportsDomainSetupCheckCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(checkDomainSetupApi),
     })
 }
 

@@ -539,19 +539,49 @@ def _detect_uv_project_test(path: str, project_dir: str, node_id: str | None = N
     )
 
 
+def _bun_test_script(package_json: Path) -> str | None:
+    """The name of the package.json script that runs `bun test`, if the package has one."""
+    try:
+        scripts = json.loads(package_json.read_text()).get("scripts", {})
+    except (json.JSONDecodeError, OSError):
+        return None
+    return next((name for name, command in scripts.items() if "bun test" in command), None)
+
+
+def _detect_bun_test(
+    file_only: str, package_json: Path, pkg_name: str, script: str, node_id: str | None = None
+) -> TestRunConfig:
+    pkg_dir = package_json.parent.relative_to(REPO_ROOT)
+    rel = str(PurePosixPath(file_only).relative_to(pkg_dir))
+    command = ["pnpm", f"--filter={pkg_name}", "run", script]
+    if rel != ".":
+        # Bun reads an argument without `./` as a name filter, not as a path.
+        command.append(f"./{rel}")
+    if node_id:
+        command.extend(["-t", node_id])
+    return TestRunConfig(
+        test_type="bun",
+        command=command,
+        description=f"Bun test (via {pkg_name} {script})",
+    )
+
+
 def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None) -> TestRunConfig:
     """Detect Jest test configuration by finding the nearest package.json.
 
-    Tests under products/ are collected by the root @posthog/frontend jest config (its
-    `roots` include ../products), which carries the path aliases and transforms they
-    rely on. The product's own package.json has no jest config, so route them to
-    @posthog/frontend; jest treats the path as a testPathPattern and matches it there.
+    Tests under products/ and common/esbuilder/ are collected by the root @posthog/frontend
+    jest config (its `roots` include both), which carries the path aliases and transforms they
+    rely on. Their own package.json has no jest config, so route them to @posthog/frontend;
+    jest treats the path as a testPathPattern and matches it there.
+
+    A package whose scripts run `bun test` uses `bun:test`, which Jest cannot run, so
+    its tests go to that script instead.
     """
     if _nested_vitest_root(file_only):
         return _detect_desktop_vitest(file_only, node_id)
     if _is_under(file_only, _MCP_ROOT):
         return _detect_mcp_vitest(file_only, node_id)
-    if file_only.startswith("products/"):
+    if file_only.startswith(("products/", "common/esbuilder/")):
         pkg_name: str | None = "@posthog/frontend"
     else:
         package_json = _find_nearest(file_only, "package.json")
@@ -560,6 +590,9 @@ def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None
         pkg_name = _parse_package_json_name(package_json)
         if not pkg_name:
             raise click.UsageError(f"No name field in {package_json.relative_to(REPO_ROOT)}")
+        bun_script = _bun_test_script(package_json)
+        if bun_script:
+            return _detect_bun_test(file_only, package_json, pkg_name, bun_script, node_id)
 
     command = ["pnpm", f"--filter={pkg_name}", "exec", "jest", file_only]
     if node_id:
@@ -641,7 +674,7 @@ def _detect_directory(dir_path: str) -> TestRunConfig:
 
     raise click.UsageError(
         f"Could not detect test type for directory: {dir_path}\n\n"
-        "Supported: Python, Jest, Playwright, Rust, Go, and product directories"
+        "Supported: Python, Jest, Bun, Playwright, Rust, Go, and product directories"
     )
 
 
@@ -820,6 +853,13 @@ def _run_grouped(detected: list[tuple[str, TestRunConfig]], extra_args: list[str
                 command = cfg.command[:-1] + [c.command[-1] for c in configs]
                 click.secho(f"Running {len(configs)} Python test file(s) ({cfg.description})...", fg="cyan")
                 _run(command + extra_args, env=cfg.env_or_none, cwd=cfg.cwd)
+        elif test_type == "bun":
+            targets_by_script: dict[tuple[str, ...], list[str]] = {}
+            for _, cfg in entries:
+                targets_by_script.setdefault(tuple(cfg.command[:-1]), []).append(cfg.command[-1])
+            for script_command, targets in targets_by_script.items():
+                click.secho(f"Running {len(targets)} Bun test file(s) ({script_command[1]})...", fg="cyan")
+                _run([*script_command, *targets, *extra_args])
         else:
             # Go runs a whole package per file, so every test file of one package detects the same command.
             already_run: set[tuple[tuple[str, ...], Path | None]] = set()
@@ -999,7 +1039,7 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
     help=(
         "Auto-detect test type and run the correct test runner.\n\n"
         "Accepts files, directories, and pytest node IDs. Detects Python "
-        "(pytest), Jest, Playwright, Rust (cargo test), Go (go test), and "
+        "(pytest), Jest, Bun, Playwright, Rust (cargo test), Go (go test), and "
         "product directories (the pytest command CI runs, then the product's other tests, such as Jest and Go; "
         "extra arguments go to pytest only) "
         "based on file extension or directory context.\n\n"
@@ -1011,6 +1051,7 @@ def _run_watch(file_path: str, extra_args: list[str]) -> None:
         "  hogli test posthog/api/test/test_user.py --watch                  # re-run on changes\n"
         "  hogli test frontend/src/lib/utils.test.ts                         # single Jest file\n"
         '  hogli test "frontend/src/lib/utils.test.ts::my test name"         # Jest by name pattern\n'
+        "  hogli test hog/src/core/paths.test.ts                             # Bun test in hog\n"
         "  hogli test playwright/e2e/sql-editor.spec.ts                      # Playwright spec\n"
         "  hogli test cli/src/utils/throttler.rs                             # single Rust module\n"
         "  hogli test cli/src/utils/throttler.rs::test_create                # single Rust test\n"

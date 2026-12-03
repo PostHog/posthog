@@ -55,10 +55,10 @@ The loader records and reads `append_run_in_progress` and `replace_scope_run_uui
 
 - **A new load behavior is a generic write instruction that the extractor sets.** The loader never branches on a source type, a vendor or a schema name. `replace_scope` is the model: the extractor decides which rows a run replaces, and the loader only deletes and appends.
 - **Source concerns stay in the extractor, CDC included.** The order of changes, delete handling and position tracking are source concerns.
-- **Existing exceptions are debt.** In `load/processor.py`:
-  - It imports from `cdc/` for delete enrichment, position resolution, SCD2 history and CDC metrics, and it reads the schema's `keeps_history` and `cdc_table_mode`.
-  - It deletes consumed webhook files.
-  - `_promote_staged_cursor` looks up the source class (`SourceRegistry`) to merge cursors with `merge_cursor_payloads`.
+- **Existing exceptions are debt.** In `load/`:
+  - `cdc_rows.py`, `batch_write.py`, `partial_loading.py` and `cursor_promotion.py` import from `cdc/` for delete enrichment, position resolution, SCD2 history, companion tables and CDC metrics. `cursor_promotion.py` reads the schema's `keeps_history` and `cdc_table_mode`, and `cdc_rows.py` reads `cdc_table_mode`.
+  - `run_completion.py` deletes consumed webhook files.
+  - `promote_staged_cursor` in `cursor_promotion.py` looks up the source class (`SourceRegistry`) to merge cursors with `merge_cursor_payloads`.
 
   Do not add to these. When you change one, move the source part to the extractor, or turn it into a generic write instruction.
 

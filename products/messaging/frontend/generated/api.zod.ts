@@ -193,7 +193,7 @@ export const MessagingSendEmailCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
+ * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope.
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreateBodyDistinctIdMax = 400
@@ -718,6 +718,30 @@ export const MessagingProviderImportsCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Values for the provider's `settings`, by setting key, from the `providers` endpoint. A setting with a null `default` is required, such as Mailgun's `region`."
         ),
+})
+
+/**
+ * Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
+ * suppressions and unsubscribes.
+ *
+ * A run executes outside the request, so a long provider list does not time out. Poll a run to show its progress.
+ * @summary Check which sending domains an import would add
+ */
+export const messagingProviderImportsDomainSetupCheckCreateBodyApiKeyMax = 512
+
+export const MessagingProviderImportsDomainSetupCheckCreateBody = /* @__PURE__ */ zod.object({
+    provider: zod
+        .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp'])
+        .describe(
+            '\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp'
+        )
+        .describe(
+            'The provider to import from.\n\n\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp'
+        ),
+    api_key: zod
+        .string()
+        .max(messagingProviderImportsDomainSetupCheckCreateBodyApiKeyMax)
+        .describe("The provider's API key, the same one you'd start the import with. It isn't stored."),
 })
 
 /**
