@@ -2524,6 +2524,13 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
                 _compile_conversion(data["config"]["goal"], self.context, strict)
+                # Compiling drops entries that name no event, which can leave nothing to convert on.
+                if data["config"]["metric"] == "conversion" and not (
+                    data["config"]["goal"]["events"] or data["config"]["goal"].get("filters")
+                ):
+                    raise serializers.ValidationError(
+                        {"config": {"goal": "A conversion metric needs a goal with an event or a property."}}
+                    )
             return data
 
         trigger_is_function = False
@@ -7110,7 +7117,8 @@ class HogFlowViewSet(
                 provision_sandbox_sender(self.team, cast(User, request.user))
             return self._validate_locked_content(
                 state,
-                {"actions": new_actions},
+                # The edges come along so a staged draft's steps are checked against the draft's own wiring.
+                {"actions": new_actions, "edges": base_edges},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),
             )

@@ -361,6 +361,7 @@ class TestHogFlowTemplateAPI(APIBaseTest):
                 "actions__1__type",
                 "PostHog test sender",
             ),
+            ("ab_test_step", "ab_test", "template-test-defaults", "actions__1__type", "A/B test step"),
         ]
     )
     def test_template_action_validation(

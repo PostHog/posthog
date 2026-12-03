@@ -86,6 +86,11 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": "invalid"}]})),
                 "Expected an object of filters",
             ),
+            (
+                "goal_event_naming_nothing",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {}}]})),
+                "needs a goal",
+            ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
