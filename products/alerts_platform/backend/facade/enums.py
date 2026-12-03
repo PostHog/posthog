@@ -29,6 +29,15 @@ class PlatformAlertKind(LabeledStrEnum):
     APPEARANCE = "appearance", "Appearance"
 
 
+class ManagedClient(LabeledStrEnum):
+    """A declarative client that manages alerts from outside PostHog, keyed in `managed_via`.
+
+    Each value is the `posthog.event_usage.EventSource` value of the client's requests.
+    """
+
+    TERRAFORM = "terraform", "Terraform"
+
+
 class PlatformAlertOwner(LabeledStrEnum):
     """The one stack that evaluates and delivers an alert, and the only one that writes it."""
 

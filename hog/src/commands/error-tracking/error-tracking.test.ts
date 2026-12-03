@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, mock, test } from 'bun:test'
 import {
     chmodSync,
     cpSync,
@@ -14,12 +14,14 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 
-import { EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import * as providers from '@/ci/providers/registry'
+import { EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import { TelemetryBatch } from '@/core/telemetry'
 import { contentHash, SymbolDataType } from '@/error-tracking/container'
 import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
 import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
-import { runHog, TEST_CREDENTIALS } from '@/testing'
+import { FAKE_WORKLOAD_PROVIDER, type HogRun, runHog, TEST_CREDENTIALS } from '@/testing'
 
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
@@ -32,6 +34,28 @@ function project(files: Record<string, string>): string {
         writeFileSync(join(folder, path), contents)
     }
     return folder
+}
+
+mock.module('@/ci/providers/registry', () => ({ ...providers, WORKLOAD_PROVIDERS: [FAKE_WORKLOAD_PROVIDER] }))
+afterAll(() => {
+    mock.module('@/ci/providers/registry', () => providers)
+})
+
+const IN_FAKE_CI = { FAKE_CI: 'true', FAKE_CI_TOKEN: 'eyJoZWFkZXIi.eyJwYXlsb2FkIi.c2lnbmF0dXJl', HOG_PROJECT_ID: '7' }
+const WORKLOAD_EXCHANGE = {
+    access_token: 'eyJ3b3JrbG9hZCI.eyJ0b2tlbiI.c2lnbmVk',
+    token_type: 'Bearer',
+    expires_in: 600,
+    scope: 'error_tracking:write',
+}
+
+const TELEMETRY = 'https://us.i.posthog.com/batch/'
+
+function exception(result: HogRun): unknown {
+    return result.requests
+        .filter((request) => request.url === TELEMETRY)
+        .flatMap((request) => TelemetryBatch.parse(request.body).batch)
+        .find((event) => event.event === '$exception')?.properties
 }
 
 const UploadOutput = z.looseObject({
@@ -776,7 +800,11 @@ describe('hog error-tracking upload', () => {
             env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
             cwd: folder,
             useDisk: true,
+            telemetryToken: 'phc_test',
             respond: (url) => {
+                if (url === TELEMETRY) {
+                    return { status: 200, body: {} }
+                }
                 if (url.endsWith('/bulk_check_upload')) {
                     return { status: 200, body: { chunk_ids_to_upload: ['map-1'] } }
                 }
@@ -789,11 +817,61 @@ describe('hog error-tracking upload', () => {
 
         expect(result.exitCode).toBe(EXIT_FAILURE)
         expect(result.error()).toMatchObject({
-            code: 'upload_failed',
+            code: 'upload_start_failed',
+            http_status: status,
             message: `PostHog didn't start the upload: PostHog answered ${status} for /api/projects/7/error_tracking/symbol_sets/bulk_start_upload${ending}`,
         })
         expect(result.stderr + result.stdout).not.toContain('BODY_SECRET')
+        const event = exception(result)
+        expect(event).toMatchObject({
+            $exception_fingerprint: `hog:error-tracking upload:upload_start_failed:${status}`,
+            error_code: 'upload_start_failed',
+            http_status: status,
+        })
+        expect(JSON.stringify(event)).not.toContain('BODY_SECRET')
     })
+
+    test.each([
+        ['a refused lookup', TEST_CREDENTIALS, 403, 404, 'access_denied', 403, 'Settings > Personal API keys'],
+        ['a lookup refused to a CI job', IN_FAKE_CI, 403, 404, 'access_denied', 403, 'trusted workload policy'],
+        ['a refused creation', TEST_CREDENTIALS, 404, 401, 'access_denied', 401, 'hog auth status'],
+        ['a failed lookup', TEST_CREDENTIALS, 500, 404, 'release_lookup_failed', 500, undefined],
+        ['a failed creation', TEST_CREDENTIALS, 404, 502, 'release_create_failed', 502, undefined],
+    ])(
+        'release: %s fails as %s with its HTTP status',
+        async (_name, credentials, lookupStatus, createStatus, code, status, hint) => {
+            const result = await runHog(['et', 'release', '--release-name', 'app', '--release-version', '1.0.0'], {
+                env: { ...credentials, CLAUDECODE: '1' },
+                cwd: project({}),
+                useDisk: true,
+                telemetryToken: 'phc_test',
+                respond: (url) => {
+                    if (url === TELEMETRY) {
+                        return { status: 200, body: {} }
+                    }
+                    if (url.endsWith('/oauth/token/')) {
+                        return { status: 200, body: WORKLOAD_EXCHANGE }
+                    }
+                    if (url.includes('/error_tracking/releases/hash/')) {
+                        return { status: lookupStatus, body: { detail: 'Refused.' } }
+                    }
+                    return { status: createStatus, body: { detail: 'Refused.' } }
+                },
+            })
+
+            expect(result.exitCode).toBe(code === 'access_denied' ? EXIT_NEEDS_PERSON : EXIT_FAILURE)
+            expect(result.error()).toMatchObject({
+                code,
+                http_status: status,
+                ...(hint && { hint: expect.stringContaining(hint) }),
+            })
+            expect(exception(result)).toMatchObject({
+                $exception_fingerprint: `hog:error-tracking release:${code}:${status}`,
+                error_code: code,
+                http_status: status,
+            })
+        }
+    )
 
     function dsymWithBadChecksum(): Buffer {
         const archive = writeZip({ dwarf: 'not really dwarf, but bytes all the same' })
@@ -874,6 +952,36 @@ describe('hog error-tracking upload', () => {
         expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
     })
 
+    type StorageReply = () => { status: number; body: unknown }
+
+    function uploadThroughStorage(target: Record<string, unknown>, storageReply: StorageReply): Promise<HogRun> {
+        const folder = project({
+            'posthog.json': JSON.stringify({ errorTracking: { sources: [{ path: 'build', mapId: 'map-1' }] } }),
+            'build/mapping.txt': SMALL_MAPPING,
+        })
+        return runHog(['et', 'upload'], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+            telemetryToken: 'phc_test',
+            respond: (url) => {
+                if (url === TELEMETRY) {
+                    return { status: 200, body: {} }
+                }
+                if (url.startsWith('https://storage.example.com/')) {
+                    return storageReply()
+                }
+                if (url.endsWith('/bulk_check_upload')) {
+                    return { status: 200, body: { chunk_ids_to_upload: ['map-1'] } }
+                }
+                if (url.endsWith('/bulk_start_upload')) {
+                    return { status: 200, body: { id_map: { 'map-1': { ...target, symbol_set_id: 'set-1' } } } }
+                }
+                return { status: 404, body: { detail: 'Not found.' } }
+            },
+        })
+    }
+
     test.each([
         [
             'a presigned PUT',
@@ -898,41 +1006,48 @@ describe('hog error-tracking upload', () => {
     ])(
         'an object storage error on %s keeps the presigned credentials out of the error',
         async (_name, target, storageError, summary) => {
-            const folder = project({
-                'posthog.json': JSON.stringify({ errorTracking: { sources: [{ path: 'build', mapId: 'map-1' }] } }),
-                'build/mapping.txt': SMALL_MAPPING,
-            })
-
-            const result = await runHog(['et', 'upload'], {
-                env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
-                cwd: folder,
-                useDisk: true,
-                respond: (url) => {
-                    if (url.startsWith('https://storage.example.com/')) {
-                        return { status: 403, body: storageError }
-                    }
-                    if (url.endsWith('/bulk_check_upload')) {
-                        return { status: 200, body: { chunk_ids_to_upload: ['map-1'] } }
-                    }
-                    if (url.endsWith('/bulk_start_upload')) {
-                        return { status: 200, body: { id_map: { 'map-1': { ...target, symbol_set_id: 'set-1' } } } }
-                    }
-                    return { status: 404, body: { detail: 'Not found.' } }
-                },
-            })
+            const result = await uploadThroughStorage(target, () => ({ status: 403, body: storageError }))
 
             expect(result.exitCode).toBe(EXIT_FAILURE)
             expect(result.error()).toMatchObject({
-                code: 'upload_failed',
+                code: 'storage_upload_failed',
+                http_status: 403,
                 message: expect.stringContaining(
                     `Object storage answered 403 for https://storage.example.com/symbolsets/chunk (${summary}).`
                 ),
             })
+            const event = exception(result)
+            expect(event).toMatchObject({
+                $exception_fingerprint: 'hog:error-tracking upload:storage_upload_failed:403',
+                error_code: 'storage_upload_failed',
+                http_status: 403,
+            })
+            expect(JSON.stringify(event)).not.toContain('storage.example.com')
             for (const secret of ['ASIAEXAMPLEKEYID', 'SESSIONTOKEN', 'SIGNATURE']) {
                 expect(result.stderr + result.stdout).not.toContain(secret)
+                expect(JSON.stringify(event)).not.toContain(secret)
             }
         }
     )
+
+    test('object storage that never answers fails as storage_unreachable, with no HTTP status', async () => {
+        const target = { presigned_put_url: 'https://storage.example.com/symbolsets/chunk?X-Amz-Signature=SIGNATURE' }
+        const result = await uploadThroughStorage(target, () => {
+            throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' })
+        })
+
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({
+            code: 'storage_unreachable',
+            message: "hog couldn't upload a symbol set: Connection reset",
+        })
+        expect(result.error()).not.toHaveProperty('http_status')
+        expect(exception(result)).toMatchObject({
+            $exception_fingerprint: 'hog:error-tracking upload:storage_unreachable',
+            error_code: 'storage_unreachable',
+            http_status: null,
+        })
+    })
 
     test.each([
         ['...dSYM', 'linux', 'symbol_set'],

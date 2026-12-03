@@ -135,6 +135,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetSearch,
     PromptSetSearchDetail,
     PromptSetSearchPrompt,
+    PromptSetTopicBrandPrompts,
     PromptSetTopicCounts,
     PromptStats,
     PromptSuggestionJob,
@@ -1160,7 +1161,7 @@ def get_prompt_set_rankings(
         team_id,
         # The name changes with the fields of `PromptSetRankings`, because its rows load their fields by position, so a
         # result stored by a release with other fields would load shifted ones.
-        "rankings_v2",
+        "rankings_v3",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: rankings.get_rankings(
             team_id,
@@ -1169,6 +1170,57 @@ def get_prompt_set_rankings(
             window=window,
             scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
         ),
+        refresh=refresh,
+    )
+
+
+def get_prompt_set_topic_brand_prompts(
+    team_id: int,
+    *,
+    topic: str,
+    domain: str,
+    timezone_name: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branded: BrandedSegment = BrandedSegment.ALL,
+    engine: str | None = None,
+    rankings_topic: str | None = None,
+    current_prompts: bool = False,
+    refresh: bool = False,
+) -> PromptSetTopicBrandPrompts:
+    """The prompts behind one cell of the rankings' topic matrix: `topic`'s prompts with the project's visibility
+    and mention order next to the ranked brand on `domain`. `rankings_topic` and `current_prompts` are the filters of
+    the rankings the matrix came from, so the same checks count and the same brands count ahead. Raises
+    InvalidDateRangeError, and BrandNotFoundError when `domain` is not ranked."""
+    window = _window(timezone_name, date_from, date_to)
+
+    def compute() -> PromptSetTopicBrandPrompts:
+        # Read inside the compute, so a brand edit that bumps the version mid-read leaves this result under the
+        # old version instead of storing the old brands under the new one.
+        ranked = get_prompt_set_rankings(
+            team_id,
+            timezone_name=timezone_name,
+            date_from=date_from,
+            date_to=date_to,
+            branded=branded,
+            engine=engine,
+            topic=rankings_topic,
+            current_prompts=current_prompts,
+        )
+        return rankings.get_topic_brand_prompts(
+            team_id,
+            rankings=ranked,
+            target_domains=catalog.own_domains(team_id),
+            domain=domain,
+            window=window,
+            scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
+        )
+
+    return stored_result(
+        team_id,
+        "topic_brand_prompts",
+        (*_window_key(timezone_name, window, branded, engine, rankings_topic, current_prompts), topic, domain),
+        compute,
         refresh=refresh,
     )
 

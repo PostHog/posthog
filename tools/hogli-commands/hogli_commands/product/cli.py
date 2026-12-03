@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import click
 
-from .baseline import regenerate_baseline as do_regenerate_baseline
 from .lint import lint_all_products, lint_owners, lint_product
 from .maturity import generate_codegen_report, generate_detail, generate_report, score_all_products, score_product
 from .scaffold import bootstrap_product
@@ -64,19 +63,17 @@ def cmd_bootstrap(
 @click.argument("name", required=False)
 @click.option("--all", "lint_all", is_flag=True, help="Lint all products")
 @click.option(
-    "--regenerate-baseline",
-    is_flag=True,
-    help="Rewrite products/isolation_baseline.txt from the current tree (adding a line needs DevEx review)",
+    "--base",
+    default=None,
+    help="With --all: the commit the isolation check compares against. Fails when git cannot resolve or read it. "
+    "Default: the merge base with origin/master, skipped when that is missing",
 )
-def cmd_lint(name: str | None, lint_all: bool, regenerate_baseline: bool) -> None:
-    if regenerate_baseline:
-        if name or lint_all:
-            raise click.UsageError("--regenerate-baseline takes no product name and does not combine with --all")
-        do_regenerate_baseline()
-        return
+def cmd_lint(name: str | None, lint_all: bool, base: str | None) -> None:
+    if base is not None and not lint_all:
+        raise click.UsageError("--base only combines with --all")
 
     if lint_all:
-        lint_all_products()
+        lint_all_products(base)
         return
 
     if not name:
