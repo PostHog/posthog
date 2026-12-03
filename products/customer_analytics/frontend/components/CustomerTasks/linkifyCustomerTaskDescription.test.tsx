@@ -23,6 +23,22 @@ describe('linkifyCustomerTaskDescription', () => {
             [{ to: 'https://posthog.com/docs', label: 'https://posthog.com/docs' }],
         ],
         [
+            'keeps balanced parentheses in a bare URL',
+            'see https://en.wikipedia.org/wiki/Function_(mathematics).',
+            [
+                {
+                    to: 'https://en.wikipedia.org/wiki/Function_(mathematics)',
+                    label: 'https://en.wikipedia.org/wiki/Function_(mathematics)',
+                },
+            ],
+        ],
+        [
+            'strips an unmatched closing parenthesis from a bare URL',
+            '(see https://posthog.com/docs)',
+            [{ to: 'https://posthog.com/docs', label: 'https://posthog.com/docs' }],
+        ],
+        ['does not link a scheme with no host', 'https://. and https://)', []],
+        [
             'uses the label of a Slack-style link',
             'see <https://us.posthog.com/project/2/tasks|us.posthog.com/project/…/tasks>',
             [{ to: 'https://us.posthog.com/project/2/tasks', label: 'us.posthog.com/project/…/tasks' }],
@@ -36,6 +52,10 @@ describe('linkifyCustomerTaskDescription', () => {
         ['leaves plain text alone', 'Just a note', []],
     ])('%s', (_name, description, expected) => {
         expect(links(description)).toEqual(expected)
+    })
+
+    it('scans a run of unclosed Slack-style openers in linear time', () => {
+        expect(links('<https://a|'.repeat(32000))).toHaveLength(32000)
     })
 
     it('keeps the text around links', () => {
