@@ -6364,6 +6364,7 @@ receiver-direction	products.product_tours.backend.models.ProductTour	core	postho
 receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.remote_config	1
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
+removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
 reverse-accessor	posthog.models.integration.model.Integration	posthog.session_recordings.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
