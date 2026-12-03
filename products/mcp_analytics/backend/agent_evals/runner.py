@@ -36,9 +36,9 @@ SYSTEM_PROMPT = (
 )
 MAX_TOKENS = 16_000
 TOOL_CALL_TIMEOUT = timedelta(seconds=60)
-# A header value this short, such as a project id or a flag, is no credential, and hiding it
-# everywhere it appears would corrupt the tool results the agent reads.
-MIN_CREDENTIAL_LENGTH = 8
+# Headers known to carry no credential. Hiding a project id or a flag everywhere it appears would
+# corrupt the tool results the agent reads, and every other header may carry one, however short.
+PUBLIC_HEADERS = frozenset({"user-agent", "x-posthog-project-id", "x-posthog-split-writes"})
 CLIENT_INFO = Implementation(name="mcp-eval-agent", version="0.0.0")
 
 
@@ -208,13 +208,35 @@ def describe_failure(error: Exception, config: RunConfig) -> str:
 
 
 def _redact(text: str, config: RunConfig) -> str:
+    # A path on the server can carry a capability, in whatever form the server quotes it.
+    server = _authority(config.url)
+    text = _URL.sub(lambda match: _cut_to_origin_on(server, match.group(0)), text)
     # A server can quote a credential without its scheme, so "Bearer abc" hides "abc" as well.
-    quoted = {secret for value in config.headers.values() for secret in (value, value.rpartition(" ")[2])}
+    quoted = {
+        secret
+        for name, value in config.headers.items()
+        if name.lower() not in PUBLIC_HEADERS
+        for secret in (value, value.partition(" ")[2])
+        if secret
+    }
     # Longest first, so one value cannot break up a longer one that contains it.
     for secret in sorted(quoted, key=len, reverse=True):
-        if len(secret) >= MIN_CREDENTIAL_LENGTH:
-            text = text.replace(secret, "[redacted]")
+        text = text.replace(secret, "[redacted]")
     return text
+
+
+def _cut_to_origin_on(server: str, url: str) -> str:
+    try:
+        return server_origin(url) if _authority(url) == server else url
+    # Tool results are free text, and a URL the parser rejects cannot name the server.
+    except ValueError:
+        return url
+
+
+def _authority(url: str) -> str:
+    parts = urlsplit(url)
+    default_port = {"http": ":80", "https": ":443"}.get(parts.scheme.lower(), "")
+    return parts.netloc.rpartition("@")[2].lower().removesuffix(default_port)
 
 
 def _describe(error: Exception) -> str:

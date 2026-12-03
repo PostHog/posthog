@@ -37,11 +37,13 @@ CONFIG = RunConfig(
     effort="medium",
     max_turns=3,
 )
-API_KEY, TOKEN = "key-12345678", "tok-a4-example-456"
+SERVER_URL = "https://mcp.example.com/mcp/cap-secret"
+API_KEY, SHORT_KEY, TOKEN = "key-12345678", "s3cr3t7", "tok-s3cr3t7-456"
 CREDENTIAL_HEADERS = {
-    "X-Example-Project": "4",
+    "x-posthog-project-id": "2",
     "User-Agent": "eval runner a",
     "X-Api-Key": API_KEY,
+    "X-Short-Key": SHORT_KEY,
     "Authorization": f"Bearer {TOKEN}",
 }
 ANSWERED = AgentTrial(
@@ -67,19 +69,20 @@ class TestRunnerBoundaries(SimpleTestCase):
             ),
             ("header_value", f"rejected X-Api-Key {API_KEY}", "rejected X-Api-Key [redacted]"),
             ("credential_with_its_scheme", f"rejected Bearer {TOKEN}", "rejected [redacted]"),
-            # The token holds the project id and the last word of the user agent, which come first.
+            # The token holds the short key, which must not break it up.
             ("credential_without_its_scheme", f"invalid token {TOKEN}", "invalid token [redacted]"),
-            ("a_value_too_short_to_be_a_credential", "status 4 on a retry", "status 4 on a retry"),
+            ("a_short_credential", f"rejected X-Short-Key {SHORT_KEY}", "rejected X-Short-Key [redacted]"),
+            (
+                "a_public_header_value",
+                "status 2 on a retry from eval runner a",
+                "status 2 on a retry from eval runner a",
+            ),
         ]
     )
     def test_recorded_failures_carry_neither_a_path_nor_a_header_value(
         self, _name: str, message: str, expected: str
     ) -> None:
-        config = dataclasses.replace(
-            CONFIG,
-            url="https://mcp.example.com/mcp/cap-secret",
-            headers=CREDENTIAL_HEADERS,
-        )
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
 
         assert runner.describe_failure(ConnectionError(message), config) == expected
 
@@ -294,10 +297,27 @@ class TestToolAllowlist(SimpleTestCase):
         assert reached == ["exec-read"]
         assert [outcome.is_error for outcome in outcomes] == [True, False]
 
-    def test_a_credential_a_tool_returns_never_reaches_the_agent(self) -> None:
+    @parameterized.expand(
+        [
+            ("a_credential", f"2 flags for {TOKEN}", "2 flags for [redacted]"),
+            ("a_short_credential", f"key {SHORT_KEY} accepted", "key [redacted] accepted"),
+            ("the_endpoint_path", f"Endpoint failed: {SERVER_URL}", "Endpoint failed: https://mcp.example.com"),
+            (
+                "the_endpoint_quoted_differently",
+                "see HTTPS://MCP.Example.com:443/mcp/cap%2Dsecret",
+                "see https://MCP.Example.com:443",
+            ),
+            ("a_link_to_another_host", "see https://us.posthog.com/project/2/flags", None),
+            ("a_link_to_another_port", "see https://mcp.example.com:8010/project/2/flags", None),
+            ("a_malformed_url", "see http://[oops", None),
+        ]
+    )
+    def test_a_credential_a_tool_returns_never_reaches_the_agent(
+        self, _name: str, text: str, expected: str | None
+    ) -> None:
         class Session(_Catalog):
             async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
-                return CallToolResult(content=[TextContent(type="text", text=f"4 flags for {TOKEN}")])
+                return CallToolResult(content=[TextContent(type="text", text=text)])
 
         @asynccontextmanager
         async def session(config: RunConfig) -> AsyncIterator[tuple[Session, None]]:
@@ -309,12 +329,12 @@ class TestToolAllowlist(SimpleTestCase):
             outcomes.append(await deps.call_tool("exec-read", {}))
             return ANSWERED
 
-        config = dataclasses.replace(CONFIG, headers=CREDENTIAL_HEADERS)
+        config = dataclasses.replace(CONFIG, url=SERVER_URL, headers=CREDENTIAL_HEADERS)
         offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
         with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
             asyncio.run(runner._run_scenario(config, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
 
-        assert [outcome.text for outcome in outcomes] == ["4 flags for [redacted]"]
+        assert [outcome.text for outcome in outcomes] == [expected or text]
 
 
 class TestRunCommandTools(SimpleTestCase):
