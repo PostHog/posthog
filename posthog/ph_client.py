@@ -103,6 +103,12 @@ _RESET_QUERY = re.compile(
     rf"{_URL_SEPARATOR}(?:reset|reset_2fa){_URL_SEPARATOR}{_UUID}{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*", re.IGNORECASE
 )
 _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
+# Provisioning deep links are server-side login routes, so the frontend mirror has no copy of this pattern.
+_PROVISIONING_LOGIN_QUERY = re.compile(
+    rf"{_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}partners{_URL_SEPARATOR}stripe){_URL_SEPARATOR}login"
+    rf"{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*",
+    re.IGNORECASE,
+)
 
 
 def _redact_query_token(query: re.Match[str]) -> str:
@@ -120,11 +126,12 @@ _SENSITIVE_URL_SEGMENTS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[s
         r"\1:token",
     ),
     (_RESET_QUERY, _redact_query_token),
+    (_PROVISIONING_LOGIN_QUERY, _redact_query_token),
     (re.compile(rf"({_URL_SEPARATOR}signup{_URL_SEPARATOR}){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
     # Invite signup passes the invite id to social login in the query.
     (re.compile(rf"((?:\?|&|%3F|%26)invite_id(?:=|%3D)){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
 )
-_MAY_HOLD_SENSITIVE_URL = re.compile(r"reset|verify_email|signup|invite_id", re.IGNORECASE)
+_MAY_HOLD_SENSITIVE_URL = re.compile(r"reset|verify_email|signup|invite_id|login", re.IGNORECASE)
 
 
 def _redact_sensitive_urls(value: Any) -> Any:

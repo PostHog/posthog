@@ -8,7 +8,7 @@ from parameterized import parameterized
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX
-from ee.api.agentic_provisioning.test.base import ProvisioningTestBase
+from ee.api.agentic_provisioning.test.base import ProvisioningTestBase, UnreachableCache
 
 
 class TestDeepLinks(ProvisioningTestBase):
@@ -154,6 +154,16 @@ class TestAgenticLogin(ProvisioningTestBase):
         res = self.client.get(f"/agentic/login?token={token}")
         assert res.status_code == 302
         assert res["Location"] == f"/project/{self.team.id}"
+
+    def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
+        with (
+            patch("ee.api.agentic_provisioning.views.deep_links.provisioning_cache", UnreachableCache()),
+            patch("ee.api.agentic_provisioning.views.deep_links.capture_exception") as capture,
+        ):
+            res = self.client.get("/agentic/login?token=unspent_login_token")
+        assert res["Location"] == "/?error=service_unavailable"
+        capture.assert_called_once()
+        assert "unspent_login_token" not in str(capture.call_args)
 
     def test_valid_token_creates_session(self):
         token = self._create_deep_link_token()

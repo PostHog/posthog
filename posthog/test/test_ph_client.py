@@ -427,6 +427,8 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "nested": {"urls": [f"/api/reset_2fa/{USER_UUID}/?token={RESET_TOKEN}"]},
                 "social_login": f"/login/google-oauth2/?invite_id={INVITE_ID}",
                 "long_query": f"/api/reset/{USER_UUID}/?x={'a' * 300}&token={RESET_TOKEN}",
+                "agentic_login": f"https://us.posthog.com/agentic/login?token={RESET_TOKEN}&team_id=2",
+                "stripe_login": f"/api/partners/stripe/login?team_id=2&token={RESET_TOKEN}",
                 "kept": 1,
             },
         }
@@ -443,6 +445,8 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "nested": {"urls": [f"/api/reset_2fa/{USER_UUID}/?token=:token"]},
                 "social_login": "/login/google-oauth2/?invite_id=:id",
                 "long_query": f"/api/reset/{USER_UUID}/?x={'a' * 300}&token=:token",
+                "agentic_login": "https://us.posthog.com/agentic/login?token=:token&team_id=2",
+                "stripe_login": "/api/partners/stripe/login?team_id=2&token=:token",
                 "kept": 1,
             },
         )

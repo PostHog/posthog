@@ -9,6 +9,7 @@ from parameterized import parameterized
 
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
+from ee.api.agentic_provisioning.test.base import UnreachableCache
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
@@ -23,6 +24,16 @@ class TestDeepLinks(StripeProvisioningTestBase):
             {"user_id": self.user.id, "team_id": self.team.id},
             timeout=600,
         )
+
+    def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
+        with (
+            patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()),
+            patch("ee.partners.stripe.api.provisioning.login.capture_exception") as capture,
+        ):
+            res = self.client.get(f"{LOGIN_URL}?token=unspent_login_token")
+        assert res["Location"] == "/?error=service_unavailable"
+        capture.assert_called_once()
+        assert "unspent_login_token" not in str(capture.call_args)
 
     def test_deep_link_logs_the_user_in_via_agentic_login(self):
         token = self._get_bearer_token()

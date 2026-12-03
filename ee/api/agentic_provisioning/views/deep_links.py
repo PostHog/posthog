@@ -148,7 +148,7 @@ def agentic_login(request: Any) -> HttpResponseBase:
     try:
         link_data = provisioning_cache.get(cache_key)
     except Exception:
-        capture_exception(additional_properties={"cache_key": cache_key})
+        capture_exception(additional_properties={"step": "agentic_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
 
     if link_data is None:

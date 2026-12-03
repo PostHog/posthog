@@ -19,6 +19,7 @@ from django.utils import timezone
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django_redis.cache import RedisCache
+from django_redis.exceptions import ConnectionInterrupted
 from rest_framework.test import APIClient
 
 from posthog.api.oauth.client_assertion import (
@@ -143,6 +144,11 @@ class ConcurrentRedeemAfterRead:
 
     def delete(self, key: str) -> bool:
         return provisioning_cache.delete(key)
+
+
+class UnreachableCache:
+    def get(self, key: str) -> Any:
+        raise ConnectionInterrupted("redis is down")
 
 
 class ProvisioningTestBase(APIBaseTest):
