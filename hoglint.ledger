@@ -2312,6 +2312,7 @@ level:isolated	product_analytics	1
 level:isolated	release	1
 level:isolated	review_hog	1
 level:isolated	security	1
+level:isolated	session_replay	1
 level:isolated	stamphog	1
 level:isolated	streamlit_apps	1
 level:isolated	subscriptions	1
@@ -3711,7 +3712,7 @@ presentation-uses-facade	products.dashboards.backend.presentation.views.dashboar
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_tile	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.dashboards.backend.models.dashboard_widget	1
 presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.product_analytics.backend.presentation.insight	1
-presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.session_replay.backend.presentation.session_recording_api	1
+presentation-uses-facade	products.dashboards.backend.presentation.views.dashboard	products.session_replay.backend.api.session_recording_api	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.serializers	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.data_quality.backend.presentation.views	1
 presentation-uses-facade	products.data_warehouse.backend.presentation.views.data_warehouse	products.managed_warehouse.backend.presentation.views	1
@@ -3814,27 +3815,6 @@ presentation-uses-facade	products.pulse.backend.routes	products.pulse.backend.ap
 presentation-uses-facade	products.reminders.backend.routes	products.reminders.backend.api.reminder	1
 presentation-uses-facade	products.replay_vision.backend.routes	products.replay_vision.backend.api	1
 presentation-uses-facade	products.revenue_analytics.backend.routes	products.revenue_analytics.backend.api	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.ai_data.ai_regex_prompts	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.ai_data.ai_regex_schema	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.models.session_recording	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.models.session_recording_event	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.combine_session_ids_for_filtering	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.console_logs	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.session_recording_list_from_query	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.session_replay_events	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.queries.sub_queries.events_subquery	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.errors	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.recording_api_client	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.replay_blocks_jwt	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.recordings.replay_proxy_jwt	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.session_recording_v2_service	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_api	products.session_replay.backend.utils	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_external_reference_api	products.session_replay.backend.models.session_recording	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_external_reference_api	products.session_replay.backend.models.session_recording_external_reference	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.data_retention	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.models	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.models.session_recording_playlist	1
-presentation-uses-facade	products.session_replay.backend.presentation.session_recording_playlist_api	products.session_replay.backend.synthetic_playlists	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_chat	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_harness.views	1
 presentation-uses-facade	products.signals.backend.routes	products.signals.backend.scout_suggestions_api	1
