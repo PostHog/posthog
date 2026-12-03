@@ -171,8 +171,9 @@ tools:
         title: Publish a dream's context wiki draft
         description: >
             Publish every page this dream staged as one dream commit with the run summary. Nothing lands if any page
-            breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409; re-read it,
-            stage it again, and publish again). The draft is kept until a publish succeeds.
+            breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409). A 409 drops
+            the dream's staged edits to the pages it names: re-read them, stage the edits on the new version, and publish
+            again. The rest of the draft is kept until a publish succeeds.
         feature_flag: context-layer
     task-context-wiki-page-propose:
         operation: context_layer_agent_proposals_create

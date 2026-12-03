@@ -96,6 +96,15 @@ class BundleConflictError(ContextLayerStoreError):
     """A posted commit bundle could not be read or rebased onto the current head."""
 
 
+class StaleDreamPagesError(BundleConflictError):
+    def __init__(self, paths: list[str]) -> None:
+        super().__init__(
+            "these pages changed after the dream read them; read them again and stage your edits on the new version: "
+            + ", ".join(paths)
+        )
+        self.paths = paths
+
+
 class LintFailedError(ContextLayerStoreError):
     def __init__(self, errors: list[str]) -> None:
         super().__init__("wiki structure lint failed: " + "; ".join(errors))
@@ -832,9 +841,7 @@ def land_dream_draft(
             if _blob_at(workdir, change.base_head, change.path) != _blob_at(workdir, "HEAD", change.path):
                 stale.append(change.path)
         if stale:
-            raise BundleConflictError(
-                "these pages changed after the dream read them; re-read and stage them again: " + ", ".join(stale)
-            )
+            raise StaleDreamPagesError(stale)
         _run_git(["checkout", "--quiet", "-B", branch], cwd=workdir)
         root = workdir.resolve()
         for change in changes:

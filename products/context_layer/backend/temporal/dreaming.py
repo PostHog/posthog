@@ -33,7 +33,7 @@ from posthog.ph_client import ph_scoped_capture
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 
-from products.context_layer.backend.dreams import DREAM_AI_STAGE, DreamRun
+from products.context_layer.backend.dreams import DREAM_AI_STAGE, DreamRun, is_dreaming
 from products.context_layer.backend.facade import api as context_layer_facade
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
@@ -144,6 +144,9 @@ class _DreamDispatchTarget:
 def _prepare_dispatch(organization_id: str) -> _DreamDispatchTarget | None:
     config = ContextLayerConfig.objects.filter(organization_id=organization_id).first()
     if config is None or config.dreaming_paused:
+        return None
+    # A second dream would discard the running one's draft and take over its draft tools.
+    if is_dreaming(organization_id):
         return None
     home_team = Team.objects.filter(organization_id=organization_id).order_by("id").first()
     user_id = config.created_by_id

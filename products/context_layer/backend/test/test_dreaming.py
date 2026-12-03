@@ -15,7 +15,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE
 
 from products.context_layer.backend.admin import ContextLayerConfigAdmin
-from products.context_layer.backend.dreams import DreamRun
+from products.context_layer.backend.dreams import DREAM_AI_STAGE, DreamRun
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
 from products.context_layer.backend.temporal import dreaming
@@ -171,6 +171,17 @@ class TestDreamingLane(BaseTest):
         assert prepared is not None
         assert prepared.team_id == self.team.id
         assert prepared.user_id == self.user.id
+
+    def test_prepare_dispatch_skips_while_a_dream_runs(self) -> None:
+        config = self._config()
+        task = apps.get_model("tasks", "Task").objects.create(
+            team=self.team, created_by=self.user, title="Wiki maintenance", internal=True
+        )
+        apps.get_model("tasks", "TaskRun").objects.create(
+            task=task, team=self.team, status="in_progress", environment="cloud", state={"ai_stage": DREAM_AI_STAGE}
+        )
+
+        assert dreaming._prepare_dispatch(str(config.organization_id)) is None
 
     def test_dispatch_prompt_carries_the_activity_window(self) -> None:
         config = self._config()

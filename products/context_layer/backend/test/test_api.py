@@ -917,6 +917,63 @@ class TestContextLayerAPI(APIBaseTest):
         assert response.status_code == 409
         assert store.get_config(self.organization.id).head_sha == human_head
 
+    def _dream_get(self, token: str, url: str, params: dict):  # noqa: ANN202
+        return self.client.get(f"{self.agent_url}/{url}/", params, HTTP_AUTHORIZATION=f"Bearer {token}")
+
+    def test_dream_restages_a_conflicted_page_from_the_published_version(self, _flag) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        facade.write_page(self.organization.id, path="areas/pricing.md", content=_page("Pricing"))
+        self.client.logout()
+        self._stage(token, "areas/pricing.md", _page("Dreamt pricing"), head)
+        assert self._publish(token).status_code == 409
+        reread = self._dream_get(token, "dream/pages", {"path": "areas/pricing.md"})
+        self._stage(token, "areas/pricing.md", _page("Dreamt pricing"), reread.json()["head_sha"])
+
+        response = self._publish(token)
+
+        assert response.status_code == 200, response.content
+
+    def test_dream_keeps_an_edit_staged_while_its_publish_lands(self, _flag) -> None:
+        head = self._enable()
+        run, token = self._dream_run()
+        self.client.logout()
+        self._stage(token, "areas/dreamt.md", _page("Dreamt"), head)
+        land = store.land_dream_draft
+
+        def land_then_restage(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            landed = land(*args, **kwargs)
+            facade.stage_dream_draft_page(
+                self.organization.id, run.task_id, path="areas/dreamt.md", content=_page("Dreamt again"), base_head=head
+            )
+            return landed
+
+        with patch.object(store, "land_dream_draft", side_effect=land_then_restage):
+            self._publish(token)
+
+        assert DreamDraftPage.objects.get(organization_id=self.organization.id).content == _page("Dreamt again")
+
+    def test_dream_reads_the_root_index(self, _flag) -> None:
+        self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
+
+        response = self._dream_get(token, "dream/pages", {"path": "index.md"})
+
+        assert response.status_code == 200, response.content
+
+    def test_dream_search_matches_published_and_staged_page_content(self, _flag) -> None:
+        self._enable()
+        _, token = self._dream_run()
+        head = facade.write_page(self.organization.id, path="areas/billing.md", content=_page("Invoices"))
+        self.client.logout()
+        self._stage(token, "areas/dreamt.md", _page("Invoices too"), head)
+
+        response = self._dream_get(token, "dream/tree", {"search": "invoices"})
+
+        assert response.status_code == 200, response.content
+        assert {"areas/billing.md", "areas/dreamt.md"} <= set(response.json()["paths"])
+
     @parameterized.expand(
         [
             ("ordinary_task", "in_progress", False),

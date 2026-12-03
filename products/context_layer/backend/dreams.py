@@ -134,6 +134,13 @@ def _get_unpublished_dream_run(organization_id: uuid.UUID | str, dreams: list[Dr
     )
 
 
+def is_dreaming(organization_id: uuid.UUID | str) -> bool:
+    return (
+        tasks_facade.get_latest_active_internal_task_run_for_organization(organization_id, ai_stage=DREAM_AI_STAGE)
+        is not None
+    )
+
+
 def _get_active_dream_run(organization_id: uuid.UUID | str) -> ActiveDreamRun | None:
     run = tasks_facade.get_latest_active_internal_task_run_for_organization(organization_id, ai_stage=DREAM_AI_STAGE)
     if run is None or run.created_at is None:

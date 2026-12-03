@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from django.db.models import Count, F, Func, IntegerField, Sum
+from django.db.models import Count, F, Func, IntegerField, Q, Sum
 from django.utils import timezone
 
 from products.context_layer.backend import pages, repo_lint, store
@@ -22,21 +22,24 @@ def _draft(organization_id: uuid.UUID | str, task_id: uuid.UUID) -> dict[str, Dr
 
 
 def list_paths(organization_id: uuid.UUID | str, task_id: uuid.UUID, *, search: str | None = None) -> pages.WikiTree:
-    tree = pages.get_tree(organization_id)
     staged = {path: page.content for path, page in _draft(organization_id, task_id).items()}
-    paths = {path for path in {*tree.paths, *staged} if staged.get(path, "") is not None}
-
-    def content(path: str) -> str:
-        staged_content = staged.get(path)
-        return staged_content if staged_content is not None else pages.get_page(organization_id, path).content
-
     if search:
+        head_sha, published = pages.get_page_contents(organization_id)
         needle = search.casefold()
-        paths = {path for path in paths if needle in path.casefold() or needle in content(path).casefold()}
+        paths = {
+            path
+            for path, content in {**published, **staged}.items()
+            if content is not None and (needle in path.casefold() or needle in content.casefold())
+        }
+        return pages.WikiTree(head_sha=head_sha, paths=sorted(paths))
+    tree = pages.get_tree(organization_id)
+    paths = {path for path in {*tree.paths, *staged} if staged.get(path, "") is not None}
     return pages.WikiTree(head_sha=tree.head_sha, paths=sorted(paths))
 
 
 def read_page(organization_id: uuid.UUID | str, task_id: uuid.UUID, path: str) -> pages.WikiPage:
+    if path.strip().lstrip("/") == pages.ROOT_INDEX_PATH:
+        return pages.get_root_index(organization_id)
     path = pages.normalize_page_path(path)
     staged = DreamDraftPage.objects.filter(organization_id=organization_id, task_id=task_id, path=path).first()
     if staged is None:
@@ -125,19 +128,27 @@ def publish(
 ) -> str:
     """Land the draft as tonight's dream merge commit and clear it. A failed landing keeps the draft."""
     draft = _draft(organization_id, task_id)
-    head_sha = store.land_dream_draft(
-        organization_id,
-        [
-            store.DreamDraftChange(path=path, content=staged.content, base_head=staged.base_head)
-            for path, staged in sorted(draft.items())
-        ],
-        branch=f"dream/{timezone.now().date().isoformat()}",
-        summary=summary,
-        task_run_id=task_run_id,
-    )
-    DreamDraftPage.objects.filter(
-        organization_id=organization_id, pk__in=[staged.pk for staged in draft.values()]
-    ).delete()
+    try:
+        head_sha = store.land_dream_draft(
+            organization_id,
+            [
+                store.DreamDraftChange(path=path, content=staged.content, base_head=staged.base_head)
+                for path, staged in sorted(draft.items())
+            ],
+            branch=f"dream/{timezone.now().date().isoformat()}",
+            summary=summary,
+            task_run_id=task_run_id,
+        )
+    except store.StaleDreamPagesError as error:
+        # Dropping the stale rows lets the next read return the published page and its head to restage against.
+        DreamDraftPage.objects.filter(organization_id=organization_id, task_id=task_id, path__in=error.paths).delete()
+        raise
+    # An edit staged while the landing ran is not in it, so only rows unchanged since the snapshot are cleared.
+    landed = Q()
+    for staged in draft.values():
+        landed |= Q(pk=staged.pk, updated_at=staged.updated_at)
+    if draft:
+        DreamDraftPage.objects.filter(landed, organization_id=organization_id).delete()
     return head_sha
 
 
