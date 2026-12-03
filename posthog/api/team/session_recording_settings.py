@@ -251,7 +251,7 @@ def validate_session_recording_trigger_groups(value) -> dict | None:
     return {**value, "groups": groups}
 
 
-def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "1y", "5y"] | None:
+def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "180d", "1y", "5y"] | None:
     if not validate_retention_period(value):
         raise exceptions.ValidationError(
             f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."

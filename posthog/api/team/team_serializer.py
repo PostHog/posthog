@@ -481,7 +481,7 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         return session_recording_settings.validate_session_recording_trigger_groups(value)
 
     @staticmethod
-    def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "1y", "5y"] | None:
+    def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "180d", "1y", "5y"] | None:
         return session_recording_settings.validate_session_recording_retention_period(value)
 
     @staticmethod
