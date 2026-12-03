@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from functools import partial
 from time import monotonic, sleep
 
+from django.db.models import Count, Max
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -12,12 +13,16 @@ from posthog.models import FileSystemViewLog
 from posthog.models.file_system.file_system_view_log import VIEW_DAYS_KEPT
 
 from products.alerts.backend.facade.api import insight_short_ids_watched_by
+from products.customer_analytics.backend.facade.api import get_key_metric_names, get_key_metrics
 from products.dashboards.backend.facade.api import (
     DashboardInsights,
     DashboardInsightTile,
     dashboard_insight_tile,
     dashboard_insights,
 )
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.api import short
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit
 from products.product_analytics.backend.facade.api import (
     get_insight_series,
     insight_query_complete,
@@ -34,8 +39,7 @@ from products.product_analytics.backend.facade.contracts import (
 from products.subscriptions.backend.facade.api import insight_short_ids_subscribed_by
 
 from ...facade import contracts
-from ...facade.enums import HighlightInterval, HighlightMetricReason, HighlightUnit, PulseSlotStatus
-from ..highlight_rules import short
+from ...facade.enums import PulseSlotStatus
 from ..highlight_series import pretty, usable_series
 from ..highlight_trends import complete, detect
 from ..highlight_types import Context, Found, Source
@@ -55,6 +59,10 @@ RECENT_DAYS = 14
 BUILT_DAYS = 28
 SIGNAL_MIX = (3, 2, 2, 2)
 SIGNAL_CANDIDATES = 12
+ROW_TILES = 4
+POPULAR_DAYS = 30
+POPULAR_REFS = 12
+POPULAR_MIN_VIEWERS = 2
 
 
 @frozen
@@ -81,8 +89,18 @@ class PulseChoice:
 
 
 def find(context: Context) -> Found:
-    pinned = context.pinned
-    return Found(pulse=tuple(_progressive_metrics(context, pinned | context.hidden, PULSE_CANDIDATES - len(pinned))))
+    excluded = context.pinned | context.hidden
+    return Found(
+        pulse=tuple(
+            progressive_metrics(
+                context,
+                excluded,
+                PULSE_CANDIDATES - len(context.pinned),
+                own_candidates(context, excluded),
+                fill_popular=True,
+            )
+        )
+    )
 
 
 def _dashboard_context(candidate: PulseCandidate) -> InsightDashboardContext | None:
@@ -95,12 +113,9 @@ def _dashboard_context(candidate: PulseCandidate) -> InsightDashboardContext | N
     )
 
 
-def _progressive_metrics(context: Context, excluded: Collection[str], budget: int) -> list[contracts.HighlightMetric]:
-    if budget <= 0:
-        return []
-    deadline = monotonic() + BLOCKING_SECONDS
+def _pulse_candidates(context: Context, items: Sequence[ViewedItem]) -> list[PulseCandidate]:
     candidates: list[PulseCandidate] = []
-    for item in _own_candidates(context, excluded):
+    for item in items:
         if item.kind == "insight":
             candidates.append(PulseCandidate(viewed=item, short_id=item.ref))
         elif item.ref.isdigit():
@@ -112,15 +127,36 @@ def _progressive_metrics(context: Context, excluded: Collection[str], budget: in
                     PulseCandidate(viewed=item, short_id=tile.insight_short_id, dashboard=dashboard, tile=tile)
                     for tile in dashboard.tiles
                 )
-    choices = _eligible_choices(context, excluded, candidates)
+    return candidates
+
+
+def progressive_metrics(
+    context: Context,
+    excluded: Collection[str],
+    budget: int,
+    items: Sequence[ViewedItem],
+    *,
+    fill_popular: bool = False,
+) -> list[highlight_contracts.HighlightMetric]:
+    if budget <= 0:
+        return []
+    deadline = monotonic() + BLOCKING_SECONDS
+    choices = _eligible_choices(context, excluded, _pulse_candidates(context, items))
+    popular_room = 0
+    popular_tried = not fill_popular
     selected: dict[str, PulseChoice] = {}
     tried: set[str] = set()
     slots: dict[str, contracts.PulseSlot] = {}
     pending: dict[str, PulseCandidate] = {}
 
     def fill() -> None:
+        nonlocal popular_room, popular_tried
         while len(selected) < budget:
-            choice = _next_choice(choices, tried, selected.values())
+            choice = _next_choice(choices, tried, selected.values(), allow_popular=len(selected) < popular_room)
+            if choice is None and not selected and not popular_tried:
+                popular_tried = True
+                popular_room = _popular_fallback(context, excluded, choices)
+                continue
             if choice is None:
                 return
             tried.add(choice.key)
@@ -134,7 +170,7 @@ def _progressive_metrics(context: Context, excluded: Collection[str], budget: in
         fill()
 
     fill()
-    metrics: dict[str, contracts.HighlightMetric] = {}
+    metrics: dict[str, highlight_contracts.HighlightMetric] = {}
     context.publish_pulse(Found(), list(slots.values()))
     query_ids: dict[str, str] = {}
     while pending and monotonic() < deadline:
@@ -224,8 +260,65 @@ def _eligible_choices(
     return choices
 
 
+def _key_metric_places(context: Context) -> int:
+    if not context.allows("customer_analytics:read"):
+        return 0
+    metrics = context.guard("key metrics", partial(get_key_metrics, team=context.team, user=context.user), None)
+    if metrics is not None:
+        keys = [metric.key for metric in metrics if metric.this_week or metric.last_week]
+    else:
+        none: dict[str, str] = {}
+        keys = list(context.guard("key metric names", partial(get_key_metric_names, team=context.team), none))
+    return sum(key not in context.hidden for key in keys)
+
+
+def _popular_refs(context: Context) -> list[str]:
+    rows = (
+        FileSystemViewLog.objects.filter(
+            team=context.team, type="insight", viewed_at__gte=timezone.now() - timedelta(days=POPULAR_DAYS)
+        )
+        .values("ref")
+        .annotate(viewers=Count("user_id", distinct=True), last_viewed=Max("viewed_at"))
+        .filter(viewers__gte=POPULAR_MIN_VIEWERS)
+        .order_by("-viewers", "-last_viewed", "ref")[:POPULAR_REFS]
+    )
+    return [row["ref"] for row in rows]
+
+
+def _is_popular(choice: PulseChoice) -> bool:
+    return choice.candidate.viewed.reason == HighlightMetricReason.POPULAR
+
+
+def _popular_fallback(context: Context, excluded: Collection[str], choices: list[PulseChoice]) -> int:
+    if context.pinned or _key_metric_places(context):
+        return 0
+    choices.extend(_popular_choices(context, excluded, choices))
+    return ROW_TILES
+
+
+def _popular_choices(context: Context, excluded: Collection[str], own: Sequence[PulseChoice]) -> list[PulseChoice]:
+    none: list[str] = []
+    refs = context.guard(
+        "popular insights", partial(context.daily, "routine_popular_insights", partial(_popular_refs, context)), none
+    )
+    known = {choice.key for choice in own}
+    candidates = [
+        PulseCandidate(
+            viewed=ViewedItem(kind="insight", ref=ref, days=frozenset(), reason=HighlightMetricReason.POPULAR),
+            short_id=ref,
+        )
+        for ref in refs
+        if f"{INSIGHT_PREFIX}{ref}" not in known
+    ]
+    return _eligible_choices(context, excluded, candidates)
+
+
 def _next_choice(
-    choices: Sequence[PulseChoice], tried: Collection[str], selected: Iterable[PulseChoice]
+    choices: Sequence[PulseChoice],
+    tried: Collection[str],
+    selected: Iterable[PulseChoice],
+    *,
+    allow_popular: bool = True,
 ) -> PulseChoice | None:
     shown = {choice.candidate.dashboard.dashboard_id for choice in selected if choice.candidate.dashboard is not None}
     return next(
@@ -233,6 +326,7 @@ def _next_choice(
             choice
             for choice in choices
             if choice.key not in tried
+            and (allow_popular or not _is_popular(choice))
             and (choice.candidate.dashboard is None or choice.candidate.dashboard.dashboard_id not in shown)
         ),
         None,
@@ -244,7 +338,7 @@ def frecency(view_days: Collection[date], today: date) -> float:
     return sum(0.5 ** (age / FRECENCY_HALF_LIFE_DAYS) for age in ages if 0 <= age <= FRECENCY_LOOKBACK_DAYS)
 
 
-def _own_candidates(context: Context, excluded: Collection[str]) -> list[ViewedItem]:
+def own_candidates(context: Context, excluded: Collection[str]) -> list[ViewedItem]:
     none: list[str] = []
     skipped = {key.removeprefix(INSIGHT_PREFIX) for key in excluded if key.startswith(INSIGHT_PREFIX)}
     limit = SIGNAL_CANDIDATES + len(skipped)
@@ -355,7 +449,7 @@ def dashboard_tile_metric(
     *,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     dashboard = dashboard_insight_tile(
         team=context.team, user=context.user, dashboard_id=dashboard_id, short_id=short_id
     )
@@ -372,7 +466,7 @@ def _tile_metric(
     viewed: ViewedItem | None = None,
     blocking: bool = False,
     wait_until: float | None = None,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     return insight_metric(
         context,
         tile.insight_short_id,
@@ -401,7 +495,7 @@ def insight_metric(
     blocking: bool = False,
     wait_until: float | None = None,
     raise_on_pending: bool = False,
-) -> contracts.HighlightMetric | None:
+) -> highlight_contracts.HighlightMetric | None:
     insight = get_insight_series(
         team=context.team,
         user=context.user,
@@ -427,7 +521,7 @@ def insight_metric(
     else:
         line = values[-12:]
     value_format = (
-        contracts.HighlightValueFormat(
+        highlight_contracts.HighlightValueFormat(
             format=insight.value_format,
             prefix=insight.value_prefix,
             postfix=insight.value_postfix,
@@ -439,13 +533,9 @@ def insight_metric(
         or insight.decimal_places is not None
         else None
     )
-    title = short(insight.name or pretty(name), 40)
-    if len(series) > 1 and insight.name:
-        measured = short(pretty(name), 18)
-        title = f"{short(insight.name, 37 - len(measured))} ({measured})"
-    return contracts.HighlightMetric(
+    return highlight_contracts.HighlightMetric(
         key=f"insight:{short_id}",
-        name=title,
+        name=insight.name or "Untitled insight",
         value=values[-1],
         unit=HighlightUnit.NUMBER,
         change_pct=round((values[-1] - values[-2]) / abs(values[-2]) * 100, 1) if values[-2] else None,
@@ -465,16 +555,16 @@ def insight_metric(
 
 def _movers(
     series: dict[str, list[tuple[date, float]]], averaged: Sequence[str], period: str, today: date
-) -> list[contracts.HighlightMover]:
+) -> list[highlight_contracts.HighlightMover]:
     if len(series) < 2:
         return []
-    moves: list[tuple[float, contracts.HighlightMover]] = []
+    moves: list[tuple[float, highlight_contracts.HighlightMover]] = []
     for name, points in series.items():
         _, values = detect(points, period, today, period == "day" and name in averaged)
         if len(values) < 2:
             continue
         now, before = values[-1], values[-2]
-        mover = contracts.HighlightMover(
+        mover = highlight_contracts.HighlightMover(
             label=short(pretty(name), 32),
             value=now,
             change_pct=round((now - before) / abs(before) * 100, 1) if before else None,

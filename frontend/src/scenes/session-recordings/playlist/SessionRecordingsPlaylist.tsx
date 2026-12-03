@@ -1,5 +1,5 @@
 import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
-import { useCallback, useEffect, useRef } from 'react'
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import * as directorPng from '@posthog/brand/hoggies/png/director'
 
@@ -23,8 +23,11 @@ import { highlightPicksLogic } from 'products/replay_vision/frontend/replay_scan
 import { RecordingsUniversalFiltersEmbed } from '../filters/RecordingsUniversalFiltersEmbed'
 import { playerSettingsLogic } from '../player/playerSettingsLogic'
 import { SessionRecordingPlayer } from '../player/SessionRecordingPlayer'
+import { isPlayerFillingWindow } from '../player/sessionRecordingPlayerLogic'
+import { FeedDebugSlotContext } from '../player/watch/FeedDebugPanel'
 import { playlistFiltersLogic } from './playlistFiltersLogic'
 import { isFeedReplayLayout, isNewReplayLayout } from './replayLayout'
+import { replayLayoutFeedbackLogic } from './replayLayoutFeedbackLogic'
 import { ReplayListColumn } from './ReplayListColumn'
 import { replayListColumnLogic } from './replayListColumnLogic'
 import { ReplayListColumnWithPicks } from './ReplayListColumnWithPicks'
@@ -33,6 +36,7 @@ import { SessionRecordingPlaylistLogicProps, sessionRecordingsPlaylistLogic } fr
 const HedgehogDirector = pngHoggie(directorPng)
 
 type SessionRecordingsPlaylistProps = SessionRecordingPlaylistLogicProps & {
+    readOnlyFilters?: boolean
     showContent?: boolean
     isSynthetic?: boolean
     description?: string
@@ -51,16 +55,22 @@ export function SessionRecordingsPlaylist({
         ...props,
         autoPlay: props.autoPlay ?? true,
         onlyPinned: props.type === 'collection',
+        watchLayout,
     }
     const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
-    const { canOverrideLayout, staffLayoutOverride } = useValues(playerSettingsLogic)
-    const layoutOverridden = canOverrideLayout && !!staffLayoutOverride
+    const { canOverrideLayout, replayLayout } = useValues(playerSettingsLogic)
     useEffect(() => {
         // Opening the Replay page is the exposure. An override is not the flag's arm.
-        if (watchLayout && receivedFeatureFlags && !layoutOverridden) {
+        if (watchLayout && receivedFeatureFlags && !canOverrideLayout) {
             reportFeatureFlagExposure(featureFlags, FEATURE_FLAGS.REPLAY_WATCH_LAYOUT)
         }
-    }, [watchLayout, receivedFeatureFlags, featureFlags, layoutOverridden])
+    }, [watchLayout, receivedFeatureFlags, featureFlags, canOverrideLayout])
+    const { replayPageOpened } = useActions(replayLayoutFeedbackLogic)
+    useEffect(() => {
+        if (watchLayout && receivedFeatureFlags) {
+            replayPageOpened()
+        }
+    }, [watchLayout, receivedFeatureFlags, replayLayout, replayPageOpened])
 
     const { sidePanelWidth } = useValues(panelLayoutLogic)
     const { isWindowLessThan } = useWindowSize({ widthOffset: sidePanelWidth })
@@ -68,12 +78,11 @@ export function SessionRecordingsPlaylist({
 
     // Don't switch layout while in fullscreen — it would unmount the fullscreen element
     const layoutRef = useRef(windowSaysVertical)
-    if (!document.fullscreenElement) {
+    if (!document.fullscreenElement && !isPlayerFillingWindow()) {
         layoutRef.current = windowSaysVertical
     }
     const isVerticalLayout = layoutRef.current
 
-    const { replayLayout } = useValues(playerSettingsLogic)
     const feedLayout = watchLayout && isFeedReplayLayout(replayLayout)
 
     const columns = isVerticalLayout ? (
@@ -85,7 +94,8 @@ export function SessionRecordingsPlaylist({
     )
     const columnsClassName = cn('w-full flex', isVerticalLayout ? 'flex-col' : 'flex-row gap-2')
 
-    const layout = <div className={cn(columnsClassName, 'h-full')}>{columns}</div>
+    const watchStack = isVerticalLayout && watchLayout && isNewReplayLayout(replayLayout)
+    const layout = <div className={cn(columnsClassName, !watchStack && 'h-full')}>{columns}</div>
 
     return (
         <BindLogic logic={sessionRecordingsPlaylistLogic} props={logicProps}>
@@ -146,6 +156,35 @@ function WatchPlaylistColumn({ picksInList, ...props }: LayoutProps): JSX.Elemen
     )
 }
 
+/** In the feed layout the player's debug view takes the place of the recording list until it is closed. */
+function useFeedDebugSlot({ showContent = true, watchLayout }: Pick<LayoutProps, 'showContent' | 'watchLayout'>): {
+    debugSlot: HTMLDivElement | null
+    debugShown: boolean
+    renderListOrDebug: (list: ReactNode) => JSX.Element
+} {
+    const { debugMode, replayLayout } = useValues(playerSettingsLogic)
+    const { activeSessionRecording } = useValues(sessionRecordingsPlaylistLogic)
+    const [debugSlot, setDebugSlot] = useState<HTMLDivElement | null>(null)
+    const debugShown =
+        watchLayout && isFeedReplayLayout(replayLayout) && debugMode && showContent && !!activeSessionRecording
+
+    return {
+        debugSlot,
+        debugShown,
+        renderListOrDebug: (list) => (
+            <>
+                <div
+                    ref={setDebugSlot}
+                    className={debugShown ? 'flex flex-col flex-1 min-h-0' : 'hidden'}
+                    data-attr="replay-feed-debug-slot"
+                />
+                {/* Hidden, not unmounted, so the list keeps its segment and scroll position. */}
+                <div className={debugShown ? 'hidden' : 'contents'}>{list}</div>
+            </>
+        ),
+    }
+}
+
 function HorizontalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
     const playlistRef = useRef<HTMLDivElement>(null)
 
@@ -197,8 +236,10 @@ function HorizontalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
 function FeedHorizontalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
     const feedRef = useRef<HTMLDivElement>(null)
 
-    const { isPlaylistCollapsed } = useValues(playerSettingsLogic)
+    const { isPlaylistCollapsed: listCollapsed } = useValues(playerSettingsLogic)
     const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
+    const { debugSlot, debugShown, renderListOrDebug } = useFeedDebugSlot(props)
+    const isPlaylistCollapsed = listCollapsed && !debugShown
     const resizerLogicProps: ResizerLogicProps = {
         logicKey: 'playlist-resizer-feed',
         containerRef: feedRef,
@@ -212,7 +253,7 @@ function FeedHorizontalLayout({ picksInList, ...props }: LayoutProps): JSX.Eleme
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
 
     return (
-        <>
+        <FeedDebugSlotContext.Provider value={debugSlot}>
             <PlayerWrapper {...props} className="h-full flex-1 shrink" />
             <div
                 ref={feedRef}
@@ -234,12 +275,12 @@ function FeedHorizontalLayout({ picksInList, ...props }: LayoutProps): JSX.Eleme
                 }
                 data-attr="replay-feed-column"
             >
-                <PlaylistColumn {...props} picksInList={picksInList} />
+                {renderListOrDebug(<PlaylistColumn {...props} picksInList={picksInList} />)}
                 {!isPlaylistCollapsed && (
                     <Resizer {...resizerLogicProps} visible={false} offset="0.25rem" handleClassName="rounded my-1" />
                 )}
             </div>
-        </>
+        </FeedDebugSlotContext.Provider>
     )
 }
 
@@ -249,6 +290,7 @@ function VerticalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
     const { isPlaylistCollapsed, replayLayout } = useValues(playerSettingsLogic)
     const { setPlaylistCollapsed } = useActions(playerSettingsLogic)
     const watchStack = props.watchLayout && isNewReplayLayout(replayLayout)
+    const [debugSlot, setDebugSlot] = useState<HTMLDivElement | null>(null)
 
     const resizerLogicProps: ResizerLogicProps = {
         logicKey: 'playlist-resizer-vertical',
@@ -262,22 +304,28 @@ function VerticalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
 
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
 
+    const { activeSessionRecording } = useValues(sessionRecordingsPlaylistLogic)
+    const activeRecordingId = activeSessionRecording?.id
+    useEffect(() => {
+        const player = playerRef.current
+        if (watchStack && activeRecordingId && player && player.getBoundingClientRect().top < 0) {
+            player.scrollIntoView({ block: 'start', behavior: 'smooth' })
+        }
+    }, [watchStack, activeRecordingId])
+
     return (
-        <>
+        <FeedDebugSlotContext.Provider value={watchStack ? debugSlot : null}>
             <PlayerWrapper
                 {...props}
                 containerRef={playerRef}
-                style={
-                    isPlaylistCollapsed
-                        ? {}
-                        : { height: desiredSize ?? (watchStack ? '50vh' : undefined), minHeight: 300 }
-                }
+                style={isPlaylistCollapsed || watchStack ? {} : { height: desiredSize ?? undefined, minHeight: 300 }}
                 className={cn(
                     isPlaylistCollapsed ? 'flex-1' : 'pb-2 shrink-0',
                     watchStack && 'Playlist__main--stacked'
                 )}
+                watchStacked={watchStack}
                 resizer={
-                    !isPlaylistCollapsed ? (
+                    !isPlaylistCollapsed && !watchStack ? (
                         <Resizer
                             {...resizerLogicProps}
                             visible={false}
@@ -288,12 +336,20 @@ function VerticalLayout({ picksInList, ...props }: LayoutProps): JSX.Element {
                 }
             />
             <div
-                className={cn('relative flex flex-col min-h-0', isPlaylistCollapsed ? 'h-5' : 'flex-1')}
+                className={cn(
+                    'relative flex flex-col min-h-0',
+                    isPlaylistCollapsed ? 'h-5' : watchStack ? 'h-[75vh] min-h-96 shrink-0' : 'flex-1'
+                )}
                 data-stacked={watchStack || undefined}
             >
                 <PlaylistColumn {...props} picksInList={picksInList} />
             </div>
-        </>
+            <div
+                ref={setDebugSlot}
+                className="flex flex-col h-[60vh] min-h-96 shrink-0 mt-2 empty:hidden"
+                data-attr="replay-stacked-debug-slot"
+            />
+        </FeedDebugSlotContext.Provider>
     )
 }
 
@@ -303,9 +359,11 @@ function PlayerWrapper({
     style,
     resizer,
     className,
+    watchStacked,
     ...props
 }: SessionRecordingPlaylistLogicProps & {
     showContent?: boolean
+    readOnlyFilters?: boolean
     watchLayout?: boolean
     type?: 'filters' | 'collection'
     isSynthetic?: boolean
@@ -314,6 +372,7 @@ function PlayerWrapper({
     style?: React.CSSProperties
     resizer?: React.ReactNode
     className?: string
+    watchStacked?: boolean
 }): JSX.Element {
     const {
         filters,
@@ -330,7 +389,8 @@ function PlayerWrapper({
     const { setFilters, applySavedFilter, resetFilters, setSelectedRecordingId, loadAllRecordings } =
         useActions(sessionRecordingsPlaylistLogic)
 
-    const { isFiltersExpanded } = useValues(playlistFiltersLogic)
+    const { isFiltersExpanded: filterPanelExpanded } = useValues(playlistFiltersLogic)
+    const isFiltersExpanded = filterPanelExpanded && !props.readOnlyFilters
 
     const onPlayNextRecording = useCallback(() => {
         if (nextSessionRecording?.id && !isFiltersExpanded) {
@@ -341,7 +401,7 @@ function PlayerWrapper({
     return (
         <div
             ref={containerRef}
-            className={cn('Playlist__main relative overflow-hidden', className, 'min-h-96')}
+            className={cn('Playlist__main relative overflow-hidden', className, !watchStacked && 'min-h-96')}
             // eslint-disable-next-line react/forbid-dom-props
             style={style}
         >
@@ -383,10 +443,11 @@ function PlayerWrapper({
                         }
                         playNextRecording={nextSessionRecording?.id ? onPlayNextRecording : undefined}
                         watchLayout={props.watchLayout}
+                        watchStacked={watchStacked}
                     />
                 </div>
             ) : sessionRecordingsResponseLoading ? (
-                <div className="relative flex flex-col h-full p-4">
+                <div className="relative flex flex-col h-full min-h-96 p-4">
                     {/* Player skeleton background */}
                     <div className="flex-1 flex flex-col gap-2">
                         {/* Video area skeleton */}

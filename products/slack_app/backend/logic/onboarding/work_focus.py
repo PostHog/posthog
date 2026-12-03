@@ -1,49 +1,41 @@
-"""Suggests first tasks from the person's recent Slack messages, once, after they link their account.
+"""The work focus DM: what PostHog can do for the person and what moved in their channels. The agent in
+`daily_focus_agent` writes it from the person's Slack. It goes out once after the person links their account, then
+every workday at the time they pick."""
 
-Slack's search terms forbid storing or copying what `assistant.search.context` returns. So the messages stay in
-this process: one call searches, has Jev pick the messages that hold work, and has a model write the suggestions.
-Only the suggestions and their links leave it.
-"""
-
+import re
 import json
 import asyncio
+from dataclasses import field
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.core.cache import cache
 from django.utils import timezone
 
 import structlog
-from openai.types.shared_params import ResponseFormatJSONSchema
-from slack_sdk.errors import SlackApiError, SlackClientError
+from slack_sdk.errors import SlackApiError
 
 from posthog.dataclasses import frozen
-from posthog.egress.slack.client import SlackWebClient
-from posthog.llm.gateway_client import build_ai_gateway_openai_client
-from posthog.llm.managed_decision_model import DEFAULT_DECISION_MODEL
-from posthog.llm.semantic_enrichment import extract_json_object
-from posthog.llm.system_one import NoulAnswer, NoulQuestion
-from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, build_system_one_client
 from posthog.models.integration import SlackIntegration
-from posthog.token_bucket import BucketDecision, Budget, consume, refund
+from posthog.slack.formatting import escape_slack_mrkdwn
 
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.feature_flags import is_slack_app_daily_work_focus_enabled
 from products.slack_app.backend.logic.daily_focus import (
+    claim_daily_focus_rerun,
     daily_focus_footer_block,
+    mark_daily_focus_sending,
     person_zone,
+    previous_run_before,
     reschedule_daily_focus,
     resolve_daily_focus,
     turn_on_daily_focus,
 )
 from products.slack_app.backend.logic.onboarding.actions import WORK_FOCUS_START_ACTION_ID, WORK_FOCUS_TASK_ACTION_ID
-from products.slack_app.backend.logic.onboarding.checks import has_ai_approval
+from products.slack_app.backend.logic.onboarding.checks import has_ai_approval, out_of_ai_credits
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext, read_action_value
 from products.slack_app.backend.services.slack_messages import context_block, section_block
-from products.slack_app.backend.services.slack_settings import resolve_onboarding, update_onboarding
-from products.slack_app.backend.services.slack_user_oauth import linked_user_token
+from products.slack_app.backend.services.slack_settings import OnboardingState, resolve_onboarding, update_onboarding
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
 logger = structlog.get_logger(__name__)
@@ -54,124 +46,18 @@ SUGGESTION_CLICKED_EVENT = "slack app work focus suggestion clicked"
 SUGGESTION_STARTED_EVENT = "slack app work focus suggestion started"
 WORK_FOCUS_SUGGESTION_BLOCK_PREFIX = "work_focus_suggestion_"
 
-SEARCH_LOOKBACK = timedelta(days=30)
-# Slack returns at most 20 results a page and allows a person about 10 search calls a minute. Three pages for each
-# of the two searches stay at six calls, the most one person's run may take.
-SEARCH_LIMIT = 20
-SEARCH_PAGES = 3
-# A workspace gets about 10 search calls a minute, so a burst of links waits for tokens.
-SEARCH_BUDGET = Budget(burst=10, per_hour=600)
-# A daily run reads one workday, so one page of each search is enough.
-DAILY_SEARCH_PAGES = 1
-DAILY_SEARCH_CALLS = 2 * DAILY_SEARCH_PAGES
-# Daily runs in one workspace start this far apart, so together they stay within its search budget.
-DAILY_RUN_SPACING_SECONDS = 3600 * DAILY_SEARCH_CALLS // SEARCH_BUDGET.per_hour
-MIN_MESSAGES = 5
-# One workday can bring a single message worth acting on.
-DAILY_MIN_MESSAGES = 1
-SENT_KEY_TIMEOUT_SECONDS = 2 * 24 * 60 * 60
-MAX_MESSAGE_CHARS = 500
-
-# The model calls spend the team's PostHog AI credits, the same as the other Slack app calls.
-WORK_FOCUS_AI_PRODUCT = "slack_app"
-# Every Slack app call shares the product, so the captured generation carries this property to say which run made it.
-WORK_FOCUS_FLOW_PROPERTY = "slack_app_flow"
 WorkFocusFlow = Literal["slack_app_onboarding", "slack_app_daily_focus"]
-# Jev ranks the messages, because a judgment costs far less than generated text, and only the few messages it keeps
-# reach the model that writes. One question for each message, and a request takes 32 questions at most.
-ONBOARDING_PRIVACY_LINE = "🔒 I read your recent messages once and kept nothing. Each one starts its own thread."
+# pinned: analytics property values, renaming breaks dashboards
+_FLOW_MODES: dict[WorkFocusFlow, str] = {"slack_app_onboarding": "onboarding", "slack_app_daily_focus": "daily"}
+# The onboarding claim before the agent runs. A claim the agent never resolves stays open, so a later trigger starts
+# the agent again, while the outcome stored before the send keeps the DM to one.
+AGENT_STARTED = "agent_started"
 
-RANK_MODEL = DEFAULT_DECISION_MODEL
-RANK_BATCH_SIZE = GATEWAY_MAX_QUESTIONS
-RANK_MIN_PROBABILITY = 0.5
-RANK_TIMEOUT_SECONDS = 15.0
-MAX_CANDIDATES = 5
-RANK_INSTRUCTIONS = (
-    "`messages` holds Slack messages that a person wrote or that mention them. For the message this question names, "
-    "decide whether it describes work that PostHog could do for this person now: answer a product data question, "
-    "investigate a bug or an error, or change code in a connected repository."
-)
-RANK_TRUE = "The message asks for, reports or plans work of that kind."
-RANK_FALSE = "The message is chat, a greeting, a status note or work that PostHog cannot help with."
-
-WRITE_MODEL = "gpt-6-luna"
-WRITE_TIMEOUT_SECONDS = 30.0
-WRITE_MAX_COMPLETION_TOKENS = 2048
 MAX_SUGGESTIONS = 3
+MAX_SUMMARY_CHARS = 120
 MAX_INTRO_CHARS = 140
 MAX_OFFER_CHARS = 110
 MAX_REQUEST_CHARS = 500
-
-_CHANNEL_TYPE_SCOPES = {
-    "public_channel": "search:read.public",
-    "private_channel": "search:read.private",
-    "im": "search:read.im",
-    "mpim": "search:read.mpim",
-}
-
-WRITE_INSTRUCTIONS = """You write a short, friendly direct message from PostHog to one person in Slack. PostHog is an \
-AI agent that answers questions from product data (analytics, session replay, errors, feature flags, experiments) and \
-opens pull requests in connected repositories. The numbered messages are recent Slack messages that the person wrote \
-or that mention them.
-
-Return:
-- "intro": one short, warm sentence to the person, in the second person, that names what their recent work is \
-about. Start it with one fitting emoji. At most 120 characters. For example: "👀 Looks like your week is all about \
-Slack handoffs and feature tips."
-- "suggestions": at most 3 tasks that PostHog could do for them, the most useful first. Each task has:
-  - "offer": one short line in the second person that ends with a question. Start it with one emoji that fits the \
-task. At most 100 characters. For example: "📈 Chart previews ignore edited query params. Want me to find out why?"
-  - "request": the full task, written as the person would ask PostHog, such as "Find out why chart link previews \
-ignore edited query parameters, and open a pull request with the fix." At most 500 characters.
-  - "source": the number of the message the task comes from.
-
-Keep it short and friendly, and never use em dashes. Never quote a message, never name a person, and never copy \
-private details. Suggest nothing when no message shows work that PostHog can help with."""
-
-_RESPONSE_FORMAT: ResponseFormatJSONSchema = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "slack_app_work_focus",
-        "strict": True,
-        "schema": {
-            "type": "object",
-            "properties": {
-                "intro": {"type": "string"},
-                "suggestions": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "offer": {"type": "string"},
-                            "request": {"type": "string"},
-                            "source": {"type": "integer"},
-                        },
-                        "required": ["offer", "request", "source"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["intro", "suggestions"],
-            "additionalProperties": False,
-        },
-    },
-}
-
-
-class WorkFocusTransientError(Exception):
-    """Raised before anything is sent, so the activity retries and no outcome is stored."""
-
-
-class WorkFocusRateLimited(Exception):
-    """Raised before anything is sent, so the activity can retry later."""
-
-
-@frozen
-class _FoundMessage:
-    content: str
-    channel_name: str | None
-    permalink: str | None
-    author_id: str | None
 
 
 @frozen
@@ -184,89 +70,153 @@ class WorkFocusSuggestion:
 
 
 @frozen
+class WorkFocusSummaryItem:
+    text: str
+    channel_id: str
+    permalink: str | None
+    section: Literal["for_you", "news"] | None = None
+
+
+@frozen
 class WorkFocus:
     intro: str
     suggestions: list[WorkFocusSuggestion]
+    summary: list[WorkFocusSummaryItem] = field(default_factory=list)
 
 
 def find_and_send_work_focus(integration: WorkspaceIntegration, slack_user_id: str) -> str:
-    """Returns the outcome, which is also stored, so the work focus never runs twice for a person."""
+    """Starts the agent for the work focus after the account link. The stored outcome keeps it to one run per
+    person, and the agent stores its own outcome when it ends."""
     slack_workspace_id = integration.integration_id
     state = resolve_onboarding(slack_workspace_id, slack_user_id)
-    if state is not None and state.work_focus_at:
+    if _work_focus_done(state):
         return "already_done"
-    # Not stored, so the work focus can still run once the person can reach the project, and the organization allows
-    # AI data processing and has credits.
-    if not _has_project_access(integration, slack_user_id):
-        return "no_project_access"
-    if not has_ai_approval(integration.team_id):
-        return "no_ai_consent"
-    if _out_of_ai_credits(integration):
-        return "out_of_ai_credits"
-    outcome = _find_and_send(integration, slack_user_id)
-    update_onboarding(slack_workspace_id, slack_user_id, work_focus_outcome=outcome)
-    return outcome
+    # Imported here because the agent module builds on this one.
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import (  # noqa: PLC0415
+        agent_owner_id,
+        start_work_focus_agent,
+    )
+
+    # Not stored, so a later trigger can still run it once the flag is on for the person and their Slack MCP works.
+    if agent_owner_id(integration, slack_user_id) is None:
+        return "agent_unavailable"
+    # Not stored either, so the work focus can still run once the person can reach the project, and the organization
+    # allows AI data processing and has credits.
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
+    # Stored before the start, so the agent run always finds its claim, also when it starts before this returns.
+    if state is None or state.work_focus_outcome != AGENT_STARTED:
+        update_onboarding(slack_workspace_id, slack_user_id, work_focus_outcome=AGENT_STARTED)
+    start_work_focus_agent(integration, slack_user_id)
+    return AGENT_STARTED
 
 
-def find_and_send_daily_focus(integration: WorkspaceIntegration, slack_user_id: str, *, since: datetime) -> str:
-    """One workday's work focus, from the messages sent after ``since``. A quiet day sends nothing."""
-    sent_key = f"slack_app_daily_focus_sent:{integration.integration_id}:{slack_user_id}:{int(since.timestamp())}"
-    if cache.get(sent_key):
-        return "already_sent"
-    if not is_slack_app_daily_work_focus_enabled(integration):
-        return "flag_off"
+def find_and_send_daily_focus(
+    integration: WorkspaceIntegration, slack_user_id: str, *, since: datetime, run_at: datetime
+) -> str:
+    """Starts the agent for one workday's work focus, from the messages sent after ``since``, for the run the sweep
+    claimed at ``run_at``. The free checks come first, so a run that cannot send starts no sandbox."""
     daily = resolve_daily_focus(integration.integration_id, slack_user_id)
     if not daily.enabled:
         return "turned_off"
-    if not _has_project_access(integration, slack_user_id):
-        return "no_project_access"
-    if not has_ai_approval(integration.team_id):
-        return "no_ai_consent"
-    if _out_of_ai_credits(integration):
-        return "out_of_ai_credits"
+    # A retry that a later sweep overtook: that sweep's run sends its own day.
+    if daily.last_run_at != run_at:
+        return "superseded"
+    if daily.already_sent:
+        return "already_sent"
+    # Imported here because the agent module builds on this one.
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import (  # noqa: PLC0415
+        agent_owner_id,
+        start_daily_focus_agent,
+    )
+
+    if agent_owner_id(integration, slack_user_id) is None:
+        return "agent_unavailable"
     # A task started from the DM reads its thread with the bot, so suggestions need the bot's DM scope.
     if SlackIntegration(integration).missing_scopes(frozenset({"im:history"})):
         return "missing_bot_scope"
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
     zone = person_zone(integration, slack_user_id)
     reschedule_daily_focus(integration, slack_user_id, zone)
-    found = _find(
-        integration,
-        slack_user_id,
-        after=since,
-        min_messages=DAILY_MIN_MESSAGES,
-        pages=DAILY_SEARCH_PAGES,
-        flow="slack_app_daily_focus",
+    # The agent runs in its own workflow, because it takes minutes and this activity has two.
+    start_daily_focus_agent(integration, slack_user_id, since=since, run_at=run_at)
+    return AGENT_STARTED
+
+
+def rerun_daily_focus(integration: WorkspaceIntegration, slack_user_id: str) -> str:
+    """Starts the agent for a daily work focus now, outside the schedule, with the checks of a scheduled run. The new
+    run supersedes a scheduled run that has not sent yet."""
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import (  # noqa: PLC0415
+        agent_owner_id,
+        start_daily_focus_agent,
     )
-    if isinstance(found, str):
-        return found
+
+    if agent_owner_id(integration, slack_user_id) is None:
+        return "agent_unavailable"
+    if SlackIntegration(integration).missing_scopes(frozenset({"im:history"})):
+        return "missing_bot_scope"
+    if blocked := blocked_reason(integration, slack_user_id):
+        return blocked
+    claimed = claim_daily_focus_rerun(integration, slack_user_id, person_zone(integration, slack_user_id))
+    if claimed is None:
+        return "turned_off"
+    start_daily_focus_agent(integration, slack_user_id, since=claimed.since, run_at=claimed.run_at)
+    return AGENT_STARTED
+
+
+def send_onboarding_focus(
+    integration: WorkspaceIntegration, slack_user_id: str, focus: WorkFocus, *, since: datetime, zone: ZoneInfo
+) -> str:
+    """The agent's first work focus, with the daily work focus footer."""
+    # Turned on before the quiet outcome returns and before the DM, so a retry after a failed write still finds it on.
+    footer = _daily_focus_footer(integration, slack_user_id)
+    if not focus.summary and not focus.suggestions:
+        return "nothing_actionable"
+    blocks = work_focus_blocks(integration, focus, slack_user_id, privacy=_privacy_line(since, zone))
+    if footer is not None:
+        blocks.append(footer)
+    _ready_to_send(integration, slack_user_id)
+    return _post(integration, slack_user_id, focus, blocks, flow="slack_app_onboarding")
+
+
+def send_daily_focus(
+    integration: WorkspaceIntegration,
+    slack_user_id: str,
+    focus: WorkFocus,
+    *,
+    at: time,
+    zone: ZoneInfo,
+    run_at: datetime,
+    since: datetime,
+) -> str:
+    """The agent's work focus for one workday. A quiet day sends nothing."""
+    if not focus.summary and not focus.suggestions:
+        return "nothing_actionable"
     blocks = [
-        *work_focus_blocks(integration, found.focus, slack_user_id, privacy=_daily_privacy_line(since, zone)),
-        daily_focus_footer_block(integration, daily.at, zone, first=False),
+        *work_focus_blocks(integration, focus, slack_user_id, privacy=_privacy_line(since, zone)),
+        daily_focus_footer_block(integration, at, zone, first=False),
     ]
-    # Set before the DM goes out. When Slack takes the DM but the response times out, the retry sends nothing.
-    if not cache.add(sent_key, True, timeout=SENT_KEY_TIMEOUT_SECONDS):
+    # Claimed before the DM goes out. When Slack takes the DM but the response times out, the retry sends nothing.
+    if not mark_daily_focus_sending(integration, slack_user_id, run_at):
         return "already_sent"
-    return _post(integration, slack_user_id, found, blocks, mode="daily")
+    return _post(integration, slack_user_id, focus, blocks, flow="slack_app_daily_focus")
 
 
-def _has_project_access(integration: WorkspaceIntegration, slack_user_id: str) -> bool:
-    """The run spends the project's AI credits. An organization member can link their Slack account without access to
-    this project, and a Slack link outlives an organization membership."""
-    return OnboardingContext(integration=integration, slack_user_id=slack_user_id).has_project_access
+def _work_focus_done(state: OnboardingState | None) -> bool:
+    return state is not None and bool(state.work_focus_at) and state.work_focus_outcome != AGENT_STARTED
 
 
-def _out_of_ai_credits(integration: WorkspaceIntegration) -> bool:
-    """Nobody asked for a work focus, so a team without AI credits gets no run and no message about it."""
-    from ee.billing.quota_limiting import (  # noqa: PLC0415 — keeps the billing query stack off the Slack import path
-        is_team_over_ai_credit_budget,
-    )
-
-    try:
-        return is_team_over_ai_credit_budget(integration.team.api_token)
-    except Exception:
-        # The quota cache reads Redis. An outage must not stop the runs of teams that have credits.
-        logger.warning("slack_app_daily_focus_ai_credit_check_failed", team_id=integration.team_id, exc_info=True)
-        return False
+def blocked_reason(integration: WorkspaceIntegration, slack_user_id: str) -> str | None:
+    """Why a work focus must not spend the project's AI credits now, or None. An organization member can link their
+    Slack account without access to this project, and a Slack link outlives an organization membership."""
+    if not OnboardingContext(integration=integration, slack_user_id=slack_user_id).has_project_access:
+        return "no_project_access"
+    if not has_ai_approval(integration.team_id):
+        return "no_ai_consent"
+    if out_of_ai_credits(integration.team_id):
+        return "out_of_ai_credits"
+    return None
 
 
 def _ready_to_send(integration: WorkspaceIntegration, slack_user_id: str) -> None:
@@ -275,96 +225,26 @@ def _ready_to_send(integration: WorkspaceIntegration, slack_user_id: str) -> Non
     update_onboarding(integration.integration_id, slack_user_id, work_focus_outcome="sending")
 
 
-@frozen
-class _DailyFooter:
-    at: time
-    zone: ZoneInfo
-
-
-def _daily_focus_footer(integration: WorkspaceIntegration, slack_user_id: str) -> _DailyFooter | None:
+def _daily_focus_footer(integration: WorkspaceIntegration, slack_user_id: str) -> dict | None:
     """The onboarding turns the daily work focus on, unless the person already chose. The footer shows while it is
     on."""
-    if not is_slack_app_daily_work_focus_enabled(integration):
-        return None
     daily = resolve_daily_focus(integration.integration_id, slack_user_id)
     if daily.enabled is None:
-        turn_on_daily_focus(integration, slack_user_id, source="onboarding")
-    elif not daily.enabled:
+        zone = turn_on_daily_focus(integration, slack_user_id, source="onboarding")
+    elif daily.enabled:
+        zone = person_zone(integration, slack_user_id)
+    else:
         return None
-    return _DailyFooter(at=daily.at, zone=person_zone(integration, slack_user_id))
-
-
-def _find_and_send(integration: WorkspaceIntegration, slack_user_id: str) -> str:
-    found = _find(
-        integration,
-        slack_user_id,
-        after=timezone.now() - SEARCH_LOOKBACK,
-        min_messages=MIN_MESSAGES,
-        flow="slack_app_onboarding",
-    )
-    if found == "no_search_scope":
-        return found
-    # Turned on before the quiet outcomes return and before the DM, so a retry after a failed write still finds it on.
-    daily = _daily_focus_footer(integration, slack_user_id)
-    if isinstance(found, str):
-        return found
-    blocks = work_focus_blocks(integration, found.focus, slack_user_id)
-    if daily is not None:
-        blocks.append(daily_focus_footer_block(integration, daily.at, daily.zone, first=True))
-    _ready_to_send(integration, slack_user_id)
-    return _post(integration, slack_user_id, found, blocks, mode="onboarding")
-
-
-@frozen
-class _Found:
-    focus: WorkFocus
-    message_count: int
-    candidate_count: int
-
-
-def _find(
-    integration: WorkspaceIntegration,
-    slack_user_id: str,
-    *,
-    after: datetime,
-    min_messages: int,
-    flow: WorkFocusFlow,
-    pages: int = SEARCH_PAGES,
-) -> _Found | str:
-    """The suggestions from the messages sent after ``after``, or the outcome that stops the run."""
-    token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=integration.integration_id)
-    if token is None or "search:read.public" not in token.scopes:
-        return "no_search_scope"
-    channel_types = [kind for kind, scope in _CHANNEL_TYPE_SCOPES.items() if scope in token.scopes]
-    messages = _search_messages(integration, token.access_token, slack_user_id, channel_types, after=after, pages=pages)
-    if messages is None:
-        raise WorkFocusTransientError("search failed")
-    if len(messages) < min_messages:
-        return "not_enough_messages"
-    try:
-        candidates = _rank(integration, messages, flow=flow)
-    except Exception as error:
-        logger.warning("slack_app_work_focus_rank_failed", exc_info=True)
-        raise WorkFocusTransientError("rank failed") from error
-    if not candidates:
-        return "nothing_actionable"
-    try:
-        focus = _write(integration, candidates, flow=flow)
-    except Exception as error:
-        logger.warning("slack_app_work_focus_model_failed", exc_info=True)
-        raise WorkFocusTransientError("write failed") from error
-    if not focus.suggestions:
-        return "no_suggestions"
-    return _Found(focus=focus, message_count=len(messages), candidate_count=len(candidates))
+    return daily_focus_footer_block(integration, daily.at, zone, first=True)
 
 
 def _post(
-    integration: WorkspaceIntegration, slack_user_id: str, found: _Found, blocks: list[dict], *, mode: str
+    integration: WorkspaceIntegration, slack_user_id: str, focus: WorkFocus, blocks: list[dict], *, flow: WorkFocusFlow
 ) -> str:
     try:
         SlackIntegration(integration).client.chat_postMessage(
             channel=slack_user_id,
-            text=found.focus.intro,
+            text=_safe_mrkdwn(focus.intro),
             blocks=blocks,
             unfurl_links=False,
             unfurl_media=False,
@@ -376,187 +256,29 @@ def _post(
         integration,
         SUGGESTIONS_SENT_EVENT,
         slack_user_id=slack_user_id,
-        suggestion_count=len(found.focus.suggestions),
-        message_count=found.message_count,
-        candidate_count=found.candidate_count,
-        mode=mode,
+        suggestion_count=len(focus.suggestions),
+        summary_count=len(focus.summary),
+        mode=_FLOW_MODES[flow],
+        engine="agent",
     )
     return "sent"
 
 
-def _daily_privacy_line(since: datetime, zone: ZoneInfo) -> str:
+def _since_label(since: datetime, zone: ZoneInfo) -> str:
     since_day = since.astimezone(zone).date()
     today = timezone.now().astimezone(zone).date()
-    when = "yesterday" if since_day == today - timedelta(days=1) else since_day.strftime("%A")
-    return f"🔒 I read your messages since {when} and kept nothing. Each one starts its own thread."
+    return "yesterday" if since_day == today - timedelta(days=1) else since_day.strftime("%A")
 
 
-def _search_messages(
-    integration: WorkspaceIntegration,
-    access_token: str,
-    slack_user_id: str,
-    channel_types: list[str],
-    *,
-    after: datetime,
-    pages: int = SEARCH_PAGES,
-) -> list[_FoundMessage] | None:
-    client = SlackWebClient(
-        access_token, source="slack_app_work_focus", workspace_id=integration.integration_id, app_id="posthog"
-    )
-    found: dict[tuple[str, str], _FoundMessage] = {}
-    # All calls are reserved at once, so two runs cannot each take one call and both fail on the next one.
-    bucket = f"slack_app:work_focus_search:{integration.integration_id}"
-    cost = 2 * pages
-    decision = consume(bucket, SEARCH_BUDGET, cost=cost)
-    if isinstance(decision, BucketDecision) and not decision.allowed:
-        raise WorkFocusRateLimited
-    calls = 0
-    try:
-        # The person's own messages, then the messages that mention them.
-        for query in (f"from:<@{slack_user_id}>", f"<@{slack_user_id}>"):
-            cursor = ""
-            for _ in range(pages):
-                params: dict[str, Any] = {
-                    "query": query,
-                    "channel_types": ",".join(channel_types),
-                    "content_types": "messages",
-                    "sort": "timestamp",
-                    "after": int(after.timestamp()),
-                    "limit": SEARCH_LIMIT,
-                    "include_bots": False,
-                }
-                if cursor:
-                    params["cursor"] = cursor
-                calls += 1
-                try:
-                    response = client.api_call("assistant.search.context", params=params)
-                except SlackApiError as error:
-                    if (error.response or {}).get("error") == "ratelimited":
-                        raise WorkFocusRateLimited from error
-                    logger.warning("slack_app_work_focus_search_failed", error=(error.response or {}).get("error"))
-                    return None
-                except (SlackClientError, OSError):
-                    logger.warning("slack_app_work_focus_search_failed", exc_info=True)
-                    return None
-                for message in ((response.get("results") or {}).get("messages")) or []:
-                    _collect(found, message)
-                cursor = str((response.get("response_metadata") or {}).get("next_cursor") or "")
-                if not cursor:
-                    break
-    finally:
-        if calls < cost:
-            refund(bucket, SEARCH_BUDGET, cost - calls)
-    return list(found.values())
+def _privacy_line(since: datetime, zone: ZoneInfo) -> str:
+    # A task run keeps its transcript, so this DM does not say that nothing was kept.
+    return f"I read your Slack since {_since_label(since, zone)} with your access. Each one starts its own thread."
 
 
-def _collect(found: dict[tuple[str, str], _FoundMessage], message: dict[str, Any]) -> None:
-    content = str(message.get("content") or "").strip()
-    key = (str(message.get("channel_id") or ""), str(message.get("message_ts") or ""))
-    if not content or message.get("is_author_bot") or key in found:
-        return
-    channel_name = message.get("channel_name")
-    permalink = message.get("permalink")
-    author_id = message.get("author_user_id")
-    found[key] = _FoundMessage(
-        content=content[:MAX_MESSAGE_CHARS],
-        # A DM has no channel name worth showing, so only channels keep theirs.
-        channel_name=channel_name
-        if isinstance(channel_name, str) and channel_name and key[0][:1] in ("C", "G")
-        else None,
-        author_id=author_id if isinstance(author_id, str) and author_id else None,
-        permalink=permalink if isinstance(permalink, str) and permalink.startswith("https://") else None,
-    )
-
-
-def _rank(
-    integration: WorkspaceIntegration, messages: list[_FoundMessage], *, flow: WorkFocusFlow
-) -> list[_FoundMessage]:
-    """The messages most likely to hold work for PostHog, most likely first."""
-    # No TypeSafe fallback: the messages are customer text, and TypeSafe is a third party.
-    client = build_system_one_client(
-        model=RANK_MODEL,
-        ai_product=WORK_FOCUS_AI_PRODUCT,
-        team_id=integration.team_id,
-        properties={"slack_app_classifier": "work_focus_rank", WORK_FOCUS_FLOW_PROPERTY: flow},
-        timeout=RANK_TIMEOUT_SECONDS,
-        privacy_mode=True,
-    )
-    scored: list[tuple[float, int]] = []
-    for batch_start in range(0, len(messages), RANK_BATCH_SIZE):
-        batch = messages[batch_start : batch_start + RANK_BATCH_SIZE]
-        keys = [f"m{batch_start + offset}" for offset in range(len(batch))]
-        result = client.decide(
-            state={"messages": {key: message.content for key, message in zip(keys, batch)}},
-            questions={
-                key: NoulQuestion(
-                    instructions=f"{RANK_INSTRUCTIONS} This question names `messages.{key}`.",
-                    criteria_true=RANK_TRUE,
-                    criteria_false=RANK_FALSE,
-                )
-                for key in keys
-            },
-        )
-        for key, index in zip(keys, range(batch_start, batch_start + len(batch))):
-            answer = result.answers.get(key)
-            if isinstance(answer, NoulAnswer) and answer.probability >= RANK_MIN_PROBABILITY:
-                scored.append((answer.probability, index))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [messages[index] for _, index in scored[:MAX_CANDIDATES]]
-
-
-def _write(integration: WorkspaceIntegration, candidates: list[_FoundMessage], *, flow: WorkFocusFlow) -> WorkFocus:
-    client = build_ai_gateway_openai_client(
-        settings.AI_GATEWAY_API_KEY,
-        ai_product=WORK_FOCUS_AI_PRODUCT,
-        properties={
-            "slack_app_classifier": "work_focus_write",
-            WORK_FOCUS_FLOW_PROPERTY: flow,
-            "team_id": str(integration.team_id),
-        },
-    ).with_options(timeout=WRITE_TIMEOUT_SECONDS, max_retries=0)
-    numbered = "\n".join(
-        f"[{index}]{f' in #{message.channel_name}' if message.channel_name else ''}: {message.content}"
-        for index, message in enumerate(candidates, start=1)
-    )
-    response = client.chat.completions.create(
-        model=WRITE_MODEL,
-        messages=[
-            {"role": "system", "content": WRITE_INSTRUCTIONS},
-            {"role": "user", "content": f"<messages>\n{numbered}\n</messages>"},
-        ],
-        max_completion_tokens=WRITE_MAX_COMPLETION_TOKENS,
-        response_format=_RESPONSE_FORMAT,
-        # The gateway keeps no prompt or answer for analytics, because Slack forbids storing the messages.
-        extra_headers={"X-PostHog-Privacy-Mode": "true"},
-    )
-    parsed = extract_json_object(response.choices[0].message.content or "") or {}
-    return WorkFocus(
-        intro=str(parsed.get("intro") or "").strip()[:MAX_INTRO_CHARS],
-        suggestions=_clean_suggestions(parsed.get("suggestions"), candidates),
-    )
-
-
-def _clean_suggestions(raw: Any, candidates: list[_FoundMessage]) -> list[WorkFocusSuggestion]:
-    suggestions = []
-    for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict):
-            continue
-        offer = str(item.get("offer") or "").strip()[:MAX_OFFER_CHARS]
-        request = str(item.get("request") or "").strip()[:MAX_REQUEST_CHARS]
-        source = item.get("source")
-        if not offer or not request:
-            continue
-        found = candidates[source - 1] if isinstance(source, int) and 1 <= source <= len(candidates) else None
-        suggestions.append(
-            WorkFocusSuggestion(
-                offer=offer,
-                request=request,
-                source_permalink=found.permalink if found else None,
-                source_author_id=found.author_id if found else None,
-                source_channel_name=found.channel_name if found else None,
-            )
-        )
-    return suggestions[:MAX_SUGGESTIONS]
+def previous_workday(zone: ZoneInfo) -> datetime:
+    """The same time on the previous workday in ``zone``, so a Monday run reads back to Friday."""
+    now = timezone.now()
+    return previous_run_before(now, zone, now.astimezone(zone).time())
 
 
 def source_line(suggestion: WorkFocusSuggestion, slack_user_id: str) -> str | None:
@@ -571,24 +293,56 @@ def source_line(suggestion: WorkFocusSuggestion, slack_user_id: str) -> str | No
     return f"<{suggestion.source_permalink}|Here's the thread>{with_author}{where}"
 
 
+_USER_MENTION = re.compile(r"(<@[UW][A-Z0-9_]+>)")
+
+
+def _safe_mrkdwn(text: str) -> str:
+    """The agent reads whole Slack threads, so anyone in those channels can shape what it writes. Only user mentions
+    stay live; every other `<…>` is escaped, so a DM from the app cannot carry a disguised link or a broadcast."""
+    return "".join(
+        part if _USER_MENTION.fullmatch(part) else escape_slack_mrkdwn(part) for part in _USER_MENTION.split(text)
+    )
+
+
+SUMMARY_SECTION_HEADINGS = {"for_you": "For you", "news": "In your channels"}
+
+
 def work_focus_blocks(
-    integration: WorkspaceIntegration, focus: WorkFocus, slack_user_id: str, *, privacy: str = ONBOARDING_PRIVACY_LINE
+    integration: WorkspaceIntegration, focus: WorkFocus, slack_user_id: str, *, privacy: str
 ) -> list[dict]:
-    blocks: list[dict] = [section_block(f"{focus.intro} Here's where I can jump in:")]
+    if not focus.summary:
+        blocks: list[dict] = [section_block(f"{_safe_mrkdwn(focus.intro)} Here's where I can jump in:")]
+    else:
+        # Slackbot's own search answers: one line per finding, the channel after it, a small numbered link to the thread.
+        lines: list[str] = []
+        heading: str | None = None
+        for number, item in enumerate(focus.summary, start=1):
+            if item.section is not None and SUMMARY_SECTION_HEADINGS[item.section] != heading:
+                heading = SUMMARY_SECTION_HEADINGS[item.section]
+                lines.append(f"*{heading}*")
+            lines.append(
+                f"• {_safe_mrkdwn(item.text.rstrip('.'))} in <#{item.channel_id}>."
+                + (f" <{item.permalink}|[{number}]>" if item.permalink else "")
+            )
+        blocks = [section_block(_safe_mrkdwn(focus.intro) + "\n" + "\n".join(lines))]
+        if focus.suggestions:
+            blocks.append(section_block("Here's where I can jump in:"))
     for index, suggestion in enumerate(focus.suggestions):
-        # The DM posts with unfurling off, so the link shows no preview.
+        # The DM posts with unfurling off, so the link shows no preview. The source line waits for the review thread.
         line = source_line(suggestion, slack_user_id)
         value: dict[str, Any] = {"integration_id": integration.id, "request": suggestion.request}
         if line:
             value["source"] = suggestion.source_permalink
             value["source_line"] = line
+        number = len(focus.summary) + index + 1
+        link = f" <{suggestion.source_permalink}|[{number}]>" if suggestion.source_permalink else ""
         blocks.append(
             {
-                **section_block(f"• {suggestion.offer}" + (f"\n      ◦ {line}" if line else "")),
+                **section_block(f"• {_safe_mrkdwn(suggestion.offer)}{link}"),
                 "block_id": f"{WORK_FOCUS_SUGGESTION_BLOCK_PREFIX}{index}",
                 "accessory": {
                     "type": "button",
-                    "text": {"type": "plain_text", "text": "Do it 🚀", "emoji": True},
+                    "text": {"type": "plain_text", "text": "Do it"},
                     "action_id": WORK_FOCUS_TASK_ACTION_ID,
                     # The full request opens in a thread for the person to read before anything runs. Unicode stays as
                     # is, because escaping it can push the value past Slack's 2,000 characters.
@@ -630,13 +384,13 @@ def work_focus_opened_blocks(blocks: list[dict], opened_block_ids: set[str]) -> 
         if block.get("block_id") in opened_block_ids and block.get("type") == "section" and "accessory" in block:
             text = (block.get("text") or {}).get("text") or ""
             block = {key: value for key, value in block.items() if key != "accessory"}
-            block["text"] = {"type": "mrkdwn", "text": f"{text}\n👇 Opened below"}
+            block["text"] = {"type": "mrkdwn", "text": f"{text}\nOpened below"}
         marked.append(block)
     return marked
 
 
 def work_focus_review_blocks(choice: WorkFocusChoice) -> list[dict]:
-    """The full request, shown before it runs. The model writes it from other people's messages too, so the
+    """The full request, shown before it runs. The agent writes it from other people's messages too, so the
     person reads what runs under their name before they start it."""
     value = {"integration_id": choice.integration_id, "request": choice.request}
     if choice.source and choice.source_line:
@@ -650,7 +404,7 @@ def work_focus_review_blocks(choice: WorkFocusChoice) -> list[dict]:
             "elements": [
                 {
                     "type": "button",
-                    "text": {"type": "plain_text", "text": "Start 🚀", "emoji": True},
+                    "text": {"type": "plain_text", "text": "Start"},
                     "style": "primary",
                     "action_id": WORK_FOCUS_START_ACTION_ID,
                     "value": json.dumps(value, separators=(",", ":"), ensure_ascii=False),
@@ -666,14 +420,15 @@ def work_focus_started_blocks(blocks: list[dict]) -> list[dict]:
 
 
 def start_work_focus(integration: WorkspaceIntegration, slack_user_id: str) -> None:
-    """Starts the work focus when the person's link can search and their organization allows AI data processing.
+    """Starts the work focus when the agent can run for the person and their organization allows AI data processing.
     Never raises, so a failed start never fails the account link or a click."""
     try:
-        state = resolve_onboarding(integration.integration_id, slack_user_id)
-        if state is not None and state.work_focus_at:
+        if _work_focus_done(resolve_onboarding(integration.integration_id, slack_user_id)):
             return
-        token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=integration.integration_id)
-        if token is None or "search:read.public" not in token.scopes or not has_ai_approval(integration.team_id):
+        # Imported here because the agent module builds on this one.
+        from products.slack_app.backend.logic.onboarding.daily_focus_agent import agent_owner_id  # noqa: PLC0415
+
+        if agent_owner_id(integration, slack_user_id) is None or not has_ai_approval(integration.team_id):
             return
         # A task started from the DM reads its thread with the bot, so suggestions need the bot's DM scope.
         if SlackIntegration(integration).missing_scopes(frozenset({"im:history"})):

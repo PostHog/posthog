@@ -34,6 +34,7 @@ export const CyclotronJobInputSchemaTypeSchema = z.object({
         'task_model',
         'task_repository',
         'task_mcp_installations',
+        'task_sandbox_environment',
         'signals_scout',
         'posthog_survey',
         'replay_vision_scan',
@@ -134,6 +135,11 @@ export const CyclotronInvocationQueueParametersFetchStandardWebhooksSchema = z.o
     webhook_id: z.string(),
 })
 
+export const CyclotronInvocationQueueParametersFetchHmacSha256Schema = z.object({
+    secret_input: z.string(),
+    webhook_id: z.string(),
+})
+
 export const CyclotronInvocationQueueParametersFetchSchema = z.object({
     type: z.literal('fetch'),
     url: z.string(),
@@ -143,6 +149,7 @@ export const CyclotronInvocationQueueParametersFetchSchema = z.object({
     headers: z.record(z.string(), z.string()).optional(),
     aws_sigv4: CyclotronInvocationQueueParametersFetchAwsSigV4Schema.optional(),
     standard_webhooks: CyclotronInvocationQueueParametersFetchStandardWebhooksSchema.optional(),
+    hmac_sha256: CyclotronInvocationQueueParametersFetchHmacSha256Schema.optional(),
     // An input-key reference, like the `*_input` fields above, so credential header values stay out of the fetch parameters.
     secret_headers_input: z.string().optional(),
 })
@@ -184,6 +191,10 @@ export const CyclotronInvocationQueueParametersEmailSchema = z.object({
     text: z.string().optional(),
     html: z.string(),
     attachments: z.array(EmailAttachmentMetadataSchema).max(MAX_EMAIL_ATTACHMENTS).optional(),
+    thread: z.object({ inReplyTo: z.string(), references: z.array(z.string()) }).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    tags: z.record(z.string(), z.string()).optional(),
+    template: z.object({ template_uuid: z.string().optional(), template_key: z.string().optional() }).optional(),
 })
 
 export const CyclotronInvocationQueueParametersSendPushNotificationSchema = z.object({
@@ -202,6 +213,9 @@ export type CyclotronInvocationQueueParametersFetchAwsSigV4Type = z.infer<
 >
 export type CyclotronInvocationQueueParametersFetchStandardWebhooksType = z.infer<
     typeof CyclotronInvocationQueueParametersFetchStandardWebhooksSchema
+>
+export type CyclotronInvocationQueueParametersFetchHmacSha256Type = z.infer<
+    typeof CyclotronInvocationQueueParametersFetchHmacSha256Schema
 >
 export type CyclotronInvocationQueueParametersFetchType = z.infer<typeof CyclotronInvocationQueueParametersFetchSchema>
 export type CyclotronInvocationQueueParametersEmailType = z.infer<typeof CyclotronInvocationQueueParametersEmailSchema>

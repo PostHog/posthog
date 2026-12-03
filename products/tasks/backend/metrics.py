@@ -74,6 +74,24 @@ TASK_RUN_STARTED_BESIDE_LIVE_RUN_TOTAL = Counter(
     ],
 )
 
+TASK_RUN_REFUSED_BESIDE_LIVE_RUN_TOTAL = Counter(
+    "posthog_tasks_task_run_refused_beside_live_run_total",
+    "Cloud TaskRuns refused because another cloud run of the same task was still live",
+    labelnames=["profile", "source"],
+)
+
+ENDED_RUN_CREDENTIAL_USED_TOTAL = Counter(
+    "posthog_tasks_ended_run_credential_used_total",
+    "Requests that presented the credentials of a TaskRun that had already ended",
+    labelnames=["surface"],
+)
+
+ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL = Counter(
+    "posthog_tasks_ended_run_gateway_tokens_revoked_at_cleanup_total",
+    "Gateway tokens of an ended TaskRun that the sandbox cleanup revoked",
+    labelnames=["profile"],
+)
+
 TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL = Counter(
     "posthog_tasks_status_outside_transitions_total",
     "Task status changes mirrored from a run that the task status transition table does not allow",
@@ -563,15 +581,15 @@ def observe_github_webhook_task_run_lookup(*, scoped: bool) -> None:
     GITHUB_WEBHOOK_TASK_RUN_LOOKUP_TOTAL.labels(scoped="true" if scoped else "false").inc()
 
 
-GITHUB_WEBHOOK_TASK_LOOKUP_SHADOW_TOTAL = Counter(
-    "posthog_tasks_github_webhook_task_lookup_shadow_total",
-    "GitHub webhook lookups by the run leg that matched, and whether the task column lookup found the same task",
-    labelnames=["leg", "outcome"],
+GITHUB_WEBHOOK_TASK_LOOKUP_TOTAL = Counter(
+    "posthog_tasks_github_webhook_task_lookup_total",
+    "GitHub webhook lookups by the leg that picked the run, and whether the task's pr_urls or head_branch named the task",
+    labelnames=["leg", "by_task_columns"],
 )
 
 
-def observe_github_webhook_task_lookup_shadow(*, leg: str, outcome: str) -> None:
-    GITHUB_WEBHOOK_TASK_LOOKUP_SHADOW_TOTAL.labels(leg=leg, outcome=outcome).inc()
+def observe_github_webhook_task_lookup(*, leg: str, by_task_columns: bool) -> None:
+    GITHUB_WEBHOOK_TASK_LOOKUP_TOTAL.labels(leg=leg, by_task_columns="true" if by_task_columns else "false").inc()
 
 
 MCP_EXCLUDE_TOOLS_OVER_CAP_TOTAL = Counter(
@@ -660,8 +678,41 @@ def observe_task_run_started_beside_live_run(task_run: "TaskRun") -> None:
     TASK_RUN_STARTED_BESIDE_LIVE_RUN_TOTAL.labels(**_task_run_labels(task_run)).inc()
 
 
+def observe_task_run_refused_beside_live_run(*, profile: str, source: str) -> None:
+    TASK_RUN_REFUSED_BESIDE_LIVE_RUN_TOTAL.labels(profile=profile, source=source).inc()
+
+
+def observe_ended_run_credential_used(*, surface: str) -> None:
+    ENDED_RUN_CREDENTIAL_USED_TOTAL.labels(surface=surface).inc()
+
+
+def observe_ended_run_tokens_revoked_at_cleanup(*, profile: str, count: int) -> None:
+    ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL.labels(profile=profile).inc(count)
+
+
 def observe_task_status_outside_transitions(*, from_status: str, to_status: str) -> None:
     TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL.labels(from_status=from_status, to_status=to_status).inc()
+
+
+TASK_DONE_TOTAL = Counter(
+    "posthog_tasks_done_total",
+    "Tasks moved to done, by profile and reason",
+    labelnames=["profile", "reason"],
+)
+
+TASK_WAKE_REFUSED_TOTAL = Counter(
+    "posthog_tasks_wake_refused_total",
+    "Wakes refused because the task is done, by profile and source",
+    labelnames=["profile", "source"],
+)
+
+
+def observe_task_done(*, profile: str, reason: str) -> None:
+    TASK_DONE_TOTAL.labels(profile=profile, reason=reason).inc()
+
+
+def observe_task_wake_refused(*, profile: str, source: str) -> None:
+    TASK_WAKE_REFUSED_TOTAL.labels(profile=profile, source=source).inc()
 
 
 def observe_contract_violation(*, check: str, profile: str) -> None:

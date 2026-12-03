@@ -131,7 +131,11 @@ export interface logsAlertNotificationDetailSceneLogicMeta {
         alertId: (arg: any) => string
         hogFunctionId: (arg: any) => string
         firstSlackIntegration: (slackIntegrations: IntegrationType[] | undefined) => IntegrationType | undefined
-        destinationGroup: (hogFunctions: HogFunctionType[], hogFunctionId: string) => LogsAlertDestinationGroup | null
+        destinationGroup: (
+            hogFunctions: HogFunctionType[],
+            hogFunctionId: string,
+            alert: LogsAlertConfigurationDetailApi | null
+        ) => LogsAlertDestinationGroup | null
         recentSendsDue: (
             featureFlags: FeatureFlagsSet,
             destinationGroup: LogsAlertDestinationGroup | null,
@@ -281,9 +285,17 @@ export const logsAlertNotificationDetailSceneLogic = kea<logsAlertNotificationDe
             (slackIntegrations: IntegrationType[] | undefined): IntegrationType | undefined => slackIntegrations?.[0],
         ],
         destinationGroup: [
-            (s) => [s.hogFunctions, s.hogFunctionId],
-            (hogFunctions: HogFunctionType[], hogFunctionId: string): LogsAlertDestinationGroup | null => {
-                const groups = groupLogsAlertDestinations(hogFunctions, () => null)
+            (s) => [s.hogFunctions, s.hogFunctionId, s.alert],
+            (
+                hogFunctions: HogFunctionType[],
+                hogFunctionId: string,
+                alert: LogsAlertConfigurationDetailApi | null
+            ): LogsAlertDestinationGroup | null => {
+                const groups = groupLogsAlertDestinations(
+                    hogFunctions,
+                    () => null,
+                    alert?.destinations.map((d) => d.hog_function_ids)
+                )
                 return groups.find((g) => g.hogFunctions.some((hf) => hf.id === hogFunctionId)) ?? null
             },
         ],

@@ -1,3 +1,7 @@
+import crypto from 'node:crypto'
+
+import { rememberBounded } from '@/lib/utils'
+import { EXEC_READ_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
 import type { CachedOrg, CachedProject } from '@/tools/types'
 
 /** Bounds the onboarded-products line for intent-heavy teams; the environment
@@ -131,8 +135,13 @@ export function buildActiveEnvironmentContextPrompt(
  * callable tools — so a model that reads `scout|survey|…` as the tool list has no
  * callable name to reach for. `render-ui` is listed only where it is mounted.
  */
-export function buildAvailableToolsBlock(renderUiEnabled?: boolean): string {
-    const lines = ['exec – run any PostHog command; its `command` description has the syntax.']
+export function buildAvailableToolsBlock(renderUiEnabled?: boolean, splitWrites?: boolean): string {
+    const lines = splitWrites
+        ? [
+              `${EXEC_READ_TOOL_NAME} – run any PostHog command that reads; its \`command\` description has the syntax.`,
+              `${EXEC_WRITE_TOOL_NAME} – run a \`call\` that changes PostHog data.`,
+          ]
+        : ['exec – run any PostHog command; its `command` description has the syntax.']
     if (renderUiEnabled) {
         lines.push('render-ui – show a tool result as an interactive app.')
     }
@@ -206,6 +215,7 @@ export class ToolDomainExtractor {
         'destroy',
         'run',
         'accept',
+        'add',
         'archive',
         'calculate',
         'cancel',
@@ -228,6 +238,7 @@ export class ToolDomainExtractor {
         'freeze',
         'import',
         'launch',
+        'merge',
         'migrate',
         'move',
         'patch',
@@ -235,6 +246,7 @@ export class ToolDomainExtractor {
         'publish',
         'record',
         'refresh',
+        'remove',
         'rename',
         'reset',
         'restore',
@@ -252,6 +264,7 @@ export class ToolDomainExtractor {
         'unarchive',
         'unfreeze',
         'upload',
+        'validate',
     ])
 
     private readonly items: ToolItem[]
@@ -412,12 +425,26 @@ export class ToolDomainExtractor {
     }
 }
 
+const MAX_REMEMBERED_DOMAIN_INDEXES = 1_000
+const rememberedDomainIndexes = new Map<string, string>()
+
+// Every request renders this index from its tool set, and few distinct tool sets exist, so each pod remembers them.
+function rememberDomainIndex(tools: ToolInfo[], format: string, render: () => string): string {
+    const key = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([format, tools.map(({ name, category }) => [name, category])]))
+        .digest('hex')
+    return rememberBounded(rememberedDomainIndexes, MAX_REMEMBERED_DOMAIN_INDEXES, key, render)
+}
+
 export function buildToolDomainsBlock(tools: ToolInfo[]): string {
-    return new ToolDomainExtractor(tools).toMarkdown()
+    return rememberDomainIndex(tools, 'markdown', () => new ToolDomainExtractor(tools).toMarkdown())
 }
 
 export function buildToolDomainsCompact(tools: ToolInfo[], maxChars?: number): string {
-    return new ToolDomainExtractor(tools).toCompact(maxChars)
+    return rememberDomainIndex(tools, `compact:${maxChars ?? ''}`, () =>
+        new ToolDomainExtractor(tools).toCompact(maxChars)
+    )
 }
 
 export interface QueryToolInfo {
@@ -449,4 +476,11 @@ export class QueryToolCatalog {
 
 export function buildQueryToolsBlock(tools: QueryToolInfo[]): string {
     return new QueryToolCatalog(tools).toMarkdown()
+}
+
+/** The shared templates name `exec`, which a split connection replaces with `exec-read`. */
+export function nameExecRead(text: string): string {
+    return text
+        .replaceAll('posthog:exec(', `posthog:${EXEC_READ_TOOL_NAME}(`)
+        .replaceAll('`exec`', `\`${EXEC_READ_TOOL_NAME}\``)
 }

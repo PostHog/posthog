@@ -11,7 +11,7 @@ import { runCellHandler } from '@/tools/notebooks/runCell'
 import { runNotebookHandler } from '@/tools/notebooks/runNotebook'
 import { runNotebookStatusHandler } from '@/tools/notebooks/runNotebookStatus'
 import { setVariablesHandler } from '@/tools/notebooks/setVariables'
-import { updateCellHandler } from '@/tools/notebooks/updateCell'
+import { NotebooksUpdateCellSchema, updateCellHandler } from '@/tools/notebooks/updateCell'
 import { formatNotebookWidgetCatalogForAgents } from '@/tools/notebooks/widgetCatalog'
 import { getToolDefinition } from '@/tools/toolDefinitions'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type Context } from '@/tools/types'
@@ -23,6 +23,7 @@ type AddCellParams = Parameters<typeof addCellHandler>[1]
 interface MockState {
     markdown: string
     version: number
+    title?: string
     variables: any[]
     // Another client's variable edit, applied when the next save commits.
     variablesOnSave?: any[]
@@ -79,6 +80,7 @@ function createMockContext(state: MockState): Context {
             return {
                 short_id: 'aBcD1234',
                 content: markdownContent(state.markdown),
+                title: state.title,
                 version: state.version,
                 variables: state.variables,
             }
@@ -474,6 +476,33 @@ describe('notebook cell tools', () => {
             expect(targetProp(state, 'vizQuery')).toMatchObject({ display: 'ActionsPie' })
         })
 
+        it('update cell keeps the chart settings it was sent that the schema does not list', async () => {
+            const state = makeState(`# Doc\n\n<SQLV2 nodeId="target" code="select 1 as x" returnVariable="df" />\n`)
+            const context = createMockContext(state)
+            const chartSettings = {
+                yAxis: [{ column: 'x', settings: { display: { color: 'preset-2' }, formatting: { style: 'number' } } }],
+                yAxisAtZero: false,
+            }
+            const tableSettings = {
+                columns: [{ column: 'x' }],
+                conditionalFormatting: [{ id: 'rule-1', columnName: 'x', input: '10', color: '#ff0000' }],
+            }
+            const params = NotebooksUpdateCellSchema.parse({
+                notebook_id: 'aBcD1234',
+                node_id: 'target',
+                visualization: { display: 'ActionsTable', chartSettings, tableSettings },
+            })
+
+            await updateCellHandler(context, params)
+
+            expect(targetProp(state, 'vizQuery')).toEqual({
+                kind: 'DataVisualizationNode',
+                display: 'ActionsTable',
+                chartSettings,
+                tableSettings,
+            })
+        })
+
         it.each(['WorldMap', 'TwoDimensionalHeatmap'])(
             'refuses the %s display, which opens a sql cell on an empty chart',
             (display) => {
@@ -736,7 +765,7 @@ describe('notebook cell tools', () => {
                 markdown: 'Some notes.',
                 title: 'Notes',
             })
-        ).rejects.toThrow(/heading in the markdown/)
+        ).rejects.toMatchObject({ errorType: 'validation', message: expect.stringMatching(/heading in the markdown/) })
         expect(state.saveBodies).toHaveLength(0)
     })
 
@@ -799,7 +828,7 @@ describe('notebook cell tools', () => {
         expect(state.saveBodies).toHaveLength(0)
     })
 
-    it.each(['notebooks-create', 'notebooks-create-markdown', 'notebooks-add-cell'])(
+    it.each(['notebooks-create-markdown', 'notebooks-add-cell'])(
         '%s advertises object widget views from the shared catalog',
         (toolName) => {
             const description = getToolDefinition(toolName).description
@@ -1184,6 +1213,57 @@ describe('notebook cell tools', () => {
     })
 
     describe('markdown cells', () => {
+        it.each([
+            {
+                name: 'sends the new title when the leading heading changes',
+                markdown: '# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# New title',
+                title: 'New title',
+            },
+            {
+                name: 'sends the new title when an anchor sits above the leading heading',
+                markdown: '<!--ph:phb-title-->\n# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# New title',
+                title: 'New title',
+                nodeId: 'phb-title',
+            },
+            {
+                name: 'sends no title when the leading heading matches the stored one',
+                markdown: '# Title\n\nBody.',
+                code: 'Body.',
+                replacement: 'New body.',
+                title: undefined,
+            },
+            {
+                name: 'sends no title when the leading heading has inline formatting',
+                markdown: '# Old title\n\nBody.',
+                code: '# Old title',
+                replacement: '# **New** title',
+                title: undefined,
+            },
+            {
+                name: 'sends no title when the notebook has no leading heading',
+                markdown: 'Intro.\n\n```python\n# not a title\n```',
+                code: 'Intro.',
+                replacement: 'New intro.',
+                title: undefined,
+            },
+        ])('$name', async ({ markdown, code, replacement, title, nodeId = 'mdp-cell-0' }) => {
+            const state = makeState(markdown)
+            state.title = 'Title'
+            const start = markdown.indexOf(code)
+            state.stateCells = [{ node_id: nodeId, cell_type: 'markdown', code, start, end: start + code.length }]
+            await updateCellHandler(createMockContext(state), {
+                notebook_id: 'aBcD1234',
+                node_id: nodeId,
+                markdown: replacement,
+            })
+            expect(state.saveBodies).toHaveLength(1)
+            expect(state.saveBodies[0].title).toBe(title)
+        })
+
         it.each(['update', 'delete'] as const)(
             '%s preserves neighboring cells and operates on the full markdown span',
             async (operation) => {

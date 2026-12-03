@@ -2,6 +2,7 @@ package process
 
 import (
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/posthog/posthog/phrocs/internal/config"
@@ -18,6 +19,7 @@ type Manager struct {
 	globalShell string
 	quitCh      chan struct{}
 	quitOnce    sync.Once
+	samplerOnce sync.Once
 }
 
 func NewManager(cfg *config.Config) *Manager {
@@ -61,6 +63,35 @@ func (m *Manager) SetSend(send func(tea.Msg)) {
 	m.send = send
 }
 
+// sampleMetricsLoop reads the host process table once per tick for all processes.
+func (m *Manager) sampleMetricsLoop() {
+	ticker := time.NewTicker(metricsSampleInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.quitCh:
+			return
+		case <-ticker.C:
+		}
+		var sampled []*Process
+		for _, p := range m.Procs() {
+			if p.metricsEnabled.Load() && p.IsRunning() {
+				sampled = append(sampled, p)
+			}
+		}
+		if len(sampled) == 0 {
+			continue
+		}
+		tree := loadProcessTree()
+		for _, p := range sampled {
+			p.sampleMetrics(tree)
+		}
+		if send := m.Send(); send != nil {
+			send(MetricsMsg{})
+		}
+	}
+}
+
 // Launches all processes whose autostart is not explicitly false
 func (m *Manager) StartAll() {
 	m.mu.Lock()
@@ -68,11 +99,68 @@ func (m *Manager) StartAll() {
 	procs := m.procs
 	m.mu.Unlock()
 
+	m.samplerOnce.Do(func() { go m.sampleMetricsLoop() })
 	for _, p := range procs {
 		if p.Cfg.ShouldAutostart() {
-			_ = p.Start(send)
+			m.StartAfterDeps(p, send)
 		}
 	}
+}
+
+// StartAfterDeps starts p, or shows it as pending until its depends_on
+// processes are ready. Add every process of a batch before calling it, because
+// a dependency that is not added yet does not hold p.
+func (m *Manager) StartAfterDeps(p *Process, send func(tea.Msg)) {
+	deps := m.dependencies(p)
+	if len(deps) == 0 {
+		_ = p.Start(send)
+		return
+	}
+	p.awaitDeps(deps, send)
+	go m.startWhenReady(p, send)
+}
+
+const dependencyPollInterval = 250 * time.Millisecond
+
+func (m *Manager) dependencies(p *Process) []*Process {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var deps []*Process
+	for _, name := range p.Cfg.DependsOn {
+		// A dependency that never autostarts would hold the dependent forever.
+		if d, ok := m.byName[name]; ok && d != p && d.Cfg.ShouldAutostart() {
+			deps = append(deps, d)
+		}
+	}
+	return deps
+}
+
+// startWhenReady looks up the dependencies again on every tick, so a dependency
+// that is removed from the manager stops holding p. The wait has no deadline on
+// purpose, and README "Startup order" gives the reason.
+func (m *Manager) startWhenReady(p *Process, send func(tea.Msg)) {
+	ticker := time.NewTicker(dependencyPollInterval)
+	defer ticker.Stop()
+	for !allReady(m.dependencies(p)) {
+		if !p.isAwaitingDeps() {
+			return
+		}
+		select {
+		case <-m.quitCh:
+			return
+		case <-ticker.C:
+		}
+	}
+	_ = p.startInternal(send, startAfterDeps)
+}
+
+func allReady(procs []*Process) bool {
+	for _, p := range procs {
+		if s := p.Status(); s != StatusRunning && s != StatusDone {
+			return false
+		}
+	}
+	return true
 }
 
 // Stops every running process in parallel and waits for all of them to exit

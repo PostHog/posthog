@@ -1,19 +1,36 @@
 import json
-from typing import Any
+import threading
+import http.server
+from copy import deepcopy
+from time import monotonic
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
+from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
+import requests
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework.exceptions import ValidationError
+from structlog.testing import capture_logs
 
 from posthog.hogql import ast
 
 from posthog.models.integration import ANY, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY, Integration
 
 from products.cdp.backend.filters import RUNTIME_CONTRACT
+from products.cdp.backend.test.liquid_validate_fake import (
+    BROKEN_LIQUID,
+    LIQUID_VALIDATE_KEY,
+    broken_liquid_error,
+    cdp_response,
+    fake_liquid_validate_api,
+    fake_monotonic_clock,
+)
 from products.cdp.backend.validation import (
     MAX_TASK_REPOSITORIES,
     FunctionInputsSerializer,
@@ -24,6 +41,7 @@ from products.cdp.backend.validation import (
     build_html_wrap_design,
     compile_hog,
     generate_template_bytecode,
+    liquid_template_errors,
     reject_new_non_email_senders,
     reserved_functions_used,
 )
@@ -476,6 +494,22 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         assert "{person.properties.email}" in message
         assert "Liquid" in message
 
+    @parameterized.expand(
+        [
+            ("unclosed_brace", "Fix the { bug in checkout"),
+            ("json_example", 'Reply with JSON like {"status": "ok"}'),
+        ]
+    )
+    def test_literal_brace_in_hog_templated_input_says_how_to_escape_it(self, _name, value):
+        inputs_schema = [{"key": "prompt", "type": "string", "required": True}]
+
+        with pytest.raises(ValidationError) as ctx:
+            validate_inputs(inputs_schema, {"prompt": {"value": value}})
+        assert "To use a literal brace, type \\\\{ instead." in str(ctx.value.detail)
+
+        escaped = value.replace("{", "\\{")
+        assert validate_inputs(inputs_schema, {"prompt": {"value": escaped}})["prompt"]["value"] == escaped
+
     def test_liquid_templated_input_still_accepts_liquid_syntax(self):
         inputs_schema = [{"key": "field", "type": "string", "required": True, "templating": "liquid"}]
         inputs = {"field": {"value": "Hey {{ person.properties.name }}"}}
@@ -587,6 +621,51 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         validated = validate_inputs(inputs_schema, {"email": {"value": value}})
 
         assert validated["email"]["value"]["design"] == build_html_wrap_design(new_html)
+
+    @parameterized.expand(
+        [
+            (
+                "stale_wrap",
+                build_html_wrap_design("<p>Old</p>"),
+                {"version": 1, "doc": {"type": "doc"}},
+                "<p>New</p>",
+                True,
+            ),
+            (
+                "current_wrap",
+                build_html_wrap_design("<p>Same</p>"),
+                {"version": 1, "doc": {"type": "doc"}},
+                "<p>Same</p>",
+                False,
+            ),
+            (
+                "stale_old_editor_design",
+                {"body": {"rows": [{"columns": [{"contents": [{"type": "text", "values": {"text": "<p>Old</p>"}}]}]}]}},
+                {"version": 1, "doc": {"type": "doc"}, "html": "<p>Old</p>"},
+                "<p>New</p>",
+                True,
+            ),
+            (
+                "current_old_editor_design",
+                {
+                    "body": {
+                        "rows": [{"columns": [{"contents": [{"type": "text", "values": {"text": "<p>Same</p>"}}]}]}]
+                    }
+                },
+                {"version": 1, "doc": {"type": "doc"}, "html": "<p>Same</p>"},
+                "<p>Same</p>",
+                False,
+            ),
+        ]
+    )
+    def test_email_document_stored_with_the_design(self, _name, design, document, html, replaced):
+        inputs_schema = [{"key": "email", "type": "native_email", "required": True, "templating": "liquid"}]
+        stored = {**design, "emailDocument": document}
+        value = {"from": "hi@posthog.com", "to": "a@b.com", "subject": "hi", "html": html, "design": stored}
+
+        validated = validate_inputs(inputs_schema, {"email": {"value": value}})
+
+        assert validated["email"]["value"]["design"] == (build_html_wrap_design(html) if replaced else stored)
 
     def test_wrap_design_edited_in_the_visual_editor_is_kept(self):
         inputs_schema = [{"key": "email", "type": "native_email", "required": True, "templating": "liquid"}]
@@ -1387,27 +1466,24 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
             assert generate_template_bytecode(template, set(), function_type="destination"), template
 
     def test_template_globals_check_covers_every_function_type_and_input_shape(self):
-        # Every non-transformation type resolves its inputs against the same invocation globals, and a
-        # bad root inside a json input or a list fails the same way as a plain string.
         for function_type, template in (
             ("destination", {"headers": {"x-id": "{distinct_id}"}}),
             ("destination", ["ok", "{properties.foo}"]),
             ("source_webhook", "{distinct_id}"),
             ("internal_destination", "{timestamp}"),
+            ("destination", "{variables.total}"),
         ):
             with self.assertRaises(Exception) as ctx:
                 generate_template_bytecode(template, set(), function_type=function_type)
             assert "Variable not available in inputs" in str(ctx.exception), (function_type, template)
 
-        # Roots a specific path provides stay allowed everywhere, so a template valid on one path is
-        # never refused on another.
         for function_type, template in (
             ("source_webhook", "{request.body.distinct_id}"),
-            ("destination", "{variables.total}"),
             ("destination", "{groups.company.properties.name}"),
             ("transformation", "{arrayMap(a -> a, [1])}"),
         ):
             assert generate_template_bytecode(template, set(), function_type=function_type), (function_type, template)
+        assert generate_template_bytecode("{variables.total}", set(), function_type="destination", in_workflow=True)
 
     def test_destination_templates_refuse_a_python_only_callback(self):
         # max2 is in the Python standard library and not in the Node VM, so a template that passes it
@@ -1648,7 +1724,7 @@ class TestHogFunctionValidation(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         # (e.g. a tag literally named `zendesk/{variables.zendesk_ticketid}`).
         inputs_schema = [{"key": "tags", "type": "posthog_ticket_tags", "required": False}]
         inputs = {"tags": {"value": value}}
-        validated = validate_inputs(inputs_schema, inputs)
+        validated = validate_inputs(inputs_schema, inputs, context_extra={"in_workflow": True})
 
         bytecode = validated["tags"].get("bytecode")
         assert bytecode is not None, "tags input must have bytecode after the opt-in"
@@ -1708,6 +1784,21 @@ class TestTaskInputTypeValidation(SimpleTestCase):
                 validate_inputs(schema, inputs)
 
 
+class TestIntegrationFieldInputValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("numeric_id", 512345678, "512345678"),
+            ("string_id", "512345678", "512345678"),
+        ]
+    )
+    def test_integration_field_value_is_stored_as_a_string(self, _name, value, expected):
+        schema = [{"key": "accountId", "type": "integration_field", "integration_key": "linkedinAdsIntegration"}]
+
+        validated = validate_inputs(schema, {"accountId": {"value": value}})
+
+        assert validated["accountId"]["value"] == expected
+
+
 class TestChoiceInputTemplating(SimpleTestCase):
     CHOICE_SCHEMA = [
         {
@@ -1754,3 +1845,433 @@ class TestReservedFunctionsUsed(SimpleTestCase):
     )
     def test_reserved_functions_used(self, _name: str, hog: str, expected: set[str]) -> None:
         assert reserved_functions_used(hog) == expected
+
+
+class TestLiquidValidationOnSave(SimpleTestCase):
+    schema: list[dict[str, Any]] = [
+        {"key": "body", "type": "json", "required": True, "templating": "liquid"},
+    ]
+    inputs: dict[str, dict[str, Any]] = {"body": {"value": {"event": {"name": BROKEN_LIQUID}}}}
+
+    def _save(self) -> dict:
+        return validate_inputs(
+            self.schema, deepcopy(self.inputs), context_extra={"get_team": lambda: SimpleNamespace(id=7)}
+        )
+
+    def _assert_rejected(self) -> None:
+        with pytest.raises(ValidationError) as ctx:
+            self._save()
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+
+    @parameterized.expand(
+        [
+            ("timeout", requests.Timeout("read timed out"), "request_failed", True),
+            ("connection_refused", requests.ConnectionError("connection refused"), "request_failed", True),
+            ("truncated_response", requests.exceptions.ChunkedEncodingError("truncated"), "request_failed", True),
+            ("corrupt_encoding", requests.exceptions.ContentDecodingError("bad gzip"), "request_failed", True),
+            ("server_without_its_key", cdp_response(503, {"error": "not configured"}), "server_error", True),
+            ("server_error", cdp_response(500, {"error": "internal"}), "server_error", True),
+            ("body_over_parse_budget", cdp_response(413, {"error": "Too large"}), "request_refused", False),
+            ("key_mismatch", cdp_response(401, {"error": "Unauthorized"}), "request_refused", False),
+            ("no_errors_field", cdp_response(200, {}), "unexpected_response", False),
+            ("errors_not_a_dict", cdp_response(200, {"errors": ["body"]}), "unexpected_response", False),
+            (
+                "error_value_not_a_string",
+                cdp_response(200, {"errors": {"body": {"message": "bad"}}}),
+                "unexpected_response",
+                False,
+            ),
+            ("deeply_nested_json", cdp_response(200, b"[" * 2000 + b"]" * 2000), "unexpected_response", False),
+            ("not_json", cdp_response(200, b"<html>ok</html>"), "unexpected_response", False),
+        ]
+    )
+    def test_a_failed_check_saves_and_pauses_only_while_the_server_is_unavailable(
+        self, _name: str, failure: Exception | requests.Response, reason: str, pauses: bool
+    ) -> None:
+        before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            api.fail_next(failure)
+            with capture_logs() as logs:
+                saved = self._save()
+            assert saved["body"]["value"] == self.inputs["body"]["value"]
+            assert [
+                (entry.get("event"), entry.get("log_level"), entry.get("reason"), entry.get("team_id"))
+                for entry in logs
+                if entry.get("event") == "liquid_validation_skipped"
+            ] == [("liquid_validation_skipped", "warning", reason, 7)]
+            after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
+            assert after == before + 1.0
+
+            clock.advance(30)
+            if pauses:
+                assert self._save()["body"]["value"] == self.inputs["body"]["value"]
+                assert len(api.received) == 1
+                clock.advance(31)
+            self._assert_rejected()
+
+        assert len(api.received) == 2
+
+    def test_skips_call_without_pausing_when_remaining_budget_is_below_request_timeout(self) -> None:
+        before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
+        shared_context: dict[str, Any] = {"get_team": lambda: SimpleNamespace(id=7)}
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            assert (
+                liquid_template_errors(
+                    self.schema,
+                    {"body": {"value": {"event": {"name": "{{ event.event }}"}}, "templating": "liquid"}},
+                    shared_context,
+                )
+                == {}
+            )
+            clock.advance(3.5)
+            with capture_logs() as logs:
+                assert (
+                    liquid_template_errors(
+                        self.schema,
+                        {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                        shared_context,
+                    )
+                    == {}
+                )
+            assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                "budget_exceeded"
+            ]
+            assert len(api.received) == 1
+            self._assert_rejected()
+        after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
+        assert after == before + 1.0
+
+    def test_duplicate_schema_key_uses_last_type_for_email_design_stripping(self) -> None:
+        schema: list[dict[str, Any]] = [
+            {"key": "payload", "type": "native_email"},
+            {"key": "payload", "type": "json"},
+        ]
+        inputs: dict[str, dict[str, Any]] = {
+            "payload": {"value": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}, "templating": "liquid"}
+        }
+        with fake_liquid_validate_api() as api:
+            errors = liquid_template_errors(schema, inputs, {"get_team": lambda: SimpleNamespace(id=7)})
+        assert errors == {"payload": broken_liquid_error("design.raw")}
+        assert api.received[0].values == {"payload": {"subject": "Hi", "design": {"raw": BROKEN_LIQUID}}}
+
+    @parameterized.expand(
+        [
+            ("choice", "choice", BROKEN_LIQUID, broken_liquid_error("")),
+            (
+                "custom_dictionary",
+                "posthog_ticket_tags",
+                {"tag": BROKEN_LIQUID},
+                broken_liquid_error("tag"),
+            ),
+        ]
+    )
+    def test_validates_all_non_secret_input_types_with_liquid_templating(
+        self, _name: str, input_type: str, value: Any, expected_error: str
+    ) -> None:
+        schema: list[dict[str, Any]] = [
+            {"key": "field", "type": input_type, "required": True, "choices": [{"label": "A", "value": "a"}]}
+        ]
+        inputs: dict[str, dict[str, Any]] = {"field": {"value": value, "templating": "liquid"}}
+        with fake_liquid_validate_api():
+            with pytest.raises(ValidationError) as ctx:
+                validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+        assert cast(dict, ctx.value.detail)["inputs"] == {"field": expected_error}
+
+    def test_validates_liquid_input_even_when_schema_disables_templating(self) -> None:
+        schema: list[dict[str, Any]] = [{"key": "body", "type": "json", "required": True, "templating": False}]
+        inputs: dict[str, dict[str, Any]] = {
+            "body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}
+        }
+        with fake_liquid_validate_api():
+            with pytest.raises(ValidationError) as ctx:
+                validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+        assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+
+    def test_makes_no_call_until_the_key_is_provisioned(self) -> None:
+        with fake_liquid_validate_api(key_provisioned=False) as api:
+            saved = self._save()
+
+        assert saved["body"]["value"] == self.inputs["body"]["value"]
+        assert api.received == []
+
+    @parameterized.expand(
+        [
+            ("email_broken_subject", "email", f"Hello {BROKEN_LIQUID}", "clean", True),
+            ("native_email_broken_subject", "native_email", f"Hello {BROKEN_LIQUID}", "clean", True),
+            ("native_email_broken_design_only", "native_email", "Hello {{ person.name }}", BROKEN_LIQUID, False),
+        ]
+    )
+    def test_validates_email_liquid_inputs_without_sending_editor_design(
+        self, _name: str, email_type: str, subject: str, design_html: str, expect_error: bool
+    ) -> None:
+        schema: list[dict[str, Any]] = [{"key": "email", "type": email_type, "required": True}]
+        inputs: dict[str, dict[str, Any]] = {
+            "email": {
+                "templating": "liquid",
+                "value": {
+                    "subject": subject,
+                    "html": "<p>{{ person.name }}</p>",
+                    "text": "Hi {{ person.name }}",
+                    "to": {"email": "{{ person.properties.email }}", "name": ""},
+                    "from": {"email": "sender@example.com", "name": "PostHog"},
+                    "design": {"body": {"rows": [{"html": design_html}]}},
+                },
+            }
+        }
+        with fake_liquid_validate_api() as api:
+            if expect_error:
+                with pytest.raises(ValidationError) as ctx:
+                    validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+                assert cast(dict, ctx.value.detail)["inputs"] == {"email": broken_liquid_error("subject", col=7)}
+            else:
+                saved = validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+                assert saved["email"]["value"]["subject"] == subject
+
+        [sent] = api.received
+        assert "design" not in sent.values["email"]
+        assert sent.values["email"]["subject"] == subject
+
+    def _start_http_stub(self, handler_cls: type[http.server.BaseHTTPRequestHandler]):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
+
+    def test_streaming_response_exceeding_save_deadline_aborts_pending_read_without_pausing(self) -> None:
+        from products.cdp.backend import validation
+
+        release_handler = threading.Event()
+        calls = 0
+
+        class StallingThenValidatingHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b'{"errors":')
+                        self.wfile.flush()
+                        # Park until the client aborts at its tight deadline (well under the 5s read timeout).
+                        release_handler.wait(timeout=5.0)
+                    except OSError:
+                        return
+                    return
+                payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(StallingThenValidatingHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+                patch("products.cdp.backend.validation.LIQUID_VALIDATION_READ_TIMEOUT_SECONDS", 5.0),
+                patch("products.cdp.backend.validation.LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS", 0.05),
+            ):
+                started = monotonic()
+                with capture_logs() as logs:
+                    saved = validate_inputs(
+                        self.schema,
+                        self.inputs,
+                        context_extra={
+                            "get_team": lambda: SimpleNamespace(id=7),
+                            "_liquid_validation_deadline": started + 0.5,
+                        },
+                    )
+                release_handler.set()
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "budget_exceeded"
+                ]
+
+                # Per-save budget cutoff must not pause validation for the next save.
+                with pytest.raises(ValidationError) as ctx:
+                    self._save()
+                assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+                assert calls == 2
+        finally:
+            release_handler.set()
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_streaming_response_exceeding_byte_limit_aborts_over_http_without_pausing(self) -> None:
+        from products.cdp.backend import validation
+
+        calls = 0
+
+        class OversizedThenValidatingHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    total = 1024 * 1024
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(total))
+                    self.end_headers()
+                    chunk = b"x" * 8192
+                    try:
+                        for _ in range(total // len(chunk)):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except OSError:
+                        return
+                    return
+                payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(OversizedThenValidatingHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs:
+                    saved = self._save()
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "response_too_large"
+                ]
+
+                # Oversized response is a per-save outcome and must not pause subsequent saves.
+                with pytest.raises(ValidationError) as ctx:
+                    self._save()
+                assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
+                assert calls == 2
+        finally:
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_non_200_status_returns_before_reading_stalled_or_oversized_body(self) -> None:
+        from products.cdp.backend import validation
+
+        release_handler = threading.Event()
+        calls = 0
+
+        class Non200BodyHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    self.send_response(413)
+                    self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                    release_handler.wait(timeout=5.0)
+                    return
+                self.send_response(503)
+                self.send_header("Content-Length", str(512 * 1024))
+                self.end_headers()
+                release_handler.wait(timeout=5.0)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(Non200BodyHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs_413:
+                    self._save()
+                assert [
+                    entry.get("reason") for entry in logs_413 if entry.get("event") == "liquid_validation_skipped"
+                ] == ["request_refused"]
+                with capture_logs() as logs_503:
+                    self._save()
+                assert [
+                    entry.get("reason") for entry in logs_503 if entry.get("event") == "liquid_validation_skipped"
+                ] == ["server_error"]
+                # 503 opened the 60s pause, so the third save skips without calling the server.
+                self._save()
+                assert calls == 2
+        finally:
+            release_handler.set()
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_truncated_200_response_pauses_validation_as_transport_failure(self) -> None:
+        from products.cdp.backend import validation
+
+        calls = 0
+
+        class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b'{"errors":{}}')
+                self.wfile.flush()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(TruncatedHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs:
+                    saved = self._save()
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "request_failed"
+                ]
+                self._save()
+                assert calls == 1
+        finally:
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)

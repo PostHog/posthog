@@ -31,6 +31,7 @@ from products.warehouse_sources.sources.app_store_connect.settings import (
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    flatten_jsonapi,
     frozen,
     make_tracked_session,
     str_to_optional_list,
@@ -107,6 +108,16 @@ APP_STORE_CONNECT_READ_FORBIDDEN_ERROR = (
     "Your App Store Connect API key does not have permission to read this data. Give the key the "
     "Admin, Finance, or Sales role that can read it, then reconnect."
 )
+
+# 403 with Apple's `FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED` code, on any call. Apple
+# blocks every key on the account until the Account Holder accepts its updated agreements, so no
+# role change helps. Checked before the role messages, which would point the user at the wrong fix.
+APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR = (
+    "App Store Connect blocked this API key because a required Apple agreement is missing or has "
+    "expired. The Account Holder must sign in to App Store Connect and accept the latest agreements, "
+    "then run the sync again."
+)
+_APPLE_AGREEMENT_REQUIRED_CODE = "FORBIDDEN.REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED"
 
 # 403 on `POST /v1/analyticsReportRequests`. Apple lets only an Admin key create an analytics
 # report request, so a Finance or Sales key reads reports and still loses this create. Named
@@ -346,9 +357,12 @@ def _get(
             apple_title=apple_error.title,
             apple_detail=apple_error.detail,
         )
-        raise AppStoreConnectPermissionError(
-            f"{APP_STORE_CONNECT_READ_FORBIDDEN_ERROR} ({_apple_error_suffix(apple_error, 403)})"
+        message = (
+            APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR
+            if apple_error.code == _APPLE_AGREEMENT_REQUIRED_CODE
+            else APP_STORE_CONNECT_READ_FORBIDDEN_ERROR
         )
+        raise AppStoreConnectPermissionError(f"{message} ({_apple_error_suffix(apple_error, 403)})")
 
     if not response.ok:
         logger.error(
@@ -365,11 +379,9 @@ def _flatten_resource(resource: dict[str, Any]) -> dict[str, Any]:
     ``relationships`` is dropped: it holds link envelopes rather than data, and the related rows are
     already available as their own tables.
     """
-    attributes = resource.get("attributes")
-    row: dict[str, Any] = dict(attributes) if isinstance(attributes, dict) else {}
-    row["id"] = resource.get("id")
-    row["type"] = resource.get("type")
-    return row
+    return flatten_jsonapi(
+        {"id": resource.get("id"), "type": resource.get("type"), "attributes": resource.get("attributes")}
+    )
 
 
 class _ParseFailureCounter:
@@ -1113,6 +1125,12 @@ def _fetch_report(
     return _parse_report(response.content, report_date, failures)
 
 
+def _server_error_status(error: requests.HTTPError) -> int | None:
+    if error.response is not None and 500 <= error.response.status_code < 600:
+        return error.response.status_code
+    return None
+
+
 def _get_sales_report(
     session: requests.Session,
     config: AppStoreConnectEndpointConfig,
@@ -1149,9 +1167,29 @@ def _get_sales_report(
     vendor_check = _VendorNumberCheck(session, token_provider, logger, vendor_number)
     try:
         while report_date <= end and tolerated.days_fetched < SALES_REPORT_MAX_DAYS_PER_RUN:
-            rows = _fetch_report(
-                session, config, token_provider, logger, vendor_number, report_date, failures, tolerated, vendor_check
-            )
+            try:
+                rows = _fetch_report(
+                    session,
+                    config,
+                    token_provider,
+                    logger,
+                    vendor_number,
+                    report_date,
+                    failures,
+                    tolerated,
+                    vendor_check,
+                )
+            except requests.HTTPError as e:
+                status = _server_error_status(e)
+                if report_date != end or status is None:
+                    raise
+                # Apple can answer 5xx instead of 404 for the newest day while it still builds that
+                # report. No row of this day was read, so the next run starts at or before it.
+                logger.warning(
+                    f"App Store Connect: the newest report day is not available yet, stopping the walk. "
+                    f"endpoint={config.name}, report_date={report_date.isoformat()}, status={status}"
+                )
+                return
             tolerated.days_fetched += 1
             if rows:
                 tolerated.days_with_rows += 1
@@ -1287,11 +1325,12 @@ def _create_report_request(
             apple_title=apple_error.title,
             apple_detail=apple_error.detail,
         )
-        message = (
-            APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR
-            if saw_stopped
-            else APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR
-        )
+        if apple_error.code == _APPLE_AGREEMENT_REQUIRED_CODE:
+            message = APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR
+        elif saw_stopped:
+            message = APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR
+        else:
+            message = APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR
         raise AppStoreConnectPermissionError(f"{message} ({_apple_error_suffix(apple_error, 403)})")
     if response.status_code == 409:
         return None

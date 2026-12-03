@@ -155,17 +155,6 @@ jest.mock('posthog-js/dist/surveys-preview', () => ({
     getNextSurveyStep: jest.fn(),
 }))
 
-// Mock posthog-js product-tours-preview to avoid ESM import issues in tests
-jest.mock('posthog-js/dist/product-tours-preview', () => ({
-    renderProductTourPreview: jest.fn(),
-}))
-
-// Mock posthog-js element-inference to avoid ESM import issues in tests
-jest.mock('posthog-js/dist/element-inference', () => ({
-    findElement: jest.fn(),
-    getElementPath: jest.fn(),
-}))
-
 // Mock posthog-js to avoid issues in tests
 jest.mock('posthog-js', () => {
     // Get the actual module to preserve type exports (enums, etc.)
@@ -195,6 +184,7 @@ jest.mock('posthog-js', () => {
         get_session_replay_url: jest.fn(),
         get_distinct_id: jest.fn(),
         get_property: jest.fn(),
+        getGroups: () => ({}),
         register: jest.fn(),
         unregister: jest.fn(),
         reset: jest.fn(),
@@ -202,6 +192,7 @@ jest.mock('posthog-js', () => {
         reloadFeatureFlags: jest.fn(),
         set_config: jest.fn(),
         setPersonProperties: jest.fn(),
+        resetGroupPropertiesForFlags: jest.fn(),
         updateEarlyAccessFeatureEnrollment: jest.fn(),
         people: { set: jest.fn() },
         featureFlags: { override: jest.fn() },

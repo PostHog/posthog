@@ -24,6 +24,7 @@ from products.workflows.backend.facade.enums import (
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
     SetupStepKey,
+    TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
     WorkflowProposalStatus,
 )
@@ -84,6 +85,30 @@ class OwnedWorkflowHealth:
     failed: int
     email_sending_paused: bool
     pending_suggestions: int
+
+
+@frozen
+class UnusableEmailSender:
+    """A sender an email step names that cannot send: it exists with an unverified domain, or it can't be found.
+
+    `sender_id` is None when the step's id is one the send path cannot load, such as a number stored as text.
+    """
+
+    sender_id: str | None
+    unverified: bool
+
+
+@frozen
+class UnusableEmailStep:
+    """An email step that cannot send all its emails. `senders` is empty when the step names no sender at all."""
+
+    id: str
+    name: str
+    senders: tuple[UnusableEmailSender, ...]
+
+    @property
+    def has_no_sender(self) -> bool:
+        return not self.senders
 
 
 @frozen
@@ -197,6 +222,20 @@ class ProcessedSchedules:
     failed: list[str]
 
 
+@frozen
+class WorkflowReplayTarget:
+    """What staff tooling needs to decide whether a workflow's failed runs can be replayed."""
+
+    id: str
+    team_id: int
+    name: str
+    status: str
+    # Templates of the workflow's function steps, so template filters can match a workflow.
+    template_ids: tuple[str, ...]
+    # The rerun worker skips runs of these workflows, because their message data was not stored. Push counts too.
+    sends_sensitive_email: bool
+
+
 @dataclass(frozen=True)
 class HogFlowReference:
     id: str
@@ -214,6 +253,16 @@ class AccountAudienceCustomPropertyFilter:
 
 
 AccountAssignmentStatus = Literal["all", "assigned", "unassigned"]
+
+SuggestionsScoutRunReason = Literal[
+    "first_run",
+    "backstop",
+    "opted_in",
+    "published",
+    "suggestion_resolved",
+    "sends_matured",
+    "conversions_settled",
+]
 
 
 @frozen
@@ -249,6 +298,17 @@ class RealtimeCohortStatus:
 
 
 @frozen
+class RateLimitedAudienceAllowance:
+    """How far a sending rate limit can raise an email batch audience above its tier's cap."""
+
+    # The fastest rate that qualifies. A faster rate keeps the tier's cap.
+    max_emails_per_hour: int
+    max_days: int
+    # The audience a send at max_emails_per_hour reaches in max_days.
+    limit: int
+
+
+@frozen
 class AudienceSize:
     """How many recipients a batch audience matches, and the most a batch trigger may send to."""
 
@@ -260,6 +320,10 @@ class AudienceSize:
     realtime_cohort: RealtimeCohortStatus | None = None
     # Set when a realtime cohort shares the audience with other conditions, which a save rejects.
     realtime_cohort_with_other_conditions: RealtimeAudienceCohort | None = None
+    # Set when a sending rate limit can raise this audience's limit. None when no rate can.
+    rate_limited: RateLimitedAudienceAllowance | None = None
+    # Keys of the project's test account filters the audience leaves out because they only apply to events.
+    skipped_test_account_filters: list[str] = field(default_factory=list)
 
 
 @frozen
@@ -285,6 +349,77 @@ class PeopleImportSummary:
     dropped_invalid_email: int
     dropped_duplicate_email: int
     dropped_too_large: int
+    # Rows no person matched, left out because the import doesn't create new people.
+    skipped_new_people: int = 0
+    # How the people that rows matched by email spell that email in PostHog.
+    person_emails: tuple[str, ...] = ()
+
+
+@frozen
+class ProviderContactsResult:
+    """What importing one provider list of contacts did. Notes say what to fix when it failed."""
+
+    status: Literal["created", "skipped", "failed"]
+    cohort_id: int | None = None
+    cohort_name: str = ""
+    # Contacts sent to become or update a person. Ingestion adds them to the cohort a few minutes later.
+    people: int = 0
+    new_people: int = 0
+    skipped_new_people: int = 0
+    # Contacts without a valid email address, or repeating an earlier one.
+    dropped: int = 0
+    notes: tuple[str, ...] = ()
+    # How the people the contacts matched spell their email in PostHog, which can differ from the provider's.
+    person_emails: tuple[str, ...] = ()
+    # Where the people wait to be sent, in `chunks` parts, for `import_contact_chunk` and `fill_contacts_cohort`.
+    storage_prefix: str = ""
+    chunks: int = 0
+
+
+class ContactsCaptureFailed(Exception):
+    """Capture didn't acknowledge every event of a part. Sending the part again is safe."""
+
+    def __init__(self, message: str, *, acknowledged: int = 0, new_people: int = 0) -> None:
+        super().__init__(message)
+        # The part's people whose events capture did take, and how many of them are new.
+        self.acknowledged = acknowledged
+        self.new_people = new_people
+
+
+class ContactsImportAccessLost(Exception):
+    """The person who started the import can't edit persons in the project anymore. Another try finds the same."""
+
+
+class ContactsCohortGone(Exception):
+    """The cohort a list fills was deleted or isn't static anymore. Another try finds the same."""
+
+
+class ContactsPartMissing(Exception):
+    """A stored part of a contact list can't be read, so nothing may treat the list as complete."""
+
+
+class ContactsCleanupFailed(Exception):
+    """Object storage kept some of the parts an import stored."""
+
+
+@frozen
+class ContactChunkOutcome:
+    """What sending one stored part of a provider list did."""
+
+    people: int
+    # Of them, the people PostHog had once ingestion caught up.
+    found: int
+    # Of them, the people PostHog didn't have when the list was stored.
+    new_people: int = 0
+
+
+@frozen
+class ContactsCohortFilled:
+    """How a provider list's cohort changed once every part was in."""
+
+    members: int
+    # Members not on the list anymore, such as contacts who left it or unsubscribed.
+    removed: int
 
 
 @frozen
@@ -317,6 +452,8 @@ class EmailSendingState:
     tier: int
     tier_pinned: bool
     tier_updated_at: datetime | None
+    provider_paused: bool = False
+    provider_reputation_impact: str = ""
 
 
 @frozen
@@ -334,6 +471,52 @@ class EmailSendingSuspensionChange:
 
 
 @frozen
+class EmailInfrastructureHealth:
+    """How the email every project in this region sends through PostHog fared, rounded for display."""
+
+    emails_sent_at_least: int
+    bounce_rate: float
+    complaint_rate: float
+
+
+@frozen
+class EmailSendingNextTier:
+    """What a project needs to do for the daily check to move it up one tier."""
+
+    emails_per_day: int
+    daily_target: int
+    days_required: int
+    days_reached: int
+    # The tier check does not promote a project before this, however much it sends.
+    not_before: datetime
+
+
+@frozen
+class EmailSendingRecentRates:
+    """The short window the daily check demotes on, next to the limits it holds the rates to."""
+
+    window_days: int
+    emails_sent: int
+    bounce_rate: float
+    complaint_rate: float
+    complaints: int
+    max_bounce_rate: float
+    max_complaint_rate: float
+    # The daily check's verdicts on these numbers, which also apply its minimum-volume rules.
+    bounces_within_limits: bool
+    complaints_within_limits: bool
+
+
+@frozen
+class EmailSendingAllowanceChange:
+    changed_at: datetime
+    previous_emails_per_day: int
+    emails_per_day: int
+    # The tier decision reason the change was logged with, or staff_set for a hand-set tier.
+    reason: str
+
+
+@frozen
 class EmailSendingAllowance:
     """A project's sending tier, what it allows, and how much of that it has used."""
 
@@ -343,6 +526,14 @@ class EmailSendingAllowance:
     max_batch_audience: int
     emails_sent_last_day: int
     enforced: bool
+    # The largest batch a slow enough sending rate limit allows. None when no rate raises the cap.
+    rate_limited_max_batch_audience: int | None = None
+    # None at the top tier and for a tier staff pinned, which the daily check never moves.
+    next_tier: EmailSendingNextTier | None = None
+    # None for a tier staff pinned, which the daily check never moves.
+    recent_rates: EmailSendingRecentRates | None = None
+    # Newest first.
+    recent_changes: tuple[EmailSendingAllowanceChange, ...] = ()
 
 
 class StaffPausedError(Exception):
@@ -578,6 +769,7 @@ class MessageAsset:
     # Human-readable workflow name; enriched by the endpoint before serialization.
     # Left blank when the workflow no longer exists so the frontend falls back to function_id.
     function_name: str = ""
+    in_transactional_email_log: bool | None = None
 
 
 @frozen
@@ -674,6 +866,10 @@ class SuggestionsSample:
     reached: bool
     # Tracked sends (sent minus untracked) from the live version's busiest email step in the window.
     tracked_sends: int
+    # All sends, tracked or not, from the live version's busiest email step in the window.
+    sends: int
+    # A readable conversion goal lets untracked sends count toward the floor.
+    reads_conversion: bool
     required_sends: int
     version_live_since: datetime
 
@@ -698,8 +894,6 @@ class WorkflowRef:
     has_email_step: bool
 
 
-EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
-
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"
 
@@ -719,10 +913,17 @@ class TransactionalEmailContent:
     message_category_id: UUID | None
     # Sends keep a placeholder instead of the body, and clicks drop the link's query string.
     sensitive: bool = False
+    click_tracking_enabled: bool | None = None
     # Empty values use the sender's own address, name and default reply-to.
     from_email: str = ""
     from_name: str = ""
     reply_to: str = ""
+
+
+@frozen
+class SendingDomainSetup:
+    setup_url: str
+    unverified_sender_id: int | None
 
 
 @frozen
@@ -739,12 +940,45 @@ class TransactionalEmailSenderUnavailable(Exception):
     """No verified email sender: neither the requested one nor the project's default."""
 
 
+class SandboxSenderUnavailable(Exception):
+    pass
+
+
 class TransactionalEmailSenderRequired(Exception):
     """The project has several verified email senders and no default, so the send has to name one."""
 
 
 class TransactionalEmailContentInvalid(Exception):
     """The content has no subject or no body, so the workflow could not send it."""
+
+
+TRANSACTIONAL_PUSH_ACTION_ID: Final[str] = "transactional_push"
+
+
+@frozen
+class TransactionalPushContent:
+    """What a transactional push's workflow sends, taken from the message template it was made from."""
+
+    message_template_id: UUID
+    name: str
+    title: str
+    body: str
+    # The Firebase and APNs integrations the push goes out through.
+    channel_ids: tuple[int, ...]
+    message_category_id: UUID | None
+    image: str = ""
+    link: str = ""
+    data: Mapping[str, str] = field(default_factory=dict)
+    # Sends keep a placeholder instead of the title and body.
+    sensitive: bool = False
+
+
+class TransactionalPushContentInvalid(Exception):
+    """The content has no title or body, or no push channel, so the workflow could not send it."""
+
+
+class TransactionalPushChannelUnavailable(Exception):
+    """A push channel is not a Firebase or APNs integration of this project."""
 
 
 class WorkflowNotFound(Exception):
@@ -812,6 +1046,7 @@ class WorkflowEditState:
     team_id: int
     name: str | None
     status: str
+    disabled_from_active: bool
     version: int
     origin_product: str | None
     created_by: "User | None"
@@ -1073,11 +1308,73 @@ class ImportNote:
 
 
 @frozen
+class TranslatedTransactionalEmail:
+    """A Customer.io transactional message in one language, converted to PostHog's Liquid."""
+
+    subject: str
+    preheader: str
+    html: str
+    text: str
+    reply_to: str
+    # The team's PostHog sender with the message's from address, when it has one.
+    from_integration_id: int | None
+    from_name: str
+    notes: tuple[str, ...]
+    # The `message_data` keys the email reads, as `{{ variables.<name> }}`.
+    variables: tuple[str, ...]
+    # The Customer.io profile attributes it read, which the send now passes in `message_data.customer`.
+    customer_attributes: tuple[str, ...]
+
+
+@frozen
 class TranslatedWorkflow:
     source_id: str
     name: str
     workflow: dict[str, Any]
     notes: tuple[ImportNote, ...]
+
+
+@frozen
+class ImportedEmail:
+    """An email another tool's automation sends, already converted to Liquid."""
+
+    subject: str
+    html: str
+    text: str = ""
+    from_email: str = ""
+    from_name: str = ""
+    # The team's PostHog sender with that address, when it has one.
+    sender_integration_id: int | None = None
+    reply_to: str = ""
+    # What to review about the email.
+    notes: tuple[str, ...] = ()
+    # Variables the tool fills from the contact by itself, when a step doesn't set them.
+    contact_variables: tuple[str, ...] = ()
+    # What to review about the sender, which doesn't apply when a step sets its own.
+    sender_notes: tuple[str, ...] = ()
+    # What to review about the subject, which doesn't apply when a step sets its own.
+    subject_notes: tuple[str, ...] = ()
+
+
+@frozen
+class ImportedStepEmail:
+    """What one automation step changes about the email it sends, already converted to Liquid."""
+
+    subject: str = ""
+    contact_variables: tuple[str, ...] = ()
+    from_email: str = ""
+    from_name: str = ""
+    sender_integration_id: int | None = None
+    reply_to: str = ""
+    notes: tuple[str, ...] = ()
+
+
+@frozen
+class ProviderAutomationResult:
+    # `skipped` when an earlier import of it still has its workflow.
+    status: Literal["created", "skipped", "failed"]
+    workflow_id: str | None
+    notes: tuple[str, ...]
 
 
 @frozen
@@ -1111,6 +1408,16 @@ class ImportSegment:
     name: str
     # Customer.io's segment type: `dynamic`, or `static`/`manual` for a list people are added to by hand.
     type: str
+    # The segment's rules, from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members.
+    conditions: dict[str, Any] | None = None
+
+
+@frozen
+class SegmentCohortFilters:
+    """A Customer.io segment's rules as cohort filters, or the rules no cohort filter matches exactly."""
+
+    filters: dict[str, Any] | None
+    untranslated: tuple[str, ...] = ()
 
 
 @frozen
@@ -1129,6 +1436,8 @@ class ImportOptions:
     topic_categories: dict[str, ImportCategory] = field(default_factory=dict)
     # Customer.io segment id to its name and type.
     segments: dict[str, ImportSegment] = field(default_factory=dict)
+    # In a preview, the Customer.io segments a real import would turn into cohorts.
+    pending_segment_cohorts: frozenset[str] = frozenset()
 
 
 @frozen
@@ -1159,6 +1468,26 @@ class RehostedWorkflow:
 
     workflow: dict[str, Any]
     notes: tuple[ImportNote, ...]
+
+
+@frozen
+class EmailImageSource:
+    """An email tool that hosts the images of the emails built in it."""
+
+    # Starts the file name of every copy, so importing again finds it.
+    key: str
+    label: str
+    hosts: tuple[str, ...] = ()
+    # Every subdomain of these is an image host too.
+    host_suffixes: tuple[str, ...] = ()
+
+
+@frozen
+class CopiedImages:
+    """Source URL to media library URL, for every image that is in the library now."""
+
+    copies: Mapping[str, str]
+    downloads: int
 
 
 @dataclass(frozen=False)
@@ -1237,3 +1566,39 @@ class SandboxSenderStatus:
     display_name: str
     organization_blocked: bool
     adoption_enabled: bool
+
+
+@frozen
+class ConversionGoalBackfill:
+    workflows_read: int
+    revisions_read: int
+    goals_found: int
+
+
+@frozen
+class TeamMemberSlackDm:
+    recipient: str
+    text: str
+
+
+@frozen
+class TeamMemberSlackDmResult:
+    outcome: TeamMemberSlackDmOutcome
+    detail: str
+    slack_user_id: str | None = None
+
+
+class TeamMemberSlackDmIntegrationNotFound(Exception):
+    """The Slack integration is not one of this project's."""
+
+
+class TeamMemberSlackDmUndeliverable(Exception):
+    """The message cannot reach the recipient. The text goes verbatim to the workflow logs."""
+
+
+class TeamMemberSlackDmInFlight(Exception):
+    """Another attempt of the same workflow step is still sending this message."""
+
+
+class TeamMemberSlackDmLookupUnavailable(Exception):
+    """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""

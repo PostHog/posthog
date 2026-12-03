@@ -59,9 +59,19 @@ class TestTopicPreferences(APIBaseTest):
             team=self.team, identifier="jane@example.com", preferences=preferences
         )
 
-    def test_opts_a_recipient_out_of_one_topic(self, _flag: MagicMock) -> None:
+    @parameterized.expand(
+        [
+            ("project_path", "/api/projects/{team_id}/messaging/preferences/"),
+            ("key_scoped_path", "/api/messaging/preferences/"),
+        ]
+    )
+    def test_opts_a_recipient_out_of_one_topic(self, _flag: MagicMock, _name: str, path: str) -> None:
         identifier = " jane@example.com "
-        response = self._set({"identifier": identifier, "topics": {"newsletter": False}})
+        response = self.psak.post(
+            path.format(team_id=self.team.id),
+            {"identifier": identifier, "topics": {"newsletter": False}},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json() == {
@@ -214,14 +224,6 @@ class TestTopicPreferences(APIBaseTest):
         response = self._set({"identifier": "jane@example.com", "all_marketing": False}, self.client)
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.json()
-
-    def test_is_not_found_while_the_email_api_flag_is_off(self, flag: MagicMock) -> None:
-        flag.return_value = False
-
-        response = self._set({"identifier": "jane@example.com", "all_marketing": False})
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-        assert not MessageRecipientPreference.objects.filter(team=self.team).exists()
 
     @patch("posthog.event_usage.posthoganalytics.capture")
     def test_reports_each_call_with_its_outcome(self, capture: MagicMock, _flag: MagicMock) -> None:

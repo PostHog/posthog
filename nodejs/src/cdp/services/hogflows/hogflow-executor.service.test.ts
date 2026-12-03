@@ -1,5 +1,4 @@
 // sort-imports-ignore
-import { SESv2Client, TooManyRequestsException } from '@aws-sdk/client-sesv2'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { DateTime, Duration } from 'luxon'
@@ -19,6 +18,7 @@ import { template as setVariableTemplate } from '~/cdp/templates/_destinations/p
 import { compileHog } from '~/cdp/templates/compiler'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
+import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
@@ -27,7 +27,7 @@ import { FetchResponse, fetch, internalFetch } from '~/common/utils/request'
 import { createTestTeamFixture, uniqueTestId } from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../../types'
-import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../types'
+import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, isEmailQueue } from '../../types'
 import { HOG_FILTERS_EXAMPLES } from '../../_tests/examples'
 import { createExampleHogFlowInvocation } from '../../_tests/fixtures-hogflows'
 import { CohortMembershipRepository } from '../cohorts/cohort-membership-repository'
@@ -47,12 +47,19 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../messa
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { EmailService } from '../messaging/email.service'
 import { EmailTrackingCodeSigner } from '../messaging/helpers/tracking-code'
+import { Admission, InFlightRegistry, admittedFiles, filesOf } from '../messaging/in-flight-registry'
 import { PushNotificationFetchUtils, PushNotificationService } from '../messaging/push-notification.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../messaging/recipient-tokens.service'
+import { SandboxEmailService } from '../messaging/sandbox/sandbox-email.service'
+import { SandboxEmailSendStep } from '../messaging/sandbox/sandbox-email-step'
+import { SandboxMessage } from '../messaging/sandbox/sandbox-message'
+import { SesTransport } from '../messaging/ses-transport'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
+import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
 import { HogFlowExecutorService, createHogFlowInvocation } from './hogflow-executor.service'
 import { HogFlowFunctionsService } from './hogflow-functions.service'
+import { TRANSACTIONAL_EMAIL_EVENT } from './hogflow-sensitivity'
 import { QueuedSend } from './transactional-email'
 
 // Mock before importing fetch
@@ -78,7 +85,9 @@ type DeliveredEmail = { to: string[]; subject: string; attachments: { filename: 
 
 class SesV2Fake {
     readonly delivered: DeliveredEmail[] = []
+    requests = 0
     endpoint = ''
+    private readonly answers: ('accept' | 'throttle')[] = []
     private readonly server = createServer((request, response) => void this.handle(request, response))
 
     static async start(): Promise<SesV2Fake> {
@@ -88,12 +97,16 @@ class SesV2Fake {
         return fake
     }
 
-    client(): SESv2Client {
-        return new SESv2Client({
+    client(): SesTransport {
+        return new SesTransport({
             region: 'us-east-1',
             endpoint: this.endpoint,
             credentials: { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'example-secret' },
         })
+    }
+
+    answerInTurn(...answers: ('accept' | 'throttle')[]): void {
+        this.answers.push(...answers)
     }
 
     async close(): Promise<void> {
@@ -112,7 +125,21 @@ class SesV2Fake {
                 .end(JSON.stringify({ message: `No route for ${request.method} ${request.url}` }))
             return
         }
+        this.requests++
+        if (this.answers.shift() === 'throttle') {
+            response
+                .writeHead(429, { 'content-type': 'application/json', 'x-amzn-errortype': 'TooManyRequestsException' })
+                .end(JSON.stringify({ message: 'Too many requests' }))
+            return
+        }
         const { Destination, Content } = parseJSON(Buffer.concat(chunks).toString())
+        const recipients: string[] = Destination?.ToAddresses ?? []
+        if (recipients.length === 0 || recipients.some((recipient) => !recipient.includes('@'))) {
+            response
+                .writeHead(400, { 'content-type': 'application/json', 'x-amzn-errortype': 'BadRequestException' })
+                .end(JSON.stringify({ message: 'Missing final recipients' }))
+            return
+        }
         this.delivered.push({
             to: Destination.ToAddresses,
             subject: Content.Simple.Subject.Data,
@@ -145,13 +172,13 @@ class AttachmentStoreFake implements AttachmentStore {
         return Promise.reject(new Error('Sends in these tests reference files that are already stored'))
     }
 
-    load(teamId: number, files: EmailAttachmentMetadata[]): Promise<LoadedAttachment[]> {
+    load(teamId: number, admission: Admission): Promise<LoadedAttachment[]> {
         if (this.loadsBeforeOutage-- <= 0) {
             return Promise.reject(new AttachmentStoreUnavailableError(new Error('The bucket did not answer')))
         }
         try {
             return Promise.resolve(
-                files.map((file) => {
+                admittedFiles(admission).map((file) => {
                     const bytes = this.files.get(`${teamId}/${file.sha256}`)
                     if (!bytes) {
                         throw new AttachmentMissingError(file.sha256)
@@ -182,6 +209,8 @@ describe('Hogflow Executor', () => {
     let executor: HogFlowExecutorService
     let cohortMembershipRepository: CohortMembershipRepository
     let hogFlowFunctionsService: HogFlowFunctionsService
+    let recipientPreferencesService: RecipientPreferencesService
+    let emailValidationService: EmailValidationService
     let hub: Hub
     let team: Team
     let integrationId: number
@@ -222,6 +251,7 @@ describe('Hogflow Executor', () => {
                 sesEndpoint: ses?.endpoint ?? hub.SES_ENDPOINT,
                 sesTrackedConfigurationSet: hub.SES_TRACKED_CONFIGURATION_SET,
                 sesUntrackedConfigurationSet: hub.SES_UNTRACKED_CONFIGURATION_SET,
+                sesOneAttemptTeams: '*',
                 ...(teamDailyCap ? { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [teamDailyCap] } : {}),
             },
             hub.integrationManager,
@@ -239,7 +269,7 @@ describe('Hogflow Executor', () => {
             store
         )
         if (ses) {
-            emailService.sesV2Client = ses.client()
+            emailService.sesTransport = ses.client()
         }
         return emailService
     }
@@ -299,14 +329,14 @@ describe('Hogflow Executor', () => {
             hogExecutor
         )
         const recipientsManager = new RecipientsManagerService(hub.postgres)
-        const recipientPreferencesService = new RecipientPreferencesService(
+        recipientPreferencesService = new RecipientPreferencesService(
             recipientsManager,
             new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
         )
         // Stubbed to always allow: this suite covers executor routing and flow control,
         // not MX validation (email-validation.service.test.ts does), and the real
         // service would fire live DNS lookups for the fixture recipients here.
-        const emailValidationService = {
+        emailValidationService = {
             getSkipReason: () => Promise.resolve(null),
         } as unknown as EmailValidationService
         return {
@@ -847,6 +877,27 @@ describe('Hogflow Executor', () => {
                   "Workflow completed",
                 ]
             `)
+        })
+
+        it('pauses a workflow until the Retry-After of a rate-limited fetch passes', async () => {
+            mockFetch.mockResolvedValueOnce({
+                status: 429,
+                headers: { 'retry-after': '60' },
+                text: () => Promise.resolve(''),
+                dump: () => Promise.resolve(),
+            } as any)
+            const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+            const invocation = createExampleHogFlowInvocation(hogFlow, {
+                event: { ...createHogExecutionGlobals().event, properties: { name: 'John Doe' } },
+            })
+
+            const result = await executor.execute(invocation).finally(() => random.mockRestore())
+
+            expect(result.finished).toEqual(false)
+            expect(result.invocation.queueScheduledAt?.toISO()).toBe('2025-01-01T00:01:00.500Z')
+            expect(result.logs.map((log) => log.message)).toContain(
+                'Workflow will pause until 2025-01-01T00:01:00.500Z'
+            )
         })
 
         describe('action filtering', () => {
@@ -1732,10 +1783,21 @@ describe('Hogflow Executor', () => {
                         },
                     }
                 )
+                invocation2.queueCreatedAt = DateTime.fromISO('2026-11-01T09:59:58Z')
                 const result2 = await executor.execute(invocation2)
                 expect(result2.finished).toBe(true)
                 // The property-based conversion is also counted on the exit path
-                expect(result2.metrics.map((m) => m.metric_name)).toEqual(['early_exit', 'conversion'])
+                expect(result2.metrics.map((m) => m.metric_name)).toEqual([
+                    'early_exit',
+                    'conversion',
+                    'conversion_by_start',
+                ])
+                expect(
+                    result2.metrics
+                        .find((m) => m.metric_name === 'conversion_by_start')
+                        ?.timestamp?.toUTC()
+                        .toISO()
+                ).toEqual('2026-11-01T09:59:58.000Z')
                 expect(result2.logs.map((log) => log.message)).toMatchInlineSnapshot(`
                     [
                       "Workflow exited early due to exit condition: exit_on_conversion ([Person:person_id|John Doe] matches conversion filters)",
@@ -1992,7 +2054,11 @@ describe('Hogflow Executor', () => {
                 const result2 = await executor.execute(invocation2)
                 expect(result2.finished).toBe(true)
                 // The property-based conversion is also counted on the exit path
-                expect(result2.metrics.map((m) => m.metric_name)).toEqual(['early_exit', 'conversion'])
+                expect(result2.metrics.map((m) => m.metric_name)).toEqual([
+                    'early_exit',
+                    'conversion',
+                    'conversion_by_start',
+                ])
                 expect(result2.logs.map((log) => log.message)).toMatchInlineSnapshot(`
                     [
                       "Workflow exited early due to exit condition: exit_on_trigger_not_matched_or_conversion ([Person:person_id|John Doe] matches conversion filters)",
@@ -3289,7 +3355,75 @@ describe('Hogflow Executor', () => {
                 .build()
         }
 
-        it('should record billing metrics for both regular hog functions and email functions', async () => {
+        it('bills hog functions and own-domain email, and never a sandbox email in the same run', async () => {
+            const usageIngestion = new FakeUsageIngestion()
+            const usageReporter = new CdpUsageReporterService(await usageIngestion.start(), () => true)
+            const sandboxMailbox: SandboxMessage[] = []
+            const sandboxSes = {
+                send: (message: SandboxMessage) => {
+                    sandboxMailbox.push(message)
+                    return Promise.resolve({ status: 'accepted' as const, messageId: 'ses-1' })
+                },
+            }
+            executor = new HogFlowExecutorService(
+                hogFlowFunctionsService,
+                recipientPreferencesService,
+                emailValidationService,
+                cohortMembershipRepository,
+                hub.integrationManager,
+                null,
+                undefined,
+                usageReporter,
+                {
+                    sandboxEmail: {
+                        enabled: true,
+                        send: new SandboxEmailSendStep({
+                            service: new SandboxEmailService({
+                                enabled: true,
+                                fromAddress: 'sandbox@send.example.com',
+                                tenantName: 'sandbox-tenant',
+                                isProvisioned: () => Promise.resolve(true),
+                                checkRecipient: () => Promise.resolve({ ok: true }),
+                                authorize: () =>
+                                    Promise.resolve({
+                                        ok: true,
+                                        organizationId: 'org-1',
+                                        organizationName: 'Acme',
+                                        storedAddress: 'member@example.com',
+                                        tenant: { sendingStatus: 'ENABLED', syncedAt: new Date(Date.now()) },
+                                    }),
+                                claimCaps: () =>
+                                    Promise.resolve({
+                                        ok: true,
+                                        markSending: () => Promise.resolve(true),
+                                        releaseUnsent: () => Promise.resolve(true),
+                                        refundUnsent: () => Promise.resolve(true),
+                                    }),
+                                teamWorkflowsConfig: new TeamWorkflowsConfigService(hub.postgres, hub.pubSub),
+                                ses: sandboxSes,
+                                now: () => new Date(Date.now()),
+                            }),
+                            hogInputsService: new HogInputsService(
+                                hub.integrationManager,
+                                new RecipientTokensService(hub.ENCRYPTION_SALT_KEYS, hub.SITE_URL),
+                                hub.encryptedFields
+                            ),
+                            deliveredAddress: () => Promise.resolve('member@example.com'),
+                            siteUrl: hub.SITE_URL,
+                            recipientPreferences: recipientPreferencesService,
+                            events: { capture: () => Promise.resolve() },
+                            teamWorkflowsConfig: new TeamWorkflowsConfigService(hub.postgres, hub.pubSub),
+                            sesBucket: {
+                                limiter: { claimUpTo: () => Promise.resolve(1) } as unknown as RateLimiterService,
+                                key: '@posthog/ses/billing-test',
+                                capacity: 1,
+                                refillPerSecond: 1,
+                            },
+                        }),
+                    },
+                }
+            )
+
             await insertIntegration(hub.postgres, team.id, {
                 id: integrationId,
                 kind: 'email',
@@ -3397,13 +3531,24 @@ describe('Hogflow Executor', () => {
                             },
                         },
                     },
+                    sandbox_email: {
+                        type: 'email_sandbox',
+                        config: {
+                            inputs: {
+                                email: {
+                                    value: { to: { email: 'member@example.com' }, subject: 'Sandbox', text: 'Hi' },
+                                },
+                            },
+                        },
+                    },
                 },
                 edges: [
                     { from: 'trigger', to: 'function_1', type: 'continue' },
                     { from: 'function_1', to: 'function_2', type: 'continue' },
                     { from: 'function_2', to: 'email_1', type: 'continue' },
                     { from: 'email_1', to: 'email_2', type: 'continue' },
-                    { from: 'email_2', to: 'exit', type: 'continue' },
+                    { from: 'email_2', to: 'sandbox_email', type: 'continue' },
+                    { from: 'sandbox_email', to: 'exit', type: 'continue' },
                 ],
             })
 
@@ -3439,6 +3584,24 @@ describe('Hogflow Executor', () => {
                 (m) => m.metric_kind === 'email' && m.metric_name === 'billable_invocation'
             )
             expect(emailBilling).toHaveLength(2)
+
+            expect(sandboxMailbox.map((message) => message.to.address)).toEqual(['member@example.com'])
+            await usageReporter.shutdown()
+            await usageIngestion.stop()
+            expect(
+                usageIngestion.accepted.map(({ teamId, usageKey, quantity }) => [teamId, usageKey, quantity]).sort()
+            ).toEqual([
+                [invocation.teamId, 'workflow_billable_invocations', 1],
+                [invocation.teamId, 'workflow_billable_invocations', 1],
+                [invocation.teamId, 'workflow_emails_sent', 1],
+                [invocation.teamId, 'workflow_emails_sent', 1],
+            ])
+            expect(
+                metrics.filter((m) => m.instance_id === 'sandbox_email').map((m) => [m.metric_kind, m.metric_name])
+            ).toEqual([
+                ['email', 'email_sandbox_sent'],
+                ['success', 'succeeded'],
+            ])
         })
 
         const suspendEmailSending = async (): Promise<void> => {
@@ -3460,15 +3623,43 @@ describe('Hogflow Executor', () => {
             verified?: boolean
             suspended?: boolean
             outcome: string
+            alsoFailsStep?: boolean
         }>([
-            { label: 'the sender id is not a number', senderId: 'not-a-number', outcome: 'failed' },
-            { label: 'the sender no longer exists', senderId: 999_999_999, outcome: 'email_failed' },
-            { label: 'the sender domain is not verified', verified: false, outcome: 'email_failed' },
+            {
+                label: 'the sender id is not a number',
+                senderId: 'not-a-number',
+                outcome: 'failed',
+                alsoFailsStep: true,
+            },
+            {
+                label: 'the sender no longer exists',
+                senderId: 999_999_999,
+                outcome: 'email_failed',
+                alsoFailsStep: true,
+            },
+            {
+                label: 'the sender domain is not verified',
+                verified: false,
+                outcome: 'email_failed',
+                alsoFailsStep: true,
+            },
             { label: 'email sending is suspended for the team', suspended: true, outcome: 'email_suspended' },
-            { label: 'the recipient has no email address', toEmail: '', outcome: 'email_missing_recipient' },
+            {
+                label: 'the recipient has no email address',
+                toEmail: '',
+                outcome: 'email_missing_recipient',
+                alsoFailsStep: false,
+            },
         ])(
             'does not bill an email step when $label',
-            async ({ senderId, toEmail = 'recipient@example.com', verified = true, suspended = false, outcome }) => {
+            async ({
+                senderId,
+                toEmail = 'recipient@example.com',
+                verified = true,
+                suspended = false,
+                outcome,
+                alsoFailsStep,
+            }) => {
                 await insertIntegration(hub.postgres, team.id, {
                     id: integrationId,
                     kind: 'email',
@@ -3486,7 +3677,8 @@ describe('Hogflow Executor', () => {
                 await insertHogFunctionTemplate(hub.postgres, {
                     id: 'template-email',
                     name: 'Test Email Template',
-                    code: `sendEmail(inputs.email)`,
+                    code: `let res := sendEmail(inputs.email)
+                    if (not res.success) { throw Error(res.error) }`,
                     inputs_schema: [
                         {
                             type: 'native_email',
@@ -3533,13 +3725,25 @@ describe('Hogflow Executor', () => {
                 const emailStepMetrics = metrics.filter((m) => m.instance_id === 'email').map((m) => m.metric_name)
                 expect(emailStepMetrics).toContain(outcome)
                 expect(emailStepMetrics).not.toContain('billable_invocation')
+                if (alsoFailsStep !== undefined) {
+                    // The broadcast audience breakdown counts unsent people by step failures alone.
+                    expect(emailStepMetrics.includes('failed')).toBe(alsoFailsStep)
+                }
             }
         )
     })
 
     describe('email queue routing', () => {
-        afterEach(() => {
+        const startedSes: SesV2Fake[] = []
+        const startSes = async (): Promise<SesV2Fake> => {
+            const ses = await SesV2Fake.start()
+            startedSes.push(ses)
+            return ses
+        }
+
+        afterEach(async () => {
             jest.restoreAllMocks()
+            await Promise.all(startedSes.splice(0).map((ses) => ses.close()))
         })
 
         const insertEmailSetup = async (provider: 'maildev' | 'ses'): Promise<void> => {
@@ -3599,7 +3803,7 @@ describe('Hogflow Executor', () => {
                 },
             }) as const
 
-        const emailFlow = (email: Record<string, any>): HogFlow =>
+        const emailFlow = (email: Record<string, any>, stepConfig: Record<string, any> = {}): HogFlow =>
             new FixtureHogFlowBuilder()
                 .withTeamId(team.id)
                 .withExitCondition('exit_only_at_end')
@@ -3617,6 +3821,7 @@ describe('Hogflow Executor', () => {
                             config: {
                                 template_id: 'template-email-routing-test',
                                 inputs: { email: { value: email } },
+                                ...stepConfig,
                             },
                         },
                         exit: {
@@ -3738,11 +3943,9 @@ describe('Hogflow Executor', () => {
                 .mockResolvedValueOnce(fcmResponse(200))
                 .mockResolvedValueOnce(fcmResponse(503))
                 .mockResolvedValueOnce(fcmResponse(200))
-            const sesSend = jest.spyOn(SESv2Client.prototype, 'send') as jest.SpyInstance
-            sesSend
-                .mockResolvedValueOnce({ MessageId: 'first-email' })
-                .mockRejectedValueOnce(new TooManyRequestsException({ $metadata: {}, message: 'Too many requests' }))
-                .mockResolvedValue({ MessageId: 'follow-up-email' })
+            const ses = await startSes()
+            ses.answerInTurn('accept', 'throttle')
+            const { executor: runner } = createExecutor(createEmailService({ ses }))
 
             await insertHogFunctionTemplate(hub.postgres, {
                 id: 'template-push-queue-routing-test',
@@ -3822,7 +4025,7 @@ if (not res.success) { throw Error(res.error) }`,
             invocation.queuePriority = 2
 
             // Step 1: Hogflow worker executes (queue !== 'email') — should route to email queue
-            const hogflowResult = await executor.execute(invocation)
+            const hogflowResult = await runner.execute(invocation)
             expect(hogflowResult.finished).toBe(false)
             expect(hogflowResult.invocation.queue).toBe('email')
             expect(hogflowResult.invocation.queueParameters?.type).toBe('email')
@@ -3831,10 +4034,10 @@ if (not res.success) { throw Error(res.error) }`,
             expect(hogflowResult.invocation.queueMetadata?.originPriority).toBe(2)
 
             const results = []
-            let emailResult = await executor.execute(hogflowResult.invocation)
+            let emailResult = await runner.execute(hogflowResult.invocation)
             results.push(emailResult)
             while (!emailResult.finished && emailResult.invocation.queue === 'email') {
-                emailResult = await executor.execute(emailResult.invocation)
+                emailResult = await runner.execute(emailResult.invocation)
                 results.push(emailResult)
             }
             expect(emailResult.invocation).toMatchObject({ queue: 'hogflow', queuePriority: 2 })
@@ -3849,7 +4052,7 @@ if (not res.success) { throw Error(res.error) }`,
 
             let workflowResult = emailResult
             while (!workflowResult.finished) {
-                workflowResult = await executor.execute(workflowResult.invocation)
+                workflowResult = await runner.execute(workflowResult.invocation)
                 results.push(workflowResult)
             }
             expect(workflowResult.error).toBeUndefined()
@@ -3859,8 +4062,47 @@ if (not res.success) { throw Error(res.error) }`,
                 .map((m) => m.metric_name)
                 .filter((name) => name === 'email_sent' || name === 'push_sent')
             expect(sentMetrics).toEqual(['email_sent', 'push_sent', 'push_sent', 'email_sent'])
-            expect(sesSend).toHaveBeenCalledTimes(3)
+            expect(ses.delivered.map((email) => email.subject)).toEqual(['Test Email', 'Follow-up Email'])
             expect(mockPushProviderFetch).toHaveBeenCalledTimes(4)
+        })
+
+        describe('a scheduled transactional send', () => {
+            let ses: SesV2Fake
+
+            beforeEach(async () => {
+                ses = await SesV2Fake.start()
+                await insertEmailSetup('ses')
+            })
+
+            afterEach(async () => {
+                await ses.close()
+            })
+
+            it('measures its queue wait from its scheduled time, not from when it was created', async () => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                const invocation = createExampleHogFlowInvocation(emailFlow(storedStep()), {
+                    event: { ...createHogExecutionGlobals().event, event: TRANSACTIONAL_EMAIL_EVENT },
+                })
+                invocation.queueCreatedAt = DateTime.utc().minus({ hours: 1 })
+                invocation.state.scheduledAt = DateTime.utc().minus({ seconds: 30 }).toISO()!
+                const waits = (metricName: string): Promise<number> =>
+                    metricValue('cdp_email_queue_to_send_ms', { source: 'transactional_api' }, metricName)
+                const [countBefore, sumBefore] = [
+                    await waits('cdp_email_queue_to_send_ms_count'),
+                    await waits('cdp_email_queue_to_send_ms_sum'),
+                ]
+
+                let result = await runner.execute(invocation)
+                while (!result.finished) {
+                    result = await runner.execute(result.invocation)
+                }
+
+                expect(ses.delivered.map((email) => email.subject)).toEqual(['Test Email'])
+                expect((await waits('cdp_email_queue_to_send_ms_count')) - countBefore).toEqual(1)
+                const waitMs = (await waits('cdp_email_queue_to_send_ms_sum')) - sumBefore
+                expect(waitMs).toBeGreaterThanOrEqual(30_000)
+                expect(waitMs).toBeLessThan(30 * 60_000)
+            })
         })
 
         describe('the email after one the email queue delayed', () => {
@@ -3875,7 +4117,7 @@ if (not res.success) { throw Error(res.error) }`,
                 await ses.close()
             })
 
-            const twoEmailFlow = (nextRecipient: string): HogFlow =>
+            const twoEmailFlow = (nextRecipient: string, delayBetween?: string): HogFlow =>
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withExitCondition('exit_only_at_end')
@@ -3886,26 +4128,49 @@ if (not res.success) { throw Error(res.error) }`,
                                 config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
                             },
                             email_1: emailAction('Delayed Email'),
+                            ...(delayBetween
+                                ? { delay: { type: 'delay', config: { delay_duration: delayBetween } } as const }
+                                : {}),
                             email_2: emailAction('Next Email', nextRecipient),
                         },
                         edges: [
                             { from: 'trigger', to: 'email_1', type: 'continue' },
-                            { from: 'email_1', to: 'email_2', type: 'continue' },
+                            ...(delayBetween
+                                ? [
+                                      { from: 'email_1', to: 'delay', type: 'continue' as const },
+                                      { from: 'delay', to: 'email_2', type: 'continue' as const },
+                                  ]
+                                : [{ from: 'email_1', to: 'email_2', type: 'continue' as const }]),
                             { from: 'email_2', to: 'exit', type: 'continue' },
                         ],
                     })
                     .build()
 
+            const executeAsTheEmailWorker = async (
+                runner: HogFlowExecutorService,
+                invocation: CyclotronJobInvocationHogFlow
+            ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
+                const files = filesOf(invocation)
+                if (!files) {
+                    return await runner.execute(invocation)
+                }
+                const roomForAnySend = { budgetBytes: 2 ** 40, heapLimitBytes: 2 ** 40, maxInFlight: 1 }
+                const admission = new InFlightRegistry(roomForAnySend, () => 0).tryStart(files, () =>
+                    runner.execute(invocation)
+                )
+                return await (admission as Extract<typeof admission, { started: unknown }>).started
+            }
+
             const runUntilHeld = async (
                 runner: HogFlowExecutorService,
                 invocation: CyclotronJobInvocationHogFlow
             ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
-                let result = await runner.execute(invocation)
+                let result = await executeAsTheEmailWorker(runner, invocation)
                 for (let step = 0; step < 10 && !result.finished; step++) {
                     if ((result.invocation.queueScheduledAt?.toMillis() ?? 0) > Date.now()) {
                         return result
                     }
-                    result = await runner.execute(result.invocation)
+                    result = await executeAsTheEmailWorker(runner, result.invocation)
                 }
                 return result
             }
@@ -3937,6 +4202,56 @@ if (not res.success) { throw Error(res.error) }`,
                 throw new Error('the team budget did not run out')
             }
 
+            it('sends an email step that follows an email in the next dequeue, with no pause in the run log', async () => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                const routed = await runner.execute(flowInvocation(twoEmailFlow('next@example.com')))
+
+                const firstDequeue = await runner.execute(routed.invocation)
+
+                expect({
+                    finished: firstDequeue.finished,
+                    queue: firstDequeue.invocation.queue,
+                    sent: ses.delivered.map((email) => email.subject),
+                    savedStep: firstDequeue.invocation.state.currentAction?.hogFunctionState,
+                    pauses: firstDequeue.logs.filter((log) => log.message.includes('pause')),
+                }).toEqual({
+                    finished: false,
+                    queue: 'email',
+                    sent: ['Delayed Email'],
+                    savedStep: undefined,
+                    pauses: [],
+                })
+
+                const secondDequeue = await runner.execute(firstDequeue.invocation)
+
+                expect(secondDequeue.finished).toBe(true)
+                expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
+            })
+
+            it.each([
+                ['two emails in a row', undefined],
+                ['an email, a delay and an email', '1h'],
+            ])('spends one email-queue dequeue, so one SES pacing token, on each email of %s', async (_name, delay) => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                let result = await runner.execute(flowInvocation(twoEmailFlow('next@example.com', delay)))
+                let emailQueueDequeues = 0
+
+                for (let dequeue = 0; dequeue < 6 && !result.finished; dequeue++) {
+                    const currentAction = result.invocation.state.currentAction
+                    if (currentAction && (result.invocation.queueScheduledAt?.toMillis() ?? 0) > Date.now()) {
+                        currentAction.startedAtTimestamp = DateTime.utc().minus({ hours: 2 }).toMillis()
+                    }
+                    emailQueueDequeues += isEmailQueue(result.invocation.queue) ? 1 : 0
+                    result = await runner.execute(result.invocation)
+                }
+
+                expect({
+                    finished: result.finished,
+                    sent: ses.delivered.map((email) => email.subject),
+                    emailQueueDequeues,
+                }).toEqual({ finished: true, sent: ['Delayed Email', 'Next Email'], emailQueueDequeues: 2 })
+            })
+
             it('charges the team budget for the next email, though the delayed one had paid already', async () => {
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
@@ -3954,6 +4269,21 @@ if (not res.success) { throw Error(res.error) }`,
                 expect(result.finished).toBe(true)
                 expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
                 expect(await sendsLeftInTheTeamBudget(runner)).toBe(3)
+            })
+
+            it('measures the wait of a transactional send from when the API accepted it', async () => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                const invocation = flowInvocation(emailFlow(storedStep()))
+                invocation.state.event = { ...invocation.state.event, event: '$transactional_email' }
+                invocation.state.acceptedAt = DateTime.utc().minus({ seconds: 120 }).toISO()
+                const name = 'cdp_email_queue_to_send_ms'
+                const labels = { source: 'transactional_api' }
+                const sumBefore = await metricValue(name, labels, `${name}_sum`)
+
+                const result = await runUntilHeld(runner, invocation)
+
+                expect(result.finished).toBe(true)
+                expect((await metricValue(name, labels, `${name}_sum`)) - sumBefore).toBeGreaterThanOrEqual(120_000)
             })
 
             it('records the wait of the next email as not held by the team cap', async () => {
@@ -4036,21 +4366,32 @@ if (not res.success) { throw Error(res.error) }`,
             {
                 name: 'a template send as the step renders it',
                 step: storedStep,
+                stepConfig: { template_uuid: 'template-1' },
                 send: (): QueuedSend | undefined => undefined,
-                expected: () => ({ type: 'email', ...storedStep() }),
+                expected: () => ({ type: 'email', ...storedStep(), template: { template_uuid: 'template-1' } }),
+            },
+            {
+                name: 'a step whose email input names a template, with the template the step was saved from',
+                step: () => ({ ...storedStep(), template: { template_uuid: 'another-template' } }),
+                stepConfig: { template_uuid: 'template-1' },
+                send: (): QueuedSend | undefined => undefined,
+                expected: () => ({ type: 'email', ...storedStep(), template: { template_uuid: 'template-1' } }),
             },
             {
                 name: 'a code send for a local template as the step renders it',
                 step: storedStep,
+                stepConfig: {},
                 send: (): QueuedSend => ({ tracking: { captureEngagement: false } }),
-                expected: () => ({ type: 'email', ...storedStep() }),
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
             },
             {
                 name: "a code send with the caller's content, sender, reply-to and copies over the step",
                 step: codeKeyStep,
+                stepConfig: { template_key: 'reset_password' },
                 send: codeSend,
                 expected: () => ({
                     type: 'email',
+                    template: { template_key: 'reset_password' },
                     to: { email: 'recipient@example.com', name: 'Recipient' },
                     from: { integrationId, email: 'security@posthog.com', name: 'Security' },
                     cc: 'manager@example.com, team@example.com',
@@ -4065,18 +4406,49 @@ if (not res.success) { throw Error(res.error) }`,
             {
                 name: 'a code send with the metadata of its files, which the email worker loads by job id',
                 step: storedStep,
+                stepConfig: {},
                 send: (): QueuedSend => ({ tracking: { captureEngagement: false }, attachments: [attachmentFile] }),
-                expected: () => ({ type: 'email', ...storedStep(), attachments: [attachmentFile] }),
+                expected: () => ({ type: 'email', ...storedStep(), attachments: [attachmentFile], template: {} }),
             },
             {
                 name: 'a step whose own email input lists files without them, because only an accepted send has files',
                 step: () => ({ ...storedStep(), attachments: [attachmentFile] }),
+                stepConfig: {},
                 send: (): QueuedSend | undefined => undefined,
-                expected: () => ({ type: 'email', ...storedStep() }),
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
             },
-        ])('hands the email queue $name', async ({ step, send, expected }) => {
+            {
+                name: "a code send's reply thread",
+                step: storedStep,
+                stepConfig: {},
+                send: (): QueuedSend => ({
+                    tracking: { captureEngagement: false },
+                    thread: { inReplyTo: '<parent@x>', references: ['<root@x>'] },
+                }),
+                expected: () => ({
+                    type: 'email',
+                    ...storedStep(),
+                    thread: { inReplyTo: '<parent@x>', references: ['<root@x>'] },
+                    template: {},
+                }),
+            },
+            {
+                name: 'a step whose own email input sets a reply thread without it, because only an accepted send threads',
+                step: () => ({ ...storedStep(), thread: { inReplyTo: '<step@x>', references: [] } }),
+                stepConfig: {},
+                send: (): QueuedSend | undefined => undefined,
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
+            },
+            {
+                name: 'a step whose own email input sets headers and tags without them, because only an accepted send sets them',
+                step: () => ({ ...storedStep(), headers: { Sender: 'someone@x' }, tags: { plan: 'pro' } }),
+                stepConfig: {},
+                send: (): QueuedSend | undefined => undefined,
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
+            },
+        ])('hands the email queue $name', async ({ step, stepConfig, send, expected }) => {
             await insertEmailSetup('ses')
-            const invocation = flowInvocation(emailFlow(step()))
+            const invocation = flowInvocation(emailFlow(step(), stepConfig))
             invocation.state.variables = { name: 'Ada' }
             invocation.state.send = send()
 
@@ -4094,20 +4466,23 @@ if (not res.success) { throw Error(res.error) }`,
             { name: 'delivers a code-key step with an accepted send', send: codeSend, sent: 1 },
         ])('$name', async ({ send, sent }) => {
             await insertEmailSetup('ses')
-            const sesSend = jest.spyOn(SESv2Client.prototype, 'send') as jest.SpyInstance
-            sesSend.mockResolvedValue({ MessageId: 'code-key-email' })
+            const ses = await startSes()
+            const { executor: runner } = createExecutor(createEmailService({ ses }))
             const invocation = flowInvocation(emailFlow(codeKeyStep()))
             invocation.state.send = send()
 
-            let result = await executor.execute(invocation)
+            let result = await runner.execute(invocation)
             const metrics = [...result.metrics]
             while (!result.finished) {
-                result = await executor.execute(result.invocation)
+                result = await runner.execute(result.invocation)
                 metrics.push(...result.metrics)
             }
 
             expect(metrics.filter((m) => m.metric_name === 'email_sent')).toHaveLength(sent)
-            expect(sesSend).toHaveBeenCalledTimes(sent)
+            expect({ requests: ses.requests, delivered: ses.delivered.length }).toEqual({
+                requests: sent,
+                delivered: sent,
+            })
         })
 
         it.each([
@@ -4124,8 +4499,8 @@ if (not res.success) { throw Error(res.error) }`,
             "captures the email's events by the code send's choice $captureEngagement and the team switch $teamCaptures, step state saved without the send: $savedWithoutSend",
             async ({ captureEngagement, teamCaptures, savedWithoutSend, captured }) => {
                 await insertEmailSetup('ses')
-                const sesSend = jest.spyOn(SESv2Client.prototype, 'send') as jest.SpyInstance
-                sesSend.mockResolvedValue({ MessageId: 'captured-email' })
+                const ses = await startSes()
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
                     `INSERT INTO workflows_teamworkflowsconfig
@@ -4138,20 +4513,20 @@ if (not res.success) { throw Error(res.error) }`,
                 const invocation = flowInvocation(emailFlow(storedStep()))
                 invocation.state.send = { tracking: { captureEngagement } }
 
-                let result = await executor.execute(invocation)
+                let result = await runner.execute(invocation)
                 const events = [...result.capturedPostHogEvents]
                 if (savedWithoutSend) {
                     delete result.invocation.state.currentAction!.hogFunctionState!.send
                 }
                 while (!result.finished) {
-                    result = await executor.execute(result.invocation)
+                    result = await runner.execute(result.invocation)
                     events.push(...result.capturedPostHogEvents)
                 }
 
                 expect(
                     events.map((event) => event.event).filter((event) => event.startsWith('$workflows_email_'))
                 ).toEqual(captured)
-                expect(sesSend).toHaveBeenCalledTimes(1)
+                expect(ses.delivered).toHaveLength(1)
             }
         )
     })

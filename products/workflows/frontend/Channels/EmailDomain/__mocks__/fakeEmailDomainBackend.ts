@@ -9,10 +9,62 @@ import type {
     IntegrationConfigApi,
     PaginatedIntegrationConfigListApi,
 } from 'products/integrations/frontend/generated/api.schemas'
+import type { ImportProviderOptionApi, ImportStepOptionApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../generated/api.schemas'
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
 import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
+
+const FAKE_IMPORT_STEPS: Record<
+    'suppressions' | 'opt_outs' | 'topic_opt_outs' | 'contacts',
+    Omit<ImportStepOptionApi, 'key'>
+> = {
+    suppressions: {
+        label: 'Suppressed addresses',
+        description: 'Adds the addresses the provider bounced or got a spam report for to the suppression list.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    opt_outs: {
+        label: 'Unsubscribed contacts',
+        description: 'Opts out each contact who unsubscribed.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    topic_opt_outs: {
+        label: 'Topic preferences',
+        description: 'Opts contacts out of each topic they left.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    contacts: {
+        label: 'Contacts',
+        description: 'Imports each contact list as a static cohort.',
+        opt_in: false,
+        needs: ['suppressions', 'opt_outs', 'topic_opt_outs'],
+        counts_as_events: true,
+    },
+}
+
+export const fakeImportProvider = (
+    key: ImportProviderOptionApi['key'],
+    label: string,
+    steps: (keyof typeof FAKE_IMPORT_STEPS)[] = ['suppressions', 'opt_outs', 'topic_opt_outs', 'contacts']
+): ImportProviderOptionApi => ({
+    key,
+    label,
+    steps: steps.map((step) => ({ key: step, ...FAKE_IMPORT_STEPS[step] })),
+    retains_credentials: false,
+    api_key_label: `${label} API key`,
+    api_key_help: `Create a full access API key in ${label}.`,
+    api_key_url: null,
+    settings: [],
+    not_imported: '',
+    next_steps: [],
+})
 
 export type FakeDnsHost = 'cloudflare' | 'route53' | 'unknown'
 
@@ -32,6 +84,8 @@ export type FakeEndpoint =
     | 'test_email'
     | 'data_suggestions_generate'
     | 'data_suggestions_current'
+    | 'import_providers'
+    | 'import_runs'
 
 export interface FakeFailure {
     status: number
@@ -64,6 +118,8 @@ interface FakeDomain {
     preexisting: Set<RecordKind>
     confirmed: Set<RecordKind>
     awaitingRecord: boolean
+    sendingStopped: boolean
+    sesMailFromSubdomain?: string
 }
 
 interface Hold {
@@ -114,6 +170,7 @@ const FAKE_USER: IntegrationConfigApi['created_by'] = {
     distinct_id: 'fake-user',
     first_name: 'Jane',
     email: 'jane@example.com',
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -177,6 +234,8 @@ export class FakeEmailDomainBackend {
     eventHosts: [host: string, count: number][] = []
     /** What the AI workflow suggestions answer. The real backend answers unavailable when it can make none. */
     dataSuggestions: Omit<DataSuggestionsResponseApi, 'email_sender_ready'> = { status: 'unavailable', suggestions: [] }
+    /** The import tools the project's flags turn on. The real backend leaves out a tool whose flag is off. */
+    importProviders: ImportProviderOptionApi[] = []
 
     private senders = new Map<number, IntegrationConfigApi>()
     private domains = new Map<string, FakeDomain>()
@@ -219,6 +278,7 @@ export class FakeEmailDomainBackend {
                 preexisting: new Set(),
                 confirmed: new Set(),
                 awaitingRecord: false,
+                sendingStopped: false,
             })
         }
         return sender
@@ -276,11 +336,39 @@ export class FakeEmailDomainBackend {
 
     verifyDomain(domain: string): void {
         this.publishRecords(domain)
-        this.domainState(domain).ses = 'verified'
+        const state = this.domainState(domain)
+        state.ses = 'verified'
+        state.sendingStopped = false
         this.senders.forEach((sender) => {
-            const config = sender.config as EmailSenderConfig
+            const { ses_sending_status: _cleared, ...config } = sender.config as Record<string, unknown>
             if (config.domain === domain) {
-                sender.config = { ...config, verified: true }
+                sender.config = {
+                    ...config,
+                    verified: true,
+                    mail_from_subdomain: state.sesMailFromSubdomain ?? config.mail_from_subdomain,
+                }
+            }
+        })
+    }
+
+    /** SES already uses another MAIL FROM subdomain, so the next verify adopts it on the domain's senders. */
+    sesUsesMailFrom(domain: string, subdomain: string): void {
+        this.domainState(domain).sesMailFromSubdomain = subdomain
+    }
+
+    /** The sender health check found the domain's records gone: its senders keep `verified` but every send fails. */
+    stopsSending(domain: string, { recordsRemoved = false }: { recordsRemoved?: boolean } = {}): void {
+        this.verifyDomain(domain)
+        const state = this.domainState(domain)
+        state.ses = 'failed'
+        state.sendingStopped = true
+        if (recordsRemoved) {
+            state.published.clear()
+        }
+        this.senders.forEach((sender) => {
+            const config = sender.config as Record<string, unknown>
+            if (config.domain === domain) {
+                sender.config = { ...config, ses_sending_status: 'failed' }
             }
         })
     }
@@ -297,6 +385,11 @@ export class FakeEmailDomainBackend {
     /** What the DNS host does once the person approves the Domain Connect template. */
     approveDomainConnect(domain: string): void {
         this.publishRecords(domain)
+    }
+
+    /** Deletes the sender the way another tab or teammate would, so a page that already listed it holds a stale row. */
+    removeSender(id: number): void {
+        this.senders.delete(id)
     }
 
     fail(endpoint: FakeEndpoint, failure: FakeFailure): void {
@@ -339,7 +432,7 @@ export class FakeEmailDomainBackend {
         const status = this.overallStatus(state, allFound)
         return {
             status,
-            verified: state.ses === 'verified' && !state.awaitingRecord,
+            verified: state.sendingStopped || (state.ses === 'verified' && !state.awaitingRecord),
             checked_at: CHECKED_AT,
             steps: [
                 { key: 'domain_added', state: 'done' },
@@ -380,6 +473,11 @@ export class FakeEmailDomainBackend {
                     'data_suggestions_current',
                     () => this.dataSuggestionsResponse()
                 ),
+                '/api/projects/:team_id/messaging_provider_imports/providers/': this.serve(
+                    'import_providers',
+                    () => this.importProviders
+                ),
+                '/api/projects/:team_id/messaging_provider_imports/': this.serve('import_runs', () => []),
             },
             post: {
                 '/api/environments/:team_id/integrations/': this.serve('integration_create', (_, body) =>
@@ -408,11 +506,14 @@ export class FakeEmailDomainBackend {
                 ),
             },
             patch: {
-                '/api/environments/:team_id/integrations/:id/email/': this.serve('email_update', ({ params }, body) =>
-                    this.withSender(Number(params.id), (sender) =>
-                        this.updateSender(sender, (body as { config: Partial<EmailSenderConfig> }).config)
-                    )
-                ),
+                '/api/environments/:team_id/integrations/:id/email/': this.serve('email_update', ({ params }, body) => {
+                    const config = (body as { config: Partial<EmailSenderConfig> }).config
+                    // Like the server's serializer, an update must name the email and the provider.
+                    if (!config.email || !config.provider) {
+                        return [400, { detail: 'This field is required.' }]
+                    }
+                    return this.withSender(Number(params.id), (sender) => this.updateSender(sender, config))
+                }),
             },
         }
     }

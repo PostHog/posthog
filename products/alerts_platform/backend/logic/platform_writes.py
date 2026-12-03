@@ -7,7 +7,7 @@ and the next check reads back. Writing the copy here would fork it, so those are
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from django.db import connection, transaction
@@ -21,7 +21,6 @@ from posthog.models.activity_logging.model_activity import get_current_user, get
 from posthog.models.signals import model_activity_signal
 
 from products.alerts_platform.backend.facade.contracts import (
-    MAX_EVALUATION_PERIODS,
     MAX_STORED_INTEGER,
     Grouping,
     GroupingMode,
@@ -38,16 +37,18 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
     UnknownPlatformAlertGroup,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner, PlatformAlertState
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_restriction
 from products.alerts_platform.backend.logic import (
+    alert_destinations,
     control_plane,
+    destination_handoff,
     platform_lifecycle,
     platform_reads,
     rule_metadata,
     source_configs,
 )
-from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration
+from products.alerts_platform.backend.models import AlertDestination, PlatformAlert, PlatformAlertConfiguration
 
 
 class MissingPlatformCopy(Exception):
@@ -64,6 +65,7 @@ def edit_of(configuration: PlatformAlertConfiguration) -> PlatformAlertConfigura
         evaluation_periods=configuration.evaluation_periods,
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
+        send_resolved=configuration.send_resolved,
         labels=configuration.labels,
         annotations=configuration.annotations,
     )
@@ -75,16 +77,17 @@ def _validated(
     edit: PlatformAlertConfigurationEdit,
     *,
     team_id: int,
+    alert_kind: PlatformAlertKind | str = PlatformAlertKind.THRESHOLD,
 ) -> PlatformAlertConfigurationEdit:
-    spec = source_configs.spec(source_kind)
+    spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
         raise PlatformAlertNotEditable(f"{source_kind} alerts cannot be edited through this API.")
     for name, value in (
         ("evaluation_periods", edit.evaluation_periods),
         ("datapoints_to_alarm", edit.datapoints_to_alarm),
     ):
-        if not 1 <= value <= MAX_EVALUATION_PERIODS:
-            raise InvalidPlatformAlertEdit(name, f"Must be between 1 and {MAX_EVALUATION_PERIODS}.")
+        if not 1 <= value <= spec.max_evaluation_periods:
+            raise InvalidPlatformAlertEdit(name, f"Must be between 1 and {spec.max_evaluation_periods}.")
     if edit.datapoints_to_alarm > edit.evaluation_periods:
         raise InvalidPlatformAlertEdit("datapoints_to_alarm", "Cannot exceed evaluation_periods.")
     if not 0 <= edit.cooldown_minutes <= MAX_STORED_INTEGER:
@@ -141,16 +144,25 @@ def _admit(
     current: PlatformAlertConfigurationEdit | None,
     edit: PlatformAlertConfigurationEdit,
     check_interval_minutes: int | None,
+    alert_kind: PlatformAlertKind | str = PlatformAlertKind.THRESHOLD,
 ) -> None:
     """Runs the source's admission for a write, in the caller's transaction."""
-    spec = source_configs.spec(source_kind)
+    spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
         return
     cap = spec.native.max_per_team if spec.native is not None and current is None else None
+    if callable(cap):
+        cap = cap(team_id)
     if spec.admit is None and cap is None:
         return
     hold_cap_lock(team_id, source_kind)
-    if cap is not None and platform_reads.count_configurations(team_id=team_id, source_kind=source_kind.value) >= cap:
+    if (
+        cap is not None
+        and platform_reads.count_configurations(
+            team_id=team_id, source_kind=source_kind.value, alert_kind=PlatformAlertKind(alert_kind)
+        )
+        >= cap
+    ):
         raise PlatformAlertCreateRefused(
             f"This project has reached the limit of {cap} alerts of this type. Delete one to add another."
         )
@@ -169,13 +181,15 @@ def update_configuration(
     cadence: PlatformAlertUpsert | None = None,
     rescheduled: bool = False,
     source_checked: bool = False,
+    check_interval_minutes: int | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Applies `change` to the configuration's current settings under its row lock, and mirrors the
     result onto the source's own row. With `snooze_changed`, `snooze_until` becomes the whole alert's mute.
 
     For an alert with no source row, `cadence` writes its schedule as `update_owned_copy` writes a
     copy's, and its kind's `native_edit_guard` refuses what the source's API alone may change. A
-    source whose own API checked the edit sets `source_checked` to skip the guard.
+    source whose own API checked the edit sets `source_checked` to skip the guard. Such an alert can
+    instead take `check_interval_minutes`, one of the cadences its kind offers a native create.
 
     None when the configuration does not exist or its kind is not among `source_kinds`. Taking a
     function rather than the new settings lets a partial update merge with what is stored inside
@@ -185,25 +199,31 @@ def update_configuration(
         id=configuration_id, source_kind__in=list(source_kinds)
     )
     with transaction.atomic():
-        found = readable.values_list("source_kind", "legacy_configuration_id").first()
+        found = readable.values_list("source_kind", "legacy_configuration_id", "alert_kind").first()
         if found is None:
             return None
-        source_kind, legacy_configuration_id = found
-        if snooze_changed and legacy_configuration_id is not None:
-            # The source row keeps the snooze too, and no mirror carries one, so the two would disagree.
-            raise InvalidPlatformAlertEdit("snooze_until", f"Snooze this alert in the {source_kind} product.")
-        if cadence is not None and legacy_configuration_id is not None:
-            # The source row keeps the schedule, and `update_owned_copy` writes it onto the copy.
-            raise InvalidPlatformAlertEdit(
-                "check_interval_minutes", f"Schedule this alert in the {source_kind} product."
-            )
-        spec = source_configs.spec(SourceKind(source_kind))
+        source_kind, legacy_configuration_id, alert_kind = found
+        spec = source_configs.spec(SourceKind(source_kind), alert_kind)
         mirror = spec.mirror if spec is not None else None
         write_source = (
             mirror(team_id=team_id, legacy_configuration_id=legacy_configuration_id)
             if mirror is not None and legacy_configuration_id is not None
             else None
         )
+        # A kind with no mirror keeps no setting on its source row, and a mirror that finds no row means the
+        # source deleted it. Either way the copy alone is the alert.
+        has_source_row = write_source is not None
+        if snooze_changed and has_source_row:
+            # The source row keeps the snooze too, and no mirror carries one, so the two would disagree.
+            raise InvalidPlatformAlertEdit("snooze_until", f"Snooze this alert in the {source_kind} product.")
+        if (cadence is not None or check_interval_minutes is not None) and has_source_row:
+            # The source row keeps the schedule, and `update_owned_copy` writes it onto the copy.
+            raise InvalidPlatformAlertEdit(
+                "check_interval_minutes", f"Schedule this alert in the {source_kind} product."
+            )
+        native = spec.native if spec is not None else None
+        if check_interval_minutes is not None:
+            check_interval_minutes = _native_check_interval(native, check_interval_minutes)
         configuration = readable.select_for_update().first()
         if configuration is None:
             return None
@@ -216,6 +236,8 @@ def update_configuration(
             if spec is not None and legacy_configuration_id is None and not source_checked
             else None
         )
+        # Labels pick the routes, so an edit to them can move a firing between receivers.
+        before = destination_handoff.snapshot(team_id, configuration_ids=[configuration.id], routes_only=True)
         edit, pending = _apply(
             configuration,
             change,
@@ -223,7 +245,7 @@ def update_configuration(
             snoozing=snoozing,
             admit=True,
             guard=guard,
-            check_interval_minutes=cadence.check_interval_minutes if cadence is not None else None,
+            check_interval_minutes=cadence.check_interval_minutes if cadence is not None else check_interval_minutes,
         )
         # After the edit, whose enable would reset the due time the cadence sets, and before the snooze,
         # whose deferred due time the cadence would otherwise overwrite.
@@ -232,11 +254,19 @@ def update_configuration(
                 platform_lifecycle.write_owned_cadence(configuration, cadence, rescheduled=rescheduled)
             except ValueError as error:
                 raise InvalidPlatformAlertEdit("check_interval_minutes", str(error)) from error
+        elif check_interval_minutes is not None and native is not None:
+            platform_lifecycle.write_native_cadence(
+                configuration,
+                check_interval_minutes=check_interval_minutes,
+                recurrence_unit=(native.check_intervals or {}).get(check_interval_minutes),
+                now=now,
+            )
         if snooze_changed:
             platform_lifecycle.write_snooze(configuration, snooze_until, now=now)
         if write_source is not None:
             write_source(edit)
         control_plane.announce_after_commit(pending)
+        destination_handoff.hand_over_after_commit(before)
         _record_change(
             configuration,
             current,
@@ -258,6 +288,7 @@ def create_configuration(
     source_kind: SourceKind,
     edit: PlatformAlertConfigurationEdit,
     created_by_id: int | None,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
     natively: bool | None = None,
 ) -> PlatformAlertConfigurationView:
     """Creates an alert the platform owns: itself for a native kind, and otherwise through the hook
@@ -266,18 +297,19 @@ def create_configuration(
     Raises `PlatformAlertNotEditable` for a kind the API cannot create, `InvalidPlatformAlertEdit` for
     settings its source kind rejects, and `PlatformAlertCreateRefused` when the source refuses.
     """
-    spec = source_configs.spec(source_kind)
+    spec = source_configs.spec(source_kind, alert_kind)
     if spec is None or not spec.creatable:
-        raise PlatformAlertNotEditable(f"{source_kind} alerts cannot be created through this API.")
-    validated = _validated(source_kind, None, edit, team_id=team_id)
+        raise PlatformAlertNotEditable(f"{source_kind} {alert_kind} alerts cannot be created through this API.")
+    validated = _validated(source_kind, None, edit, team_id=team_id, alert_kind=alert_kind)
     if spec.native is not None and (spec.creates_natively(team_id) if natively is None else natively):
-        check_interval_minutes = _native_check_interval(spec.native, validated)
+        check_interval_minutes = _native_check_interval(spec.native, validated.check_interval_minutes)
         recurrence_unit = (spec.native.check_intervals or {}).get(check_interval_minutes)
         with transaction.atomic():
             _admit(
                 team_id=team_id,
                 source_kind=source_kind,
                 current=None,
+                alert_kind=alert_kind,
                 edit=validated,
                 check_interval_minutes=check_interval_minutes,
             )
@@ -287,11 +319,9 @@ def create_configuration(
                 edit=validated,
                 check_interval_minutes=check_interval_minutes,
                 recurrence_unit=recurrence_unit,
-                destinations_owner=PlatformAlertOwner.PLATFORM
-                if spec.native.platform_destinations
-                else PlatformAlertOwner.SOURCE,
                 created_by_id=created_by_id,
                 now=django_timezone.now(),
+                alert_kind=alert_kind,
             )
     else:
         if spec.create is None:
@@ -308,11 +338,10 @@ def create_configuration(
     return view
 
 
-def _native_check_interval(native: NativeAlertLifecycle, edit: PlatformAlertConfigurationEdit) -> int:
-    requested = edit.check_interval_minutes
-    if requested is None:
+def _native_check_interval(native: NativeAlertLifecycle | None, requested: int | None) -> int:
+    if native is not None and requested is None:
         return native.check_interval_minutes
-    if native.check_intervals is None:
+    if native is None or native.check_intervals is None or requested is None:
         raise InvalidPlatformAlertEdit("check_interval_minutes", "Alerts of this type have one fixed cadence.")
     if requested not in native.check_intervals:
         allowed = ", ".join(str(minutes) for minutes in sorted(native.check_intervals))
@@ -419,10 +448,14 @@ def update_owned_copy(
     cadence: PlatformAlertUpsert | None = None,
     rescheduled: bool = False,
     at: datetime | None = None,
+    first_enabled_at: datetime | None = None,
+    created_by_id: int | None = None,
 ) -> None:
     """Applies an edit the source made to its own row onto the platform's copy. Nothing is mirrored
     back, because the source already wrote its row. A snooze the edit set or cleared becomes the
-    copy's mute. A changed `cadence`, or `rescheduled`, makes the copy due when the source is."""
+    copy's mute. A changed `cadence`, or `rescheduled`, makes the copy due when the source is.
+    `first_enabled_at` is when the source row was first turned on, which the copy takes.
+    `created_by_id` is the row's creator, which the copy's checks run as."""
     with transaction.atomic():
         configuration = _locked_owned_copy(team_id, legacy_configuration_id)
         if configuration is None:
@@ -431,12 +464,25 @@ def update_owned_copy(
         current, previous_state = edit_of(configuration), platform_lifecycle.shown_state(configuration, now=now)
         # A snooze ends the firing, as on the logs stack. A firing after it opens a new incident.
         snoozing = snooze_changed and snooze_until is not None and snooze_until > now
+        before = destination_handoff.snapshot(team_id, configuration_ids=[configuration.id], routes_only=True)
         edit, pending = _apply(configuration, change, now=now, snoozing=snoozing)
         if cadence is not None:
             platform_lifecycle.write_owned_cadence(configuration, cadence, rescheduled=rescheduled)
         if snooze_changed:
             platform_lifecycle.write_snooze(configuration, snooze_until, now=now)
+        if first_enabled_at is not None and configuration.first_enabled_at != first_enabled_at:
+            # `update()` so that correcting the stamp logs no second edit of the copy.
+            PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(id=configuration.id).update(
+                first_enabled_at=first_enabled_at
+            )
+            configuration.first_enabled_at = first_enabled_at
+        if created_by_id is not None and configuration.created_by_id != created_by_id:
+            PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(id=configuration.id).update(
+                created_by_id=created_by_id
+            )
+            configuration.created_by_id = created_by_id
         control_plane.announce_after_commit(pending)
+        destination_handoff.hand_over_after_commit(before)
         _record_change(
             configuration,
             current,
@@ -481,15 +527,15 @@ def delete_configuration(*, team_id: int, source_kinds: Sequence[str], configura
     found = (
         PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
         .filter(id=configuration_id, source_kind__in=list(source_kinds))
-        .values_list("source_kind", "legacy_configuration_id", "owner")
+        .values_list("source_kind", "legacy_configuration_id", "owner", "alert_kind")
         .first()
     )
     if found is None:
         return False
-    source_kind, legacy_configuration_id, owner = found
+    source_kind, legacy_configuration_id, owner, alert_kind = found
     if owner != PlatformAlertOwner.PLATFORM:
         raise PlatformAlertNotEditable(f"This alert is managed by the {source_kind} product. Delete it there.")
-    spec = source_configs.spec(SourceKind(source_kind))
+    spec = source_configs.spec(SourceKind(source_kind), alert_kind)
     if spec is not None and spec.native is not None and legacy_configuration_id is None:
         delete_owned_configuration(team_id=team_id, configuration_id=configuration_id)
     elif spec is not None and spec.delete is not None and legacy_configuration_id is not None:
@@ -539,14 +585,23 @@ def _remove_owned_destinations(team_id: int, locked: Sequence[PlatformAlertConfi
     transaction, so a delete that fails keeps them. True when any configuration was the platform's.
 
     A shadow copy's destinations are its source's, which removes them with its own row. An
-    `AlertDestination` row goes with its configuration, so there is nothing to remove for it.
+    `AlertDestination` row goes with its configuration, and for a kind whose destinations are rows,
+    the HogFunctions a row links to are retired here.
     """
     owned = [configuration for configuration in locked if configuration.owner == PlatformAlertOwner.PLATFORM]
     for configuration in owned:
-        spec = source_configs.spec(SourceKind(configuration.source_kind))
-        remove = None if spec is None or spec.native is None else spec.native.remove_destinations
-        if remove is not None:
-            remove(team_id=team_id, alert_id=configuration.destination_alert_id)
+        spec = source_configs.spec(SourceKind(configuration.source_kind), configuration.alert_kind)
+        native = None if spec is None else spec.native
+        if native is None:
+            continue
+        if native.remove_destinations is not None:
+            native.remove_destinations(team_id=team_id, alert_id=configuration.destination_alert_id)
+        if native.platform_destinations:
+            alert_destinations.retire_linked_hog_functions(
+                team_id=team_id,
+                configuration=configuration,
+                rows=list(AlertDestination.objects.for_team(team_id).filter(configuration_id=configuration.id)),
+            )
     return bool(owned)
 
 
@@ -618,16 +673,93 @@ def fill_missing_creators(
     return filled
 
 
+def match_first_enabled_at(
+    *,
+    source_kind: SourceKind,
+    team_id: int,
+    first_enabled_of: Callable[[Collection[UUID]], Mapping[UUID, datetime]],
+    dry_run: bool,
+    batch_size: int = 500,
+) -> int:
+    """Sets `first_enabled_at` on each of the team's copies of `source_kind` to its source row's, where
+    the two differ, and returns how many it set, or would set with `dry_run`.
+
+    `first_enabled_of` maps the given source row ids to when each row was first turned on. A row never
+    turned on, or one that is gone, is left out, and its copy stays as it is.
+    """
+    return _match_copy_datetime(
+        "first_enabled_at",
+        source_kind=source_kind,
+        team_id=team_id,
+        source_values_of=first_enabled_of,
+        dry_run=dry_run,
+        batch_size=batch_size,
+    )
+
+
+def match_created_at(
+    *,
+    source_kind: SourceKind,
+    team_id: int,
+    created_at_of: Callable[[Collection[UUID]], Mapping[UUID, datetime]],
+    dry_run: bool,
+    batch_size: int = 500,
+) -> int:
+    """Sets `created_at` on each of the team's copies of `source_kind` to its source row's, where the two
+    differ, and returns how many it set, or would set with `dry_run`.
+
+    `created_at_of` maps the given source row ids to when each row was created. A row that is gone is
+    left out, and its copy stays as it is.
+    """
+    return _match_copy_datetime(
+        "created_at",
+        source_kind=source_kind,
+        team_id=team_id,
+        source_values_of=created_at_of,
+        dry_run=dry_run,
+        batch_size=batch_size,
+    )
+
+
+def _match_copy_datetime(
+    column: Literal["first_enabled_at", "created_at"],
+    *,
+    source_kind: SourceKind,
+    team_id: int,
+    source_values_of: Callable[[Collection[UUID]], Mapping[UUID, datetime]],
+    dry_run: bool,
+    batch_size: int,
+) -> int:
+    copies = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
+        source_kind=source_kind.value, legacy_configuration_id__isnull=False
+    )
+    matched = 0
+    for batch in _pages_by_id(copies, "legacy_configuration_id", column, batch_size=batch_size):
+        source_values = source_values_of([legacy_id for _, legacy_id, _ in batch])
+        found = {
+            configuration_id: source_values[legacy_id]
+            for configuration_id, legacy_id, current in batch
+            if legacy_id in source_values and source_values[legacy_id] != current
+        }
+        matched += len(found)
+        if found and not dry_run:
+            # `update()` rather than `save()`: the copy takes its source's history, which is not a user's edit.
+            copies.filter(id__in=list(found)).update(
+                **{column: Case(*(When(id=key, then=Value(at)) for key, at in found.items()))}
+            )
+    return matched
+
+
 def assign_native_creator(
     *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, created_by_id: int
 ) -> bool:
-    """Makes `created_by_id` the creator of a configuration whose source keeps no row, which its checks
-    run as. False when there is no such configuration. A copy's creator comes from its source's row."""
+    """Makes `created_by_id` the creator of a configuration the platform holds, which its checks run as:
+    one whose source keeps no row, or a copy the platform owns. False when there is no such configuration."""
     with transaction.atomic():
         configuration = (
             PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
             .select_for_update()
-            .filter(id=configuration_id, source_kind__in=list(source_kinds), legacy_configuration_id__isnull=True)
+            .filter(PlatformAlertConfiguration.held(), id=configuration_id, source_kind__in=list(source_kinds))
             .first()
         )
         if configuration is None:
@@ -699,7 +831,7 @@ def _record_change(
     snooze_until: datetime | None,
     now: datetime,
 ) -> None:
-    spec = source_configs.spec(SourceKind(configuration.source_kind))
+    spec = source_configs.spec(SourceKind(configuration.source_kind), configuration.alert_kind)
     kept = spec.kept_source_config_keys if spec is not None else frozenset()
     # Compared as `_apply` compares them for `ending_reason`, so a row and an ended firing agree.
     kind = control_plane.change_kind(
@@ -744,11 +876,15 @@ def _apply(
             f"This alert is managed by the {configuration.source_kind} product. Edit it there."
         )
     source_kind = SourceKind(configuration.source_kind)
-    spec = source_configs.spec(source_kind)
+    spec = source_configs.spec(source_kind, configuration.alert_kind)
     kept = spec.kept_source_config_keys if spec is not None else frozenset()
     current = edit_of(configuration)
     edit = _validated(
-        source_kind, current, _with_kept_keys(change(current), current, kept), team_id=configuration.team_id
+        source_kind,
+        current,
+        _with_kept_keys(change(current), current, kept),
+        team_id=configuration.team_id,
+        alert_kind=configuration.alert_kind,
     )
     if guard is not None:
         guard(
@@ -761,6 +897,7 @@ def _apply(
         _admit(
             team_id=configuration.team_id,
             source_kind=source_kind,
+            alert_kind=configuration.alert_kind,
             current=current,
             edit=edit,
             check_interval_minutes=interval,

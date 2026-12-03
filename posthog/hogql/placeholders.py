@@ -1,6 +1,6 @@
 import time
 from datetime import timedelta
-from typing import Optional, cast
+from typing import Optional
 
 from posthog.hogql import ast
 from posthog.hogql.errors import QueryError
@@ -45,12 +45,24 @@ def is_filters_placeholder(node: ast.Placeholder) -> bool:
     )
 
 
+def is_filters_predicate_placeholder(node: ast.Placeholder) -> bool:
+    if node.chain:
+        return node.chain in (["filters"], ["filters", "previous"])
+    if isinstance(node.expr, ast.Call):
+        return node.expr.name == "filters"
+    return (
+        isinstance(node.expr, ast.ExprCall)
+        and isinstance(node.expr.expr, ast.Field)
+        and node.expr.expr.chain in (["filters", "previous"], ["filters", "native"], ["filters", "previous", "native"])
+    )
+
+
 class FindPlaceholders(TraversingVisitor):
     def __init__(self):
         super().__init__()
         self.has_filters = False  # Legacy fallback: treat filters as before
-        # The filters forms that expand into a predicate, so a date range can bound the query
-        # through them. The dotted call forms substitute a value and cannot add one.
+        self.has_predicate_filters = False
+        # Predicates and date bounds can constrain the query's range; interval and breakdown values cannot.
         self.has_date_filters = False
         self.placeholder_fields: list[list[str | int]] = []  # Did we find simple fields
         self.placeholder_expressions: list[ast.Expr] = []  # Did we find complex expressions
@@ -66,12 +78,19 @@ class FindPlaceholders(TraversingVisitor):
                 self.placeholder_expressions.append(node.expr)
             return
         self.has_filters = True
-        if not isinstance(node.expr, ast.ExprCall) or cast(ast.Field, node.expr.expr).chain in (
-            ["filters", "previous"],
-            ["filters", "native"],
-            ["filters", "previous", "native"],
+        if is_filters_predicate_placeholder(node):
+            self.has_predicate_filters = True
+        if is_filters_predicate_placeholder(node) or node.chain in (
+            ["filters", "dateRange", "from"],
+            ["filters", "dateRange", "to"],
+            ["filters", "previous", "dateRange", "from"],
+            ["filters", "previous", "dateRange", "to"],
         ):
             self.has_date_filters = True
+
+    @property
+    def has_variables(self) -> bool:
+        return any(len(chain) > 1 and chain[0] == "variables" for chain in self.placeholder_fields)
 
 
 def find_placeholders(node: ast.Expr) -> FindPlaceholders:
@@ -88,7 +107,7 @@ class ReplacePlaceholders(CloningVisitor):
         self._deadline: Optional[float] = None
         self._remaining_memory = MAX_MEMORY
 
-    def visit_placeholder(self, node):
+    def visit_placeholder(self, node: ast.Placeholder) -> ast.Expr:
         # avoid circular imports
         from posthog.hogql.compiler.bytecode import create_bytecode
 
@@ -132,7 +151,10 @@ class ReplacePlaceholders(CloningVisitor):
         self._remaining_memory -= response.max_memory_used
 
         if isinstance(response.result, dict) and ("__hx_ast" in response.result or "__hx_tag" in response.result):
-            response.result = deserialize_hx_ast(response.result)
+            try:
+                response.result = deserialize_hx_ast(response.result)
+            except ValueError as err:
+                raise QueryError(str(err)) from err
 
         if time.monotonic() >= self._deadline:
             raise QueryError("Expanding this query's placeholders took too long. Simplify it and try again.")
@@ -153,6 +175,16 @@ class ReplacePlaceholders(CloningVisitor):
             f"Placeholder returned an unexpected type: {type(response.result).__name__}. "
             "Expected an AST node or a simple value."
         )
+
+    def visit_sample_expr(self, node: ast.SampleExpr) -> ast.SampleExpr:
+        sample = super().visit_sample_expr(node)
+        # The parser puts a placeholder straight into `sample_value` and `offset_value`. Later passes read `left`
+        # and `right` from these two fields without checking the node class, so the node that replaced the
+        # placeholder must be a ratio.
+        for ratio in (sample.sample_value, sample.offset_value):
+            if ratio is not None and not isinstance(ratio, ast.RatioExpr):
+                raise QueryError(ast.SAMPLE_RATIO_ERROR)
+        return sample
 
 
 def replace_placeholders(node: ast.Expr, placeholders: Optional[dict[str, ast.Expr]]) -> ast.Expr:

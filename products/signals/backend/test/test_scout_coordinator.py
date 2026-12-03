@@ -4,6 +4,7 @@ import random
 import hashlib
 import dataclasses
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from posthog.models import Organization, Team, User
 from posthog.models.scoping import team_scope
 from posthog.models.scoping.manager import TeamScopeError
 from posthog.sync import database_sync_to_async
+from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
 from products.signals.backend.models import (
@@ -77,8 +79,11 @@ from products.signals.backend.scout_harness.team_limits import (
     max_enabled_scouts_for_team,
     parse_background_lanes,
     resolve_max_enabled_scouts,
+    resolve_sync_seed_inputs,
+    withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
+    CAPACITY_TICK_EVENT,
     COORDINATOR_INTERVAL_MINUTES,
     DUE_GRACE_SECONDS,
     MAX_RUNS_PER_TICK,
@@ -112,6 +117,7 @@ from products.tasks.backend.models import Task, TaskRun
 
 _PAYLOAD_PATH = "products.signals.backend.scout_harness.team_limits.posthoganalytics.get_feature_flag_payload"
 _IS_CLOUD_PATH = "products.signals.backend.scout_harness.team_limits.is_cloud"
+_DREAMING = "signals-scout-dreaming"
 
 # A dispatch instant deliberately off the tick grid, so a stamp that reaches the wall clock is
 # distinguishable from one that snapped to a slot.
@@ -152,7 +158,7 @@ async def aorganization():
         is_ai_data_processing_approved=True,
     )
     yield organization
-    await sync_to_async(organization.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(organization)
 
 
 @pytest_asyncio.fixture
@@ -168,7 +174,7 @@ async def ateam(aorganization):
     with team_scope(team.id, canonical=True):
         yield team
     _FLAGGED_TEAM_IDS.discard(str(team.id))
-    await sync_to_async(team.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
 
 
 @pytest_asyncio.fixture
@@ -182,7 +188,7 @@ async def aother_team(aorganization):
     _FLAGGED_TEAM_IDS.add(str(team.id))
     yield team
     _FLAGGED_TEAM_IDS.discard(str(team.id))
-    await sync_to_async(team.delete)()
+    await sync_to_async(delete_skipping_empty_tables)(team)
 
 
 def _create_skill(team: Team, name: str, *, seeded: bool = True) -> LLMSkill:
@@ -525,6 +531,41 @@ async def test_disabled_config_is_skipped(ateam):
     await database_sync_to_async(_create_config)(ateam, "signals-scout-errors", enabled=False)
 
     assert await _run_activity() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_a_scout_at_its_spend_limit_is_left_off_the_due_list(ateam):
+    for name in ("signals-scout-errors", "signals-scout-revenue"):
+        await database_sync_to_async(_create_skill)(ateam, name)
+        await database_sync_to_async(_create_config)(
+            ateam, name, spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+        )
+    over_limit = await database_sync_to_async(SignalScoutConfig.objects.get)(skill_name="signals-scout-errors")
+    task = await database_sync_to_async(Task.objects.create)(team=ateam, title="t", description="d")
+    task_run = await database_sync_to_async(TaskRun.objects.create)(task=task, team=ateam)
+    await database_sync_to_async(SignalScoutRun.objects.create)(
+        task_run=task_run,
+        team=ateam,
+        scout_config=over_limit,
+        skill_name="signals-scout-errors",
+        skill_version=1,
+        total_spend=Decimal(500),
+    )
+
+    with (
+        patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+        patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+    ):
+        planned = await _run_activity()
+
+    assert [p.skill_name for p in planned] == ["signals-scout-revenue"]
+    (project,) = (
+        call.kwargs["properties"]
+        for call in capture.call_args_list
+        if call.kwargs["event"] == CAPACITY_TICK_EVENT and call.kwargs["properties"]["project_id"] == ateam.id
+    )
+    assert (project["due"], project["dispatched"], project["skipped_spend_limit"]) == (1, 1, 1)
 
 
 @pytest.mark.asyncio
@@ -2703,10 +2744,56 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
             {"withheld_skills": ["signals-scout-error-tracking"]},
             {"signals-scout-error-tracking"},
         ),
+        # team 7 buckets: 75 for dreaming, 17 for error tracking
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 76}}, set()),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 75}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 0}}, {_DREAMING}),
+        (
+            {},
+            {
+                "withheld_skills": [_DREAMING, "signals-scout-error-tracking"],
+                "withheld_release_rollout": {"signals-scout-error-tracking": 18},
+            },
+            {_DREAMING},
+        ),
+        # a team's own list beats the rollout in both directions
+        ({7: {"withheld_skills": [_DREAMING]}}, {"withheld_release_rollout": {_DREAMING: 100}}, {_DREAMING}),
+        (
+            {7: {"withheld_skills": [_DREAMING]}},
+            {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 100}},
+            {_DREAMING},
+        ),
+        ({7: {"withheld_skills": []}}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {}}, set()),
+        # malformed rollout reads as 0
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": "nope"}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": [_DREAMING]}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: "100"}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 99.9}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 500}}, {_DREAMING}),
     ],
 )
 def test_resolve_withheld_skills(team_configs, default_cfg, expected):
     assert _resolve_withheld_skills(7, team_configs, default_cfg) == expected
+
+
+@pytest.mark.flag_off
+def test_withheld_release_rollout_widens_monotonically_on_the_request_path():
+    team_ids = range(1, 401)
+    released: dict[int, set[int]] = {}
+    for percent in (0, 5, 25, 100):
+        payload = {
+            "default_team_config": {
+                "withheld_skills": [_DREAMING],
+                "withheld_release_rollout": {_DREAMING: percent},
+            }
+        }
+        with patch(_PAYLOAD_PATH, return_value=payload):
+            released[percent] = {t for t in team_ids if _DREAMING not in withheld_skills_for_team(t)}
+            for team_id in (1, 2, 3):
+                assert resolve_sync_seed_inputs(team_id)[1] == withheld_skills_for_team(team_id)
+
+    assert released[0] == set()
+    assert set() < released[5] < released[25] < released[100] == set(team_ids)
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,16 @@
 import { Message } from 'node-rdkafka'
 
-import { AppMetricsOutput, DLQ_OUTPUT, DlqOutput } from '~/common/outputs'
+import {
+    AppMetricsOutput,
+    DLQ_OUTPUT,
+    DlqOutput,
+    INGESTION_WARNINGS_OUTPUT,
+    IngestionWarningsOutput,
+} from '~/common/outputs'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { DependencyUnavailableError, MessageSizeTooLarge } from '~/common/utils/db/error'
 import { isDevEnv } from '~/common/utils/env-utils'
+import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { PipelineResult, isDlqResult, isDropResult, isOkResult } from '~/ingestion/framework/results'
 import { createTestMessage } from '~/tests/helpers/kafka-message'
@@ -11,6 +18,7 @@ import { createMockIngestionOutputs } from '~/tests/helpers/mock-ingestion-outpu
 import { createTestTeam } from '~/tests/helpers/team'
 
 import { createDropQuotaLimitedStep } from './drop-quota-limited-step'
+import { FLAGGED_LABELS_HEADER, createEmitFlaggedLabelsStep } from './emit-flagged-labels-step'
 import { recordMetricsIngested } from './ingestion-otel-metrics'
 import { metricMessageDlqCounter, metricMessageDroppedCounter } from './metrics'
 import { MetricsUsageAccumulator } from './metrics-usage'
@@ -127,6 +135,26 @@ describe('metrics ingestion steps', () => {
             expect(
                 await counterValue(metricMessageDlqCounter, { reason: 'team_lookup_error', team_id: 'unknown' })
             ).toBe(1)
+        })
+
+        it('records only a not-found token for capture-logs, never a failed lookup', async () => {
+            const unknownTokens = { record: jest.fn() }
+            const recordingStep = createResolveMetricsTeamStep(teamManager, unknownTokens)
+
+            teamManager.getTeamByToken.mockResolvedValueOnce(createTestTeam({ id: 7 }))
+            await recordingStep({ token: 'known' })
+            teamManager.getTeamByToken.mockRejectedValueOnce(new Error('pg down'))
+            await recordingStep({ token: 'during_blip' })
+            teamManager.getTeamByToken.mockRejectedValueOnce(
+                new DependencyUnavailableError('pg down', 'Postgres', new Error('pg down'))
+            )
+            await expect(recordingStep({ token: 'retriable' })).rejects.toBeDefined()
+            expect(unknownTokens.record).not.toHaveBeenCalled()
+
+            teamManager.getTeamByToken.mockResolvedValueOnce(null)
+            await recordingStep({ token: 'no_team' })
+            expect(unknownTokens.record).toHaveBeenCalledTimes(1)
+            expect(unknownTokens.record).toHaveBeenCalledWith('no_team')
         })
 
         it('rethrows a retriable lookup error so the pipeline retries it and the batch replays', async () => {
@@ -320,6 +348,72 @@ describe('metrics ingestion steps', () => {
             })
             expectDrop(result, 'null_value')
             expect(outputs.produce).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('emitFlaggedLabelsStep', () => {
+        let outputs: jest.Mocked<ReturnType<typeof createMockIngestionOutputs<IngestionWarningsOutput>>>
+
+        beforeEach(() => {
+            outputs = createMockIngestionOutputs<IngestionWarningsOutput>()
+        })
+
+        // The warning limiter is process-wide and keyed by team, so each case uses its own team.
+        const runStep = async (teamId: number, header: string | undefined, enabled = true): Promise<unknown[]> => {
+            const kafkaHeaders: Record<string, string> = header === undefined ? {} : { [FLAGGED_LABELS_HEADER]: header }
+            const input = { teamId, kafkaHeaders }
+            const result = await createEmitFlaggedLabelsStep(outputs, () => enabled)(input)
+            expect(isOkResult(result)).toBe(true)
+            await Promise.all(result.sideEffects)
+            return outputs.queueMessages.mock.calls.map(([output, messages]) => {
+                expect(output).toBe(INGESTION_WARNINGS_OUTPUT)
+                const row = parseJSON(String(messages[0].value))
+                return { ...row, details: parseJSON(row.details), timestamp: undefined }
+            })
+        }
+
+        const flag = { metric: 'jobs', scope: 'attribute', key: 'request_id', distinct_values: 12000 }
+
+        it('warns the team once for each flagged label', async () => {
+            const header = JSON.stringify([
+                flag,
+                flag,
+                { ...flag, key: 'trace_id' },
+                { ...flag, metric: 'a:attribute:b', key: 'c' },
+                { ...flag, metric: 'a', key: 'b:attribute:c' },
+            ])
+
+            expect(await runStep(901, header)).toEqual([
+                {
+                    team_id: 901,
+                    type: 'metric_label_high_cardinality',
+                    source: 'capture-apm-metrics',
+                    timestamp: undefined,
+                    details: {
+                        metric: 'jobs',
+                        scope: 'attribute',
+                        key: 'request_id',
+                        distinctValues: 12000,
+                        category: 'event',
+                        severity: 'info',
+                        pipelineStep: 'emitFlaggedLabelsStep',
+                    },
+                },
+                expect.objectContaining({ details: expect.objectContaining({ key: 'trace_id' }) }),
+                expect.objectContaining({ details: expect.objectContaining({ metric: 'a:attribute:b' }) }),
+                expect.objectContaining({ details: expect.objectContaining({ metric: 'a' }) }),
+            ])
+        })
+
+        it.each([
+            ['a team that is not enabled', JSON.stringify([flag]), false],
+            ['no header', undefined, true],
+            ['a header that is not JSON', '[{', true],
+            ['a header that is not a list', JSON.stringify(flag), true],
+            ['a flag with an unknown scope', JSON.stringify([{ ...flag, scope: 'other' }]), true],
+            ['a flag with no metric', JSON.stringify([{ ...flag, metric: undefined }, null, 7]), true],
+        ])('sends nothing for %s', async (_name, header, enabled) => {
+            expect(await runStep(902, header, enabled)).toEqual([])
         })
     })
 

@@ -25,8 +25,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
+from posthog.integrations.mirror.snapshot import snapshot_of
 from posthog.jwt import PosthogJwtAudience
-from posthog.models.instance_setting import set_instance_setting
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
     OAUTH_CLIENT_CREDENTIAL_KEYS,
@@ -41,8 +41,6 @@ from posthog.models.integration import (
     refresh_backoff_active,
 )
 from posthog.models.integration.model import integration_model
-from posthog.models.integration.oauth import posthog_slack_scope
-from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
 
 
 def get_db_field_value(field, model_id):
@@ -59,27 +57,15 @@ def test_slack_oauth_requests_the_recently_approved_scopes_on_every_instance():
 
     requested = set(POSTHOG_SLACK_SCOPE.split(","))
 
-    assert {"assistant:write", "im:history", "canvases:write", "files:write", "channels:manage"} <= requested
-
-
-@pytest.mark.parametrize(
-    "debug, cloud_deployment, requests_in_review",
-    [
-        (False, "US", False),
-        (False, "EU", False),
-        (False, None, False),
-        (False, "DEV", True),
-        (True, None, True),
-    ],
-)
-def test_slack_oauth_requests_in_review_scopes_only_on_dev_and_local(
-    debug: bool, cloud_deployment: str | None, requests_in_review: bool
-) -> None:
-    with override_settings(DEBUG=debug, CLOUD_DEPLOYMENT=cloud_deployment):
-        requested = set(posthog_slack_scope().split(","))
-
-    assert {scope.value for scope in SlackIntegrationScope} <= requested
-    assert ({scope.value for scope in SlackIntegrationScopeInReview} <= requested) is requests_in_review
+    assert {
+        "assistant:write",
+        "im:history",
+        "canvases:read",
+        "canvases:write",
+        "channels:join",
+        "files:write",
+        "channels:manage",
+    } <= requested
 
 
 class TestOauthIntegrationModel(BaseTest):
@@ -92,6 +78,8 @@ class TestOauthIntegrationModel(BaseTest):
         "GOOGLE_ADS_APP_CLIENT_SECRET": "google-client-secret",
         "GOOGLE_CALENDAR_APP_CLIENT_ID": "google-calendar-client-id",
         "GOOGLE_CALENDAR_APP_CLIENT_SECRET": "google-calendar-client-secret",
+        "GOOGLE_ANALYTICS_APP_CLIENT_ID": "google-analytics-client-id",
+        "GOOGLE_ANALYTICS_APP_CLIENT_SECRET": "google-analytics-client-secret",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_ID": "google-search-console-client-id",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_SECRET": "google-search-console-client-secret",
         "LINKEDIN_APP_CLIENT_ID": "linkedin-client-id",
@@ -106,6 +94,8 @@ class TestOauthIntegrationModel(BaseTest):
         "STRIPE_APP_SECRET_KEY": "stripe-secret-key",
         "INSTAGRAM_APP_CLIENT_ID": "instagram-client-id",
         "INSTAGRAM_APP_CLIENT_SECRET": "instagram-client-secret",
+        "BING_ADS_CLIENT_ID": "bing-ads-client-id",
+        "BING_ADS_CLIENT_SECRET": "bing-ads-client-secret",
     }
 
     def create_integration(
@@ -138,12 +128,22 @@ class TestOauthIntegrationModel(BaseTest):
                 "code_challenge_method": "S256",
             }
 
-    def test_google_search_console_authorize_url_offers_the_account_chooser(self):
+    @parameterized.expand(
+        [
+            ("google-ads", {"consent", "select_account"}, "offline"),
+            ("google-analytics", {"consent", "select_account"}, "offline"),
+            ("google-search-console", {"consent", "select_account"}, "offline"),
+            ("bing-ads", {"select_account"}, None),
+        ]
+    )
+    def test_authorize_url_offers_the_account_chooser(
+        self, kind: str, expected_prompt: set[str], expected_access_type: Optional[str]
+    ):
         with self.settings(**self.mock_settings):
-            url = OauthIntegration.authorize_url("google-search-console", token="state_token", next="/projects/test")
+            url = OauthIntegration.authorize_url(kind, token="state_token", next="/projects/test")
             params = {k: v[0] for k, v in parse_qs(url.partition("?")[2]).items()}
-            assert params["access_type"] == "offline"
-            assert set(params["prompt"].split(" ")) == {"consent", "select_account"}
+            assert params.get("access_type") == expected_access_type
+            assert set(params["prompt"].split(" ")) == expected_prompt
 
     def test_authorize_url_carries_initiating_team_id_in_state(self):
         with self.settings(**self.mock_settings):
@@ -207,7 +207,7 @@ class TestOauthIntegrationModel(BaseTest):
             url = OauthIntegration.authorize_url("google-ads", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent+select_account"
             )
 
     def test_linear_authorize_url_forces_the_approval_screen(self):
@@ -477,6 +477,34 @@ class TestOauthIntegrationModel(BaseTest):
                     self.user,
                     {"code": "code", "state": "next=/projects/test"},
                 )
+
+    @patch("posthog.models.integration.oauth.requests.post")
+    @patch("posthog.models.integration.oauth.requests.get")
+    def test_tiktok_ads_oauth_stores_advertiser_ids_as_strings(self, mock_get, mock_post):
+        with self.settings(**self.mock_settings):
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = {
+                "code": 0,
+                "data": {
+                    "access_token": "FAKE_ACCESS_TOKEN",
+                    "advertiser_ids": [7123456789012345678, 7123456789012345679],
+                    "scope": [4, 5],
+                },
+            }
+            mock_get.return_value.json.return_value = {"code": 0, "data": {"email": "user@example.com"}}
+
+            integration = OauthIntegration.integration_from_oauth_response(
+                "tiktok-ads",
+                self.team.id,
+                self.user,
+                {"code": "code", "state": "next=/projects/test"},
+            )
+
+        stored = Integration.objects.get(id=integration.id)
+        assert stored.integration_id == "7123456789012345678,7123456789012345679"
+        assert stored.config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
+        assert stored.config["scope"] == [4, 5]
+        assert snapshot_of(stored).config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
 
     @patch("posthog.models.integration.oauth.requests.post")
     @patch("posthog.models.integration.oauth.requests.get")
@@ -1134,6 +1162,27 @@ class TestOauthIntegrationModel(BaseTest):
             ("meta_shape_on_other_kind", 400, {"error": {"code": 190}}, "hubspot", "other"),
             ("meta_non_grant_error_code", 400, {"error": {"type": "OAuthException", "code": 10}}, "meta-ads", "other"),
             ("meta_190_5xx_is_outage", 502, {"error": {"code": 190}}, "meta-ads", "http_5xx"),
+            (
+                "stripe_app_rejected",
+                400,
+                {"error": "invalid_request", "error_description": "Authorization not supported for this app"},
+                "stripe",
+                "app_rejected",
+            ),
+            (
+                "stripe_other_invalid_request",
+                400,
+                {"error": "invalid_request", "error_description": "Missing required param: refresh_token."},
+                "stripe",
+                "other",
+            ),
+            (
+                "stripe_app_rejected_shape_on_other_kind",
+                400,
+                {"error": "invalid_request", "error_description": "Authorization not supported for this app"},
+                "hubspot",
+                "other",
+            ),
         ]
     )
     def test_oauth_refresh_failure_reason(self, _name, status_code, body, kind, expected):
@@ -1489,6 +1538,44 @@ class TestOauthIntegrationModel(BaseTest):
         stored = Integration.objects.get(id=integration.id)
         assert stored.sensitive_config["refresh_token"] == "ROTATED_AGAIN"
         assert "stripe_refresh_key_round" not in stored.config
+
+    @parameterized.expand(
+        [
+            (
+                "replayed_server_error",
+                500,
+                {"error": {"type": "api_error"}},
+                {"Request-Id": "req_original", "Idempotent-Replayed": "true"},
+                "warning",
+                {"stripe_request_id": "req_original", "stripe_idempotent_replayed": True},
+            ),
+            (
+                "fresh_success",
+                200,
+                {"access_token": "REFRESHED", "refresh_token": "ROTATED"},
+                {"Request-Id": "req_fresh"},
+                "info",
+                {"stripe_request_id": "req_fresh", "stripe_idempotent_replayed": False},
+            ),
+        ]
+    )
+    @patch("posthog.models.integration.oauth.logger")
+    @patch("posthog.models.integration.oauth.reload_integrations_on_workers")
+    @patch("posthog.models.integration.oauth.requests.post")
+    def test_stripe_refresh_logs_the_stripe_request_id_and_replay(
+        self, _name, status_code, body, headers, level, expected, mock_post, mock_reload, mock_logger
+    ):
+        res = requests.Response()
+        res.status_code = status_code
+        res._content = json.dumps(body).encode()
+        res.headers.update(headers)
+        mock_post.return_value = res
+        integration = self.create_integration(kind="stripe")
+
+        with self.settings(STRIPE_APP_CLIENT_ID="ca_test_clientid", STRIPE_APP_SECRET_KEY="sk_test_secret"):
+            OauthIntegration(integration).refresh_access_token()
+
+        assert getattr(mock_logger, level).call_args.kwargs.items() >= expected.items()
 
     @parameterized.expand(
         [
@@ -1961,6 +2048,26 @@ class TestYouTubeAnalyticsIntegrationModel(SimpleTestCase):
             OauthIntegration.client_credentials_for_kind("youtube-analytics")
 
 
+@override_settings(GOOGLE_ADMOB_APP_CLIENT_ID="admob-client-id", GOOGLE_ADMOB_APP_CLIENT_SECRET="admob-client-secret")
+class TestGoogleAdMobIntegrationModel(SimpleTestCase):
+    def test_oauth_config(self):
+        config = OauthIntegration.oauth_config_for_kind("google-admob")
+
+        assert OauthIntegration.client_credentials_for_kind("google-admob") == OauthClientCredentials(
+            client_id="admob-client-id", client_secret="admob-client-secret"
+        )
+        # The sync reads reports, apps and ad units, which all accept the read-only scope.
+        assert "https://www.googleapis.com/auth/admob.readonly" in config.scope.split()
+        assert config.id_path == "sub"
+        # A refresh token only comes back when consent is forced, and the sync depends on one.
+        assert config.additional_authorize_params == {"access_type": "offline", "prompt": "consent"}
+
+    @override_settings(GOOGLE_ADMOB_APP_CLIENT_ID="", GOOGLE_ADMOB_APP_CLIENT_SECRET="")
+    def test_oauth_config_unconfigured_raises(self):
+        with pytest.raises(NotImplementedError, match="Google AdMob app not configured"):
+            OauthIntegration.client_credentials_for_kind("google-admob")
+
+
 _APPLE_ADS_APP_PRIVATE_KEY = (
     ec.generate_private_key(ec.SECP256R1())
     .private_bytes(
@@ -2201,30 +2308,38 @@ class TestOauthClientCredentialsFromTheService(BaseTest):
 
     @parameterized.expand(
         [
-            # Self-hosted edits the Slack app in instance settings, and that edit beats the env var it
-            # defaults from. Reading the env var directly with the service off would ignore the edit.
-            ("service_off", False, {}, ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"], "instance-id"),
-            ("service_missing_the_key", True, {}, ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"], "instance-id"),
+            (
+                "service_off",
+                False,
+                {},
+                ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"],
+                ("settings-id", "settings-secret"),
+            ),
+            (
+                "service_missing_the_key",
+                True,
+                {},
+                ["SLACK_APP_CLIENT_ID", "SLACK_APP_CLIENT_SECRET"],
+                ("settings-id", "settings-secret"),
+            ),
             (
                 "service_holds_the_key",
                 True,
                 {"SLACK_APP_CLIENT_ID": "service-id", "SLACK_APP_CLIENT_SECRET": "service-secret"},
                 [],
-                "service-id",
+                ("service-id", "service-secret"),
             ),
         ]
     )
-    def test_slack_falls_back_to_instance_settings(
-        self, _name, service_on, service_values, service_missing, expected_client_id
-    ):
-        set_instance_setting("SLACK_APP_CLIENT_ID", "instance-id")
-        set_instance_setting("SLACK_APP_CLIENT_SECRET", "instance-secret")
+    def test_slack_falls_back_to_settings(self, _name, service_on, service_values, service_missing, expected):
         with (
+            self.settings(SLACK_APP_CLIENT_ID="settings-id", SLACK_APP_CLIENT_SECRET="settings-secret"),
             patch(CREDENTIALS_SERVICE_FLAG, return_value=service_on),
-            patch.dict("os.environ", {"SLACK_APP_CLIENT_ID": "env-id", "SLACK_APP_CLIENT_SECRET": "env-secret"}),
+            patch.dict("os.environ", {"SLACK_APP_CLIENT_ID": "", "SLACK_APP_CLIENT_SECRET": ""}),
             patch(
                 CREDENTIALS_SERVICE_POST,
                 return_value=_credentials_service_response(service_values, service_missing),
             ),
         ):
-            assert OauthIntegration.client_credentials_for_kind("slack").client_id == expected_client_id
+            credentials = OauthIntegration.client_credentials_for_kind("slack")
+            assert (credentials.client_id, credentials.client_secret) == expected

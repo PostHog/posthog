@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Final, Optional, cast
 
 from django.db.models import Case, CharField, Count, Exists, Model, OuterRef, QuerySet, Value, When
@@ -5,7 +6,11 @@ from django.db.models.fields.reverse_related import ForeignObjectRel
 
 from rest_framework import serializers
 
-from products.approvals.backend.coverage import adoption_drops_approval_cover, adoption_skips_enable_review
+from products.approvals.backend.coverage import (
+    adoption_drops_approval_cover,
+    adoption_skips_enable_review,
+    release_drops_approval_cover,
+)
 from products.feature_flags.backend.facade.config import detect_config_format
 
 if TYPE_CHECKING:
@@ -36,8 +41,11 @@ _OWNER_LABELS = {
 # `ProductTour.objects` hides archived tours. An archived tour keeps its `internal_targeting_flag`,
 # so the default manager would report that flag as free while a tour still holds it, and
 # unarchiving the tour would then produce the second owner this module exists to prevent.
+#
+# Experiments need the opposite correction, because `Experiment.objects` keeps soft-deleted rows
+# and a deleted experiment leaves no page where a user could unlink its flag.
 _OWNING_ACCESSORS: tuple[tuple[str, str, str | None], ...] = (
-    ("experiment_set", FLAG_OWNER_EXPERIMENT, None),
+    ("experiment_set", FLAG_OWNER_EXPERIMENT, "live_objects"),
     ("surveys_targeting_flag", FLAG_OWNER_SURVEY, None),
     ("surveys_internal_targeting_flag", FLAG_OWNER_SURVEY, None),
     ("surveys_internal_response_sampling_flag", FLAG_OWNER_SURVEY, None),
@@ -59,17 +67,23 @@ _REFERENCE_ACCESSORS: frozenset[str] = frozenset(
         "flag_evaluation_contexts",
         "featureflagoverride_set",
         "featureflagdashboards_set",
-        "access",
         # A code analysis reads where the repository checks the flag. It doesn't own the flag.
         "code_analyses",
     }
 )
 
 
+def flag_owner_label(kind: str) -> str:
+    """The owning product as it is named to a user, such as "an experiment"."""
+    return _OWNER_LABELS[kind]
+
+
 def flag_owner_kind(flag: "FeatureFlag") -> str | None:
     """Return the product that owns this flag, or None when nothing owns it.
 
-    A flag may be owned by at most one product. `assert_flag_available_for` keeps it that way.
+    `assert_flag_available_for` keeps a flag to one owning product. A flag adopted in a race, or
+    before that check existed, can have two, and this returns only the first in `_OWNING_ACCESSORS`
+    order.
     """
     for accessor, kind, manager in _OWNING_ACCESSORS:
         related = getattr(flag, accessor)
@@ -80,7 +94,7 @@ def flag_owner_kind(flag: "FeatureFlag") -> str | None:
     return None
 
 
-def assert_flag_available_for(flag: "FeatureFlag", *, product: str) -> None:
+def assert_flag_available_for(flag: "FeatureFlag", *, product: str, links_a_rule: bool = False) -> None:
     """Reject adopting a flag that a different product already owns.
 
     What must stay unambiguous is the owning *product*, not the owning object. Two experiments
@@ -101,9 +115,11 @@ def assert_flag_available_for(flag: "FeatureFlag", *, product: str) -> None:
     window is accepted rather than locked.
 
     A flag stored in another config format is not available either: every adopting product reads
-    and writes its document as config version 1.
+    and writes its document as config version 1. The exception is a caller that links one rule of a
+    config version 2 flag and writes nothing to the flag, which says so with `links_a_rule`.
     """
-    if detect_config_format(flag.filters).kind != "v1":
+    config_format = detect_config_format(flag.filters).kind
+    if config_format != "v1" and not (links_a_rule and config_format == "v2"):
         raise serializers.ValidationError(
             f"The feature flag {flag.key} uses a configuration format that {_OWNER_LABELS[product]} "
             "cannot use yet. Pick a different flag."
@@ -123,6 +139,23 @@ def assert_flag_available_for(flag: "FeatureFlag", *, product: str) -> None:
         raise serializers.ValidationError(
             f"The feature flag {flag.key} is already on, and turning it on for {_OWNER_LABELS[product]} "
             f"needs approval. Turn the flag off first, or make a new one."
+        )
+
+
+def assert_flag_releasable_by(flag: "FeatureFlag", *, product: str) -> None:
+    """Reject letting go of a flag when that would leave it less governed by approval policies.
+
+    The mirror of the cover check in `assert_flag_available_for`. Which policies cover a flag
+    follows its owner, so the release of a flag changes that cover just as an adoption does, and
+    a release needs no second product to take the flag on.
+
+    Call this where a product stops owning a flag, which is where its last owning row goes away.
+    """
+    if release_drops_approval_cover(product, flag.team, flag.team.organization):
+        raise serializers.ValidationError(
+            f"Changes to the feature flag {flag.key} need approval, and a flag that no product owns "
+            f"cannot keep that. Ask an organization admin to add an approval policy for feature flags, "
+            f"or point another product at this flag first."
         )
 
 
@@ -147,6 +180,22 @@ def _owning_conditions(model: type[Model]) -> list[tuple[str, Exists]]:
         objects = getattr(related_model, manager) if manager else related_model._default_manager
         conditions.append((kind, Exists(objects.filter(**{relation.field.name: OuterRef("pk")}))))
     return conditions
+
+
+def flag_owner_kind_among(flag: "FeatureFlag", kinds: Collection[str]) -> str | None:
+    """Return the first of `kinds` that owns this flag, in `_OWNING_ACCESSORS` order, or None.
+
+    Use this when one of `kinds` matters even if another product owns the flag too, which
+    `flag_owner_kind` can hide. It checks only the relations of `kinds`, in one query.
+    """
+    whens = [When(condition, then=Value(kind)) for kind, condition in _owning_conditions(type(flag)) if kind in kinds]
+    return (
+        type(flag)
+        .objects_including_soft_deleted.filter(pk=flag.pk, team_id=flag.team_id)
+        .annotate(owner_kind=Case(*whens, default=Value(None, output_field=CharField())))
+        .values_list("owner_kind", flat=True)
+        .first()
+    )
 
 
 def owner_kind_counts(flags: "QuerySet[FeatureFlag]") -> dict[Optional[str], int]:

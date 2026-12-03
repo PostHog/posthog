@@ -19,6 +19,7 @@ from products.experiments.backend.health.checks.flag_state import OTHER_EXPERIME
 from products.experiments.backend.health.context import (
     ConditionSetTraffic,
     ExperimentOnFlag,
+    ExposureEvents,
     HealthContext,
     PauseHistory,
     load_health_context,
@@ -57,6 +58,14 @@ ZERO_ROLLOUT_SHIPPED_VARIANT = {
     "multivariate": {
         "variants": [{"key": "control", "rollout_percentage": 0}, {"key": "test", "rollout_percentage": 100}]
     },
+}
+EMAIL_FILTER = {"key": "email", "value": "x", "type": "person"}
+FORCED_TEST_ONLY = {
+    **MULTIVARIANT,
+    "groups": [
+        {"properties": [EMAIL_FILTER], "rollout_percentage": 100, "variant": "test"},
+        {"properties": [], "rollout_percentage": 0},
+    ],
 }
 SHIPPED_TO_SOME = {
     "groups": [{"properties": [{"key": "email", "value": "x", "type": "person"}], "rollout_percentage": 100}],
@@ -233,6 +242,11 @@ class TestFlagState(TestCase):
             ("ended_flag_disabled", _context(ENDED, active=False, filters=MULTIVARIANT), None),
             ("ended_single_variant_shipped", _context(ENDED, active=True, filters=SHIPPED_VARIANT), None),
             (
+                "ended_flag_forces_one_variant_on_its_only_open_set",
+                _context(ENDED, active=True, filters=FORCED_TEST_ONLY, flag_called_after_end=True),
+                None,
+            ),
+            (
                 "archived_ended_flag_distributing_variants",
                 _context(ENDED, active=True, filters=MULTIVARIANT, archived=True, flag_called_after_end=True),
                 (ExperimentHealthFindingCode.FLAG_LIVE_AFTER_END, "ended_but_multiple_variants_rolled_out", None),
@@ -240,6 +254,30 @@ class TestFlagState(TestCase):
             (
                 "draft_flag_distributing_variants",
                 _context(DRAFT, active=True, filters=MULTIVARIANT),
+                (
+                    ExperimentHealthFindingCode.FLAG_LIVE_BEFORE_LAUNCH,
+                    "not_started_but_multiple_variants_rolled_out",
+                    None,
+                ),
+            ),
+            (
+                "draft_flag_forces_one_variant_on_its_only_open_set",
+                _context(DRAFT, active=True, filters=FORCED_TEST_ONLY),
+                None,
+            ),
+            (
+                "draft_flag_forces_different_variants_by_set",
+                _context(
+                    DRAFT,
+                    active=True,
+                    filters={
+                        **MULTIVARIANT,
+                        "groups": [
+                            {"properties": [EMAIL_FILTER], "rollout_percentage": 100, "variant": "control"},
+                            {"properties": [], "rollout_percentage": 100, "variant": "test"},
+                        ],
+                    },
+                ),
                 (
                     ExperimentHealthFindingCode.FLAG_LIVE_BEFORE_LAUNCH,
                     "not_started_but_multiple_variants_rolled_out",
@@ -442,6 +480,54 @@ class TestFlagState(TestCase):
                     "The experiment is running, but no new users are being exposed",
                 ),
             ),
+            (
+                "running_zero_rollout_custom_exposure_event",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    exposure_events=ExposureEvents(
+                        custom_event="pricing_viewed",
+                        required_flag_key=None,
+                        variant_property="$feature/flag",
+                        flag_key_filters=(),
+                    ),
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
+            (
+                "running_zero_rollout_exposure_action",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    exposure_events=ExposureEvents(
+                        custom_event=None,
+                        required_flag_key=None,
+                        variant_property="$feature/flag",
+                        flag_key_filters=(),
+                        action="Viewed pricing",
+                    ),
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
+            (
+                "running_zero_rollout_warehouse_native_exposures",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    warehouse_native_exposures=True,
+                    exposure_events=None,
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
         ]
     )
     def test_severity_follows_whether_the_state_needs_action(
@@ -543,10 +629,11 @@ class TestFlagStateOfAnEndedExperiment(BaseTest):
         [
             ("running_experiment_on_the_flag", False, not_applicable(OTHER_EXPERIMENT_DECIDES)),
             ("deleted_experiment_on_the_flag", True, "ended_but_multiple_variants_rolled_out"),
+            ("a_reader_who_cant_read_the_calls", True, "ended_flag_calls_unknown", False),
         ]
     )
-    def test_reads_the_other_experiments_on_the_flag(
-        self, _name: str, other_deleted: bool, expected: str | CheckSkip
+    def test_reads_the_flag_and_its_other_experiments(
+        self, _name: str, other_deleted: bool, expected: str | CheckSkip, can_read_flag_calls: bool = True
     ) -> None:
         flag = FeatureFlag.objects.create(
             team=self.team,
@@ -574,6 +661,6 @@ class TestFlagStateOfAnEndedExperiment(BaseTest):
             override_settings(FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE="events"),
             time_machine.travel(datetime(2026, 10, 20, 12, 0, tzinfo=UTC), tick=False),
         ):
-            finding = flag_state(load_health_context(experiment))
+            finding = flag_state(load_health_context(experiment, can_read_flag_calls=can_read_flag_calls))
 
         self.assertEqual(finding.subcode if isinstance(finding, ExperimentHealthFinding) else finding, expected)

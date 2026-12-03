@@ -2,11 +2,12 @@ import { DateTime } from 'luxon'
 
 import { PluginsServerConfig } from '~/types'
 
+import { sendsOnSandboxSender } from '../services/hogflows/actions/email_sandbox'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { createInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
-import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
+import { CdpCyclotronWorkerHogFlow, frequencyCapHoldLines } from './cdp-cyclotron-worker-hogflow.consumer'
 
 export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     protected override name = 'CdpCyclotronWorkerEmailSandbox'
@@ -19,9 +20,12 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     public override async processInvocations(
         invocations: CyclotronJobInvocation[]
     ): Promise<CyclotronJobInvocationResult[]> {
+        const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const results = await Promise.all(loadedInvocations.map((invocation) => this.runSandboxEmailStep(invocation)))
-        return [...canceledResults, ...results]
+        const allResults = [...canceledResults, ...results]
+        await this.releaseLeftFrequencyCapHolds(heldLines, allResults)
+        return allResults
     }
 
     private async runSandboxEmailStep(
@@ -45,7 +49,9 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
 
 function isStillOnSandboxEmailStep(invocation: CyclotronJobInvocationHogFlow): boolean {
     const currentActionId = invocation.state?.currentAction?.id
-    return invocation.hogFlow.actions.some((action) => action.id === currentActionId && action.type === 'email_sandbox')
+    return invocation.hogFlow.actions.some(
+        (action) => action.id === currentActionId && sendsOnSandboxSender(invocation, action)
+    )
 }
 
 function routeBackToHogFlowQueue(

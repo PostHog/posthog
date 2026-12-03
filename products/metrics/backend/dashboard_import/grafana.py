@@ -52,6 +52,7 @@ MAX_EXPRESSION_LENGTH = 4000
 MAX_TITLE_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 1000
 MAX_TEXT_LENGTH = 4000
+MAX_SERIES_NAME_LENGTH = 64
 
 _KIND_BY_TYPE: dict[str, PanelKind] = {
     "timeseries": "timeseries",
@@ -117,6 +118,10 @@ _ROUNDED_NOW = re.compile(r"^now/([dwMy])$")
 # Grafana writes minutes as "m" and months as "M". The date filters use the opposite letters.
 _TIME_UNITS = {"s": "s", "m": "M", "h": "h", "d": "d", "w": "w", "M": "m", "y": "y"}
 _HTML_TAG = re.compile(r"<[^>]+>")
+# A legend with these characters is a label template, a variable, or text that a PromQL string would need escapes for.
+_TEMPLATED_LEGEND = re.compile(r'[{}$"\\]')
+# The metrics charts treat the clause "formula" as the result of a builder formula.
+_RESERVED_SERIES_NAMES = frozenset({"formula"})
 
 
 class GrafanaImportError(ValueError):
@@ -178,6 +183,20 @@ def relative_date(grafana_from: Any) -> str | None:
     if match := _ROUNDED_NOW.match(grafana_from):
         return f"{_TIME_UNITS[match.group(1)]}Start"
     return None
+
+
+def _series_name(legend: str | None) -> str | None:
+    name = _text(legend, MAX_SERIES_NAME_LENGTH + 1)
+    if not name or len(name) > MAX_SERIES_NAME_LENGTH or _TEMPLATED_LEGEND.search(name):
+        return None
+    return None if name in _RESERVED_SERIES_NAMES else name
+
+
+def _with_series_names(targets: list[TargetSpec]) -> list[TargetSpec]:
+    """The targets, named by their fixed legends when every name in the panel stays different."""
+    named = [target.model_copy(update={"series_name": _series_name(target.legend)}) for target in targets]
+    clauses = [target.clause for target in named]
+    return named if len(set(clauses)) == len(clauses) else targets
 
 
 class GrafanaDashboardParser:
@@ -299,9 +318,12 @@ class GrafanaDashboardParser:
     def _place(packer: GridPacker, panel: dict[str, Any]) -> GridLayout:
         grid = _dict(panel.get("gridPos"))
         min_width, min_height = (1, 1) if panel.get("type") == "text" else (MIN_INSIGHT_WIDTH, MIN_INSIGHT_HEIGHT)
+        # Round both edges, not the width: rounding x and w apart makes neighbours overlap or leaves a gap.
+        left = grafana_columns_to_grid(_int(grid.get("x"), 0))
+        right = grafana_columns_to_grid(_int(grid.get("x"), 0) + _int(grid.get("w"), 12))
         return packer.place(
-            x=grafana_columns_to_grid(_int(grid.get("x"), 0)),
-            w=max(grafana_columns_to_grid(_int(grid.get("w"), 12)), min_width),
+            x=left,
+            w=max(right - left, min_width),
             h=max(grafana_height_to_rows(_int(grid.get("h"), 8)), min_height),
         )
 
@@ -440,6 +462,10 @@ class GrafanaDashboardParser:
         else:
             minimum, maximum = axis_bound(defaults.get("min")), axis_bound(defaults.get("max"))
             log_scale = _dict(custom.get("scaleDistribution")).get("type") == "log"
+        if grafana_type == "singlestat":
+            sparkline = _dict(panel.get("sparkline")).get("show") is True
+        else:
+            sparkline = options.get("graphMode") != "none"
         return DisplaySpec(
             type=display_type,
             unit=unit,
@@ -448,6 +474,7 @@ class GrafanaDashboardParser:
             min=minimum,
             max=maximum,
             log_scale=log_scale,
+            sparkline=sparkline,
         )
 
     @staticmethod
@@ -523,12 +550,9 @@ class GrafanaDashboardParser:
             substituted, unresolved = substitution.text, list(substitution.unresolved)
             templated = self._variables.template(expression) if language == "promql" else None
             if language == "promql":
-                rewrite = strip_grafana_ranges(substituted)
-                substituted = drop_match_all_matchers(rewrite.expr)
+                substituted = drop_match_all_matchers(strip_grafana_ranges(substituted))
                 if templated is not None:
-                    templated = drop_match_all_matchers(strip_grafana_ranges(templated).expr)
-                if rewrite.changed_meaning:
-                    notes.append("A $__range window shows per-step values, not one total for the dashboard range.")
+                    templated = drop_match_all_matchers(strip_grafana_ranges(templated))
             notes.extend(f"The variable ${name} has no saved value." for name in unresolved)
             legend = target.get("legendFormat")
             targets.append(
@@ -545,7 +569,7 @@ class GrafanaDashboardParser:
             )
         if hidden:
             notes.append("Hidden queries are not imported.")
-        return targets
+        return _with_series_names(targets)
 
     @staticmethod
     def _language(datasource: str | None, target: dict[str, Any], expression: str, grafana_type: str) -> TargetLanguage:

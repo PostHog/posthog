@@ -124,6 +124,27 @@ describe('notebookNodeStalenessLogic', () => {
         expect(stalenessLogic.values.chainQueue).toEqual([])
     })
 
+    it('coalesces widget edits during a cascade and leaves unrelated stale cells alone', async () => {
+        const document = buildMarkdownNotebookContent(
+            [
+                '<SQLV2 nodeId="a" returnVariable="sql_df" code="select {weeks}" />',
+                '<PythonV2 nodeId="b" returnVariable="new_events" code="new_events = sql_df.head()" />',
+                '<SQLV2 nodeId="c" returnVariable="joined" code="select * from new_events" />',
+                '<SQLV2 nodeId="x" returnVariable="other_df" code="select 2" />',
+            ].join('\n\n')
+        )
+        for (const id of ['a', 'b', 'c', 'x']) {
+            mountNode(id)
+        }
+        stalenessLogic.actions.markStaleNodeIds(['x'])
+        for (let edit = 0; edit < 3; edit++) {
+            stalenessLogic.actions.runForWidgetVariables(['weeks'], document)
+        }
+        await expectLogic(stalenessLogic).toFinishAllListeners()
+        expect(runSpy.mock.calls.map(([_, request]) => request.node_id)).toEqual(['a', 'b', 'c', 'a', 'b', 'c'])
+        expect(stalenessLogic.values.staleNodeIds).toEqual({ x: 'upstream' })
+    })
+
     it('runs only the requested widget data chain in dependency order', async () => {
         mountNode('a')
         mountNode('b')
@@ -266,12 +287,21 @@ describe('notebookNodeStalenessLogic', () => {
             ],
         }
 
+        stalenessLogic.actions.registerWidgetInputs('widget', ['c'])
+        stalenessLogic.actions.registerWidgetInputs('unrelated-widget', ['x'])
         stalenessLogic.actions.variablesChanged(['threshold'], variableContent)
         await expectLogic(stalenessLogic).toFinishAllListeners()
 
         // `a` does not read it and `x` is unrelated, so neither is disturbed. The reason rides
         // along so the cell's banner names the variable rather than an upstream re-run.
-        expect(stalenessLogic.values.staleNodeIds).toEqual({ b: 'variable', c: 'variable' })
+        expect(stalenessLogic.values.staleNodeIds).toEqual({ b: 'variable', c: 'variable', widget: 'variable' })
+        stalenessLogic.actions.clearNodeStale('b')
+        expect(stalenessLogic.values.staleNodeIds).toEqual({ c: 'variable', widget: 'variable' })
+        stalenessLogic.actions.clearNodeStale('c')
+        expect(stalenessLogic.values.staleNodeIds).toEqual({})
+        stalenessLogic.actions.markStaleNodeIds(['c'])
+        stalenessLogic.actions.unregisterWidgetInputs('widget')
+        expect(stalenessLogic.values.staleNodeIds).toEqual({ c: 'upstream' })
     })
 
     it('changing a variable no cell reads marks nothing stale', async () => {

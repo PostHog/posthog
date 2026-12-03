@@ -32,6 +32,7 @@ import {
     evaluationDelayField,
     ongoingIntervalField,
     thresholdAlertHasBounds,
+    type AlertFormLogicProps,
     type AlertFormType,
 } from './alertFormLogic'
 import { alertNotificationLogic } from './alertNotificationLogic'
@@ -147,13 +148,17 @@ describe('alertFormLogic', () => {
         jest.restoreAllMocks()
     })
 
-    function mountForm(onEditSuccess: jest.Mock = jest.fn()): ReturnType<typeof alertFormLogic.build> {
+    function mountForm(
+        onEditSuccess: jest.Mock = jest.fn(),
+        extraProps: Partial<AlertFormLogicProps> = {}
+    ): ReturnType<typeof alertFormLogic.build> {
         const logic = alertFormLogic({
             alert: null,
             insightId: 42,
             onEditSuccess,
             insightVizDataLogicProps: insightLogicProps,
             insightInterval: 'day',
+            ...extraProps,
         })
         logic.mount()
         logic.actions.setAlertFormValues({ ...makeFormDefaults(), checks: undefined })
@@ -277,6 +282,7 @@ describe('alertFormLogic', () => {
         })
         expect(captureSpy).toHaveBeenCalledWith('alert creation completed', {
             ui_version: 'redesigned',
+            detector_type: null,
         })
         expect(captureSpy).toHaveBeenCalledWith('alert wizard completed', {
             action: 'created',
@@ -310,6 +316,36 @@ describe('alertFormLogic', () => {
         expect(createSpy).toHaveBeenCalledTimes(1)
         expect(createSpy.mock.calls[0][0].threshold.configuration.type).toBe(InsightThresholdType.PERCENTAGE)
     })
+
+    it.each([
+        ['trends', { type: 'TrendsAlertConfig', series_index: 0, check_ongoing_interval: true }, false],
+        [
+            'trends funnel',
+            {
+                type: 'FunnelsAlertConfig',
+                metric: 'conversion_from_start',
+                funnel_step: null,
+                check_ongoing_interval: true,
+            },
+            true,
+        ],
+    ])(
+        'clears check_ongoing_interval on submit when the %s insight excludes incomplete periods',
+        async (_name, config, isTrendsFunnel) => {
+            const logic = mountForm(jest.fn(), {
+                insightIsTrendsFunnel: isTrendsFunnel,
+                insightExcludesIncompletePeriods: true,
+            })
+            logic.actions.setAlertFormValues({ ...makeFormDefaults({ config: config as any }), checks: undefined })
+
+            await expectLogic(logic, () => {
+                logic.actions.submitAlertForm()
+            }).toFinishAllListeners()
+
+            expect(createSpy).toHaveBeenCalledTimes(1)
+            expect(createSpy.mock.calls[0][0].config.check_ongoing_interval).toBe(false)
+        }
+    )
 
     // Regression test for ticket #353:
     // A post-save side-effect (e.g. the parent `onEditSuccess` callback) throwing must NOT surface as
@@ -366,7 +402,7 @@ describe('alertFormLogic', () => {
 
     it('shows success toast and no error toast when update succeeds', async () => {
         const onEditSuccess = jest.fn()
-        const existingAlert = makeSavedAlert({ id: 'alert-existing-id' })
+        const existingAlert = makeSavedAlert({ id: 'alert-existing-id', snoozed_until: '2026-07-16T15:30:00Z' })
         const logic = alertFormLogic({
             alert: existingAlert,
             insightId: 42,
@@ -382,12 +418,54 @@ describe('alertFormLogic', () => {
         }).toFinishAllListeners()
 
         expect(updateSpy).toHaveBeenCalledTimes(1)
+        // The form still holds the alert as it loaded, so sending its snooze would undo one set since.
+        expect(updateSpy.mock.calls[0][1].snoozed_until).toBeUndefined()
         expect(errorToastSpy).not.toHaveBeenCalled()
         expect(successToastSpy).toHaveBeenCalledWith('Alert saved.')
         expect(captureSpy).toHaveBeenCalledWith('alert wizard completed', {
             action: 'updated',
             alert_type: 'insight',
         })
+    })
+
+    it.each([
+        {
+            outcome: 'succeeds',
+            response: () =>
+                Promise.resolve(makeSavedAlert({ id: 'alert-existing-id', snoozed_until: '2026-07-16T15:30:00Z' })),
+            toasts: () => ({
+                success: [expect.stringMatching(/^Alert snoozed until Jul 16, \d\d:30\.$/)],
+                error: [],
+            }),
+        },
+        {
+            outcome: 'fails',
+            response: () => Promise.reject(new Error('network down')),
+            toasts: () => ({ success: [], error: ["We couldn't snooze this alert. Please try again."] }),
+        },
+    ])('keeps the editor open and tells the user when a snooze $outcome', async ({ response, toasts }) => {
+        const onEditSuccess = jest.fn()
+        const existingAlert = makeSavedAlert({ id: 'alert-existing-id' })
+        jest.spyOn(generatedApi, 'alertsPartialUpdate').mockImplementationOnce(response as any)
+        const logic = alertFormLogic({
+            alert: existingAlert,
+            insightId: 42,
+            onEditSuccess,
+            insightVizDataLogicProps: insightLogicProps,
+            insightInterval: 'day',
+        })
+        logic.mount()
+        logic.actions.setAlertFormValues({ ...makeFormDefaults({ id: existingAlert.id }), checks: undefined })
+
+        await expectLogic(logic, () => {
+            logic.actions.snoozeAlert('2026-07-16T15:30:00Z')
+        }).toFinishAllListeners()
+
+        expect(onEditSuccess).not.toHaveBeenCalled()
+        expect({
+            success: successToastSpy.mock.calls.map(([message]) => message),
+            error: errorToastSpy.mock.calls.map(([message]) => message),
+        }).toEqual(toasts())
     })
 
     it('saves the edits disabled before offering to take ownership when the owner left', async () => {
@@ -522,7 +600,10 @@ describe('alertFormLogic', () => {
         [false, 0],
     ])('saves a new alert with staged PagerDuty only when it can page (%s)', async (available, creates) => {
         jest.spyOn(generatedApi, 'alertsPagerdutyAvailabilityRetrieve').mockResolvedValue({ available })
-        jest.spyOn(generatedApi, 'alertsDestinationsPagerdutyCreate').mockResolvedValue({ hog_function_ids: [] })
+        jest.spyOn(generatedApi, 'alertsDestinationsPagerdutyCreate').mockResolvedValue({
+            id: 'row-1',
+            hog_function_ids: [],
+        })
         const logic = mountForm()
         logic.actions.setAlertFormValues({ ...makeFormDefaults(), checks: undefined })
         alertNotificationLogic({}).actions.addPendingNotification({
@@ -1203,6 +1284,15 @@ describe('alertFormLogic', () => {
             const funnelAlert: any = { config: funnelConfig, condition: { type: AlertConditionType.RELATIVE_DECREASE } }
             expect(canCheckOngoingInterval(funnelAlert, { isTrendsFunnel: false })).toBe(false)
             expect(canCheckOngoingInterval(funnelAlert, { isTrendsFunnel: true })).toBe(true)
+        })
+
+        it('canCheckOngoingInterval: an insight excluding incomplete periods rules it out for both kinds', () => {
+            const funnelAlert: any = { config: funnelConfig, condition: { type: AlertConditionType.RELATIVE_DECREASE } }
+            const trendsAlert = trendsAbsoluteWithUpper(AlertConditionType.ABSOLUTE_VALUE)
+            expect(
+                canCheckOngoingInterval(funnelAlert, { isTrendsFunnel: true, excludesIncompletePeriods: true })
+            ).toBe(false)
+            expect(canCheckOngoingInterval(trendsAlert, { excludesIncompletePeriods: true })).toBe(false)
         })
 
         it.each([

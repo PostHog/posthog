@@ -7,6 +7,33 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface PendingReviewCountsApi {
+    /** Proposed metrics you can see that wait for approval. */
+    metrics: number
+    /** Proposed joins that wait to be accepted or rejected. */
+    relationships: number
+    /** Proposed certifications that wait for review. */
+    certifications: number
+}
+
+export interface CatalogAttentionApi {
+    /** Items that wait in each review queue. Every count is 0 without data catalog access. Null when the counts could not be read, so the badge keeps its last counts. */
+    pending_review: PendingReviewCountsApi | null
+    /** Models whose last run failed or whose scheduled runs are suspended. 0 without data warehouse read access. */
+    failing_models: number
+}
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -51,6 +78,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -136,6 +168,11 @@ export interface CertificationCreateApi {
     proposed_status?: ProposedStatusEnumApi
 }
 
+export interface MetricAvailabilityApi {
+    /** Whether the project has any live metric, counted before per-table access checks. */
+    has_metrics: boolean
+}
+
 /**
  * * `user` - user
  * * `ai_generated` - ai_generated
@@ -197,6 +234,11 @@ export interface DataCatalogMetricApi {
     readonly status: string
     /** True when the definition has drifted from its linked source insight (or the insight is gone). */
     readonly is_drifted: boolean
+    /**
+     * Why the metric matched the search, best match first, e.g. 'name match', 'acronym of the name', 'all words in the description', 'some words in the description'. Null when the list has no search.
+     * @nullable
+     */
+    readonly match_reason: string | null
     /** @nullable */
     readonly approved_at: string | null
     /** User who approved this metric as canonical, or null. */
@@ -293,6 +335,11 @@ export interface DataCatalogMetricCreateApi {
     readonly status: string
     /** True when the definition has drifted from its linked source insight (or the insight is gone). */
     readonly is_drifted: boolean
+    /**
+     * Why the metric matched the search, best match first, e.g. 'name match', 'acronym of the name', 'all words in the description', 'some words in the description'. Null when the list has no search.
+     * @nullable
+     */
+    readonly match_reason: string | null
     /** @nullable */
     readonly approved_at: string | null
     /** User who approved this metric as canonical, or null. */
@@ -413,6 +460,11 @@ export interface PatchedDataCatalogMetricApi {
     readonly status?: string
     /** True when the definition has drifted from its linked source insight (or the insight is gone). */
     readonly is_drifted?: boolean
+    /**
+     * Why the metric matched the search, best match first, e.g. 'name match', 'acronym of the name', 'all words in the description', 'some words in the description'. Null when the list has no search.
+     * @nullable
+     */
+    readonly match_reason?: string | null
     /** @nullable */
     readonly approved_at?: string | null
     /** User who approved this metric as canonical, or null. */
@@ -568,6 +620,118 @@ export interface DataCatalogMetricRunApi {
 }
 
 /**
+ * Direct runs of the metric in the window, keyed by the surface that ran it: web, api, mcp, slack, posthog_ai, or posthog_code. Scout runs are not included.
+ */
+export type MetricRunCountsApiDirectRuns = { [key: string]: number }
+
+export interface MetricRunCountsApi {
+    /** ID of the catalog metric. */
+    metric_id: string
+    /** Direct runs of the metric in the window, keyed by the surface that ran it: web, api, mcp, slack, posthog_ai, or posthog_code. Scout runs are not included. */
+    direct_runs: MetricRunCountsApiDirectRuns
+    /** Distinct people who ran the metric directly, without scouts. */
+    direct_people: number
+    /** Direct runs by scouts (scheduled agents), kept apart because one scout can run a metric many times a day. */
+    scout_runs: number
+}
+
+/**
+ * * `serves` - Serves
+ * * `slice` - Slice
+ * * `different` - Different
+ */
+export type JudgeRelationEnumApi = (typeof JudgeRelationEnumApi)[keyof typeof JudgeRelationEnumApi]
+
+export const JudgeRelationEnumApi = {
+    Serves: 'serves',
+    Slice: 'slice',
+    Different: 'different',
+} as const
+
+export interface AdjustedRunApi {
+    /** ID of the catalog metric the agent query re-derived. */
+    metric_id: string
+    /** True when the agent read this metric in the catalog before it wrote the query. */
+    read_metric_first: boolean
+    /** serves: the query computes the metric. slice: it computes the metric with an extra filter. Never different: the scan drops the queries the judge marks different.
+     *
+     * * `serves` - Serves
+     * * `slice` - Slice
+     * * `different` - Different */
+    relation: JudgeRelationEnumApi
+    /** What the agent said it was trying to answer. */
+    intent: string
+    /** The SQL the agent ran. */
+    sql: string
+    /** Why the judge matched the query to the metric. */
+    reasoning: string
+    /** When the agent ran the query. */
+    occurred_at: string
+    /**
+     * Agent conversation of the query, when known: the session id of the conversation's first piece. Every query in one conversation carries the same id.
+     * @nullable
+     */
+    session_id: string | null
+    /** True when a scout (scheduled agent) ran the query. */
+    is_scout: boolean
+}
+
+/**
+ * * `metric_runs` - Metric runs
+ * * `conversations` - Conversations
+ * * `adjusted_runs` - Adjusted runs
+ * * `topics` - Topics
+ * * `table_sources` - Table sources
+ * * `uncovered` - Uncovered
+ */
+export type UsageSectionEnumApi = (typeof UsageSectionEnumApi)[keyof typeof UsageSectionEnumApi]
+
+export const UsageSectionEnumApi = {
+    MetricRuns: 'metric_runs',
+    Conversations: 'conversations',
+    AdjustedRuns: 'adjusted_runs',
+    Topics: 'topics',
+    TableSources: 'table_sources',
+    Uncovered: 'uncovered',
+} as const
+
+export interface SectionFailureApi {
+    /** The payload section whose step failed.
+     *
+     * * `metric_runs` - Metric runs
+     * * `conversations` - Conversations
+     * * `adjusted_runs` - Adjusted runs
+     * * `topics` - Topics
+     * * `table_sources` - Table sources
+     * * `uncovered` - Uncovered */
+    section: UsageSectionEnumApi
+    /** Why the scan step failed. */
+    reason: string
+}
+
+export interface MetricUsageApi {
+    /** ID of the catalog metric. */
+    metric_id: string
+    /** The usage scan these numbers come from. */
+    snapshot_id: string
+    /** Start of the scanned window. */
+    window_start: string
+    /** End of the scanned window. */
+    window_end: string
+    /**
+     * When the scan finished.
+     * @nullable
+     */
+    computed_at: string | null
+    /** Run counts. Null when the metric had no runs. */
+    runs: MetricRunCountsApi | null
+    /** Agent queries that re-derived the metric. is_scout marks the ones a scout ran. */
+    adjusted_runs: AdjustedRunApi[]
+    /** Failed sections that these numbers read, so a missing count is not a zero. */
+    failed_sections: SectionFailureApi[]
+}
+
+/**
  * Input for giving many metrics one owner.
  */
 export interface DataCatalogMetricBulkChangeOwnerRequestApi {
@@ -667,13 +831,6 @@ export interface DataCatalogRelationshipProposalApi {
     field_name: string
     /** Extra join configuration, e.g. a field mapping. */
     configuration?: unknown
-    /**
-     * Discovery confidence in this join, 0-1.
-     * @minimum 0
-     * @maximum 1
-     * @nullable
-     */
-    confidence?: number | null
     /** Why this join is proposed. */
     reasoning?: string
     /** Sampling evidence: match rates, sample values. */
@@ -710,6 +867,264 @@ export interface RelationshipRejectApi {
     rejection_reason?: string
 }
 
+/**
+ * * `computing` - Computing
+ * * `done` - Done
+ * * `error` - Error
+ */
+export type UsageSnapshotStatusEnumApi = (typeof UsageSnapshotStatusEnumApi)[keyof typeof UsageSnapshotStatusEnumApi]
+
+export const UsageSnapshotStatusEnumApi = {
+    Computing: 'computing',
+    Done: 'done',
+    Error: 'error',
+} as const
+
+export interface UsageSnapshotSummaryApi {
+    /** ID of the usage scan. */
+    id: string
+    /** computing while the scan runs, then done or error.
+     *
+     * * `computing` - Computing
+     * * `done` - Done
+     * * `error` - Error */
+    status: UsageSnapshotStatusEnumApi
+    /** Why the scan failed, when status is error. */
+    error_message: string
+    /** Start of the scanned window. */
+    window_start: string
+    /** End of the scanned window. */
+    window_end: string
+    /** Model that judged adjusted runs in this scan. */
+    judge_model: string
+    /**
+     * When the scan finished.
+     * @nullable
+     */
+    computed_at: string | null
+    /** When the scan started. */
+    created_at: string
+}
+
+export interface TopicCoverageApi {
+    /** Sessions that asked for a metric and found one that fits. */
+    metric: number
+    /** Sessions that asked for a metric, found none, and found a table or view description that fits. */
+    table: number
+    /** Sessions that asked for a metric and found neither. */
+    nothing: number
+}
+
+export interface TopicClusterApi {
+    /** Short name of the subject. 'Other' holds the sessions that fit no topic. */
+    title: string
+    /** One sentence on what the topic covers. */
+    description: string
+    /** Agent sessions in the topic. Scout sessions are not included. */
+    session_count: number
+    /** Distinct people behind the topic's sessions. */
+    people: number
+    /** What the sessions that asked for a metric ended up with. */
+    coverage: TopicCoverageApi
+}
+
+export interface TopicSessionCountsApi {
+    /** Sampled sessions that calculated or compared data. */
+    analysis: number
+    /** Sampled sessions that read or checked specific things. */
+    lookup: number
+    /** Sampled sessions from a scheduled or repeated job. */
+    automation: number
+    /** Sampled sessions whose intents did not show what they did with data. */
+    unclear: number
+    /** Sampled sessions that the model failed to read. */
+    unread: number
+    /** Analysis sessions whose coverage check failed. They count as a metric only after a direct run. */
+    coverage_unchecked: number
+}
+
+export interface TableSourceApi {
+    /** Name of the table or view, as the agent's search returned it. */
+    name: string
+    /** Sessions in the window that found its description and then queried it. */
+    sessions: number
+    /** Distinct people behind those sessions. */
+    people: number
+}
+
+export interface UsageSnapshotPayloadApi {
+    /**
+     * Run counts per metric. Null until the scan counts runs.
+     * @nullable
+     */
+    metric_runs: MetricRunCountsApi[] | null
+    /**
+     * Agent session topics. Null until grouped.
+     * @nullable
+     */
+    topics: TopicClusterApi[] | null
+    /** What the sampled sessions were about, by kind. Null until grouped. */
+    topic_sessions: TopicSessionCountsApi | null
+    /**
+     * Tables and views that agents found by description and then queried. Null until counted.
+     * @nullable
+     */
+    table_sources: TableSourceApi[] | null
+    /** Sections whose scan step failed. Each one stays null, and the others keep their results. */
+    failed_sections: SectionFailureApi[]
+}
+
+export interface UsageSnapshotApi {
+    /** ID of the usage scan. */
+    id: string
+    /** computing while the scan runs, then done or error.
+     *
+     * * `computing` - Computing
+     * * `done` - Done
+     * * `error` - Error */
+    status: UsageSnapshotStatusEnumApi
+    /** Why the scan failed, when status is error. */
+    error_message: string
+    /** Start of the scanned window. */
+    window_start: string
+    /** End of the scanned window. */
+    window_end: string
+    /** Model that judged adjusted runs in this scan. */
+    judge_model: string
+    /**
+     * When the scan finished.
+     * @nullable
+     */
+    computed_at: string | null
+    /** When the scan started. */
+    created_at: string
+    /** The scan result, one key per section. The suggested metrics and the usage of each metric have their own endpoints. */
+    payload: UsageSnapshotPayloadApi
+    /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
+    hidden_topics: number
+}
+
+/**
+ * * `covered` - Covered
+ * * `slice` - Slice
+ * * `uncovered` - Uncovered
+ */
+export type ShapeOutcomeEnumApi = (typeof ShapeOutcomeEnumApi)[keyof typeof ShapeOutcomeEnumApi]
+
+export const ShapeOutcomeEnumApi = {
+    Covered: 'covered',
+    Slice: 'slice',
+    Uncovered: 'uncovered',
+} as const
+
+export interface ChartSourceApi {
+    /** Short ID of the saved chart, for a link to it. */
+    insight_short_id: string
+    /** Name of the saved chart. */
+    insight_name: string
+    /**
+     * The dashboard that ran the chart, if any.
+     * @nullable
+     */
+    dashboard_id: number | null
+    /**
+     * Name of the dashboard, if any.
+     * @nullable
+     */
+    dashboard_name: string | null
+    /** Distinct people whose visit ran the chart. Viewers count. */
+    people: number
+}
+
+export interface SurfaceSourceApi {
+    /** The web app area that ran the query. Empty when it is unknown. */
+    product: string
+    /** Distinct people who ran the query there. */
+    people: number
+    /** Query runs from that area. */
+    runs: number
+}
+
+export interface AgentSourceApi {
+    /** Distinct people whose agents ran the query, without scouts. */
+    people: number
+    /** Agent sessions that ran the query, without scouts. */
+    sessions: number
+    /** Query runs by agents, without scouts. */
+    runs: number
+}
+
+export interface SuggestedMetricApi {
+    /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
+    key: string
+    /**
+     * Drafted metric name, or null when the measure has no draft.
+     * @nullable
+     */
+    name: string | null
+    /**
+     * Readable description of the measure. Null for a proposal, which merges measures.
+     * @nullable
+     */
+    measure: string | null
+    /** What the drafted metric counts. Empty when the measure has no draft. */
+    description: string
+    /** Drafted HogQL definition. A measure without a draft shows one query that computes it. Empty when the drafter named a proposal but wrote no definition. */
+    sql: string
+    /** Recurring measures that the row merges. 1 for a single measure. */
+    measures: number
+    /** slice: a catalog metric computes the measure without the extra filters. uncovered: no catalog metric computes it.
+     *
+     * * `covered` - Covered
+     * * `slice` - Slice
+     * * `uncovered` - Uncovered */
+    outcome: ShapeOutcomeEnumApi
+    /**
+     * The catalog metric that computes the measure, for a slice.
+     * @nullable
+     */
+    matched_metric_id: string | null
+    /** Distinct people who wrote the measures or created a chart of them, directly or through an agent. Without scouts. */
+    people: number
+    /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+    views: number
+    /** Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or canvas query. */
+    built: number
+    /** Saved charts that ran the queries and that the reader may open, most people first. */
+    charts: ChartSourceApi[]
+    /** Saved charts that are not listed in charts. */
+    other_charts: number
+    /** Web app areas that ran the queries outside a saved chart. */
+    surfaces: SurfaceSourceApi[]
+    /** Agent use, or null when no agent use was counted. */
+    agents: AgentSourceApi | null
+    /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+    complexity: number
+    /** Rank score from complexity and the people who built or viewed the measures. A higher score ranks first. 0 on scans before the score existed. */
+    priority: number
+}
+
+export interface SuggestedMetricsPageApi {
+    /** Start of the scanned window. */
+    window_start: string
+    /** End of the scanned window. */
+    window_end: string
+    /**
+     * When the scan finished.
+     * @nullable
+     */
+    computed_at: string | null
+    /** Rows that the reader may see and that match the search, across all pages. At most 70. */
+    count: number
+    /** The rows of this page, highest rank first. */
+    results: SuggestedMetricApi[]
+    /**
+     * Why the scan step that builds the list failed, or null when it did not fail.
+     * @nullable
+     */
+    failure_reason: string | null
+}
+
 export type DataCatalogCertificationsListParams = {
     /**
      * Number of results to return per page.
@@ -743,7 +1158,7 @@ export type DataCatalogMetricsListParams = {
      */
     offset?: number
     /**
-     * A search term.
+     * Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched.
      */
     search?: string
     /**
@@ -800,4 +1215,23 @@ export type DataCatalogRelationshipProposalsListParams = {
      * Only relationships involving this table on either side.
      */
     table_name?: string
+}
+
+export type DataCatalogUsageSuggestedMetricsRetrieveParams = {
+    /**
+     * Rows on the page.
+     * @minimum 1
+     * @maximum 70
+     */
+    limit?: number
+    /**
+     * Rows to skip before the page.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * Text that the name, the measure or the description must contain. The match ignores case.
+     * @maxLength 200
+     */
+    search?: string
 }

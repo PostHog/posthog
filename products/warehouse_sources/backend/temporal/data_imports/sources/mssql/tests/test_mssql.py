@@ -11,7 +11,12 @@ from django.test import override_settings
 import pyarrow as pa
 import pymssql
 from parameterized import parameterized
+from sshtunnel import BaseSSHTunnelForwarderError
 
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.discover_schemas_workflow import (
     DISCOVER_SCHEMAS_ACTIVITY_TIMEOUT,
 )
@@ -48,6 +53,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.sour
     _CONNECTION_DROPPED_ERROR,
     _FIREWALL_BLOCKED_ERROR,
     _LOCK_TIMEOUT_VALIDATION_ERROR,
+    _SSH_GATEWAY_UNREACHABLE_ERROR,
+    _SSH_TUNNEL_GENERIC_ERROR,
     MSSQLSource,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
@@ -344,6 +351,20 @@ class TestFetchTableStats:
             9002,
             b"The transaction log for database 'tempdb' is full due to 'ACTIVE_TRANSACTION' and the holdup lsn "
             b"is (1:2:3).DB-Lib error message 20018, severity 17:\nGeneral SQL Server error\n",
+        )
+        assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
+        capture.assert_not_called()
+
+    def test_no_resultset_skips_capture(self, impl, cursor, logger, mocker):
+        # sp_spaceused can run without raising yet leave no result set to fetch for an object
+        # type it can't report on (e.g. an external table) — pymssql's fetchone then raises this
+        # instead of a sp_spaceused-side error. It recurs for that object every sync, so it must
+        # not flood error tracking.
+        capture = mocker.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.capture_exception"
+        )
+        cursor.fetchone.side_effect = pymssql.OperationalError(
+            "Statement not executed or executed statement has no resultset"
         )
         assert impl.fetch_table_stats(cursor, "dbo", "t", logger) is None
         capture.assert_not_called()
@@ -671,6 +692,14 @@ class TestConnectDialsTheValidatedAddress:
                 None,
             ),
             (
+                "unreachable_address_falls_over_freetds_1_5",
+                pymssql.OperationalError(
+                    20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
+                ),
+                ["52.1.2.3", "52.1.2.4"],
+                None,
+            ),
+            (
                 "login_failure_stops",
                 pymssql.OperationalError(18456, b"Login failed for user 'u'."),
                 ["52.1.2.3"],
@@ -825,11 +854,22 @@ class TestMSSQLSourceRetryableErrors:
                 b"Transaction (Process ID 116) was deadlocked on lock resources with another process and has been "
                 b"chosen as the deadlock victim. Rerun the transaction.",
             ),
+            # pymssql's own InterfaceError, raised when the login succeeded but the driver's
+            # post-connect `SET` batch then failed outright (see `MSSQLSource.get_retryable_errors`)
+            # — the same connection-death class as "Not connected to any MS SQL server" above.
+            pymssql.InterfaceError("Could not set connection properties"),
         ],
     )
     def test_transient_connection_errors_are_retryable(self, error):
         retryable = MSSQLSource().get_retryable_errors()
         assert any(pattern.lower() in str(error).lower() for pattern in retryable), str(error)
+
+    def test_could_not_set_connection_properties_is_not_non_retryable(self):
+        # A sync hitting this must keep retrying rather than being disabled outright: the login
+        # succeeded, so it's a connection-death blip, not a permanent config problem.
+        error_msg = "Could not set connection properties"
+        non_retryable = MSSQLSource().get_non_retryable_errors()
+        assert not any(pattern in error_msg for pattern in non_retryable.keys()), error_msg
 
     @pytest.mark.parametrize(
         "error_msg",
@@ -889,6 +929,35 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _FIREWALL_BLOCKED_ERROR
         capture.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "ssh_error, expected_error, captured",
+        [
+            (SSHGatewayClosedBeforeBannerError(), SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE, False),
+            (
+                BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
+                _SSH_GATEWAY_UNREACHABLE_ERROR,
+                False,
+            ),
+            (
+                BaseSSHTunnelForwarderError("Could not resolve IP address for ssh.example.com, aborting!"),
+                _SSH_TUNNEL_GENERIC_ERROR,
+                True,
+            ),
+        ],
+    )
+    def test_ssh_tunnel_errors_return_actionable_message(self, source, mocker, ssh_error, expected_error, captured):
+        capture = mocker.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
+        )
+        mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
+        mocker.patch.object(source, "get_schemas", side_effect=ssh_error)
+
+        valid, error = source.validate_credentials(_make_config(), team_id=1)
+
+        assert valid is False
+        assert error == expected_error
+        assert capture.called is captured
+
     def test_lock_timeout_returns_actionable_message_without_capturing(self, source, mocker):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
@@ -909,7 +978,8 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker):
+    @pytest.mark.parametrize("server_name", ["Adaptive Server", "TDS server"], ids=["freetds_1_4", "freetds_1_5"])
+    def test_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker, server_name):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
@@ -918,10 +988,26 @@ class TestMSSQLSourceValidateCredentials:
         # FreeTDS reports as both an EOF and a generic "connection failed".
         dropped_connection_error = pymssql.OperationalError(
             20017,
-            b"DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
-            b"DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (127.0.0.1)\n",
+            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
+            f"DB-Lib error message 20002, severity 9:\n{server_name} connection failed (127.0.0.1)\n".encode(),
         )
         mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
+
+        valid, error = source.validate_credentials(_make_config(), team_id=1)
+
+        assert valid is False
+        assert error == _CONNECTION_DROPPED_ERROR
+        capture.assert_not_called()
+
+    def test_could_not_set_connection_properties_names_likely_causes_without_capturing(self, source, mocker):
+        capture = mocker.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
+        )
+        mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
+        # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login
+        # succeeded but the driver's post-connect `SET` batch then failed outright.
+        connection_properties_error = pymssql.InterfaceError("Could not set connection properties")
+        mocker.patch.object(source, "get_schemas", side_effect=connection_properties_error)
 
         valid, error = source.validate_credentials(_make_config(), team_id=1)
 
@@ -936,6 +1022,12 @@ class TestMSSQLSourceValidateCredentials:
             # thing for a wrong host or port, so the copy has to cover the values and the network.
             (
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: Adaptive Server is "
+                "unavailable or does not exist (db.example.com)",
+                ("host and port", "firewall"),
+            ),
+            (
+                # FreeTDS 1.5 wording of the case above.
+                "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),
             ),
@@ -956,6 +1048,7 @@ class TestMSSQLSourceValidateCredentials:
         for fragment in expected_guidance:
             assert fragment in error
         assert "Adaptive Server" not in error
+        assert "TDS server" not in error
 
 
 class TestRetryOnTransientConnectionError:
@@ -963,6 +1056,12 @@ class TestRetryOnTransientConnectionError:
         return pymssql.OperationalError(
             20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
         )
+
+    def _not_connected(self) -> pymssql.OperationalError:
+        # pymssql wraps the InterfaceError `assert_connected` raises mid-connect (e.g. starting the
+        # implicit transaction) as an OperationalError with this prefix — same DBPROCESS-death class
+        # as `_dbprocess_dead`, surfaced through a different internal code path.
+        return pymssql.OperationalError("Cannot start transaction: Not connected to any MS SQL server")
 
     def test_does_not_retry_non_transient(self, mocker):
         sleep = mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
@@ -973,9 +1072,10 @@ class TestRetryOnTransientConnectionError:
         assert operation.call_count == 1
         sleep.assert_not_called()
 
-    def test_gives_up_after_max_attempts(self, mocker):
+    @pytest.mark.parametrize("error_factory_name", ["_dbprocess_dead", "_not_connected"])
+    def test_gives_up_after_max_attempts(self, mocker, error_factory_name):
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
-        operation = MagicMock(side_effect=self._dbprocess_dead())
+        operation = MagicMock(side_effect=getattr(self, error_factory_name)())
 
         with pytest.raises(pymssql.OperationalError):
             retry_on_transient_connection_error(operation, max_attempts=3)
@@ -1004,7 +1104,17 @@ class TestGetSchemasDeadline:
 
 
 class TestGetSchemasRetriesTransientDrop:
-    def test_get_schemas_retries_then_recovers(self, mocker):
+    @pytest.mark.parametrize(
+        "transient_error",
+        [
+            pymssql.OperationalError(
+                20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
+            ),
+            pymssql.OperationalError("Cannot start transaction: Not connected to any MS SQL server"),
+        ],
+        ids=["dbprocess_dead", "not_connected"],
+    )
+    def test_get_schemas_retries_then_recovers(self, mocker, transient_error):
         # A transient DBPROCESS death mid-discovery must retry the whole connect-and-discover cycle
         # in-process instead of failing the activity on the first blip.
         mocker.patch("products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.time.sleep")
@@ -1017,12 +1127,7 @@ class TestGetSchemasRetriesTransientDrop:
         get_columns = mocker.patch.object(
             MSSQLImplementation,
             "get_columns",
-            side_effect=[
-                pymssql.OperationalError(
-                    20047, b"DB-Lib error message 20047, severity 9:\nDBPROCESS is dead or not enabled\n"
-                ),
-                {},
-            ],
+            side_effect=[transient_error, {}],
         )
 
         schemas = MSSQLSource().get_schemas(_make_config(), team_id=1)

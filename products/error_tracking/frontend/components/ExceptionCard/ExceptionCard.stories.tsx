@@ -866,6 +866,7 @@ export function ExceptionCardTrace(): JSX.Element {
         </div>
     )
 }
+
 ExceptionCardTrace.parameters = {
     featureFlags: [FEATURE_FLAGS.LOGS_IN_ERROR_TRACKING],
     testOptions: { snapshotBrowsers: [] },
@@ -885,4 +886,37 @@ ExceptionCardTrace.parameters = {
             },
         },
     },
+}
+
+export function ExceptionCardTraceWithoutTraceId(): JSX.Element {
+    const event = buildSessionTimelineEvent(undefined, { sessionId: null })
+
+    return (
+        <div className="w-[1000px] h-[500px]">
+            <OpenTab tab="trace" issueId="issue-no-trace">
+                <ExceptionCard issueId="issue-no-trace" issueName="Test Issue" loading={false} event={event} />
+            </OpenTab>
+        </div>
+    )
+}
+ExceptionCardTraceWithoutTraceId.parameters = {
+    featureFlags: [FEATURE_FLAGS.LOGS_IN_ERROR_TRACKING],
+    testOptions: { snapshotBrowsers: [] },
+}
+
+export function ExceptionCardTraceNotSampled(): JSX.Element {
+    const event = buildSessionTimelineEvent(undefined, { sessionId: null })
+    event.properties = { ...event.properties, $trace_id: LOGS_STORY_TRACE_ID, $trace_sampled: false }
+
+    return (
+        <div className="w-[1000px] h-[500px]">
+            <OpenTab tab="trace" issueId="issue-trace-not-sampled">
+                <ExceptionCard issueId="issue-trace-not-sampled" issueName="Test Issue" loading={false} event={event} />
+            </OpenTab>
+        </div>
+    )
+}
+ExceptionCardTraceNotSampled.parameters = {
+    featureFlags: [FEATURE_FLAGS.LOGS_IN_ERROR_TRACKING],
+    testOptions: { snapshotBrowsers: [] },
 }

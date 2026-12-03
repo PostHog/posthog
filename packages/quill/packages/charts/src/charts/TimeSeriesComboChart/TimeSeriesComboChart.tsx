@@ -7,6 +7,7 @@ import type {
     ChartLegendConfig,
     ChartTheme,
     ComboChartConfig,
+    DateRangeZoomData,
     PointClickData,
     SeriesType,
     Series,
@@ -47,6 +48,8 @@ export interface TimeSeriesComboChartConfig {
     bandPadding?: number
     /** Show a vertical crosshair line that follows the cursor. */
     showCrosshair?: boolean
+    /** Join the shared crosshair of an enclosing `ChartHoverSync`. Defaults to true. */
+    syncHover?: boolean
     /** Horizontal grid lines, aligned to the primary y-axis ticks. `showGrid` on the primary
      *  `yAxis` config, when set, wins. */
     showGrid?: boolean
@@ -72,6 +75,7 @@ export interface TimeSeriesComboChartProps<Meta = unknown> {
     config?: TimeSeriesComboChartConfig
     tooltip?: (ctx: TooltipContext<Meta>) => React.ReactNode
     onPointClick?: (data: PointClickData<Meta>) => void
+    onDateRangeZoom?: (data: DateRangeZoomData) => void
     dataAttr?: string
     className?: string
     children?: React.ReactNode
@@ -88,6 +92,7 @@ export function TimeSeriesComboChart<Meta = unknown>({
     config,
     tooltip,
     onPointClick,
+    onDateRangeZoom,
     dataAttr,
     className,
     children,
@@ -106,6 +111,7 @@ export function TimeSeriesComboChart<Meta = unknown>({
         barCornerRadius,
         bandPadding,
         showCrosshair,
+        syncHover = true,
         showGrid,
         showAxisLines,
         showTickMarks,
@@ -157,6 +163,7 @@ export function TimeSeriesComboChart<Meta = unknown>({
         showTickMarks,
         curve,
         showCrosshair,
+        syncHover,
         defaultSeriesType,
         barLayout,
         divergingStack,
@@ -178,6 +185,7 @@ export function TimeSeriesComboChart<Meta = unknown>({
                 theme={theme}
                 tooltip={tooltip}
                 onPointClick={onPointClick}
+                onDateRangeZoom={onDateRangeZoom}
                 className={className}
                 dataAttr={dataAttr}
                 onError={onError}

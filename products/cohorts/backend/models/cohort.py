@@ -44,6 +44,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_person_leaf_shape_hash,
 )
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 from products.cohorts.backend.realtime_teams import is_processing_team, realtime_level, team_honors_readiness_stamps
 
 if TYPE_CHECKING:
@@ -152,6 +153,16 @@ COHORT_RECALCULATION_FIELDS = frozenset(
         "last_import_total_count",
         "last_import_unmatched_count",
     }
+)
+
+
+# Written by turning realtime on or off, by the backfill finalizer, and by save() when an edit moves a
+# shape hash. A save of a whole row read before one of those writes would put the old value back.
+COHORT_REALTIME_SWITCH_FIELDS = (
+    "realtime_enabled_at",
+    "last_backfill_events_at",
+    "last_backfill_person_properties_at",
+    "last_realtime_cohort_calculation_at",
 )
 
 
@@ -273,6 +284,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
     behavioral_filters_shape_hash = models.CharField(max_length=64, null=True, blank=True)
     person_filters_shape_hash = models.CharField(max_length=64, null=True, blank=True)
     last_realtime_cohort_calculation_at = models.DateTimeField(blank=True, null=True)
+    # Null while realtime is off. The choice survives a save that makes the cohort ineligible, so the
+    # pipeline loads a cohort only when it is both `realtime` and on.
+    realtime_enabled_at = models.DateTimeField(blank=True, null=True)
 
     last_import_total_count = models.IntegerField(
         blank=True,
@@ -391,6 +405,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             previous_person_shape_hash = stored_person_shape_hash
             previous_shape_hash = None
             previous_person_composition_hash = None
+            previously_excluded = False
+
+            holds_readiness_stamp = any(
+                (
+                    self.last_backfill_events_at,
+                    self.last_backfill_person_properties_at,
+                    self.last_realtime_cohort_calculation_at,
+                )
+            )
 
             if not self._state.adding:
                 persisted_query = Cohort.objects.filter(id=self.pk, team_id=self.team_id)
@@ -398,9 +421,12 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     stored_shape_hash is not None
                     and stored_behavioral_shape_hash is not None
                     and stored_person_shape_hash is not None
+                    and holds_readiness_stamp
                 ):
                     # Check equality in Postgres: a stale instance can overwrite a concurrent edit.
                     # Matching rows need no JSONB transfer or rehash; legacy hashes still fall through.
+                    # A cohort without a stamp always reads the old filters. It can be leaving a
+                    # structural exclusion that no shape hash records, such as a leaf missing its bytecode.
                     persisted_query = persisted_query.exclude(filters_shape_hash=new_shape_hash)
                 persisted = persisted_query.values(
                     "filters",
@@ -414,6 +440,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     try:
                         previous_shape_hash = extract_leaf_shape_hash(persisted["filters"])
                         previous_person_composition_hash = extract_person_composition_hash(persisted["filters"])
+                        previously_excluded = structural_exclusion(persisted["filters"]) is not None
                     except Exception:
                         # A malformed baseline must not disable invalidation for a valid replacement.
                         previous_shape_hash = None
@@ -464,6 +491,21 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             repair_kinds = current_shape.composition_repair_kinds(previous_shape, self.filters)
             behavioral_shape_changed |= "behavioral" in repair_kinds
             person_shape_changed |= "person_property" in repair_kinds
+            excluded = (
+                not self._state.adding
+                and (previously_excluded or shape_hash_needs_update or holds_readiness_stamp)
+                and structural_exclusion(self.filters) is not None
+            )
+            if (previously_excluded and not excluded) or (
+                excluded and (shape_hash_needs_update or holds_readiness_stamp)
+            ):
+                # The stream processor does not maintain membership for a cohort that its own tree excludes.
+                # The repair kinds above can miss an edit into or out of that state. A person hash that moves in
+                # the same save suppresses the behavioral repair. An edit into it must null every stamp, because
+                # the flags service routes on the events stamp alone. An edit out of it must rebuild both kinds,
+                # because the exclusion cleared both stamps.
+                behavioral_shape_changed = True
+                person_shape_changed = True
 
             self.filters_shape_hash = new_shape_hash
             self.behavioral_filters_shape_hash = new_behavioral_shape_hash
@@ -604,6 +646,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             stamps[CohortBackfillKind.BEHAVIORAL.value] = self.last_backfill_events_at
         return stamps
 
+    def pending_backfill_kinds(self) -> set[str]:
+        return {kind for kind, stamp in self._required_backfill_stamps().items() if stamp is None}
+
     @property
     def is_flag_compatible(self) -> bool:
         """Whether this cohort can be used in feature flag targeting via cohort_membership lookups.
@@ -616,13 +661,17 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         (`team_honors_readiness_stamps`). The pipeline stamps a `processing` team's cohorts, but the
         flags service reads no membership for it, and its users must not see realtime cohorts.
         """
-        if self.cohort_type != CohortType.REALTIME:
+        if self.cohort_type != CohortType.REALTIME or not self.realtime_enabled:
             return False
 
         stamps = self._required_backfill_stamps()
         if not stamps or any(stamp is None for stamp in stamps.values()):
             return False
         return team_honors_readiness_stamps(self.team_id)
+
+    @property
+    def realtime_enabled(self) -> bool:
+        return self.realtime_enabled_at is not None
 
     @property
     def realtime_ready_at(self) -> Optional[datetime]:
@@ -714,9 +763,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             "cohort_type": self.cohort_type,
             "condition_type": self.condition_type,
             # `cohort_type` reads `realtime` whenever the filters are realtime-eligible, on every
-            # team. This reports whether the team runs the realtime pipeline at all, so a consumer
-            # can tell an eligible cohort from one that realtime membership is maintained for.
-            "realtime_enabled": level != RealtimeCohortLevel.OFF,
+            # team. This reports the cohort's own switch, so a consumer can tell an eligible cohort
+            # from one that realtime membership is maintained for.
+            "realtime_enabled": self.realtime_enabled,
             # `processing` teams run the pipeline while their users see none of it, so adoption
             # counts only `serving`.
             "realtime_level": level.value,
@@ -742,7 +791,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         *,
         initiating_user_id: Optional[int] = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
-    ):
+    ) -> None:
         """
         Args:
             will_retry: Told the exception that just failed the recalculation, answers whether the
@@ -808,15 +857,13 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             raise
         finally:
             # Save fields modified during calculation, but exclude is_calculating to prevent race
-            # condition. `groups` is included because accessing self.properties during calculation
-            # normalizes deprecated inline group properties in place, and that normalization must be
-            # persisted. Persist resiliently: a Postgres connection dropped mid-recalculation would
+            # condition. Persist resiliently: a Postgres connection dropped mid-recalculation would
             # otherwise make this save fail with "connection is closed", masking the real error and
             # leaving the cohort stuck calculating (the reconnect also lets the is_calculating reset
             # below succeed).
             save_recovery_bookkeeping(
                 lambda: self.save(
-                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type", "groups"]
+                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type"]
                 ),
                 cohort_id=self.pk,
                 team_id=self.team_id,
@@ -1170,6 +1217,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         from posthog.models.person.sql import PERSON_STATIC_COHORT_TABLE
 
         from products.cohorts.backend.models.util import insert_cohort_members, insert_static_cohort
+        from products.cohorts.backend.static_reconciliation import clear_static_cohort_member_removals
 
         if not id_uuid_pairs:
             return
@@ -1186,6 +1234,8 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         person_uuids = [person_uuid for _, person_uuid in deduped_pairs]
 
         if insert_in_clickhouse:
+            # An explicit addition undoes an earlier removal, so a repair must not delete these members.
+            clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
             existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
             new_uuids = [UUID(u) for u in person_uuids if u not in existing_uuids]
             if new_uuids:
@@ -1235,6 +1285,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_person_in_cohort,
             remove_person_from_static_cohort,
         )
+        from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1245,6 +1296,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Check if person is in the cohort via personhog.
             is_member = is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id)
+
+            # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
+            record_static_cohort_member_removal(cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid))
 
             # Delete from PostgreSQL first (source of truth), then ClickHouse.
             # This order ensures if PG delete fails, we don't create inverse inconsistency.
@@ -1319,6 +1373,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             "is_static": self.is_static,
             "cohort_type": self.cohort_type,
             "condition_type": self.condition_type,
+            "realtime_enabled": self.realtime_enabled,
             "created_by_id": self.created_by_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "last_error_at": self.last_error_at.isoformat() if self.last_error_at else None,

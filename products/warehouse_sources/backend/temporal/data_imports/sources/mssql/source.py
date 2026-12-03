@@ -15,6 +15,10 @@ from products.warehouse_sources.backend.facade.source_config import (
     SourceFieldSelectConfigOption,
     SourceFieldSSHTunnelConfig,
 )
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import FieldType, ResumableSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
     HostNotAllowedError,
@@ -29,6 +33,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
+    _DEAD_CONNECTION_ERROR,
     _DEADLOCK_VICTIM_ERROR,
     _SSH_HANDSHAKE_EOF_ERROR,
     _TABLE_NOT_FOUND_ERROR,
@@ -36,6 +41,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssq
     MSSQL_METADATA_TIMEOUT_ERROR,
     MSSQL_ROW_READ_TIMEOUT_ERROR,
     MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS,
+    MSSQL_SERVER_CONNECTION_FAILED_ERRORS,
+    MSSQL_SERVER_UNREACHABLE_ERRORS,
     MSSQLImplementation,
     MSSQLMetadataTimeoutError,
     MSSQLResumeState,
@@ -43,6 +50,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssq
     run_metadata_with_deadline,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
+
+_SERVER_UNREACHABLE_SYNC_ERROR = (
+    "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
+    "are allowed through your firewall, then re-enable the sync."
+)
 
 _FIREWALL_BLOCKED_ERROR = (
     "Your SQL Server's firewall is blocking PostHog. Add a firewall rule allowing PostHog's IP "
@@ -65,6 +77,17 @@ _CONNECTION_TIMED_OUT_ERROR = (
 )
 
 _GENERIC_CONNECTION_ERROR = "Could not connect to MS SQL. Please check all connection details are valid."
+
+# sshtunnel reports every failure to reach the gateway with this fixed wording, which names no fix.
+_SSH_GATEWAY_SESSION_ERROR = "Could not establish session to SSH gateway"
+_SSH_GATEWAY_UNREACHABLE_ERROR = (
+    "Could not connect to your SSH tunnel. Check that the SSH host, port, and credentials are correct, the bastion "
+    "host is running and reachable, and that PostHog's IP addresses are allowed through its firewall."
+)
+_SSH_TUNNEL_GENERIC_ERROR = (
+    "Could not connect to SQL Server through your SSH tunnel. Check the SSH tunnel settings for this source, then "
+    "try again."
+)
 
 # DB-Lib error 20002 at setup, usually paired with 20017 ("Unexpected EOF from the server"): the server
 # dropped the connection mid-handshake. Mirrors the Postgres source's wording for the same failure.
@@ -97,7 +120,7 @@ MSSQLErrors = {
     # disabled), not a problem with the database field. Surface the same wording the sibling SQL
     # sources use and match the stable prefix, not the volatile "'<username>'." that follows it.
     "Login failed for user": "Invalid user or password",
-    "Adaptive Server is unavailable or does not exist": _SERVER_UNREACHABLE_VALIDATION_ERROR,
+    **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_VALIDATION_ERROR),
     # Azure SQL error 40615 — the server-level firewall rejected the connecting client IP. The full
     # message echoes the server name and client IP, so match the stable, distinctive phrase instead.
     "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
@@ -105,7 +128,13 @@ MSSQLErrors = {
     # DB-Lib error 20002, the generic connect-time failure `get_non_retryable_errors` below also
     # matches (and leaves unmapped there since the cause varies). Map it here too so a credential
     # check that hits it names the likely causes instead of falling through to `capture_exception`.
-    "Adaptive Server connection failed": _CONNECTION_DROPPED_ERROR,
+    **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, _CONNECTION_DROPPED_ERROR),
+    # pymssql raises this as an `InterfaceError`, not an `OperationalError`, when the login itself
+    # succeeded but the driver's post-connect `SET` batch then fails outright (`db_sqlexec` returns
+    # FAIL in `_mssql.pyx`) — the same mid-handshake drop class as the DB-Lib 20002 "connection
+    # failed" above, just surfacing one step later. Unlike that entry, a sync hitting this is kept
+    # retryable (see `get_retryable_errors` below) rather than disabled outright.
+    "Could not set connection properties": _CONNECTION_DROPPED_ERROR,
     "Lock request time out period exceeded": _LOCK_TIMEOUT_VALIDATION_ERROR,
 }
 
@@ -165,13 +194,22 @@ class MSSQLSource(
             # 20017 case above — the driver's own retry loop tried to reuse a connection that
             # died between opening and the query running — just surfaced through a different
             # internal code path. A fresh connection from the next Temporal retry resolves it.
-            "Not connected to any MS SQL server",
+            # Also matched by `_is_transient_connection_error` so schema discovery (and
+            # `validate_credentials`, which shares it) retries in-process instead of surfacing
+            # this as captured error-tracking noise.
+            _DEAD_CONNECTION_ERROR,
             # DB-Lib error 20047, the same DBPROCESS-death class raised directly (see
             # `_is_transient_connection_error` in mssql.py): the TDS connection died mid-stream
             # during the row read itself, past the point `retry_on_transient_connection_error`
             # covers (that helper only wraps schema discovery). A fresh connection from the next
             # Temporal retry resolves it.
             _TRANSIENT_CONNECTION_ERROR,
+            # pymssql's `connect()` wraps this as an `InterfaceError` when the login itself
+            # succeeded but the driver's post-connect `SET` batch then fails outright
+            # (`db_sqlexec` returns FAIL in `_mssql.pyx`) — the same connection-death class as
+            # "Not connected to any MS SQL server" above, just surfacing one step earlier in the
+            # handshake. A fresh connection from the next Temporal retry resolves it.
+            "Could not set connection properties",
             # SQL Server error 1222. A metadata statement waited longer than the `SET LOCK_TIMEOUT`
             # that `MSSQLImplementation.connect` sets, because another session held a lock on the
             # catalog or on the table. The lock belongs to the customer's own workload and goes
@@ -199,19 +237,19 @@ class MSSQLSource(
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             # Azure SQL error 40615 — the server-level firewall rejected PostHog's client IP. This
-            # also surfaces "Adaptive Server connection failed" below, but that generic entry has no
+            # also surfaces the DB-Lib 20002 "connection failed" below, but that generic entry has no
             # message; keep this first so the actionable firewall guidance wins. Match the stable
             # phrase, not the volatile server name / client IP the rest of the message echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
-            "Adaptive Server connection failed": None,
+            # This combined handshake-drop message also carries "Unexpected EOF from the server",
+            # which `get_retryable_errors` above matches; this entry wins because it's checked
+            # first (see `import_data_sync.py`), same as it already did for the pre-rename wording.
+            **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, None),
             # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue
             # (security group doesn't allow PostHog's IPs, the instance is stopped, or the
             # hostname is wrong), not a momentary blip, so retrying the job won't recover it.
-            "Adaptive Server is unavailable or does not exist": (
-                "PostHog couldn't reach your SQL Server. Check that it's running and that PostHog's IP addresses "
-                "are allowed through your firewall, then re-enable the sync."
-            ),
+            **dict.fromkeys(MSSQL_SERVER_UNREACHABLE_ERRORS, _SERVER_UNREACHABLE_SYNC_ERROR),
             # SQL Server error 18456 — the login was rejected (wrong username/password, or the login
             # is disabled). Deterministic until the customer fixes the credentials, so retrying just
             # replays the same rejection; surface the same actionable wording as the validation path
@@ -265,7 +303,7 @@ class MSSQLSource(
             # across attempts and never recovered. `handle_non_retryable_error` still re-tries a few
             # times across runs before giving up, so a genuinely transient gateway reboot is
             # absorbed. Postgres already treats this identical error as non-retryable.
-            "Could not establish session to SSH gateway": "Could not connect to your SSH tunnel. Check that the SSH host, port, and credentials are correct, the bastion host is running and reachable, and that PostHog's IP addresses are allowed through its firewall.",
+            _SSH_GATEWAY_SESSION_ERROR: _SSH_GATEWAY_UNREACHABLE_ERROR,
             # paramiko raises a bare, message-less EOFError when the SSH gateway accepts the TCP
             # connection but drops it mid-handshake (a non-SSH service on the port, the bastion
             # refusing PostHog's IPs, a proxy resetting the stream). sshtunnel doesn't wrap it, so
@@ -430,7 +468,7 @@ class MSSQLSource(
     def validate_credentials(
         self, config: MSSQLSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
     ) -> tuple[bool, str | None]:
-        from pymssql import OperationalError
+        from pymssql import InterfaceError, OperationalError
 
         is_ssh_valid, ssh_valid_errors = self.ssh_tunnel_is_valid(config, team_id)
         if not is_ssh_valid:
@@ -450,7 +488,11 @@ class MSSQLSource(
             # The host policy refused the host, or its lookup never answered. Both carry their own
             # user-facing wording and neither is a PostHog defect, so they are not captured.
             return False, str(e)
-        except OperationalError as e:
+        except (OperationalError, InterfaceError) as e:
+            # pymssql's own `connect()` wraps a driver-level connect failure (e.g. "Could not set
+            # connection properties") as `InterfaceError` rather than `OperationalError`, so both
+            # need the same `MSSQLErrors` lookup rather than just one falling through to
+            # `capture_exception` below as unclassified noise.
             error_msg = " ".join(str(n) for n in e.args)
             for key, value in MSSQLErrors.items():
                 if key in error_msg:
@@ -459,11 +501,13 @@ class MSSQLSource(
             capture_exception(e)
             return False, _GENERIC_CONNECTION_ERROR
         except BaseSSHTunnelForwarderError as e:
-            return (
-                False,
-                e.value
-                or "Could not connect to MS SQL via the SSH tunnel. Please check all connection details are valid.",
-            )
+            if isinstance(e, SSHGatewayClosedBeforeBannerError):
+                return False, SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
+            if _SSH_GATEWAY_SESSION_ERROR in (e.value or ""):
+                return False, _SSH_GATEWAY_UNREACHABLE_ERROR
+            # Other sshtunnel messages are written for a traceback and can carry the host it dialed.
+            capture_exception(e)
+            return False, _SSH_TUNNEL_GENERIC_ERROR
         except Exception as e:
             capture_exception(e)
             return False, _GENERIC_CONNECTION_ERROR

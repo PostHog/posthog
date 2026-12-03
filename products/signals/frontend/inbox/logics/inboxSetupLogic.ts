@@ -12,11 +12,12 @@ import {
 } from 'kea'
 import type { BreakPointFunction } from 'kea'
 import { loaders } from 'kea-loaders'
-import { router } from 'kea-router'
+import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { describeGithubSetupError, getGithubSetupErrorCode } from 'lib/integrations/githubSetupErrors'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
@@ -51,13 +52,20 @@ import type {
     SignalScoutConfigApi,
 } from '../../generated/api.schemas'
 import type { InboxOnboardingStepEnumApi } from '../../generated/api.schemas'
+import type { InboxOnboardingOriginEnumApi, SignalsScoutConfigSyncSurface } from '../../generated/api.schemas'
 import type { AgentRosterSource } from '../components/config/agentRosterMeta'
 import { captureInboxWelcomeManualSetupClicked, captureSignalSourceConnected } from '../inboxAnalytics'
 import { signalSourcesLogic } from '../signalSourcesLogic'
 import type { SourceProductStatus } from '../signalSourcesLogic'
 import { INBOX_REPORT_SECTION_KEYS } from '../types'
 import type { SignalSourceConfig } from '../types'
-import { newInboxSetupDraft, reconcileInboxSetupDraft, selectedSourceCount, setupSources } from '../utils/inboxSetup'
+import {
+    newInboxSetupDraft,
+    reconcileInboxSetupDraft,
+    selectedSourceCount,
+    setupSources,
+    withGuidedSetupActivationMode,
+} from '../utils/inboxSetup'
 import type { InboxSetupSource } from '../utils/inboxSetup'
 import { inboxSetupDefaultScouts, inboxSetupScoutChoices, inboxSetupScoutLimit } from '../utils/inboxSetupScouts'
 import type { InboxSetupScoutLimit } from '../utils/inboxSetupScouts'
@@ -98,6 +106,11 @@ function takeGithubConnectMarker(teamId: number | null): boolean {
     }
 }
 
+// The agent route keeps GitHub setup outside the app layout, so its activation must not move the person into the inbox.
+function quickSetupRoute(): string {
+    return router.values.location.pathname.endsWith(urls.inboxActivate()) ? urls.inboxActivate() : urls.inbox()
+}
+
 /** A first-report state the progress card still shows. A created report shows as a row in the report list instead. */
 export interface FirstReportProgressState extends FirstReportStateApi {
     status: Exclude<FirstReportStateApi['status'], 'report_created'>
@@ -112,6 +125,7 @@ interface InboxSetupErrorDetails {
 export interface inboxSetupLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     githubIntegrations: IntegrationType[] // integrationsLogic
+    integrations: IntegrationType[] | null // integrationsLogic
     integrationsLoading: boolean // integrationsLogic
     searchParams: Record<string, any> // router
     scoutConfigs: SignalScoutConfig[] | null // scoutFleetLogic
@@ -130,6 +144,7 @@ export interface inboxSetupLogicValues {
     visionScannersLoading: boolean // signalSourcesLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     currentTeamId: number | null // teamLogic
+    activatesWithoutGithub: boolean
     activationDisabledReason: string | undefined
     completed: boolean
     defaultScouts: ScoutSuggestionItemApi[]
@@ -138,15 +153,21 @@ export interface inboxSetupLogicValues {
     error: string | null
     failedOperation: 'activation' | 'other' | 'scouts' | 'sources' | null
     firstReportProgress: FirstReportProgressState | null
+    githubIsOptional: boolean
+    githubSkipConfirmationOpen: boolean
+    githubSkipConfirmationVisible: boolean
     hasGithubIntegration: boolean
     inProgress: boolean
     isFinalStep: boolean
     isGithubOptionalSetup: boolean
     isQuickSetup: boolean
+    onboardingOrigin: NonNullable<InboxOnboardingDraftApi['onboarding_origin']>
     pendingQuickActivation: 'button' | 'github_return' | 'retry' | null
     quickActivationPending: boolean
     quickSetupDraft: InboxOnboardingDraftApi | null
+    quickSetupGithubReturnUrl: string
     quickSetupReady: boolean
+    quickSetupSkipsGithub: boolean
     ready: boolean
     refreshingSources: boolean
     resumingSetup: boolean
@@ -167,10 +188,8 @@ export interface inboxSetupLogicValues {
 export interface inboxSetupLogicActions {
     loadIntegrations: (_?: any) => any // integrationsLogic
     loadScoutConfigs: (_?: void | undefined) => void // scoutFleetLogic
-    materializeScoutFleet: (
-        surface?: import('../../generated/api.schemas').SignalsScoutConfigSyncSurface | undefined
-    ) => {
-        surface: import('../../generated/api.schemas').SignalsScoutConfigSyncSurface
+    materializeScoutFleet: (surface?: SignalsScoutConfigSyncSurface | undefined) => {
+        surface: SignalsScoutConfigSyncSurface
     } // scoutFleetLogic
     syncScoutFleet: (_?: void | undefined) => void // scoutFleetLogic
     loadProductDataEvents: () => any // signalSourcesLogic
@@ -224,6 +243,9 @@ export interface inboxSetupLogicActions {
     reportStepViewed: () => {
         value: true
     }
+    requestActivation: () => {
+        value: true
+    }
     resumeQuickSetup: () => {
         value: true
     }
@@ -243,6 +265,9 @@ export interface inboxSetupLogicActions {
         errorDetails: InboxSetupErrorDetails | undefined
         failedOperation: 'activation' | 'other' | 'scouts' | 'sources'
         failureReason: 'draft_save_failed' | 'github_redirect_failed' | null
+    }
+    setGithubSkipConfirmationOpen: (open: boolean) => {
+        open: boolean
     }
     setPendingQuickActivation: (activationSource: 'button' | 'github_return' | 'retry' | null) => {
         activationSource: 'button' | 'github_return' | 'retry' | null
@@ -286,8 +311,20 @@ export interface inboxSetupLogicMeta {
     }
     __keaTypeGenInternalSelectorTypes: {
         trial: (arg: SelfDrivingTrialStatusApi | null) => SelfDrivingTrialStatusApi | null
+        onboardingOrigin: (
+            searchParams: Record<string, any>,
+            draft: InboxOnboardingDraftApi,
+            savedState: InboxOnboardingStateApi | null,
+            location: {
+                hash: string
+                pathname: string
+                search: string
+            }
+        ) => NonNullable<InboxOnboardingDraftApi['onboarding_origin']>
+        quickSetupGithubReturnUrl: (onboardingOrigin: NonNullable<InboxOnboardingOriginEnumApi | undefined>) => string
         isGithubOptionalSetup: (savedState: InboxOnboardingStateApi | null) => boolean
         isQuickSetup: (searchParams: Record<string, any>, savedState: InboxOnboardingStateApi | null) => boolean
+        quickSetupSkipsGithub: (isGithubOptionalSetup: boolean, searchParams: Record<string, any>) => boolean
         shouldResumeQuickSetup: (
             isQuickSetup: boolean,
             savedState: InboxOnboardingStateApi | null,
@@ -327,7 +364,9 @@ export interface inboxSetupLogicMeta {
             sources: InboxSetupSource[],
             visionScanners: ReplayScannerApi[] | null,
             scannerInventoryKnown: boolean,
-            featureFlags: FeatureFlagsSet
+            featureFlags: FeatureFlagsSet,
+            isQuickSetup: boolean,
+            githubIsOptional: boolean
         ) => InboxOnboardingDraftApi
         scoutsLoading: (
             scoutConfigsLoading: boolean,
@@ -354,6 +393,14 @@ export interface inboxSetupLogicMeta {
         firstReportProgress: (savedState: InboxOnboardingStateApi | null) => FirstReportProgressState | null
         sourceCount: (draft: InboxOnboardingDraftApi) => number
         hasGithubIntegration: (githubIntegrations: IntegrationType[]) => boolean
+        githubIsOptional: (
+            isGithubOptionalSetup: boolean,
+            hasGithubIntegration: boolean,
+            integrations: IntegrationType[] | null,
+            integrationsLoading: boolean
+        ) => boolean
+        activatesWithoutGithub: (githubIsOptional: boolean, draft: InboxOnboardingDraftApi) => boolean
+        githubSkipConfirmationVisible: (githubSkipConfirmationOpen: boolean, activatesWithoutGithub: boolean) => boolean
         isFinalStep: (draft: InboxOnboardingDraftApi) => boolean
         defaultScouts: (
             scoutConfigs: SignalScoutConfigApi[] | null,
@@ -361,11 +408,6 @@ export interface inboxSetupLogicMeta {
             currentTeam: TeamPublicType | TeamType | null,
             productStatusBySource: Partial<Record<AgentRosterSource, SourceProductStatus>>
         ) => ScoutSuggestionItemApi[]
-        scoutLimit: (
-            trial: SelfDrivingTrialStatusApi | null,
-            scoutConfigs: SignalScoutConfigApi[] | null,
-            draft: InboxOnboardingDraftApi
-        ) => InboxSetupScoutLimit
         scoutChoices: (
             suggestions: ScoutSuggestionItemApi[],
             defaultScouts: ScoutSuggestionItemApi[],
@@ -375,7 +417,8 @@ export interface inboxSetupLogicMeta {
             ready: boolean,
             draft: InboxOnboardingDraftApi,
             hasGithubIntegration: boolean,
-            sourceCount: number
+            sourceCount: number,
+            githubIsOptional: boolean
         ) => string | undefined
     }
 }
@@ -413,7 +456,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 'productDataEventsLoading',
             ],
             integrationsLogic,
-            ['githubIntegrations', 'integrationsLoading'],
+            ['githubIntegrations', 'integrations', 'integrationsLoading'],
             scoutFleetLogic,
             ['scoutConfigs', 'scoutConfigsLoading', 'scoutFleetSynced'],
             scoutSuggestionsLogic,
@@ -443,6 +486,8 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
         toggleSuggestion: (suggestion: ScoutSuggestionItemApi) => ({ suggestion }),
         goToStep: (step: InboxOnboardingDraftApi['step']) => ({ step }),
         activate: (activationSource: 'button' | 'github_return' | 'retry' = 'button') => ({ activationSource }),
+        requestActivation: true,
+        setGithubSkipConfirmationOpen: (open: boolean) => ({ open }),
         retry: true,
         syncTrialLogic: true,
         activateQuickSetup: (activationSource: 'button' | 'github_return' | 'retry' = 'button') => ({
@@ -492,6 +537,15 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             { setError: (_, { error, failedOperation }) => (error ? failedOperation : null) },
         ],
         started: [false, { startSetup: () => true, openSetup: () => true }],
+        githubSkipConfirmationOpen: [
+            false,
+            {
+                setGithubSkipConfirmationOpen: (_, { open }) => open,
+                // The dialog covers the step, and the step is where a failure of either action shows.
+                activate: () => false,
+                connectGithub: () => false,
+            },
+        ],
         // Kept through an error so Retry resumes the queued activation; cleared once activation starts or the person switches to manual setup.
         pendingQuickActivation: [
             null as 'button' | 'github_return' | 'retry' | null,
@@ -513,6 +567,28 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             ],
             (trial: SelfDrivingTrialStatusApi | null): SelfDrivingTrialStatusApi | null => trial,
         ],
+        onboardingOrigin: [
+            (s) => [s.searchParams, s.draft, s.savedState, router.selectors.location],
+            (
+                params: Record<string, any>,
+                draft: InboxOnboardingDraftApi,
+                state: InboxOnboardingStateApi | null,
+                location: { pathname: string }
+            ): NonNullable<InboxOnboardingDraftApi['onboarding_origin']> =>
+                location.pathname.endsWith(urls.inboxActivate()) ||
+                location.pathname.endsWith(urls.inboxActivateWithoutGithub()) ||
+                ['return', 'without_github', 'complete'].includes(params.agent_setup)
+                    ? 'agent'
+                    : (draft.onboarding_origin ?? state?.draft?.onboarding_origin ?? 'app'),
+        ],
+        quickSetupGithubReturnUrl: [
+            (s) => [s.onboardingOrigin],
+            (origin: NonNullable<InboxOnboardingDraftApi['onboarding_origin']>): string =>
+                combineUrl(urls.inbox(), {
+                    onboarding_step: 'quick',
+                    ...(origin === 'agent' ? { agent_setup: 'return' } : {}),
+                }).url,
+        ],
         isGithubOptionalSetup: [
             (s) => [s.savedState],
             (state: InboxOnboardingStateApi | null): boolean => state?.github_optional_available === true,
@@ -522,6 +598,12 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             (params: Record<string, any>, state: InboxOnboardingStateApi | null): boolean =>
                 params.onboarding_step === 'quick' ||
                 (!state?.draft && !['signals', 'scouts', 'github'].includes(String(params.onboarding_step))),
+        ],
+        // The welcome screen asks for GitHub even in the pilot, so that a person who skips it goes through the guided
+        // steps and their confirmation. The pilot link that the MCP offers to agents is the one quick path without it.
+        quickSetupSkipsGithub: [
+            (s) => [s.isGithubOptionalSetup, s.searchParams],
+            (pilot: boolean, params: Record<string, any>): boolean => pilot && params.agent_setup === 'without_github',
         ],
         shouldResumeQuickSetup: [
             (s) => [
@@ -601,17 +683,28 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 setupSources(configs ?? [], statuses, scanners?.length ?? 0, !!team?.ingested_event),
         ],
         draft: [
-            (s) => [s.editedDraft, s.savedState, s.sources, s.visionScanners, s.scannerInventoryKnown, s.featureFlags],
+            (s) => [
+                s.editedDraft,
+                s.savedState,
+                s.sources,
+                s.visionScanners,
+                s.scannerInventoryKnown,
+                s.featureFlags,
+                s.isQuickSetup,
+                s.githubIsOptional,
+            ],
             (
                 editedDraft: InboxOnboardingDraftApi | null,
                 savedState: InboxOnboardingStateApi | null,
                 sources: InboxSetupSource[],
                 scanners: ReplayScannerApi[] | null,
                 scannerInventoryKnown: boolean,
-                flags: FeatureFlagsSet
+                flags: FeatureFlagsSet,
+                quick: boolean,
+                githubIsOptional: boolean
             ): InboxOnboardingDraftApi => {
                 const draft = editedDraft ?? savedState?.draft
-                const reconciled = draft
+                const current = draft
                     ? reconcileInboxSetupDraft(
                           draft,
                           sources,
@@ -621,9 +714,14 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                           sources,
                           (scanners ?? []).map((scanner) => scanner.id)
                       )
+                const usageBasedPricing = !!flags[FEATURE_FLAGS.SELF_DRIVING_UBP]
+                // Quick setup sets the activation mode when it builds its own draft.
+                const reconciled = quick
+                    ? current
+                    : withGuidedSetupActivationMode(current, githubIsOptional, usageBasedPricing)
                 return reconciled.activation_mode === 'github_optional'
                     ? { ...reconciled, automatic_implementation: false }
-                    : flags[FEATURE_FLAGS.SELF_DRIVING_UBP]
+                    : usageBasedPricing
                       ? reconciled
                       : { ...reconciled, automatic_implementation: true }
             },
@@ -680,6 +778,22 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             (integrations: IntegrationType[]): boolean =>
                 integrations.some((integration) => integration.installation_status !== 'unavailable'),
         ],
+        // The first integrations load must settle before this is true, because an unknown connection is not a missing one.
+        githubIsOptional: [
+            (s) => [s.isGithubOptionalSetup, s.hasGithubIntegration, s.integrations, s.integrationsLoading],
+            (pilot: boolean, connected: boolean, integrations: IntegrationType[] | null, loading: boolean): boolean =>
+                pilot && !connected && !(integrations === null && loading),
+        ],
+        activatesWithoutGithub: [
+            (s) => [s.githubIsOptional, s.draft],
+            (optional: boolean, draft: InboxOnboardingDraftApi): boolean =>
+                optional && draft.activation_mode === 'github_optional',
+        ],
+        // A person can link an existing installation from the dialog, and then its question no longer applies.
+        githubSkipConfirmationVisible: [
+            (s) => [s.githubSkipConfirmationOpen, s.activatesWithoutGithub],
+            (open: boolean, withoutGithub: boolean): boolean => open && withoutGithub,
+        ],
         isFinalStep: [(s) => [s.draft], (draft: InboxOnboardingDraftApi): boolean => draft.step === 'github'],
         defaultScouts: [
             (s) => [s.scoutConfigs, s.sources, s.currentTeam, s.productStatusBySource],
@@ -691,14 +805,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             ): ScoutSuggestionItemApi[] =>
                 inboxSetupDefaultScouts(configs ?? [], sources, !!team?.ingested_event, statuses),
         ],
-        scoutLimit: [
-            (s) => [s.trial, s.scoutConfigs, s.draft],
-            (
-                trial: SelfDrivingTrialStatusApi | null,
-                configs: SignalScoutConfigApi[] | null,
-                draft: InboxOnboardingDraftApi
-            ): InboxSetupScoutLimit => inboxSetupScoutLimit(trial, configs ?? [], draft),
-        ],
+        scoutLimit: [() => [], (): InboxSetupScoutLimit => inboxSetupScoutLimit()],
         scoutChoices: [
             (s) => [s.suggestions, s.defaultScouts, s.draft],
             (
@@ -709,17 +816,20 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 inboxSetupScoutChoices(suggestions.length ? suggestions : defaults, draft.suggestions),
         ],
         activationDisabledReason: [
-            (s) => [s.ready, s.draft, s.hasGithubIntegration, s.sourceCount],
+            (s) => [s.ready, s.draft, s.hasGithubIntegration, s.sourceCount, s.githubIsOptional],
             (
                 ready: boolean,
                 draft: InboxOnboardingDraftApi,
                 connected: boolean,
-                sourceCount: number
+                sourceCount: number,
+                githubIsOptional: boolean
             ): string | undefined =>
                 !ready
                     ? 'Loading setup'
                     : !connected && draft.activation_mode !== 'github_optional'
-                      ? 'Connect GitHub to continue'
+                      ? githubIsOptional
+                          ? 'Connect GitHub or turn off automatic implementation to continue'
+                          : 'Connect GitHub to continue'
                       : !sourceCount && !draft.suggestions.length
                         ? 'Select a signal source or scout'
                         : undefined,
@@ -734,7 +844,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             if (!activationSource || values.error || values.saving || values.completed) {
                 return
             }
-            if (values.quickSetupReady && (values.hasGithubIntegration || values.isGithubOptionalSetup)) {
+            if (values.quickSetupReady && (values.hasGithubIntegration || values.quickSetupSkipsGithub)) {
                 actions.activateQuickSetup(activationSource)
                 return
             }
@@ -756,12 +866,14 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 project_id: values.currentTeamId,
                 flow_version: 'ui-first-v1',
                 inbox_client: 'cloud',
+                onboarding_origin: values.onboardingOrigin,
                 setup_mode: values.isQuickSetup ? 'quick' : 'guided',
                 self_driving_ubp: values.featureFlags[FEATURE_FLAGS.SELF_DRIVING_UBP] ?? null,
                 automatic_implementation: values.isQuickSetup
                     ? (values.quickSetupDraft?.automatic_implementation ?? null)
                     : values.draft.automatic_implementation,
                 implementation_priority: values.draft.implementation_priority,
+                activation_mode: (values.isQuickSetup ? values.quickSetupDraft : values.draft)?.activation_mode ?? null,
                 ...properties,
             })
         }
@@ -775,7 +887,11 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             const save = async (): Promise<void> => {
                 while (!values.completed) {
                     const step = requestedStep
-                    const draft = step ? { ...values.draft, step } : values.draft
+                    const draft = {
+                        ...values.draft,
+                        onboarding_origin: values.onboardingOrigin,
+                        ...(step ? { step } : {}),
+                    }
                     if (!values.savedState?.draft && draft.step === 'signals') {
                         return
                     }
@@ -830,7 +946,9 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 }
                 cache.exposedTeamId = values.currentTeamId
                 try {
-                    await signalsOnboardingExposeCreate(String(values.currentTeamId))
+                    await signalsOnboardingExposeCreate(String(values.currentTeamId), {
+                        onboarding_origin: values.onboardingOrigin,
+                    })
                 } catch (error) {
                     cache.exposedTeamId = undefined
                     posthog.captureException(error)
@@ -838,7 +956,10 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
             },
             openSetup: () => {
                 actions.reportInteraction()
-                router.actions.push(urls.inbox(), { onboarding_step: values.draft.step })
+                router.actions.push(urls.inbox(), {
+                    onboarding_step: values.draft.step,
+                    ...(values.onboardingOrigin === 'agent' ? { agent_setup: 'return' } : {}),
+                })
             },
             startSetup: () => {
                 actions.setError(null)
@@ -896,6 +1017,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                         implementation_toggle_shown:
                             values.draft.step === 'github' && !!values.featureFlags[FEATURE_FLAGS.SELF_DRIVING_UBP],
                         github_connected: values.hasGithubIntegration,
+                        github_optional: values.githubIsOptional,
                     })
                     cache.viewedStep = key
                 }
@@ -1082,6 +1204,12 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 }
             },
             resumeQuickSetup: () => {
+                const githubError = getGithubSetupErrorCode(values.searchParams)
+                if (values.searchParams.agent_setup === 'return' && githubError) {
+                    takeGithubConnectMarker(values.currentTeamId)
+                    actions.setError(describeGithubSetupError(githubError), 'other', 'github_redirect_failed')
+                    return
+                }
                 if (values.shouldResumeQuickSetup && takeGithubConnectMarker(values.currentTeamId)) {
                     actions.activateQuickSetup('github_return')
                 }
@@ -1090,15 +1218,29 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 if (values.saving || values.completed) {
                     return
                 }
-                if (!values.quickSetupReady || (!values.hasGithubIntegration && !values.isGithubOptionalSetup)) {
+                if (!values.quickSetupReady || (!values.hasGithubIntegration && !values.quickSetupSkipsGithub)) {
                     actions.setPendingQuickActivation(activationSource)
                     // Restart every prerequisite load: one that already failed would never re-enter the continuation.
                     actions.startSetup()
                     return
                 }
-                router.actions.replace(urls.inbox(), { onboarding_step: 'quick' })
+                router.actions.replace(quickSetupRoute(), {
+                    onboarding_step: 'quick',
+                    ...(values.searchParams.agent_setup === 'return' ||
+                    values.searchParams.agent_setup === 'without_github'
+                        ? { agent_setup: values.searchParams.agent_setup }
+                        : {}),
+                })
                 actions.setEditedDraft(values.quickSetupDraft!)
                 actions.activate(activationSource)
+            },
+            requestActivation: () => {
+                if (values.activatesWithoutGithub) {
+                    actions.setGithubSkipConfirmationOpen(true)
+                    capture('self-driving onboarding github skip confirmation viewed')
+                } else {
+                    actions.activate()
+                }
             },
             activate: async ({ activationSource }) => {
                 if (values.saving || cache.activating || values.activationDisabledReason) {
@@ -1112,13 +1254,17 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                 cache.activating = true
                 actions.setSaving(true)
                 actions.setError(null)
-                let draft = values.draft
+                let draft = { ...values.draft, onboarding_origin: values.onboardingOrigin }
                 const projectId = String(values.currentTeamId)
+                const completionParams =
+                    values.searchParams.agent_setup === 'return' || values.searchParams.agent_setup === 'without_github'
+                        ? { agent_setup: 'complete' }
+                        : undefined
                 try {
                     await saveDraft()
                     actions.setSavedState(await signalsOnboardingList(projectId))
                     if (values.completed) {
-                        router.actions.replace(urls.inbox())
+                        router.actions.replace(quickSetupRoute(), completionParams)
                         return
                     }
                     let scanners: ReplayScannerApi[] = []
@@ -1137,7 +1283,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                             throw error
                         }
                     }
-                    draft = values.draft
+                    draft = { ...values.draft, onboarding_origin: values.onboardingOrigin }
                     await saveDraft()
                     const currentScouts =
                         draft.suggestions.length || draft.activation_scouts?.length
@@ -1253,7 +1399,7 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
                     actions.loadSourceConfigs()
                     actions.loadVisionScanners()
                     actions.loadScoutConfigs()
-                    router.actions.replace(urls.inbox())
+                    router.actions.replace(quickSetupRoute(), completionParams)
                 } catch (error) {
                     const message =
                         (error instanceof ApiError && error.detail?.trim()) ||

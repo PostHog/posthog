@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
@@ -6,6 +7,7 @@ import { CohortMembershipRepository } from '~/cdp/services/cohorts/cohort-member
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, HogFunctionFilters } from '~/cdp/types'
 import { filterFunctionInstrumented } from '~/cdp/utils/hog-function-filtering'
 
+import { loadMissingPersonProperties, personPropertiesInBytecode } from '../hogflow-person-property-usage'
 import { findContinueAction, findNextAction, isEvaluableCondition } from '../hogflow-utils'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
 import { calculatedScheduledAt } from './delay'
@@ -140,6 +142,14 @@ export class ConditionalBranchHandler implements ActionHandler {
             }
         }
 
+        if (action.type === 'conditional_branch') {
+            await loadMissingPersonProperties(invocation, result, () =>
+                action.config.conditions.flatMap((condition) =>
+                    personPropertiesInBytecode((condition.filters as HogFunctionFilters | null | undefined)?.bytecode)
+                )
+            )
+        }
+
         const conditionalAction: Extract<HogFlowAction, { type: 'conditional_branch' }> =
             action.type === 'conditional_branch'
                 ? action
@@ -159,7 +169,10 @@ export class ConditionalBranchHandler implements ActionHandler {
             conditionResult = await checkConditions(
                 invocation,
                 conditionalAction,
-                this.createMemberCohortIdsLoader(invocation),
+                this.createMemberCohortIdsLoader(
+                    invocation,
+                    cohortIdsInConditions(conditionalAction.config.conditions)
+                ),
                 action.type === 'wait_until_condition' && action.config.max_wait_duration
                     ? { maxWaitDuration: action.config.max_wait_duration }
                     : undefined
@@ -178,13 +191,16 @@ export class ConditionalBranchHandler implements ActionHandler {
         const isWait = action.type === 'wait_until_condition'
 
         if (conditionResult.scheduledAt) {
+            if (action.type === 'wait_until_condition' && invocation.state.currentAction) {
+                invocation.state.currentAction.parkedConditionHash = hashCondition(action.config.condition)
+            }
             if (rekeyWoken) {
                 counterHogflowRekeyWake.labels('reparked').inc()
             }
             if (recheckWoken) {
                 counterHogflowRecheckWake.labels('reparked').inc()
             }
-            return { scheduledAt: conditionResult.scheduledAt, result: { conditionResult } }
+            return { scheduledAt: conditionResult.scheduledAt, result: toStepResult(conditionResult) }
         } else if (conditionResult.nextAction) {
             if (isWait && !rekeyWoken && !anchorWoken && !recheckWoken && matchedAtMaxWait(invocation, action)) {
                 counterHogflowWaitAdvancedAtMaxWait
@@ -197,24 +213,27 @@ export class ConditionalBranchHandler implements ActionHandler {
             if (recheckWoken) {
                 counterHogflowRecheckWake.labels('advanced').inc()
             }
-            return { nextAction: conditionResult.nextAction, result: { conditionResult } }
+            return { nextAction: conditionResult.nextAction, result: toStepResult(conditionResult) }
         }
 
-        return { nextAction: findContinueAction(invocation), result: { conditionResult } }
+        return { nextAction: findContinueAction(invocation), result: toStepResult(conditionResult) }
     }
 
     /**
      * Memoized so one lookup covers every cohort condition in the action. Person-less
      * invocations (warehouse rows, account audiences) are non-members of everything.
      */
-    private createMemberCohortIdsLoader(invocation: CyclotronJobInvocationHogFlow): () => Promise<number[]> {
+    private createMemberCohortIdsLoader(
+        invocation: CyclotronJobInvocationHogFlow,
+        cohortIds: number[] | undefined
+    ): () => Promise<number[]> {
         let loaded: Promise<number[]> | undefined
         return () => {
             if (!loaded) {
                 const personUuid = invocation.person?.id ?? invocation.state.personId
                 loaded = personUuid
                     ? this.cohortMembershipRepository
-                          .getMemberCohortIds(invocation.hogFlow.team_id, personUuid)
+                          .getMemberCohortIds(invocation.hogFlow.team_id, personUuid, cohortIds)
                           .catch((error) => {
                               throw new CohortMembershipLookupFailedError(error)
                           })
@@ -258,38 +277,92 @@ function retryOrFailCohortLookup(
 // Operation.CALL_GLOBAL from @posthog/hogvm, which is a const enum and can't be imported
 // under isolatedModules
 const CALL_GLOBAL = 2
+const INTEGER = 33 // Operation.INTEGER
 
 // Scans the compiled bytecode so expression-authored inCohort(...) calls count too. Matches the
 // call encoding [CALL_GLOBAL, name, argCount] rather than the bare name: string constants and
 // property chains put their text in the same flat array, and a stray match here would couple an
 // unrelated condition's run to the behavioral cohorts DB.
-function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
-    const bytecode = (condition.filters as HogFunctionFilters | null | undefined)?.bytecode
-    if (!Array.isArray(bytecode)) {
-        return false
+// A validated cohort compiles to [INTEGER, id, STRING, 'cohort_ids', GET_GLOBAL, 1, CALL_GLOBAL, name, 2]. The id
+// must also be a cohort the properties name, since an operand can mimic that shape; anything else reads every cohort.
+function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | undefined {
+    const cohortIds = new Set<number>()
+    for (const condition of conditions) {
+        const filters = condition.filters as HogFunctionFilters | null | undefined
+        const bytecode = filters?.bytecode
+        if (!Array.isArray(bytecode)) {
+            continue
+        }
+        const propertyCohortIds = cohortIdsInProperties([filters?.properties, filters?.events, filters?.actions])
+        for (const [index, op] of bytecode.entries()) {
+            if (
+                (op === 'inCohort' || op === 'notInCohort') &&
+                bytecode[index - 1] === CALL_GLOBAL &&
+                typeof bytecode[index + 1] === 'number'
+            ) {
+                const cohortId = bytecode[index - 6]
+                if (
+                    bytecode[index - 7] !== INTEGER ||
+                    !Number.isSafeInteger(cohortId) ||
+                    bytecode[index - 4] !== 'cohort_ids' ||
+                    !propertyCohortIds.has(cohortId)
+                ) {
+                    return undefined
+                }
+                cohortIds.add(cohortId)
+            }
+        }
     }
-    return bytecode.some(
-        (op, index) =>
-            (op === 'inCohort' || op === 'notInCohort') &&
-            bytecode[index - 1] === CALL_GLOBAL &&
-            typeof bytecode[index + 1] === 'number'
-    )
+    return [...cohortIds]
+}
+
+// Mirrors filter_cohort_ids in products/cdp/backend/filters.py, the ids Django validates for a condition.
+const COHORT_FILTER_TYPES = new Set<unknown>(['cohort', 'static-cohort', 'precalculated-cohort', 'dynamic-cohort'])
+
+function cohortIdsInProperties(properties: unknown, cohortIds = new Set<number>()): Set<number> {
+    if (Array.isArray(properties)) {
+        properties.forEach((property) => cohortIdsInProperties(property, cohortIds))
+    } else if (properties && typeof properties === 'object') {
+        const node = properties as { type?: unknown; value?: unknown; values?: unknown; properties?: unknown }
+        if (COHORT_FILTER_TYPES.has(node.type) && (typeof node.value === 'number' || typeof node.value === 'string')) {
+            cohortIds.add(Number(node.value))
+        }
+        cohortIdsInProperties([node.values, node.properties], cohortIds)
+    }
+    return cohortIds
+}
+
+function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
+    return cohortIdsInConditions([condition])?.length !== 0
+}
+
+// Django can rewrite these without an edit, so they stay out of the condition hash.
+const DERIVED_FILTER_KEYS = new Set(['bytecode', 'bytecode_contract', 'bytecode_error', 'source'])
+
+function hashCondition(condition: { filters?: object | null } | undefined): string {
+    const authored = Object.entries(condition?.filters ?? {}).filter(([key]) => !DERIVED_FILTER_KEYS.has(key))
+    return createHash('sha256').update(JSON.stringify(authored)).digest('hex').slice(0, 16)
 }
 
 // True when this wait is being evaluated at or past the max_wait_duration it parked against.
 // calculatedScheduledAt returns null once that instant has passed, which is the same test the
-// timeout path uses. A wait that never parked, or that parked against a ceiling the flow has since
-// changed, reads false: neither is a wake the streams missed.
+// timeout path uses. A wait that never parked, or that parked against a ceiling or a condition the
+// flow has since changed, reads false: none of these is a wake the streams missed.
 function matchedAtMaxWait(
     invocation: CyclotronJobInvocationHogFlow,
     action: Extract<HogFlowAction, { type: 'conditional_branch' | 'wait_until_condition' }>
 ): boolean {
     const startedAtTimestamp = invocation.state.currentAction?.startedAtTimestamp
-    const maxWait = action.type === 'wait_until_condition' ? action.config.max_wait_duration : undefined
-    if (!startedAtTimestamp || !maxWait) {
+    if (action.type !== 'wait_until_condition' || !startedAtTimestamp || !action.config.max_wait_duration) {
         return false
     }
+    const maxWait = action.config.max_wait_duration
     if (invocation.state.currentAction?.parkedMaxWaitDuration !== maxWait) {
+        return false
+    }
+    // A run parked before this hash existed has none, and still counts.
+    const parkedConditionHash = invocation.state.currentAction.parkedConditionHash
+    if (parkedConditionHash !== undefined && parkedConditionHash !== hashCondition(action.config.condition)) {
         return false
     }
     try {
@@ -297,6 +370,20 @@ function matchedAtMaxWait(
     } catch {
         // An unreadable duration is the timeout path's problem, not this counter's.
         return false
+    }
+}
+
+// The step result reaches the test run's `execResult` and output variables. The next action carries decrypted
+// secret inputs, so the result keeps only its id, at the path that existing output variable mappings read.
+function toStepResult(conditionResult: Awaited<ReturnType<typeof checkConditions>>): {
+    conditionResult: { nextAction?: { id: string }; scheduledAt?: DateTime }
+} {
+    const { nextAction, scheduledAt } = conditionResult
+    return {
+        conditionResult: {
+            nextAction: nextAction ? { id: nextAction.id } : undefined,
+            scheduledAt,
+        },
     }
 }
 

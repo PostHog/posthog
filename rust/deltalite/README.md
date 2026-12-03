@@ -25,7 +25,7 @@ selection; the semantics are proven by the differential parity suite in
 
 | Path | What |
 |---|---|
-| `core/` | `deltalite-core`: all the logic (upsert pipeline, PK set, pruning/probing, schema casting, decimal realignment, process-global limits, multipart store). Pure Rust, no pyo3. **Workspace member** — normal CI (build, nextest, clippy, fmt) applies. All Rust unit tests live here. |
+| `core/` | `deltalite-core`: all the logic (upsert pipeline, PK set, pruning/probing, persisted PK index, schema casting, decimal realignment, process-global limits, multipart store). Pure Rust, no pyo3. **Workspace member** — normal CI (build, nextest, clippy, fmt) applies. All Rust unit tests live here. |
 | `python/` | `deltalite-python`: thin pyo3 binding, built by maturin, imported as `deltalite`. Workspace member shaped like `rust/hogql/parser` (cdylib+rlib, `extension-module`, abi3-py312) — no Rust tests, see below. |
 | `python/tests/` | The differential parity suite plus probe/operations/types/crash-redelivery/interop/planner/guard tests (pytest, 159 tests). Runs the same batch sequences through real delta-rs `merge` and through `deltalite.upsert` and asserts identical logical content. |
 | `python/harness/` | The two write paths + logical comparison used by the tests. `merge_path` is a faithful transcription of the production incremental branch of `DeltaTableHelper.write_to_deltalake`. |
@@ -76,7 +76,7 @@ versions matching the repo's `pyproject.toml` pins):
 ```bash
 uv venv /tmp/deltalite-venv --python 3.14
 VIRTUAL_ENV=/tmp/deltalite-venv uv pip install maturin pytest \
-    'deltalake==1.6.3' 'pyarrow==23.0.1' 'duckdb~=1.5.2'
+    'deltalake==1.6.3' 'pyarrow==26.0.1' 'duckdb~=1.5.2'
 VIRTUAL_ENV=/tmp/deltalite-venv /tmp/deltalite-venv/bin/python -m maturin develop \
     --release --manifest-path rust/deltalite/python/Cargo.toml
 /tmp/deltalite-venv/bin/python -m pytest rust/deltalite/python/tests -q
@@ -157,6 +157,54 @@ Metrics (`metrics` crate, static labels only): `deltalite_upserts_total`
 (`outcome`, `prune_strategy`, `error_kind`), `deltalite_upsert_duration_seconds`,
 `deltalite_files_{added,removed,carried_over,probed,probe_cached}_total`,
 `deltalite_rows_{updated,inserted,copied}_total`.
+
+## Persisted primary-key index
+
+The upsert matches keys only inside a partition, and the probe reads the key
+column of every candidate file. When a batch touches most partitions (md5
+partitioning), each upsert reads the key columns of almost the whole table. The
+probe cache helps only while the process lives. The persisted index keeps the
+key hashes on storage:
+
+- **Hash.** `core/src/pkhash.rs` hashes each key tuple with XxHash64 over an
+  encoding that deltalite owns (scheme 1). Golden vectors pin it. A key type
+  without a stable encoding (for example a float) turns the index off for that
+  table. The probe cache uses the same hash.
+- **Segments.** Before its commit, an upsert or a compaction writes one segment,
+  `_deltalite_pk_index/v1/<segment>.dpki`. It holds one block per partition and
+  one entry per file: decoded path, size, row count, and the sorted key hashes.
+  Blocks and the footer carry checksums. See `core/src/pkindex/format.rs`.
+- **Discovery.** A file written with the index has a UUIDv8 file id. The id holds
+  the segment id and a file counter, so the reader finds the segment from the
+  path. It needs no LIST and no Delta-log change. Files from other writers keep
+  v4 ids.
+- **Read path.** Planning decides each candidate file from the probe cache, then
+  from the index, then by a probe. An entry is used only when the path, size,
+  `numRecords`, partition, hash scheme and key signature all match. Anything
+  else makes the file a probe, and `deltalite_pk_index_fallback_total` records
+  the reason. The index never changes which rows an upsert writes.
+- **Learned entries.** When a probe reads every key of a file that has no entry,
+  the upsert adds an entry for it to its own segment. So older files get indexed
+  without a data rewrite. This also applies to a file whose own segment has no
+  entry for it. A reader finds that entry only through the live files of the
+  partition that name its segment. So when a file's own segment has no entry
+  for it, the reader also reads the other live segments of that partition, one
+  time each. When an upsert removes the last of
+  them, it copies the entries it used from that segment for files that stay
+  live into its own segment.
+- **Modes.** `pk_index` is `off` (the default), `write`, `shadow` (read and
+  compare, but still probe) or `on`.
+- **GC.** `pk_index_gc` deletes segments that no live file names and that are
+  older than a grace period. Delta vacuum skips `_`-prefixed directories, so it
+  never deletes them.
+- **Phase 2.** `match_across_partitions` matches on the key alone, in every
+  partition, like a MERGE whose predicate leaves out the partition column. With
+  the index, finding the old copies costs segment reads, not a read of every key
+  column. Its commit names only the partitions it writes, so when another commit
+  lands first it checks that commit itself: it plans again only when a file it
+  rewrites is gone or a new file holds a key of the batch, and otherwise commits
+  on the new version. It tries up to `commit_max_retries` times, then raises the
+  commit conflict error.
 
 ## Pre-rollout conditions (from the spike verdict, still open)
 

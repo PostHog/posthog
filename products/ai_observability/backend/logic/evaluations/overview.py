@@ -54,6 +54,7 @@ class EvaluationMeta:
     errored: bool
     status_reason: str | None
     created_by: str | None
+    created_at: datetime
     kind: SummaryKind
     scale: contracts.ScoreScale | None
     score_step: float | None
@@ -342,7 +343,12 @@ def attention_reasons(
     graded_count: int,
     summary: contracts.ResultSummary,
     change: contracts.ResultChange | None,
+    existed_in_period: bool,
 ) -> list[contracts.AttentionReason]:
+    # An evaluation created after the period ended had nothing to do in it, whatever its status now, unless a backfill
+    # graded the period, so it can still have got worse.
+    if not existed_in_period and graded_count == 0:
+        return []
     # The error status also disables the evaluation, and that pause was not the user's choice, so it still asks for
     # attention. Its missing results follow from the error, so it is never also silent or worse.
     if errored:
@@ -367,8 +373,10 @@ def evaluation_result(
     buckets: Sequence[datetime],
     counts: Sequence[EvaluationBucketCounts],
     categories: Sequence[CategoryBucketCount],
+    period_end: datetime,
 ) -> contracts.EvaluationResult:
-    """`counts` and `categories` hold only this evaluation's rows, see `group_by_evaluation`."""
+    """`counts` and `categories` hold only this evaluation's rows, see `group_by_evaluation`. The urgency rank
+    depends on the other rows, so it is 0 until `rank_by_urgency` ranks the rows together."""
     instants = [bucket.astimezone(UTC) for bucket in buckets]
     by_bucket: dict[int, list[EvaluationBucketCounts]] = defaultdict(list)
     for row in counts:
@@ -420,15 +428,57 @@ def evaluation_result(
             graded_count=graded_count,
             summary=summary,
             change=change,
+            existed_in_period=meta.created_at < period_end,
         ),
         bucket_status=bucket_status(summary, trend, tracked_key),
         tracked_category=tracked_key,
+        urgency_rank=0,
     )
 
 
-def pass_rate_overview(rows: Sequence[contracts.EvaluationResult], bucket_count: int) -> contracts.PassRateOverview:
+_ATTENTION_ORDER: dict[contracts.AttentionReason, int] = {"errored": 0, "worse": 1, "silent": 2}
+_RUNNING_GROUP = 3
+_IDLE_GROUP = 4
+
+
+def _urgency_group(row: contracts.EvaluationResult) -> int:
+    if row.attention_reasons:
+        return min(_ATTENTION_ORDER[reason] for reason in row.attention_reasons)
+    return _IDLE_GROUP if not row.enabled or row.graded_count == 0 else _RUNNING_GROUP
+
+
+def _worsening(row: contracts.EvaluationResult) -> float:
+    change = row.change.value if row.change else 0.0
+    return change if row.summary.kind == "sentiment" else -change
+
+
+@frozen(order=True)
+class _UrgencyKey:
+    group: int
+    worsening: float
+    graded: int
+    index: int
+
+
+def rank_by_urgency(rows: Sequence[contracts.EvaluationResult]) -> list[contracts.EvaluationResult]:
+    """Copies of the rows, in their own order, each carrying its position in the default urgency order, 0 first. A
+    worse result comes before a silent one, because a quality drop is the finding people come for, and evaluations
+    that never ran would otherwise push it down. Ties keep the input order."""
+
+    def sort_key(index: int) -> _UrgencyKey:
+        row = rows[index]
+        group = _urgency_group(row)
+        worsening = -_worsening(row) if group == _ATTENTION_ORDER["worse"] else 0.0
+        return _UrgencyKey(group=group, worsening=worsening, graded=-row.graded_count, index=index)
+
+    ranks = [0] * len(rows)
+    for rank, index in enumerate(sorted(range(len(rows)), key=sort_key)):
+        ranks[index] = rank
+    return [row.model_copy(update={"urgency_rank": rank}) for row, rank in zip(rows, ranks, strict=True)]
+
+
+def pass_rate_overview(rows: Sequence[contracts.EvaluationResult]) -> contracts.PassRateOverview:
     entries: list[contracts.PassRateOverviewEntry] = []
-    measured: list[contracts.EvaluationResult] = []
     compared: list[tuple[float, float]] = []
     for row in rows:
         summary = row.summary
@@ -440,18 +490,9 @@ def pass_rate_overview(rows: Sequence[contracts.EvaluationResult], bucket_count:
         entries.append(contracts.PassRateOverviewEntry(evaluation_id=row.id, rate=rate, low_evidence=row.low_evidence))
         if row.low_evidence:
             continue
-        measured.append(row)
         previous = pass_rate(summary.previous.passed, summary.previous.failed) if summary.previous else None
         if previous is not None:
             compared.append((rate, previous))
-    median_trend = (
-        [
-            _median([value for row in measured if (value := row.trend.values[index]) is not None])
-            for index in range(bucket_count)
-        ]
-        if measured
-        else []
-    )
     # Both medians cover the same evaluations, so a change between them is not a change in which ones ran.
     current_median = _median([current for current, _ in compared])
     previous_median = _median([previous for _, previous in compared])
@@ -464,7 +505,6 @@ def pass_rate_overview(rows: Sequence[contracts.EvaluationResult], bucket_count:
         entries=sorted(entries, key=lambda entry: entry.rate),
         median=_median([entry.rate for entry in entries if not entry.low_evidence]),
         median_comparison=median_comparison,
-        median_trend=median_trend,
     )
 
 

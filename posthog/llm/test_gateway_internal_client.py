@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 from unittest.mock import patch
 
@@ -10,11 +12,15 @@ from posthog.llm.gateway_internal_client import (
     USAGE_REPORT_TIMEOUT_SECONDS,
     AIGatewayInternalError,
     AIGatewayNotConfigured,
+    OrgProductSpend,
     add_credit,
+    get_org_spend,
     get_usage_report,
     get_usage_report_rows,
     get_wallet,
 )
+
+ORG_ID = "0190b3a1-1111-7000-8000-000000000001"
 
 
 def _response(status: int, payload: dict | None = None) -> httpx.Response:
@@ -107,10 +113,10 @@ class TestAddCredit:
             "duplicate": False,
         }
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=_response(200, payload)) as mock_post:
-            result = add_credit(42, "25.00", "topping up", "key-123")
+            result = add_credit(42, ORG_ID, "25.00", "topping up", "key-123")
 
         url = mock_post.call_args.args[0]
-        assert url == "http://gw/internal/teams/42/credits"
+        assert url == f"http://gw/internal/accounts/{ORG_ID}/credits"
         assert mock_post.call_args.kwargs["json"] == {"amount_usd": "25.00", "reason": "topping up"}
         assert mock_post.call_args.kwargs["headers"][IDEMPOTENCY_KEY_HEADER] == "key-123"
         assert mock_post.call_args.kwargs["headers"][INTERNAL_ACTOR_HEADER] == ADMIN_ACTOR
@@ -124,7 +130,7 @@ class TestAddCredit:
         _configured(mock_settings)
         payload = {"team_id": 42, "entry_id": "entry-1", "amount_usd": "25", "balance_usd": "35", "duplicate": True}
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=_response(200, payload)):
-            result = add_credit(42, "25", "again", "key-123")
+            result = add_credit(42, ORG_ID, "25", "again", "key-123")
         assert result.duplicate is True
 
     @patch("posthog.llm.gateway_internal_client.settings")
@@ -133,7 +139,7 @@ class TestAddCredit:
         body = {"error": "amount_usd: must be positive"}
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=_response(400, body)):
             with pytest.raises(AIGatewayInternalError, match="amount_usd: must be positive"):
-                add_credit(42, "-1", "bad", "key-123")
+                add_credit(42, ORG_ID, "-1", "bad", "key-123")
 
     @patch("posthog.llm.gateway_internal_client.settings")
     def test_raises_on_non_json_success_body(self, mock_settings):
@@ -141,21 +147,21 @@ class TestAddCredit:
         non_json = httpx.Response(200, text="<html>not json</html>", request=httpx.Request("POST", "http://gw"))
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=non_json):
             with pytest.raises(AIGatewayInternalError, match="not valid JSON"):
-                add_credit(42, "10", "x", "key-123")
+                add_credit(42, ORG_ID, "10", "x", "key-123")
 
     @patch("posthog.llm.gateway_internal_client.settings")
     def test_raises_on_success_body_missing_required_fields(self, mock_settings):
         _configured(mock_settings)
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=_response(200, {"team_id": 42})):
             with pytest.raises(AIGatewayInternalError, match="missing required fields"):
-                add_credit(42, "10", "x", "key-123")
+                add_credit(42, ORG_ID, "10", "x", "key-123")
 
     @patch("posthog.llm.gateway_internal_client.settings")
     def test_accepts_zero_balance(self, mock_settings):
         _configured(mock_settings)
         body = {"team_id": 42, "entry_id": "e1", "amount_usd": "10", "balance_usd": "0", "duplicate": False}
         with patch("posthog.llm.gateway_internal_client.httpx.post", return_value=_response(200, body)):
-            result = add_credit(42, "10", "x", "key-123")
+            result = add_credit(42, ORG_ID, "10", "x", "key-123")
         assert result.balance_usd == "0"
 
 
@@ -221,6 +227,49 @@ class TestGetUsageReport:
                 get_usage_report({"group_by": "obo"})
 
 
+class TestGetOrgSpend:
+    PAYLOAD = {
+        "balance_usd": "-3.500000",
+        "spend_usd": "12.000000",
+        "free_usd": "1.000000",
+        "products": [{"product": "posthog_code", "spend_usd": "12.000000", "free_usd": "1.000000"}],
+        "days": [],
+        "truncated": True,
+    }
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_the_utc_days_and_parses_the_products(self, mock_settings):
+        _configured(mock_settings)
+        with patch(
+            "posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, self.PAYLOAD)
+        ) as mock_get:
+            spend = get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
+
+        assert mock_get.call_args.args[0] == f"http://gw/internal/accounts/{ORG_ID}/spend"
+        assert mock_get.call_args.kwargs["params"] == {"start": "2026-03-01", "end": "2026-04-01"}
+        assert mock_get.call_args.kwargs["headers"][INTERNAL_ACTOR_HEADER] == ADMIN_ACTOR
+        assert (spend.balance_usd, spend.spend_usd, spend.free_usd) == ("-3.500000", "12.000000", "1.000000")
+        assert spend.products == [OrgProductSpend(product="posthog_code", spend_usd="12.000000", free_usd="1.000000")]
+        assert spend.truncated is True
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(400, {"error": "end must be after start"}), "end must be after start"),
+            (_response(500), "organization spend read failed"),
+            (_response(200, {**PAYLOAD, "balance_usd": None}), "no balance_usd"),
+            (_response(200, {**PAYLOAD, "products": None}), "no products"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
+
+
 class TestNotConfigured:
     @pytest.mark.parametrize("url,token", [("", "tok"), ("http://gw", ""), ("", "")])
     @patch("posthog.llm.gateway_internal_client.settings")
@@ -235,4 +284,4 @@ class TestNotConfigured:
         mock_settings.AI_GATEWAY_INTERNAL_URL = ""
         mock_settings.AI_GATEWAY_INTERNAL_TOKEN = ""
         with pytest.raises(AIGatewayNotConfigured):
-            add_credit(42, "10", "x", "key")
+            add_credit(42, ORG_ID, "10", "x", "key")

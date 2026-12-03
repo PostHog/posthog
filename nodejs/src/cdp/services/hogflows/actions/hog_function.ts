@@ -12,21 +12,63 @@ import { instrumentFn } from '~/common/tracing/tracing-utils'
 import {
     CyclotronJobInvocationHogFlow,
     CyclotronJobInvocationHogFunction,
+    CyclotronJobInvocationHogFunctionContext,
     CyclotronJobInvocationResult,
     HogFlowInvocationContext,
+    HogFunctionType,
     MessageOptOutRecord,
     MinimalLogEntry,
+    isEmailQueue,
 } from '../../../types'
 import { HogExecutorExecuteAsyncOptions } from '../../hog-executor-async.service'
+import { isLiquidRenderTimeout } from '../../hog-inputs.service'
+import { getEmailQueuePriority } from '../../messaging/email-priority'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
-import { FrequencyCapCheck, RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
+import {
+    FrequencyCapCheck,
+    FrequencyCapLine,
+    RecipientPreferencesService,
+} from '../../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { trackHogFlowBillableInvocation } from '../billing-utils'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
+import { loadMissingPersonProperties, personPropertiesInTemplates } from '../hogflow-person-property-usage'
+import { isClickTrackingEnabled, isSensitiveMessage } from '../hogflow-sensitivity'
 import { actionIdForLogging, aiTaskLogToken, findContinueAction } from '../hogflow-utils'
 import { observeMissingVariableReferences } from '../hogflow-variable-usage'
+import { QueuedSend } from '../transactional-email'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
+
+const restoreSavedEmailGuards = (
+    hogFunction: HogFunctionType,
+    savedState: CyclotronJobInvocationHogFunctionContext | undefined,
+    send: QueuedSend | undefined
+): void => {
+    if (!savedState) {
+        return
+    }
+    const preDeploySensitiveEscalation =
+        savedState.sensitive === true &&
+        savedState.clickTrackingEnabled === undefined &&
+        hogFunction.metadata?.sensitive !== true &&
+        send?.tracking.clicks === undefined
+    if (
+        savedState.sensitive ||
+        savedState.trackingEnabled === false ||
+        savedState.clickTrackingEnabled === false ||
+        preDeploySensitiveEscalation
+    ) {
+        hogFunction.metadata = {
+            ...hogFunction.metadata,
+            ...(savedState.sensitive ? { sensitive: true } : {}),
+            ...(savedState.trackingEnabled === false ? { tracking_enabled: false } : {}),
+            ...(savedState.clickTrackingEnabled === false || preDeploySensitiveEscalation
+                ? { click_tracking_enabled: false }
+                : {}),
+        }
+    }
+}
 
 const OPT_OUT_OF_MESSAGES_TEMPLATE_ID = 'template-posthog-opt-out-of-messages'
 
@@ -106,6 +148,19 @@ const readWarnings = (resumeResult: unknown): string[] => {
 }
 
 // Unlabelled: how often a step degrades fleet-wide. Which flow and field goes to the warn log.
+export const RENDER_TIMEOUT_RETRY_DELAYS_SECONDS = [10, 60, 300]
+
+// Only 'failed' loses the message.
+const counterHogflowRenderTimeout = new Counter({
+    name: 'cdp_hogflow_render_timeout_total',
+    help: 'Workflow steps whose inputs ran out of render time, by outcome.',
+    labelNames: ['outcome'],
+})
+// Exported at 0 from startup, so a failure before the pod's first scrape still counts.
+for (const outcome of ['retried', 'failed']) {
+    counterHogflowRenderTimeout.inc({ outcome }, 0)
+}
+
 const counterAwaitedStepResumedWithWarnings = new Counter({
     name: 'cdp_hogflow_awaited_step_resumed_with_warnings',
     help: 'A parked step resumed and continued, but the product that ran the job reported a warning.',
@@ -175,6 +230,7 @@ export class HogFunctionHandler implements ActionHandler {
         action,
         result,
         hogExecutorOptions,
+        emailSentEarlierInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
         const awaiting = invocation.state.currentAction?.awaitingResume
@@ -183,19 +239,55 @@ export class HogFunctionHandler implements ActionHandler {
             return this.resumeAwaitedStep(invocation, action, result, awaiting)
         }
 
+        if (
+            emailSentEarlierInDequeue &&
+            isEmailQueue(invocation.queue) &&
+            !invocation.state.currentAction?.hogFunctionState &&
+            (action.type === 'function_email' ||
+                (await this.hogFlowFunctionsService.templateSendsEmail(action.config.template_id)))
+        ) {
+            result.invocation.queuePriority = getEmailQueuePriority(action.config as HogFunctionType['metadata'])
+            result.invocation.state.currentAction!.routingOnlyReschedule = true
+            return { scheduledAt: DateTime.now() }
+        }
+
         // Inputs are rendered once, on fresh entry into the action (continuations reuse the
         // rendered state in hogFunctionState) - so this also fires at most once per step per run
         if (
             !invocation.state.currentAction?.hogFunctionState &&
-            !invocation.state.currentAction?.frequencyCapHoldDeadlineAt
+            !invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
+            !invocation.state.currentAction?.renderTimeoutAttempts
         ) {
             observeMissingVariableReferences(invocation, action, result)
         }
+        // A hold wake and a render retry render the inputs again, so they need the property too.
+        if (!invocation.state.currentAction?.hogFunctionState) {
+            await loadMissingPersonProperties(invocation, result, () =>
+                personPropertiesInTemplates(action.config as { inputs?: unknown; mappings?: unknown })
+            )
+        }
 
-        const functionResult = await this.executeHogFunction(invocation, action, hogExecutorOptions)
+        const wokeFromHold =
+            !!invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
+            !invocation.state.currentAction?.hogFunctionState
+        let functionResult: Awaited<ReturnType<HogFunctionHandler['executeHogFunction']>>
+        try {
+            functionResult = await this.executeHogFunction(invocation, action, hogExecutorOptions)
+        } catch (error) {
+            if (isLiquidRenderTimeout(error) && !hogExecutorOptions?.isTest) {
+                return retryOrFailRenderTimeout(invocation, action, result, error)
+            }
+            throw error
+        }
+        if (invocation.state.currentAction) {
+            delete invocation.state.currentAction.renderTimeoutAttempts
+        }
 
         if (functionResult.emailSendResult) {
             result.emailSendResult = functionResult.emailSendResult
+        }
+        if (functionResult.parked) {
+            result.parked = true
         }
 
         // Add all logs
@@ -220,14 +312,38 @@ export class HogFunctionHandler implements ActionHandler {
         if (functionResult.frequencyCapHold) {
             result.invocation.state.currentAction!.frequencyCapHoldDeadlineAt =
                 functionResult.frequencyCapHold.deadlineAt
+            result.invocation.state.currentAction!.frequencyCapHoldLine = functionResult.frequencyCapHold.line
             return { scheduledAt: functionResult.frequencyCapHold.until }
         }
 
+        // Pairs with message_frequency_cap_held, so a run can tell how many people are still held.
+        if (wokeFromHold) {
+            result.metrics.push({
+                team_id: invocation.teamId,
+                app_source_id: invocation.parentRunId ?? invocation.hogFlow.id,
+                instance_id: action.id,
+                metric_kind: 'other',
+                metric_name: 'message_frequency_cap_hold_ended',
+                count: 1,
+            })
+        }
+
         if (!functionResult.finished) {
+            const sensitive = isSensitiveMessage(functionResult.invocation)
+            const masterTrackingOff = functionResult.invocation.hogFunction?.metadata?.tracking_enabled === false
+            const emailClickTrackingState =
+                action.type === 'function_email'
+                    ? {
+                          ...(sensitive && masterTrackingOff ? { trackingEnabled: false } : {}),
+                          clickTrackingEnabled:
+                              !(sensitive && masterTrackingOff) && isClickTrackingEnabled(functionResult.invocation),
+                      }
+                    : {}
             // Set the state of the function result on the substate of the flow for the next execution
             result.invocation.state.currentAction!.hogFunctionState = {
                 ...functionResult.invocation.state,
-                ...(functionResult.invocation.hogFunction?.metadata?.sensitive === true ? { sensitive: true } : {}),
+                ...(sensitive ? { sensitive: true } : {}),
+                ...emailClickTrackingState,
             }
             // Preserve queue routing and parameters from the function result
             result.invocation.queue = functionResult.invocation.queue
@@ -458,11 +574,7 @@ export class HogFunctionHandler implements ActionHandler {
             { key: 'hogFlow.action.hogFunction.buildHogFunction', sendException: false },
             () => this.hogFlowFunctionsService.buildHogFunction(invocation.hogFlow, action.config, action.name)
         )
-        // A send that started protected stays protected through its retries, even if protection is turned off
-        // before the retry runs: the queued message was rendered under protection.
-        if (invocation.state.currentAction?.hogFunctionState?.sensitive) {
-            hogFunction.metadata = { ...hogFunction.metadata, sensitive: true }
-        }
+        restoreSavedEmailGuards(hogFunction, invocation.state.currentAction?.hogFunctionState, invocation.state.send)
         const hogFunctionInvocation = await instrumentFn(
             { key: 'hogFlow.action.hogFunction.buildInvocation', sendException: false },
             () =>
@@ -492,19 +604,17 @@ export class HogFunctionHandler implements ActionHandler {
                 skipReason === 'suppressed'
                     ? `Skipping send: recipient is on the suppression list.`
                     : `Recipient has opted out, skipping message delivery.`
-            const metrics =
-                skipReason === 'suppressed'
-                    ? [
-                          {
-                              team_id: hogFunctionInvocation.teamId,
-                              app_source_id: hogFunctionInvocation.parentRunId ?? hogFunctionInvocation.functionId,
-                              instance_id: action.id,
-                              metric_kind: 'email' as const,
-                              metric_name: 'email_suppressed' as const,
-                              count: 1,
-                          },
-                      ]
-                    : []
+            const metrics = [
+                {
+                    team_id: hogFunctionInvocation.teamId,
+                    app_source_id: hogFunctionInvocation.parentRunId ?? hogFunctionInvocation.functionId,
+                    instance_id: action.id,
+                    metric_kind: 'email' as const,
+                    metric_name:
+                        skipReason === 'suppressed' ? ('email_suppressed' as const) : ('email_opted_out' as const),
+                    count: 1,
+                },
+            ]
             this.recordSkippedEmail(
                 hogFunctionInvocation,
                 action,
@@ -564,7 +674,11 @@ export class HogFunctionHandler implements ActionHandler {
         const frequencyCap =
             hogExecutorOptions?.isTest || holdExpired
                 ? ({ capped: false } as const)
-                : await this.recipientPreferencesService.checkFrequencyCap(hogFunctionInvocation, action)
+                : await this.recipientPreferencesService.checkFrequencyCap(hogFunctionInvocation, action, {
+                      // A continuation on the email queue carries a pending send that a hold would drop, so it skips as before.
+                      canHold: !invocation.state.currentAction?.hogFunctionState,
+                      deadlineAt: invocation.state.currentAction?.frequencyCapHoldDeadlineAt,
+                  })
         if (holdExpired || frequencyCap.capped) {
             const hold = frequencyCap.capped ? frequencyCapHold(invocation, frequencyCap) : null
             if (hold) {
@@ -636,9 +750,35 @@ export class HogFunctionHandler implements ActionHandler {
     }
 }
 
-type FrequencyCapHold = { until: DateTime; deadlineAt: string; firstHold: boolean }
+// Re-running is safe: nothing is sent or counted against a cap before the inputs render.
+function retryOrFailRenderTimeout(
+    invocation: CyclotronJobInvocationHogFlow,
+    action: Action,
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+    error: unknown
+): ActionHandlerResult {
+    const currentAction = invocation.state.currentAction
+    const failedAttempts = (currentAction?.renderTimeoutAttempts ?? 0) + 1
+    const retryDelaySeconds = RENDER_TIMEOUT_RETRY_DELAYS_SECONDS[failedAttempts - 1]
 
-// Up to a minute of spread, so held sends for one person that wait on the same slot don't all wake at once.
+    if (currentAction && retryDelaySeconds !== undefined) {
+        currentAction.renderTimeoutAttempts = failedAttempts
+        counterHogflowRenderTimeout.labels('retried').inc()
+        result.logs.push({
+            level: 'warn',
+            timestamp: DateTime.now(),
+            message: `${actionIdForLogging(action)} ${(error as Error).message}. Retrying in ${retryDelaySeconds}s`,
+        })
+        return { scheduledAt: DateTime.now().plus({ seconds: retryDelaySeconds }) }
+    }
+
+    counterHogflowRenderTimeout.labels('failed').inc()
+    throw error
+}
+
+type FrequencyCapHold = { until: DateTime; deadlineAt: string; line: FrequencyCapLine; firstHold: boolean }
+
+// Up to a minute past the slot, so a worker whose clock runs behind still finds the slot free when it wakes.
 const FREQUENCY_CAP_HOLD_JITTER_MS = 60_000
 function frequencyCapHoldExpired(invocation: CyclotronJobInvocationHogFlow): boolean {
     const currentAction = invocation.state.currentAction
@@ -650,27 +790,24 @@ function frequencyCapHoldExpired(invocation: CyclotronJobInvocationHogFlow): boo
     return DateTime.now() >= DateTime.fromISO(currentAction.frequencyCapHoldDeadlineAt)
 }
 
-/** When the team holds capped messages and the hold has not ended, returns when to check the cap again. */
+/** When the send is in the line of held sends, returns when to check the cap again. */
 function frequencyCapHold(
     invocation: CyclotronJobInvocationHogFlow,
     cap: Extract<FrequencyCapCheck, { capped: true }>
 ): FrequencyCapHold | null {
-    // A continuation on the email queue carries a pending send that a hold would drop, so it skips as before.
-    if (!cap.holdHours || invocation.state.currentAction?.hogFunctionState) {
-        return null
-    }
-    const now = DateTime.now()
-    const startedDeadline = invocation.state.currentAction?.frequencyCapHoldDeadlineAt
-    const deadline = startedDeadline ? DateTime.fromISO(startedDeadline) : now.plus({ hours: cap.holdHours })
-    // No slot frees before the hold ends, so waiting cannot help.
-    if (cap.nextSlotAt >= deadline.toMillis()) {
+    if (!cap.hold) {
         return null
     }
     // Wake after the slot frees but before the deadline, which the next wake enforces strictly.
     const jitterMs = Math.min(
         Math.floor(Math.random() * FREQUENCY_CAP_HOLD_JITTER_MS),
-        Math.floor((deadline.toMillis() - cap.nextSlotAt) / 2)
+        Math.floor((cap.hold.deadlineAt - cap.nextSlotAt) / 2)
     )
-    const until = DateTime.max(now, DateTime.fromMillis(cap.nextSlotAt + jitterMs))
-    return { until, deadlineAt: deadline.toISO()!, firstHold: !startedDeadline }
+    const until = DateTime.max(DateTime.now(), DateTime.fromMillis(cap.nextSlotAt + jitterMs))
+    return {
+        until,
+        deadlineAt: DateTime.fromMillis(cap.hold.deadlineAt).toISO()!,
+        line: cap.hold.line,
+        firstHold: !invocation.state.currentAction?.frequencyCapHoldDeadlineAt,
+    }
 }

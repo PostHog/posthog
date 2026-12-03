@@ -20,17 +20,14 @@ from django.db import transaction
 
 from asgiref.sync import sync_to_async
 
+from posthog.constants import UserType
+
 from .. import logic, markdown_migration
 
 # NotebookCreationSource is re-exported here so cross-product callers can label their create
 # source (e.g. notebooks.NotebookCreationSource.TEMPORAL_AGENT) without importing internals.
 from ..analytics import NotebookCreationSource, capture_notebook_created, notebook_node_count
 from ..models import Notebook, ResourceNotebook
-
-# The run endpoint rejects a SQLV2 or PythonV2 cell from a user without this flag, so a caller
-# that writes notebook content must ask before it authors one. Re-exported so cross-product
-# callers read the same gate the endpoint enforces and the two cannot drift apart.
-from ..sql_v2 import is_sql_v2_enabled as is_sql_v2_enabled
 from . import contracts
 
 if TYPE_CHECKING:
@@ -280,6 +277,7 @@ def _to_notebook_user(user) -> contracts.NotebookUserInfo | None:
     if user is None:
         return None
     return contracts.NotebookUserInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

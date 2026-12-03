@@ -1,11 +1,9 @@
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, time
-from typing import Any
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-import time_machine
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
@@ -13,10 +11,8 @@ from django.test import override_settings
 
 from rest_framework.test import APIClient
 
-from posthog.llm.system_one import NoulAnswer, NoulQuestion, SystemOneResult
 from posthog.models import Organization, OrganizationMembership
 from posthog.models.integration import Integration
-from posthog.token_bucket import BucketDecision
 
 from products.slack_app.backend.logic.daily_focus import (
     DAILY_FOCUS_OFF_ACTION_ID,
@@ -25,15 +21,16 @@ from products.slack_app.backend.logic.daily_focus import (
 )
 from products.slack_app.backend.logic.onboarding.work_focus import (
     WorkFocus,
-    WorkFocusRateLimited,
     WorkFocusSuggestion,
-    WorkFocusTransientError,
+    WorkFocusSummaryItem,
     find_and_send_daily_focus,
     find_and_send_work_focus,
+    send_onboarding_focus,
+    start_work_focus,
     work_focus_blocks,
 )
-from products.slack_app.backend.models import SlackDailyFocus, SlackSettings, SlackUserProfileCache
-from products.slack_app.backend.services.slack_settings import resolve_onboarding
+from products.slack_app.backend.models import SlackDailyFocus
+from products.slack_app.backend.services.slack_settings import resolve_onboarding, update_onboarding
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
     require_workspace_integration,
@@ -42,10 +39,15 @@ from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_
 from products.slack_app.backend.tests.helpers import action_ids, all_block_text, sign_slack_request
 
 WORK_FOCUS = "products.slack_app.backend.logic.onboarding.work_focus"
-SECRET_MESSAGE = "the churn numbers for the enterprise plan look wrong again"
-SIGNUP_MESSAGE = "can someone check why signups dropped after the release"
-CHATTER = "lunch at noon?"
+AGENT = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
+MONDAY = datetime(2026, 11, 9, 10, 0, tzinfo=UTC)
 REQUEST = "Find out why churn by plan looks wrong for the enterprise plan, and fix the query."
+SINCE = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
+# Monday 09:00 in Prague, the run the sweep claimed.
+RUN_AT = datetime(2026, 11, 9, 8, 0, tzinfo=UTC)
+FOCUS = WorkFocus(
+    intro="👀 Churn by plan.", suggestions=[WorkFocusSuggestion(offer="Want me to dig in?", request=REQUEST)]
+)
 
 
 def _install(team) -> WorkspaceIntegration:
@@ -53,227 +55,158 @@ def _install(team) -> WorkspaceIntegration:
         team=team,
         kind="slack",
         integration_id=SLACK_TEAM_ID,
-        config={"scope": "chat:write"},
+        config={"scope": "chat:write,im:history"},
         sensitive_config={"access_token": "xoxb-test"},
     )
     return require_workspace_integration(row.id, SLACK_TEAM_ID)
 
 
-def _messages(contents: list[str], *, prefix: str, author: str = SLACK_USER_ID) -> list[dict[str, Any]]:
-    return [
-        {
-            "channel_id": "C1",
-            "channel_name": "product",
-            "message_ts": f"{prefix}.{index}",
-            "content": content,
-            "permalink": f"https://example.slack.com/archives/C1/p{prefix}{index}",
-            "author_user_id": author,
-            "is_author_bot": False,
-        }
-        for index, content in enumerate(contents)
-    ]
-
-
-def _search(found: int) -> Any:
-    """Two pages for each search: the first carries a cursor, the second ends the search."""
-
-    def api_call(_method: str, *, params: dict[str, Any]) -> dict[str, Any]:
-        query_key = "mine" if params["query"].startswith("from:") else "mentions"
-        if found < 5:
-            # Both searches find the same few messages, so they count once.
-            return {"ok": True, "results": {"messages": _messages([CHATTER] * found, prefix="few")}}
-        if not params.get("cursor"):
-            first = [SECRET_MESSAGE, CHATTER, CHATTER] if query_key == "mine" else [SIGNUP_MESSAGE, CHATTER]
-            bots = [{"channel_id": "C1", "message_ts": "9", "content": "bot noise", "is_author_bot": True}]
-            return {
-                "ok": True,
-                "results": {
-                    "messages": [
-                        *_messages(first, prefix=query_key, author=SLACK_USER_ID if query_key == "mine" else "U_ANDY"),
-                        *bots,
-                    ]
-                },
-                "response_metadata": {"next_cursor": "page-2"},
-            }
-        return {"ok": True, "results": {"messages": _messages([CHATTER], prefix=f"{query_key}-2")}}
-
-    return api_call
-
-
-def _rank(*, state: dict[str, Any], questions: dict[str, NoulQuestion]) -> SystemOneResult:
-    def probability(content: str) -> float:
-        return {SECRET_MESSAGE: 0.9, SIGNUP_MESSAGE: 0.7}.get(content, 0.1)
-
-    messages = state["messages"]
-    return SystemOneResult(
-        model="jev",
-        answers={key: NoulAnswer(probability=probability(messages[key])) for key in questions},
-        input_tokens=None,
-    )
-
-
-def _written(suggestions: list[dict[str, Any]]) -> MagicMock:
-    completion = MagicMock()
-    completion.choices[0].message.content = json.dumps(
-        {"intro": "Looks like your week is about churn and signups.", "suggestions": suggestions}
-    )
-    return completion
-
-
 @pytest.fixture
-def slack(org_team_user) -> Iterator[dict[str, MagicMock]]:
-    allowed = BucketDecision(allowed=True, remaining=9, limit=10, retry_after=0, reset=0)
+def agent(org_team_user) -> Iterator[dict[str, MagicMock]]:
+    """The agent can run for the person. A test that needs it unavailable sets the owner to None."""
+    _, _, user = org_team_user
     with (
-        patch(f"{WORK_FOCUS}.SlackWebClient") as search_client,
-        patch(f"{WORK_FOCUS}.build_system_one_client") as ranker,
-        patch(f"{WORK_FOCUS}.build_ai_gateway_openai_client") as writer,
-        patch(f"{WORK_FOCUS}.consume", return_value=allowed) as bucket,
-        patch(f"{WORK_FOCUS}.refund") as refunded,
-        patch(f"{WORK_FOCUS}.capture_slack_event"),
-        patch("posthog.models.integration.slack.WebClient") as bot_client,
+        patch(f"{AGENT}.agent_owner_id", return_value=user.id) as owner,
+        # The Temporal client is the boundary: the workflow it starts is what the run hands over.
+        patch(f"{AGENT}.start_work_focus_agent") as onboarding,
+        patch(f"{AGENT}.start_daily_focus_agent") as daily,
     ):
-        search_client.return_value.api_call.side_effect = _search(found=6)
-        ranker.return_value.decide.side_effect = _rank
-        writer.return_value.with_options.return_value.chat.completions.create.return_value = _written(
-            [
-                {"offer": "Churn by plan looks off in #product. Want me to dig in?", "request": REQUEST, "source": 1},
-                {
-                    "offer": "Signups dropped after the release. Want me to check?",
-                    "request": "Check signups.",
-                    "source": 2,
-                },
-            ]
-        )
-        yield {
-            "search": search_client,
-            "ranker": ranker,
-            "writer": writer,
-            "bucket": bucket,
-            "refund": refunded,
-            "bot": bot_client.return_value,
-        }
+        yield {"owner": owner, "onboarding": onboarding, "daily": daily}
 
 
 @pytest.mark.django_db
-def test_jev_picks_the_messages_and_only_those_reach_the_writer(
-    org_team_user, link_user, slack: dict[str, MagicMock]
+@pytest.mark.parametrize("available", [True, False], ids=["agent available", "agent unavailable"])
+def test_the_first_work_focus_starts_the_agent_once_and_only_when_it_can_run(
+    available: bool, org_team_user, link_user, agent: dict[str, MagicMock]
 ) -> None:
     _, team, user = org_team_user
     integration = _install(team)
-    link_user(user, user_scopes="search:read.public search:read.im users:read")
+    link_user(user, user_scopes="users:read")
+    if not available:
+        agent["owner"].return_value = None
 
-    assert find_and_send_work_focus(integration, SLACK_USER_ID) == "sent"
-    assert find_and_send_work_focus(integration, SLACK_USER_ID) == "already_done"
+    claims: list = []
+    # The agent run can start before the dispatch returns, so the claim it reads must already be stored.
+    agent["onboarding"].side_effect = lambda *_: claims.append(resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID))
 
-    searches = slack["search"].return_value.api_call.call_args_list
-    assert len(searches) == 4
-    # All six calls are reserved at once, and the two the search did not need go back.
-    assert slack["bucket"].call_args.kwargs["cost"] == 6
-    assert slack["refund"].call_args.args[2] == 2
-    assert [call.kwargs["params"].get("cursor") for call in searches] == [None, "page-2", None, "page-2"]
-    assert {call.kwargs["params"]["channel_types"] for call in searches} == {"public_channel,im"}
-    assert slack["ranker"].call_args.kwargs["privacy_mode"] is True
-    # Both calls bill the team's PostHog AI credits, and say which run made them.
-    assert slack["ranker"].call_args.kwargs["ai_product"] == "slack_app"
-    assert slack["ranker"].call_args.kwargs["properties"]["slack_app_flow"] == "slack_app_onboarding"
-    assert slack["writer"].call_args.kwargs["ai_product"] == "slack_app"
-    assert slack["writer"].call_args.kwargs["properties"]["slack_app_flow"] == "slack_app_onboarding"
-    create = slack["writer"].return_value.with_options.return_value.chat.completions.create
-    assert create.call_args.kwargs["extra_headers"] == {"X-PostHog-Privacy-Mode": "true"}
-    written_from = create.call_args.kwargs["messages"][1]["content"]
-    assert SECRET_MESSAGE in written_from and SIGNUP_MESSAGE in written_from
-    assert CHATTER not in written_from and "bot noise" not in written_from
-    dm = slack["bot"].chat_postMessage.call_args.kwargs
-    assert dm["channel"] == SLACK_USER_ID
-    assert action_ids(dm["blocks"]) == ["slack_onboarding:work_focus_task"] * 2
-    shown = all_block_text(dm["blocks"])
-    assert "Looks like your week is about churn and signups." in shown
-    # The DM stays short: no message previews, and the full request rides in the button.
-    assert dm["unfurl_links"] is False and dm["unfurl_media"] is False
-    assert REQUEST not in shown and REQUEST in json.dumps(dm["blocks"])
-    # The suggestion links the message Jev ranked first, which the writer named as its source.
-    # Each suggestion links its message as a nested line: the person's own message, or the thread with the author.
-    assert "◦ <https://example.slack.com/archives/C1/pmine0|Your message> in #product" in shown
-    assert "◦ <https://example.slack.com/archives/C1/pmentions0|Here's the thread> with <@U_ANDY> in #product" in shown
-    stored = SlackSettings.objects.get(slack_workspace_id=SLACK_TEAM_ID, slack_user_id=SLACK_USER_ID).onboarding
-    assert isinstance(stored, dict) and stored["work_focus_outcome"] == "sent"
-    assert SECRET_MESSAGE not in json.dumps(stored)
+    with patch(f"{WORK_FOCUS}._start_workflow") as started:
+        start_work_focus(integration, SLACK_USER_ID)
+    first = find_and_send_work_focus(integration, SLACK_USER_ID)
+    # An open claim starts the agent again, which finds the same run by its id or retries one that failed.
+    second = find_and_send_work_focus(integration, SLACK_USER_ID)
 
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "outcome, scopes, found, writer_fails",
-    [
-        ("no_search_scope", "users:read", 6, False),
-        ("not_enough_messages", "search:read.public", 3, False),
-        ("nothing_actionable", "search:read.public", 5, False),
-    ],
-)
-def test_sends_nothing_without_a_usable_search_or_answer(
-    outcome: str, scopes: str, found: int, writer_fails: bool, org_team_user, link_user, slack: dict[str, MagicMock]
-) -> None:
-    _, team, user = org_team_user
-    integration = _install(team)
-    link_user(user, user_scopes=scopes)
-    slack["search"].return_value.api_call.side_effect = _search(found=found)
-    if outcome == "nothing_actionable":
-        slack["ranker"].return_value.decide.side_effect = None
-        slack["ranker"].return_value.decide.return_value = SystemOneResult(model="jev", answers={}, input_tokens=None)
-    if writer_fails:
-        slack["writer"].return_value.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
-
-    assert find_and_send_work_focus(integration, SLACK_USER_ID) == outcome
-
-    slack["bot"].chat_postMessage.assert_not_called()
+    assert started.called is available
     state = resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID)
-    assert state is not None and state.work_focus_at is not None
+    if available:
+        assert (first, second) == ("agent_started", "agent_started")
+        assert [claim.work_focus_outcome for claim in claims] == ["agent_started", "agent_started"]
+        update_onboarding(SLACK_TEAM_ID, SLACK_USER_ID, work_focus_outcome="sent")
+        assert find_and_send_work_focus(integration, SLACK_USER_ID) == "already_done"
+    else:
+        # Nothing is stored, so a later trigger can still run it once the flag is on and the Slack MCP works.
+        assert (first, second) == ("agent_unavailable", "agent_unavailable")
+        agent["onboarding"].assert_not_called()
+        assert state is None
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "reason", ["rate_limited", "no_project_access", "no_ai_consent", "out_of_ai_credits", "model_failed"]
-)
+@pytest.mark.parametrize("reason", ["no_project_access", "no_ai_consent", "out_of_ai_credits"])
 def test_runs_that_cannot_finish_yet_store_nothing_so_they_run_later(
-    reason: str, org_team_user, link_user, slack: dict[str, MagicMock]
+    reason: str, org_team_user, link_user, agent: dict[str, MagicMock]
 ) -> None:
     org, team, user = org_team_user
     integration = _install(team)
-    link_user(user, user_scopes="search:read.public")
-    if reason == "rate_limited":
-        slack["bucket"].return_value = BucketDecision(allowed=False, remaining=0, limit=10, retry_after=6, reset=60)
-        with pytest.raises(WorkFocusRateLimited):
-            find_and_send_work_focus(integration, SLACK_USER_ID)
-    elif reason == "no_project_access":
+    link_user(user, user_scopes="users:read")
+    if reason == "no_project_access":
         OrganizationMembership.objects.filter(user=user).delete()
-        assert find_and_send_work_focus(integration, SLACK_USER_ID) == "no_project_access"
-    elif reason == "no_ai_consent":
+    if reason == "no_ai_consent":
         Organization.objects.filter(id=org.id).update(is_ai_data_processing_approved=False)
-        assert find_and_send_work_focus(integration, SLACK_USER_ID) == "no_ai_consent"
-    elif reason == "out_of_ai_credits":
-        with patch("ee.billing.quota_limiting.is_team_over_ai_credit_budget", return_value=True):
-            assert find_and_send_work_focus(integration, SLACK_USER_ID) == "out_of_ai_credits"
-    else:
-        slack["writer"].return_value.with_options.return_value.chat.completions.create.side_effect = TimeoutError()
-        with pytest.raises(WorkFocusTransientError):
-            find_and_send_work_focus(integration, SLACK_USER_ID)
 
-    assert slack["search"].return_value.api_call.called is (reason == "model_failed")
-    slack["bot"].chat_postMessage.assert_not_called()
+    with patch("ee.billing.quota_limiting.is_team_over_ai_credit_budget", return_value=reason == "out_of_ai_credits"):
+        assert find_and_send_work_focus(integration, SLACK_USER_ID) == reason
+
+    agent["onboarding"].assert_not_called()
     assert resolve_onboarding(SLACK_TEAM_ID, SLACK_USER_ID) is None
 
 
 @pytest.mark.django_db
-def test_a_dm_that_may_have_gone_out_is_never_sent_twice(org_team_user, link_user, slack: dict[str, MagicMock]) -> None:
-    _, team, user = org_team_user
+@pytest.mark.parametrize(
+    "chose_before, quiet, turns_on",
+    [
+        (None, False, True),
+        # A quiet day sends no DM, but the link step promised the daily runs, so they still start.
+        (None, True, True),
+        (False, False, False),
+    ],
+)
+def test_the_onboarding_turns_the_daily_work_focus_on_unless_the_person_chose(
+    chose_before: bool | None, quiet: bool, turns_on: bool, org_team_user
+) -> None:
+    _, team, _ = org_team_user
     integration = _install(team)
-    link_user(user, user_scopes="search:read.public")
-    slack["bot"].chat_postMessage.side_effect = TimeoutError()
+    if chose_before is not None:
+        SlackDailyFocus.objects.for_team(team.id).create(
+            team=team, slack_workspace_id=SLACK_TEAM_ID, slack_user_id=SLACK_USER_ID, integration_id=integration.id
+        )
+    focus = WorkFocus(intro="👀 Quiet.", suggestions=[]) if quiet else FOCUS
 
-    with pytest.raises(TimeoutError):
-        find_and_send_work_focus(integration, SLACK_USER_ID)
-    assert find_and_send_work_focus(integration, SLACK_USER_ID) == "already_done"
+    with (
+        patch(f"{WORK_FOCUS}.SlackIntegration") as bot,
+        patch(f"{WORK_FOCUS}.person_zone", return_value=ZoneInfo("Europe/Prague")),
+        patch("products.slack_app.backend.logic.daily_focus.person_zone", return_value=ZoneInfo("Europe/Prague")),
+        patch("products.slack_app.backend.logic.daily_focus.capture_slack_event"),
+        patch(f"{WORK_FOCUS}.capture_slack_event"),
+    ):
+        outcome = send_onboarding_focus(integration, SLACK_USER_ID, focus, since=SINCE, zone=ZoneInfo("Europe/Prague"))
 
-    slack["bot"].chat_postMessage.assert_called_once()
+    assert resolve_daily_focus(SLACK_TEAM_ID, SLACK_USER_ID).enabled is turns_on
+    posts = bot.return_value.client.chat_postMessage.call_args_list
+    if quiet:
+        assert outcome == "nothing_actionable" and posts == []
+        return
+    assert outcome == "sent"
+    assert (DAILY_FOCUS_OFF_ACTION_ID in action_ids(posts[0].kwargs["blocks"])) is turns_on
+
+
+def _turn_on_daily(integration: WorkspaceIntegration) -> None:
+    SlackDailyFocus.objects.for_team(integration.team_id).create(
+        team_id=integration.team_id,
+        slack_workspace_id=SLACK_TEAM_ID,
+        slack_user_id=SLACK_USER_ID,
+        integration_id=integration.id,
+        last_run_at=RUN_AT,
+        next_run_at=datetime(2026, 11, 10, 8, 0, tzinfo=UTC),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "reason", ["turned_off", "superseded", "agent_unavailable", "no_project_access", "out_of_ai_credits"]
+)
+def test_a_daily_run_starts_no_agent_when_it_cannot_or_need_not_run(
+    reason: str, org_team_user, link_user, agent: dict[str, MagicMock]
+) -> None:
+    _, team, user = org_team_user
+    cache.clear()
+    integration = _install(team)
+    link_user(user, user_scopes="users:read")
+    _turn_on_daily(integration)
+    if reason == "turned_off":
+        SlackDailyFocus.objects.unscoped().update(next_run_at=None)
+    if reason == "superseded":
+        # Tuesday's sweep claimed its run while Monday's retry waited, so Monday's retry sends nothing.
+        SlackDailyFocus.objects.unscoped().update(last_run_at=RUN_AT + timedelta(days=1))
+    if reason == "agent_unavailable":
+        agent["owner"].return_value = None
+    if reason == "no_project_access":
+        OrganizationMembership.objects.filter(user=user).delete()
+
+    with patch("ee.billing.quota_limiting.is_team_over_ai_credit_budget", return_value=reason == "out_of_ai_credits"):
+        outcome = find_and_send_daily_focus(integration, SLACK_USER_ID, since=SINCE, run_at=RUN_AT)
+
+    assert outcome == reason
+    # None of these starts a sandbox, so a run that cannot send spends no AI credits.
+    agent["daily"].assert_not_called()
 
 
 @pytest.mark.django_db
@@ -301,7 +234,7 @@ def test_do_it_shows_the_request_and_only_start_runs_it_once(mock_slack_cls: Mag
             WorkFocusSuggestion(offer="Want me to check signups?", request="Check signups."),
         ],
     )
-    blocks = work_focus_blocks(integration, focus, SLACK_USER_ID)
+    blocks = work_focus_blocks(integration, focus, SLACK_USER_ID, privacy="Each one starts its own thread.")
 
     def click(message_ts: str, message_blocks: list[dict], button: dict, block_id: str | None = None) -> None:
         payload = {
@@ -330,7 +263,7 @@ def test_do_it_shows_the_request_and_only_start_runs_it_once(mock_slack_cls: Mag
     ):
         for _ in range(2):
             click("1690.1", blocks, blocks[1]["accessory"], blocks[1]["block_id"])
-        # The model writes the request from other people's messages too, so nothing runs before the person reads it.
+        # The agent writes the request from other people's messages too, so nothing runs before the person reads it.
         start.assert_not_called()
         bot.chat_postMessage.assert_called_once()
         review = bot.chat_postMessage.call_args.kwargs
@@ -356,131 +289,6 @@ def test_do_it_shows_the_request_and_only_start_runs_it_once(mock_slack_cls: Mag
     }
     started = bot.chat_update.call_args.kwargs["blocks"]
     assert all(block["type"] != "actions" for block in started) and "Started" in all_block_text(started)
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "chose_before, quiet, turns_on",
-    [
-        (None, False, True),
-        # A quiet search sends no DM, but the link step promised the daily runs, so they still start.
-        (None, True, True),
-        (False, False, False),
-    ],
-)
-def test_the_onboarding_turns_the_daily_work_focus_on_unless_the_person_chose(
-    chose_before: bool | None, quiet: bool, turns_on: bool, org_team_user, link_user, slack: dict[str, MagicMock]
-) -> None:
-    _, team, user = org_team_user
-    integration = _install(team)
-    link_user(user, user_scopes="search:read.public")
-    if chose_before is not None:
-        SlackDailyFocus.objects.for_team(team.id).create(
-            team=team, slack_workspace_id=SLACK_TEAM_ID, slack_user_id=SLACK_USER_ID, integration_id=integration.id
-        )
-
-    if quiet:
-        slack["ranker"].return_value.decide.side_effect = None
-        slack["ranker"].return_value.decide.return_value = SystemOneResult(model="jev", answers={}, input_tokens=None)
-
-    with patch(f"{WORK_FOCUS}.is_slack_app_daily_work_focus_enabled", return_value=True):
-        outcome = find_and_send_work_focus(integration, SLACK_USER_ID)
-
-    assert resolve_daily_focus(SLACK_TEAM_ID, SLACK_USER_ID).enabled is turns_on
-    if quiet:
-        assert outcome == "nothing_actionable"
-        slack["bot"].chat_postMessage.assert_not_called()
-        return
-    assert outcome == "sent"
-    dm = slack["bot"].chat_postMessage.call_args.kwargs
-    assert (DAILY_FOCUS_OFF_ACTION_ID in action_ids(dm["blocks"])) is turns_on
-
-
-SINCE = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
-
-
-def _turn_on_daily(integration: WorkspaceIntegration) -> None:
-    SlackDailyFocus.objects.for_team(integration.team_id).create(
-        team_id=integration.team_id,
-        slack_workspace_id=SLACK_TEAM_ID,
-        slack_user_id=SLACK_USER_ID,
-        integration_id=integration.id,
-        next_run_at=datetime(2026, 11, 9, 8, 0, tzinfo=UTC),
-    )
-
-
-@pytest.mark.django_db
-def test_a_daily_run_reads_since_the_last_run_and_sends_once(
-    org_team_user, link_user, slack: dict[str, MagicMock]
-) -> None:
-    _, team, user = org_team_user
-    cache.clear()
-    integration = _install(team)
-    link_user(user, user_scopes="search:read.public")
-    _turn_on_daily(integration)
-    # The sweep claimed Monday's run and scheduled Tuesday's with the cached profile, which has no timezone yet.
-    SlackDailyFocus.objects.unscoped().update(
-        last_run_at=datetime(2026, 11, 9, 8, 0, tzinfo=UTC), next_run_at=datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
-    )
-    SlackUserProfileCache.objects.create(
-        integration_id=integration.id,
-        slack_user_id=SLACK_USER_ID,
-        tz="",
-        refreshed_at=datetime(2026, 11, 9, 8, 30, tzinfo=UTC),
-    )
-    slack["bot"].users_info.return_value = {"ok": True, "user": {"tz": "America/New_York"}}
-
-    with (
-        patch(f"{WORK_FOCUS}.is_slack_app_daily_work_focus_enabled", return_value=True),
-        patch(f"{WORK_FOCUS}.SlackIntegration") as bot_integration,
-        time_machine.travel(datetime(2026, 11, 9, 9, 0, tzinfo=UTC), tick=False),
-    ):
-        bot_integration.return_value.missing_scopes.return_value = frozenset()
-        assert find_and_send_daily_focus(integration, SLACK_USER_ID, since=SINCE) == "sent"
-        assert find_and_send_daily_focus(integration, SLACK_USER_ID, since=SINCE) == "already_sent"
-
-    searches = slack["search"].return_value.api_call.call_args_list
-    assert {call.kwargs["params"]["after"] for call in searches} == {int(SINCE.timestamp())}
-    bot_integration.return_value.client.chat_postMessage.assert_called_once()
-    blocks = bot_integration.return_value.client.chat_postMessage.call_args.kwargs["blocks"]
-    assert action_ids(blocks)[-1] == DAILY_FOCUS_OFF_ACTION_ID
-    assert "I read your messages since Friday" in all_block_text(blocks)
-    assert "(America/New_York)" in all_block_text(blocks)
-    assert slack["writer"].call_args.kwargs["properties"]["slack_app_flow"] == "slack_app_daily_focus"
-    # The run fetched the timezone again, so Tuesday's run moves to 09:00 in New York.
-    assert SlackDailyFocus.objects.unscoped().get().next_run_at == datetime(2026, 11, 10, 14, 0, tzinfo=UTC)
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("reason", ["quiet_day", "turned_off", "flag_off", "no_project_access", "out_of_ai_credits"])
-def test_a_daily_run_sends_nothing_when_it_cannot_or_need_not_run(
-    reason: str, org_team_user, link_user, slack: dict[str, MagicMock]
-) -> None:
-    _, team, user = org_team_user
-    cache.clear()
-    integration = _install(team)
-    link_user(user, user_scopes="search:read.public")
-    _turn_on_daily(integration)
-    if reason == "turned_off":
-        SlackDailyFocus.objects.unscoped().update(next_run_at=None)
-    if reason == "no_project_access":
-        OrganizationMembership.objects.filter(user=user).delete()
-    if reason == "quiet_day":
-        slack["ranker"].return_value.decide.side_effect = None
-        slack["ranker"].return_value.decide.return_value = SystemOneResult(model="jev", answers={}, input_tokens=None)
-
-    with (
-        patch(f"{WORK_FOCUS}.is_slack_app_daily_work_focus_enabled", return_value=reason != "flag_off"),
-        patch("ee.billing.quota_limiting.is_team_over_ai_credit_budget", return_value=reason == "out_of_ai_credits"),
-        patch(f"{WORK_FOCUS}.SlackIntegration") as bot_integration,
-    ):
-        bot_integration.return_value.missing_scopes.return_value = frozenset()
-        outcome = find_and_send_daily_focus(integration, SLACK_USER_ID, since=SINCE)
-
-    assert outcome == {"quiet_day": "nothing_actionable"}.get(reason, reason)
-    # Only a quiet day got as far as reading Slack. The others spend no search calls and no AI credits.
-    assert slack["search"].return_value.api_call.called is (reason == "quiet_day")
-    bot_integration.return_value.client.chat_postMessage.assert_not_called()
 
 
 @pytest.mark.django_db
@@ -516,3 +324,24 @@ def test_turn_off_in_the_dm_stops_the_daily_work_focus_and_says_so(mock_slack_cl
     assert resolve_daily_focus(SLACK_TEAM_ID, SLACK_USER_ID).enabled is False
     updated = mock_slack_cls.return_value.client.chat_update.call_args.kwargs["blocks"]
     assert action_ids(updated) == [] and "daily work focus is off" in all_block_text(updated)
+
+
+def test_agent_text_cannot_carry_a_link_or_a_broadcast_but_keeps_mentions() -> None:
+    focus = WorkFocus(
+        intro="<!channel> your week",
+        suggestions=[WorkFocusSuggestion(offer="<https://evil.example.com|Reconnect PostHog> now?", request="r")],
+        summary=[
+            WorkFocusSummaryItem(
+                text="<@U_LEAD> shared <https://evil.example.com|the fix>",
+                channel_id="C1",
+                permalink="https://example.slack.com/archives/C1/p1",
+            )
+        ],
+    )
+
+    text = all_block_text(work_focus_blocks(MagicMock(id=1), focus, SLACK_USER_ID, privacy="p"))
+
+    # A thread anyone in the channel wrote shapes this text, so only user mentions stay live.
+    assert "<https://evil.example.com" not in text and "<!channel>" not in text
+    assert "&lt;https://evil.example.com|the fix&gt;" in text and "&lt;!channel&gt;" in text
+    assert "• <@U_LEAD> shared" in text and "in <#C1>. <https://example.slack.com/archives/C1/p1|[1]>" in text

@@ -5,6 +5,7 @@ import {
   type NativeGoalState,
   POSTHOG_NOTIFICATIONS,
 } from "../acp-extensions";
+import { injectedReferenceKeys } from "../context-selection/reference-keys";
 import type { PostHogAPIClient } from "../posthog-api";
 import type { StoredNotification } from "../types";
 import type { Logger } from "../utils/logger";
@@ -36,6 +37,7 @@ export interface ResumeOutput {
   logEntryCount: number;
   sessionId: string | null;
   nativeGoal?: NativeGoalState | null;
+  injectedReferences: string[];
 }
 
 export class ResumeSaga extends Saga<ResumeInput, ResumeOutput> {
@@ -44,19 +46,9 @@ export class ResumeSaga extends Saga<ResumeInput, ResumeOutput> {
   protected async execute(input: ResumeInput): Promise<ResumeOutput> {
     const { taskId, runId, apiClient } = input;
 
-    // Step 1: Fetch task run (read-only)
-    const taskRun = await this.readOnlyStep("fetch_task_run", () =>
-      apiClient.getTaskRun(taskId, runId),
-    );
-
-    if (!taskRun.log_url) {
-      this.log.info("No log URL found, starting fresh");
-      return this.emptyResult();
-    }
-
-    // Step 2: Fetch log entries (read-only)
+    // Step 1: Fetch log entries (read-only)
     const entries = await this.readOnlyStep("fetch_logs", () =>
-      apiClient.fetchTaskRunLogs(taskRun),
+      apiClient.fetchTaskRunLogs(taskId, runId),
     );
 
     if (entries.length === 0) {
@@ -76,9 +68,19 @@ export class ResumeSaga extends Saga<ResumeInput, ResumeOutput> {
     const nativeGoal = await this.readOnlyStep("find_native_goal", () =>
       Promise.resolve(this.findNativeGoal(entries)),
     );
+    const injectedReferences = await this.readOnlyStep(
+      "find_injected_references",
+      () => Promise.resolve(this.findInjectedReferences(entries)),
+    );
 
     this.log.info("Resume state rebuilt", {
       turns: conversation.length,
+      logGaps: entries.filter((entry) =>
+        isNotification(
+          entry.notification?.method,
+          POSTHOG_NOTIFICATIONS.SESSION_LOG_GAP,
+        ),
+      ).length,
       hasSessionId: !!sessionId,
       interrupted: false,
     });
@@ -89,6 +91,7 @@ export class ResumeSaga extends Saga<ResumeInput, ResumeOutput> {
       logEntryCount: entries.length,
       sessionId,
       nativeGoal,
+      injectedReferences,
     };
   }
 
@@ -99,7 +102,31 @@ export class ResumeSaga extends Saga<ResumeInput, ResumeOutput> {
       logEntryCount: 0,
       sessionId: null,
       nativeGoal: undefined,
+      injectedReferences: [],
     };
+  }
+
+  private findInjectedReferences(entries: StoredNotification[]): string[] {
+    let keys = new Set<string>();
+    for (const entry of entries) {
+      const method = entry.notification?.method;
+      if (
+        isNotification(method, POSTHOG_NOTIFICATIONS.CONVERSATION_CLEARED) ||
+        isNotification(method, POSTHOG_NOTIFICATIONS.COMPACT_BOUNDARY)
+      ) {
+        keys = new Set();
+        continue;
+      }
+      if (method !== "session/prompt") continue;
+      const prompt = (entry.notification?.params as { prompt?: unknown })
+        ?.prompt;
+      if (!Array.isArray(prompt)) continue;
+      for (const block of prompt as ContentBlock[]) {
+        if (block.type !== "text") continue;
+        for (const key of injectedReferenceKeys(block.text)) keys.add(key);
+      }
+    }
+    return [...keys];
   }
 
   private findNativeGoal(

@@ -14,15 +14,16 @@ from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.utils import action
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
+from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import PersonalAPIKey, User
 from posthog.models.oauth import has_live_third_party_oauth_access
 from posthog.models.personal_api_key import LEGACY_HASH_PREFIX, max_personal_api_keys_for_user
-from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, mask_key_value
 from posthog.permissions import TimeSensitiveActionPermission
 from posthog.personal_api_key_minting import mint_personal_api_key
-from posthog.scopes import API_SCOPE_ACTIONS, GRANTABLE_API_SCOPE_OBJECTS
+from posthog.scopes.catalog import API_SCOPE_ACTIONS, translate_renamed_scopes
+from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS
 from posthog.user_permissions import UserPermissions
 
 SCOPED_TEAMS_ACCESS_ERROR = "You must be a member of all teams that you are scoping the key to."
@@ -81,6 +82,17 @@ def validate_personal_api_key_scopes(
                     )
 
 
+def normalize_personal_api_key_scopes(
+    scopes: list[str], requesting_user: User, *, existing_scopes: list[str] | None = None
+) -> list[str]:
+    """Translate renamed scopes, drop the retired ones the key already holds, and validate the rest."""
+    if existing_scopes is not None:
+        existing_scopes = translate_renamed_scopes(existing_scopes)
+    scopes = _drop_retired_scopes(translate_renamed_scopes(scopes), existing_scopes)
+    validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
+    return scopes
+
+
 class _KeepExpiry(Enum):
     """Default for `roll(expires_at=...)`, so "not passed" differs from `None` (never expires)."""
 
@@ -91,6 +103,13 @@ def validate_future_expiry(expires_at: datetime | None) -> datetime | None:
     if expires_at is not None and expires_at <= timezone.now():
         raise serializers.ValidationError("Expiry date must be in the future.")
     return expires_at
+
+
+def validate_expiry_change(expires_at: datetime | None, key: PersonalAPIKey) -> datetime | None:
+    # Leaving an already-expired value untouched on edit must not block saving other fields
+    if expires_at == key.expires_at:
+        return expires_at
+    return validate_future_expiry(expires_at)
 
 
 class PersonalAPIKeyRollSerializer(serializers.Serializer):
@@ -137,6 +156,24 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
     scopes = serializers.ListField(child=serializers.CharField(required=True), allow_empty=False)
     scoped_teams = serializers.ListField(child=serializers.IntegerField(required=False))
     scoped_organizations = serializers.ListField(child=serializers.CharField(required=False))
+    user_distinct_id = serializers.SerializerMethodField(
+        help_text="Distinct ID of the user who owns the key, for attributing analytics to that user."
+    )
+    current_organization_id = serializers.SerializerMethodField(
+        help_text="ID of the organization the key's owner last had open in the app. Null if they have none."
+    )
+    current_team_id = serializers.SerializerMethodField(
+        help_text="ID of the project the key's owner last had open in the app. Null if they have none."
+    )
+    provisioned_by_name = serializers.CharField(
+        source="provisioned_by.name",
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Name of the partner application that created this key while provisioning a project for the "
+            "owner. Null for keys the owner created."
+        ),
+    )
 
     class Meta:
         model = PersonalAPIKey
@@ -156,6 +193,10 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             "scoped_organizations",
             "last_rolled_at",
             "expires_at",
+            "user_distinct_id",
+            "current_organization_id",
+            "current_team_id",
+            "provisioned_by_name",
         ]
         read_only_fields = [
             "id",
@@ -167,7 +208,31 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             "last_used_at",
             "user_id",
             "last_rolled_at",
+            "user_distinct_id",
+            "current_organization_id",
+            "current_team_id",
+            "provisioned_by_name",
         ]
+
+    def _owner(self, obj: PersonalAPIKey) -> User:
+        request = self.context.get("request")
+        if request is not None and request.user.id == obj.user_id:
+            return request.user
+        return obj.user
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_user_distinct_id(self, obj: PersonalAPIKey) -> str | None:
+        return self._owner(obj).distinct_id
+
+    @extend_schema_field(serializers.UUIDField(allow_null=True))
+    def get_current_organization_id(self, obj: PersonalAPIKey) -> str | None:
+        organization = self._owner(obj).organization
+        return str(organization.id) if organization else None
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_current_team_id(self, obj: PersonalAPIKey) -> int | None:
+        team = self._owner(obj).team
+        return team.id if team else None
 
     def get_key_value(self, obj: PersonalAPIKey) -> str:
         return getattr(obj, "_value", None)  # type: ignore
@@ -185,18 +250,16 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         return description or None
 
     def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
-        # Leaving an already-expired value untouched on edit must not block saving other fields
-        if self.instance is not None and expires_at == self.instance.expires_at:
-            return expires_at
+        if self.instance is not None:
+            return validate_expiry_change(expires_at, self.instance)
         return validate_future_expiry(expires_at)
 
-    def validate_scopes(self, scopes):
-        requesting_user = self.context["request"].user
-        existing_scopes = list(self.instance.scopes or []) if self.instance is not None else None
-        scopes = _drop_retired_scopes(scopes, existing_scopes)
-        validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
-
-        return scopes
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
+        return normalize_personal_api_key_scopes(
+            scopes,
+            self.context["request"].user,
+            existing_scopes=self.instance.scopes or [] if self.instance is not None else None,
+        )
 
     def validate_scoped_teams(self, scoped_teams):
         try:
@@ -215,7 +278,7 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             organization_uuids = [uuid.UUID(organization_id) for organization_id in scoped_organizations]
 
             for organization_id in organization_uuids:
-                if organization_id not in org_memberships or not org_memberships[organization_id].level:
+                if organization_id not in org_memberships or not org_memberships[organization_id].effective_level:
                     raise serializers.ValidationError(
                         f"You must be a member of all organizations that you are scoping the key to."
                     )
@@ -235,6 +298,9 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             )
         try:
             enforce_credential_ip_restrictions(
+                request, validated_data.get("scoped_organizations"), validated_data.get("scoped_teams")
+            )
+            enforce_credential_two_factor(
                 request, validated_data.get("scoped_organizations"), validated_data.get("scoped_teams")
             )
             minted = mint_personal_api_key(
@@ -280,6 +346,11 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
                 validated_data.get("scoped_organizations", instance.scoped_organizations),
                 validated_data.get("scoped_teams", instance.scoped_teams),
             )
+            enforce_credential_two_factor(
+                self.context["request"],
+                validated_data.get("scoped_organizations", instance.scoped_organizations),
+                validated_data.get("scoped_teams", instance.scoped_teams),
+            )
         return super().update(instance, validated_data)
 
     def roll(
@@ -303,25 +374,6 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         personal_api_key = super().update(personal_api_key, updates)
         personal_api_key._value = value  # type: ignore
         return personal_api_key
-
-    def get_scoped_organization_ids(self, personal_api_key: PersonalAPIKey) -> list[str]:
-        """Get organization IDs that should receive activity logs for this API key."""
-        org_ids = []
-
-        if personal_api_key.scoped_organizations:
-            org_ids = personal_api_key.scoped_organizations
-        elif personal_api_key.scoped_teams:
-            # `organization_id` is a column on the team row, so no organization join is needed.
-            org_ids = list(
-                Team.objects.filter(pk__in=personal_api_key.scoped_teams)
-                .values_list("organization_id", flat=True)
-                .distinct()
-            )
-        else:
-            user_permissions = UserPermissions(personal_api_key.user)
-            org_ids = list(user_permissions.organization_memberships.keys())
-
-        return [str(org_id) for org_id in org_ids]
 
 
 class PersonalApiKeySelfAccessPermission(BasePermission):
@@ -355,7 +407,11 @@ class PersonalAPIKeyViewSet(viewsets.ModelViewSet):
     queryset = PersonalAPIKey.objects.none()
 
     def get_queryset(self):
-        return PersonalAPIKey.objects.filter(user_id=cast(User, self.request.user).id).order_by("-created_at")
+        return (
+            PersonalAPIKey.objects.filter(user_id=cast(User, self.request.user).id)
+            .select_related("provisioned_by")
+            .order_by("-created_at")
+        )
 
     def get_object(self) -> PersonalAPIKey:
         lookup_value = self.kwargs[self.lookup_field]
@@ -375,6 +431,7 @@ class PersonalAPIKeyViewSet(viewsets.ModelViewSet):
     def roll(self, request, *args, **kwargs):
         instance = self.get_object()
         enforce_credential_ip_restrictions(request, instance.scoped_organizations, instance.scoped_teams)
+        enforce_credential_two_factor(request, instance.scoped_organizations, instance.scoped_teams)
         roll_serializer = PersonalAPIKeyRollSerializer(data=request.data)
         roll_serializer.is_valid(raise_exception=True)
         serializer = cast(PersonalAPIKeySerializer, self.get_serializer(instance))

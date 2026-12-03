@@ -4,12 +4,13 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/logs/api'
 import hooks_logsGroupBy from '@/tools/logs/groupByRedactionHooks'
+import hooks_queryLogs from '@/tools/logs/queryLogsHooks'
 import hooks_logsAttributeValuesList from '@/tools/logs/redactCredentialsHooks'
+import hooks_logsContext from '@/tools/logs/redactCredentialsHooks'
 import hooks_logsFacetValuesCreate from '@/tools/logs/redactCredentialsHooks'
 import hooks_logsImpact from '@/tools/logs/redactCredentialsHooks'
 import hooks_logsPatterns from '@/tools/logs/redactCredentialsHooks'
 import hooks_logsPatternsDiff from '@/tools/logs/redactCredentialsHooks'
-import hooks_queryLogs from '@/tools/logs/redactCredentialsHooks'
 import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
 import { withPostHogUrl, pickResponseFields, omitResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
@@ -64,6 +65,12 @@ const logsAlertsCreate = (): ToolBase<ReturnType<typeof LogsAlertsCreateSchema>,
         if (params.labels !== undefined) {
             body['labels'] = params.labels
         }
+        if (params.annotations !== undefined) {
+            body['annotations'] = params.annotations
+        }
+        if (params.send_resolved !== undefined) {
+            body['send_resolved'] = params.send_resolved
+        }
         const result = await context.api.request<Schemas.LogsAlertConfiguration>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/alerts/`,
@@ -86,6 +93,8 @@ const logsAlertsCreate = (): ToolBase<ReturnType<typeof LogsAlertsCreateSchema>,
             'snooze_until',
             'grouping',
             'labels',
+            'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',
@@ -134,7 +143,7 @@ const LogsAlertsDestinationsCreateSchema = () => {
 
 const logsAlertsDestinationsCreate = (): ToolBase<
     ReturnType<typeof LogsAlertsDestinationsCreateSchema>,
-    Schemas.LogsAlertDestinationResponse
+    Schemas.LogsAlertCreatedDestinationResponse
 > => ({
     name: 'logs-alerts-destinations-create',
     schema: LogsAlertsDestinationsCreateSchema(),
@@ -165,12 +174,12 @@ const logsAlertsDestinationsCreate = (): ToolBase<
         if (params.pagerduty_region !== undefined) {
             body['pagerduty_region'] = params.pagerduty_region
         }
-        const result = await context.api.request<Schemas.LogsAlertDestinationResponse>({
+        const result = await context.api.request<Schemas.LogsAlertCreatedDestinationResponse>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/alerts/${encodeURIComponent(String(params.id))}/destinations/`,
             body,
         })
-        const filtered = pickResponseFields(result, ['hog_function_ids']) as typeof result
+        const filtered = pickResponseFields(result, ['id', 'hog_function_ids']) as typeof result
         return filtered
     },
 })
@@ -194,6 +203,9 @@ const logsAlertsDestinationsDeleteCreate = (): ToolBase<
         const body: Record<string, unknown> = {}
         if (params.hog_function_ids !== undefined) {
             body['hog_function_ids'] = params.hog_function_ids
+        }
+        if (params.destination_ids !== undefined) {
+            body['destination_ids'] = params.destination_ids
         }
         const result = await context.api.request<unknown>({
             method: 'POST',
@@ -300,6 +312,8 @@ const logsAlertsList = (): ToolBase<
                     'schedule_restriction',
                     'grouping',
                     'labels',
+                    'annotations',
+                    'send_resolved',
                     'platform_owned',
                     'created_at',
                     'updated_at',
@@ -364,6 +378,12 @@ const logsAlertsPartialUpdate = (): ToolBase<
         if (params.labels !== undefined) {
             body['labels'] = params.labels
         }
+        if (params.annotations !== undefined) {
+            body['annotations'] = params.annotations
+        }
+        if (params.send_resolved !== undefined) {
+            body['send_resolved'] = params.send_resolved
+        }
         const result = await context.api.request<Schemas.LogsAlertConfiguration>({
             method: 'PATCH',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/alerts/${encodeURIComponent(String(params.id))}/`,
@@ -386,6 +406,8 @@ const logsAlertsPartialUpdate = (): ToolBase<
             'snooze_until',
             'grouping',
             'labels',
+            'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',
@@ -433,6 +455,8 @@ const logsAlertsRetrieve = (): ToolBase<
             'snooze_until',
             'grouping',
             'labels',
+            'annotations',
+            'send_resolved',
             'platform_owned',
             'next_check_at',
             'last_notified_at',
@@ -630,6 +654,32 @@ const logsAttributesList = (): ToolBase<
         const filtered = pickResponseFields(result, ['results', 'count']) as typeof result
         return filtered
     },
+})
+
+const LogsContextSchema = () => {
+    const LogsContextCreateBody = orvalSchemas.LogsContextCreateBody()
+    return LogsContextCreateBody
+}
+
+const logsContext = (): ToolBase<ReturnType<typeof LogsContextSchema>, Schemas.LogsContextResponse> => ({
+    name: 'logs-context',
+    schema: LogsContextSchema(),
+    handler: withToolHooks(
+        hooks_logsContext,
+        async (context: Context, params: z.infer<ReturnType<typeof LogsContextSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const body: Record<string, unknown> = {}
+            if (params.query !== undefined) {
+                body['query'] = params.query
+            }
+            const result = await context.api.request<Schemas.LogsContextResponse>({
+                method: 'POST',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/context/`,
+                body: await transformRequestBody(hooks_logsContext, context, params, body),
+            })
+            return result
+        }
+    ),
 })
 
 const LogsCountSchema = () => {
@@ -919,7 +969,13 @@ const queryLogs = (): ToolBase<ReturnType<typeof QueryLogsSchema>, Schemas._Logs
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/logs/query/`,
                 body: await transformRequestBody(hooks_queryLogs, context, params, body),
             })
-            const filtered = pickResponseFields(result, ['results']) as typeof result
+            const filtered = pickResponseFields(result, [
+                'results',
+                'columns',
+                'hasMore',
+                'nextCursor',
+                'next',
+            ]) as typeof result
             return filtered
         }
     ),
@@ -939,6 +995,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'logs-anomalies-series-bands': logsAnomaliesSeriesBands,
     'logs-attribute-values-list': logsAttributeValuesList,
     'logs-attributes-list': logsAttributesList,
+    'logs-context': logsContext,
     'logs-count': logsCount,
     'logs-count-ranges': logsCountRanges,
     'logs-facet-values-create': logsFacetValuesCreate,

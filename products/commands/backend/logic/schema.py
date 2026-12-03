@@ -15,6 +15,11 @@ Grammar:
 - Comment text is never split with `shlex`, because apostrophes and unbalanced quotes are normal
   in prose.
 
+A GitHub App, such as a coding agent, can post a comment with a person's token. Such a comment runs
+only a command that sets `accepts_app_authored`, and only with arguments marked `trusted_from_app`.
+Free text is not trusted from an app by default, because the app could pass its own words to another
+agent or to Slack as the person's instruction.
+
 This module stays free of Django and of other products, because the projection renderer loads it
 outside Django.
 """
@@ -27,9 +32,9 @@ from collections.abc import Collection, Mapping
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from posthog.dataclasses import frozen
-from posthog.scopes import APIScopeObject
+from posthog.scopes.catalog import APIScopeObject
 
-from .commands import SUBJECT_NAMES, SubjectKind
+from .commands import SUBJECT_NAMES, ChannelName, SubjectKind
 
 SCHEMA_VERSION = 1
 
@@ -44,6 +49,7 @@ OptionKind = Literal["flag", "value"]
 _ROLE = "github_command_role"
 _HELP = "github_command_help"
 _REQUIRED = "github_command_required"
+_TRUSTED_FROM_APP = "github_command_trusted_from_app"
 _NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _VERB_RE = re.compile(r"[a-z][a-z0-9-]*")
 _TOKEN_RE = re.compile(r"\S+")
@@ -51,19 +57,27 @@ _END_OF_OPTIONS = "--"
 _DASHED_OPTION_RE = re.compile(r"^[\u2013\u2014](?=[a-z])")
 
 
-def flag(help: str) -> Any:
+def flag(help: str, *, trusted_from_app: bool = True) -> Any:
     """A boolean option, off unless the comment names it."""
-    return dataclasses.field(default=False, metadata={_ROLE: "flag", _HELP: help})
+    return dataclasses.field(default=False, metadata={_ROLE: "flag", _HELP: help, _TRUSTED_FROM_APP: trusted_from_app})
 
 
-def option(help: str, *, default: str | None = None) -> Any:
-    """An option that takes one value. Annotate the field as `Literal[...]` to limit the values."""
-    return dataclasses.field(default=default, metadata={_ROLE: "value", _HELP: help})
+def option(help: str, *, default: str | None = None, trusted_from_app: bool = False) -> Any:
+    """An option that takes one value. Annotate the field as `Literal[...]` to limit the values.
+
+    Untrusted from apps by default, like `text()`, because a value can carry an agent's own words.
+    """
+    return dataclasses.field(
+        default=default, metadata={_ROLE: "value", _HELP: help, _TRUSTED_FROM_APP: trusted_from_app}
+    )
 
 
-def text(help: str, *, required: bool = False) -> Any:
+def text(help: str, *, required: bool = False, trusted_from_app: bool = False) -> Any:
     """The free text after the options, kept as typed. A command has at most one."""
-    return dataclasses.field(default="", metadata={_ROLE: "text", _HELP: help, _REQUIRED: required})
+    return dataclasses.field(
+        default="",
+        metadata={_ROLE: "text", _HELP: help, _REQUIRED: required, _TRUSTED_FROM_APP: trusted_from_app},
+    )
 
 
 def sanitize_argument(raw: str) -> str:
@@ -80,7 +94,13 @@ def sanitize_argument(raw: str) -> str:
 
 @frozen
 class StampArgs:
-    pass
+    allow_broadcast: bool = flag(
+        "Also ask people in the repository's Slack channel to review if Stamphog doesn't approve.",
+        trusted_from_app=False,
+    )
+    note: str = text(
+        "A note for the people you ask, with `--allow-broadcast`. Slack only, because pull request comments are public."
+    )
 
 
 @frozen
@@ -103,12 +123,21 @@ class DocsArgs:
 
 @frozen
 class LoopArgs:
-    name: str = text("The loop's name.", required=True)
+    # The name only picks one of the requester's own loops, so it carries no instruction.
+    name: str = text("The loop's name.", required=True, trusted_from_app=True)
 
 
 @frozen
 class ResolveArgs:
     pass
+
+
+@frozen
+class RecreateArgs:
+    enqueue: bool = flag(
+        "Also submit the new pull request to the merge queue, when the repository has Trunk's label.",
+        trusted_from_app=False,
+    )
 
 
 @frozen
@@ -129,6 +158,7 @@ class OptionGrammar:
     choices: tuple[str, ...] | None
     default: bool | str | None
     help: str
+    trusted_from_app: bool
 
 
 @frozen
@@ -136,6 +166,7 @@ class TextGrammar:
     name: str
     required: bool
     help: str
+    trusted_from_app: bool
 
 
 @frozen
@@ -193,6 +224,7 @@ def _option_grammar(field: dataclasses.Field[Any], annotation: object, role: str
             choices=None,
             default=False,
             help=field.metadata[_HELP],
+            trusted_from_app=field.metadata[_TRUSTED_FROM_APP],
         )
     value_type, optional = _without_none(annotation)
     choices = _choices(value_type)
@@ -212,6 +244,7 @@ def _option_grammar(field: dataclasses.Field[Any], annotation: object, role: str
         choices=choices,
         default=default,
         help=field.metadata[_HELP],
+        trusted_from_app=field.metadata[_TRUSTED_FROM_APP],
     )
 
 
@@ -237,7 +270,12 @@ def derive_grammar(args_class: type) -> Grammar:
             if annotation is not str:
                 raise ValueError(f"Text field `{field.name}` must be a str")
             text_fields.append(
-                TextGrammar(name=field.name, required=field.metadata[_REQUIRED], help=field.metadata[_HELP])
+                TextGrammar(
+                    name=field.name,
+                    required=field.metadata[_REQUIRED],
+                    help=field.metadata[_HELP],
+                    trusted_from_app=field.metadata[_TRUSTED_FROM_APP],
+                )
             )
         else:
             options.append(_option_grammar(field, annotation, role))
@@ -260,6 +298,10 @@ class CommandDeclaration[A]:
     # must refuse forks; only a command that reads nothing from the head may allow them.
     allows_forks: bool = False
     pull_request_states: tuple[str, ...] = ("open",)
+    channels: tuple[ChannelName, ...] = get_args(ChannelName)
+    # Whether a comment a GitHub App posted with a person's token may run the command. Leave it off
+    # when the command's main argument is free text, which the app could write as the person.
+    accepts_app_authored: bool = False
 
     def __post_init__(self) -> None:
         for verb in (self.verb, *self.aliases):
@@ -273,7 +315,8 @@ REVIEW = CommandDeclaration(
     summary="Start a Standard review of this pull request.",
     args=ReviewArgs,
     dispatches_to="PostHog Review",
-    access=ResourceAccess(resource="review_hog", level="editor"),
+    access=ResourceAccess(resource="code_review", level="editor"),
+    accepts_app_authored=True,
 )
 STAMP = CommandDeclaration(
     verb="stamp",
@@ -281,7 +324,8 @@ STAMP = CommandDeclaration(
     args=StampArgs,
     dispatches_to="Stamphog",
     aliases=("approve",),
-    access=ResourceAccess(resource="stamphog", level="editor"),
+    access=ResourceAccess(resource="code_review_approval", level="editor"),
+    accepts_app_authored=True,
 )
 QA = CommandDeclaration(
     verb="qa",
@@ -296,6 +340,7 @@ LOOP = CommandDeclaration(
     args=LoopArgs,
     dispatches_to="Loops",
     access=ResourceAccess(resource="loop", level="editor"),
+    accepts_app_authored=True,
 )
 RESOLVE = CommandDeclaration(
     verb="resolve",
@@ -304,6 +349,7 @@ RESOLVE = CommandDeclaration(
     dispatches_to="Error tracking",
     access=ResourceAccess(resource="error_tracking", level="editor"),
     subject_kinds=("error_tracking_issue",),
+    accepts_app_authored=True,
 )
 ASSIGN = CommandDeclaration(
     verb="assign",
@@ -312,6 +358,7 @@ ASSIGN = CommandDeclaration(
     dispatches_to="Error tracking",
     access=ResourceAccess(resource="error_tracking", level="editor"),
     subject_kinds=("error_tracking_issue",),
+    accepts_app_authored=True,
 )
 DOCS = CommandDeclaration(
     verb="docs",
@@ -321,6 +368,16 @@ DOCS = CommandDeclaration(
     access=ResourceAccess(resource="task", level="editor"),
     pull_request_states=("merged",),
 )
+RECREATE = CommandDeclaration(
+    verb="recreate",
+    summary="Re-create this approved fork pull request on a branch in this repository, so CI runs on it.",
+    args=RecreateArgs,
+    dispatches_to="PostHog Review",
+    access=ResourceAccess(resource="code_review", level="editor"),
+    allows_forks=True,
+    channels=("github",),
+    accepts_app_authored=True,
+)
 # Answered by dispatch itself: it needs no PostHog account, project or pull request state.
 HELP = CommandDeclaration(
     verb=HELP_VERB,
@@ -329,9 +386,19 @@ HELP = CommandDeclaration(
     dispatches_to=None,
     allows_forks=True,
     subject_kinds=get_args(SubjectKind),
+    accepts_app_authored=True,
 )
 
-COMMAND_DECLARATIONS: tuple[CommandDeclaration[Any], ...] = (REVIEW, STAMP, QA, DOCS, LOOP, RESOLVE, ASSIGN)
+COMMAND_DECLARATIONS: tuple[CommandDeclaration[Any], ...] = (
+    REVIEW,
+    STAMP,
+    RECREATE,
+    QA,
+    DOCS,
+    LOOP,
+    RESOLVE,
+    ASSIGN,
+)
 
 
 def _canonical_verbs(declarations: tuple[CommandDeclaration[Any], ...]) -> Mapping[str, str]:
@@ -412,6 +479,20 @@ def parse_arguments[A](declaration: CommandDeclaration[A], raw: str) -> A | Argu
     return declaration.args(**values)
 
 
+def argument_refused_from_app[A](declaration: CommandDeclaration[A], args: A) -> str | None:
+    """The first argument the comment set that an app may not pass, as usage shows it, or None.
+
+    The name comes from the declaration, so a reply that names it never repeats the comment.
+    """
+    grammar = derive_grammar(declaration.args)
+    for option in grammar.options:
+        if not option.trusted_from_app and getattr(args, option.name) != option.default:
+            return option.spelling
+    if grammar.text is not None and not grammar.text.trusted_from_app and getattr(args, grammar.text.name):
+        return f"<{grammar.text.name}>"
+    return None
+
+
 def _option_usage(option: OptionGrammar) -> str:
     if option.kind == "flag":
         return f"[{option.spelling}]"
@@ -444,16 +525,25 @@ def _command_signature(declaration: CommandDeclaration[Any]) -> dict[str, object
                 "choices": list(option.choices) if option.choices is not None else None,
                 "default": option.default,
                 "help": option.help,
+                "trusted_from_app": option.trusted_from_app,
             }
             for option in grammar.options
         ],
         "text": (
-            {"name": text_field.name, "required": text_field.required, "help": text_field.help, "verbatim": True}
+            {
+                "name": text_field.name,
+                "required": text_field.required,
+                "help": text_field.help,
+                "verbatim": True,
+                "trusted_from_app": text_field.trusted_from_app,
+            }
             if text_field is not None
             else None
         ),
         "subject_kinds": list(declaration.subject_kinds),
         "refuses_forks": not declaration.allows_forks,
+        "channels": list(declaration.channels),
+        "accepts_app_authored": declaration.accepts_app_authored,
         "access": (
             {"resource": declaration.access.resource, "level": declaration.access.level}
             if declaration.access is not None
@@ -509,3 +599,34 @@ def help_table(subject_kind: SubjectKind | None = None, hidden_verbs: Collection
         cells.append(_table_cell(_what_it_does(declaration)))
         rows.append(f"| {' | '.join(cells)} |")
     return "\n".join(rows)
+
+
+def _code_list(names: list[str]) -> str:
+    quoted = [f"`{name}`" for name in names]
+    if len(quoted) < 2:
+        return "".join(quoted)
+    return f"{', '.join(quoted[:-1])} or {quoted[-1]}"
+
+
+def app_authored_note(hidden_verbs: Collection[str] = ()) -> str:
+    """Which pull request commands a GitHub App may post with a person's token, and what it may not pass."""
+    declarations = [
+        declaration
+        for declaration in (*COMMAND_DECLARATIONS, HELP)
+        if declaration.accepts_app_authored
+        and "pull_request" in declaration.subject_kinds
+        and declaration.verb not in hidden_verbs
+    ]
+    refused: list[str] = []
+    for declaration in declarations:
+        grammar = derive_grammar(declaration.args)
+        refused += [option.spelling for option in grammar.options if not option.trusted_from_app]
+        if grammar.text is not None and not grammar.text.trusted_from_app:
+            refused.append(f"<{grammar.text.name}>")
+    note = (
+        "A GitHub App, such as a coding agent, can post "
+        f"{_code_list([declaration.verb for declaration in declarations])} for you."
+    )
+    if refused:
+        note += f" It can't pass {_code_list(list(dict.fromkeys(refused)))}."
+    return note

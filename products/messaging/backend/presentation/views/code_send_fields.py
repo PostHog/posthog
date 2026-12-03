@@ -4,6 +4,7 @@ from typing import Any
 
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
+from rest_framework.fields import empty
 from rest_framework.settings import api_settings
 from rest_framework.utils import html
 
@@ -13,6 +14,7 @@ from posthog.dataclasses import frozen
 from products.messaging.backend.facade.transactional_email import (
     PIPELINE_ADDRESS_PATTERN,
     AttachmentNotUploaded,
+    EmailTracking,
     MessageTooLarge,
 )
 from products.messaging.backend.presentation.views.refusals import ExplainedRefusal
@@ -36,13 +38,32 @@ BLOCKED_ATTACHMENT_EXTENSIONS = frozenset(
         "vxd", "ws", "wsc", "wsf", "wsh", "xll", "xnk",
     }
 )  # fmt: skip
-MIME_TYPE_WITHOUT_PARAMETERS = re.compile(
-    r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}"
-)
+_MIME_TYPE = r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}"
+_TOKEN = r"[!#$%&'*+.0-9A-Z^_`a-z{|}~-]+"
+_QUOTED_STRING = r'"(?:[ !#-\[\]-~]|\\[ -~])*"'
+_PARAMETER = rf" *; *({_TOKEN}) *= *(?:{_TOKEN}|{_QUOTED_STRING})"
+MIME_TYPE_WITH_PARAMETERS = re.compile(rf"{_MIME_TYPE}(?:{_PARAMETER})*")
+MIME_PARAMETER = re.compile(_PARAMETER)
+FILE_NAME_PARAMETERS = frozenset({"name", "filename"})
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 ADDRESS_FIELDS = ("cc", "bcc")
-CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments")
+CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers", "tags")
+# SES sends at most 15 headers, and PostHog adds up to 7 of its own.
+MAX_CUSTOM_HEADERS = 8
+# SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
+# three times its UTF-8 size.
+MAX_HEADER_VALUE_LENGTH = 870
+MAX_NON_ASCII_HEADER_VALUE_BYTES = 200
+CUSTOM_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,76}")
+LIST_HEADERS = frozenset({"in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post", "list-id"})
+# PostHog reads these to attribute delivery, so a caller must not set them. The CDP API checks the same rules.
+RESERVED_HEADER_PREFIXES = ("x-posthog-", "x-ses-")
+MAX_TAGS = 10
+# SES tag names and values take these characters only, and PostHog prefixes each name.
+# A name starts with a letter or digit, so a JSON parser never reads it as a special key like `__proto__`.
+TAG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+TAG_VALUE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 
 
 def validate_pipeline_address(address: str) -> None:
@@ -83,6 +104,71 @@ class AddressListField(serializers.ListField):
         return super().to_internal_value([data] if isinstance(data, str) else data)
 
 
+TRACKING_KINDS = ("opens", "clicks", "engagement")
+
+
+class NullableOmittableBooleanField(serializers.BooleanField):
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs["allow_null"] = True
+        super().__init__(**kwargs)
+        self.default_empty_html = empty
+
+
+@extend_schema_field(
+    {
+        "oneOf": [
+            {"type": "boolean"},
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "opens": {
+                        "type": "boolean",
+                        "description": "Whether PostHog adds its open pixel to the email. Defaults to true.",
+                    },
+                    "clicks": {
+                        "type": "boolean",
+                        "description": "Whether the email's links go through a redirect that counts clicks. "
+                        "When omitted, follows the matched template's `click_tracking_enabled` setting (unless the "
+                        "send marks `sensitive: true` on a non-sensitive template), and otherwise defaults to false "
+                        "on sensitive emails and true on others. Pass `false` to keep links direct even if the "
+                        "matched template opted in. Needs `opens`. A link with `data-ph-no-track` keeps its own "
+                        "address.",
+                    },
+                    "engagement": {
+                        "type": "boolean",
+                        "description": "Whether the email's engagement events (sent, delivered, opened, clicked, "
+                        "bounced) are captured as analytics events of the recipient. Defaults to true.",
+                    },
+                },
+            },
+        ]
+    }
+)
+class EmailTrackingField(serializers.Field):
+    default_error_messages = {
+        "unknown_kind": "`tracking` takes `opens`, `clicks` and `engagement`.",
+        "clicks_need_opens": "Click tracking needs open tracking. Turn on `opens`, or turn off `clicks`.",
+    }
+
+    def to_internal_value(self, data: Any) -> EmailTracking:
+        if isinstance(data, Mapping):
+            if any(kind not in TRACKING_KINDS for kind in data):
+                self.fail("unknown_kind")
+            tracking = EmailTracking(
+                **{kind: serializers.BooleanField().to_internal_value(on) for kind, on in data.items()}
+            )
+        else:
+            on = serializers.BooleanField().to_internal_value(data)
+            tracking = EmailTracking(opens=on, clicks=on, engagement=on)
+        if tracking.clicks and not tracking.opens:
+            self.fail("clicks_need_opens")
+        return tracking
+
+    def to_representation(self, value: EmailTracking) -> dict[str, bool | None]:
+        return {"opens": value.opens, "clicks": value.clicks, "engagement": value.engagement}
+
+
 class EmailAttachmentSerializer(serializers.Serializer):
     sha256 = serializers.RegexField(
         SHA256_HEX,
@@ -96,7 +182,9 @@ class EmailAttachmentSerializer(serializers.Serializer):
     content_type = serializers.CharField(
         required=False,
         max_length=SES_ATTACHMENT_HEADER_MAX_LENGTH,
-        help_text="MIME type of the file, such as `application/pdf`. Without it, the type follows from the file name.",
+        help_text="MIME type of the file, such as `application/pdf`, with any parameters, such as "
+        "`text/calendar; charset=utf-8; method=REQUEST`. Without it, the type follows from the file name. A `name` "
+        "parameter is refused, because the file name comes from `filename`.",
     )
     content_id = serializers.CharField(
         required=False,
@@ -128,8 +216,14 @@ class EmailAttachmentSerializer(serializers.Serializer):
         return filename
 
     def validate_content_type(self, content_type: str) -> str:
-        if not MIME_TYPE_WITHOUT_PARAMETERS.fullmatch(content_type):
-            raise serializers.ValidationError("Enter a MIME type, such as `application/pdf`.", code="not_mime_type")
+        if not MIME_TYPE_WITH_PARAMETERS.fullmatch(content_type) or any(
+            parameter.group(1).lower().split("*")[0] in FILE_NAME_PARAMETERS
+            for parameter in MIME_PARAMETER.finditer(content_type)
+        ):
+            raise serializers.ValidationError(
+                "Enter a MIME type, such as `application/pdf` or `text/calendar; method=REQUEST`.",
+                code="not_mime_type",
+            )
         return content_type
 
     def validate_content_id(self, content_id: str) -> str:
@@ -167,6 +261,83 @@ class AttachmentListField(LengthFirstListField):
             error_messages={"max_length": "Send at most {max_length} attachments."},
             **kwargs,
         )
+
+
+def _encodes_as_utf8(value: str) -> bool:
+    # JSON can carry an unpaired surrogate, which no email can.
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class _NamedStringsField(serializers.Field):
+    """An object of names to strings, refused whole with one code when it, an entry, or the count is wrong."""
+
+    max_items: int
+    noun: str
+    code: str
+    names_ignore_case = False
+
+    def entry_allowed(self, name: str, value: str) -> bool:
+        raise NotImplementedError
+
+    def _names(self, data: Mapping[Any, Any]) -> set[str]:
+        return {str(name).lower() for name in data} if self.names_ignore_case else {str(name) for name in data}
+
+    def to_internal_value(self, data: Any) -> dict[str, str]:
+        # A form field holds a string, not an object, so it is refused instead of read as no entries.
+        if not isinstance(data, Mapping) or len(data) > self.max_items or len(self._names(data)) < len(data):
+            raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
+        for name, value in data.items():
+            if not isinstance(value, str) or not _encodes_as_utf8(value) or not self.entry_allowed(name, value):
+                named = f"the `{name[:80]}` {self.noun}" if _encodes_as_utf8(name) else f"this {self.noun}"
+                raise serializers.ValidationError(f"PostHog can't send {named}.", code=self.code)
+        return dict(data)
+
+    def to_representation(self, value: dict[str, str]) -> dict[str, str]:
+        return value
+
+    def get_value(self, dictionary: Any) -> Any:
+        # A form can't carry an object, so any form field for it, dotted such as `headers.X-Note` or empty, is refused
+        # instead of read as no entries.
+        if html.is_html_input(dictionary) and any(
+            key == self.field_name or str(key).startswith(f"{self.field_name}.") for key in dictionary
+        ):
+            return f"{self.field_name} as form keys"
+        return super().get_value(dictionary)
+
+
+@extend_schema_field(
+    {"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_CUSTOM_HEADERS}
+)
+class CustomHeadersField(_NamedStringsField):
+    max_items, noun, code = MAX_CUSTOM_HEADERS, "header", "invalid_header"
+    names_ignore_case = True
+
+    def entry_allowed(self, name: str, value: str) -> bool:
+        lowered = name.lower()
+        return (
+            CUSTOM_HEADER_NAME.fullmatch(name) is not None
+            and not lowered.startswith(RESERVED_HEADER_PREFIXES)
+            and (lowered in LIST_HEADERS or lowered.startswith("x-"))
+            and 0 < len(value) <= MAX_HEADER_VALUE_LENGTH
+            # List and threading headers must stay parseable, so only an `X-` header takes non-ASCII text.
+            and (
+                value.isascii()
+                or (lowered.startswith("x-") and len(value.encode()) <= MAX_NON_ASCII_HEADER_VALUE_BYTES)
+            )
+            and not CONTROL_CHARACTERS.search(value)
+        )
+
+
+@extend_schema_field({"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_TAGS})
+class EmailTagsField(_NamedStringsField):
+    max_items, noun, code = MAX_TAGS, "tag", "invalid_tag"
+
+    def entry_allowed(self, name: str, value: str) -> bool:
+        return TAG_NAME.fullmatch(name) is not None and TAG_VALUE.fullmatch(value) is not None
 
 
 @frozen
@@ -227,8 +398,10 @@ _REASONS_BY_CODE = {
         fix="Send only the file name, such as `invoice.pdf`.",
     ),
     "not_mime_type": Reason(
-        why="The MIME type goes into the email's headers, so it must be a type and a subtype only.",
-        fix="Send a type such as `application/pdf`, or leave `content_type` out.",
+        why="The MIME type goes into the email's headers, so it must be a type and a subtype, optionally followed "
+        "by `; key=value` parameters, with no line breaks. The file name comes from `filename`, so a `name` or "
+        "`filename` parameter is refused.",
+        fix="Send a type such as `application/pdf` or `text/calendar; method=REQUEST`, or leave `content_type` out.",
     ),
     "unsafe_content_id": Reason(
         why="The Content-ID header wraps the ID in angle brackets, so brackets inside the ID break the `cid:` "
@@ -239,6 +412,18 @@ _REASONS_BY_CODE = {
         why="This PostHog version doesn't take the field yet, so it refused the email instead of sending it "
         "without it.",
         fix="Send the email without this field, or send it again once PostHog takes the field.",
+    ),
+    "invalid_header": Reason(
+        why="PostHog sets the headers that decide who an email is from and how its delivery is tracked, and each "
+        "header goes into the email as one line.",
+        fix=f"Send at most {MAX_CUSTOM_HEADERS} headers, each once: `In-Reply-To`, `References`, `List-Unsubscribe`, "
+        f"`List-Unsubscribe-Post`, `List-Id` or your own `X-` header, but not `X-PostHog-` or `X-SES-`. Give each a "
+        f"string value of 1 to {MAX_HEADER_VALUE_LENGTH} characters with no line breaks. Only an `X-` header takes "
+        f"non-ASCII text, up to {MAX_NON_ASCII_HEADER_VALUE_BYTES} UTF-8 bytes. Send them in a JSON body.",
+    ),
+    "invalid_tag": Reason(
+        why="PostHog sends each tag to its email provider, which takes only letters, numbers, `_` and `-`.",
+        fix=f"Send at most {MAX_TAGS} tags, each a name of 1 to 64 that starts with a letter or digit, and a value of 1 to 256.",
     ),
     "template_key_only": Reason(
         why="A send with `template_id` takes its recipients and content from the template.",
@@ -283,6 +468,12 @@ def template_send_refusal(field: str) -> serializers.ValidationError:
     )
 
 
+_REASONS_BY_FIELD = {
+    "attachments": _ATTACHMENT_REASON,
+    "headers": _REASONS_BY_CODE["invalid_header"],
+    "tags": _REASONS_BY_CODE["invalid_tag"],
+}
+
 # An SDK tells these refusals apart by their code. Any other refusal of these fields answers `invalid_request`.
 _OWN_CODES = frozenset(
     {
@@ -292,6 +483,8 @@ _OWN_CODES = frozenset(
         "not_mime_type",
         "unsafe_content_id",
         "field_not_accepted",
+        "invalid_header",
+        "invalid_tag",
     }
 )
 
@@ -314,7 +507,7 @@ def with_code_send_reason(body: dict[str, Any]) -> dict[str, Any]:
     elif code == "unknown_attachment_field" and path[-1] == "content":
         reason = _INLINE_CONTENT_REASON
     else:
-        reason = _REASONS_BY_CODE.get(code, _ADDRESS_REASON if path[0] in ADDRESS_FIELDS else _ATTACHMENT_REASON)
+        reason = _REASONS_BY_CODE.get(code, _REASONS_BY_FIELD.get(path[0], _ADDRESS_REASON))
     attr = "__".join(path)
     return {
         **body,

@@ -3,6 +3,7 @@ import { LemonTagType } from '@posthog/lemon-ui'
 import { RecordingsQuery } from '~/queries/schema/schema-general'
 import { AccessControlLevel } from '~/types'
 
+import modelPricing from '../../shared/model_pricing.json'
 import { ScannerModelEnumApi } from '../generated/api.schemas'
 import type {
     PatchedReplayScannerApi,
@@ -45,8 +46,8 @@ export const OBSERVATION_LIST_FILTER_KEYS: readonly (keyof VisionObservationsRet
     'session_id',
     'recording_subject',
     'labeled',
-    'watch_group',
-    'watch_category',
+    'highlight_group',
+    'highlight_category',
     'order_by',
 ]
 
@@ -69,8 +70,8 @@ export const OBSERVATION_LIST_URL_PARAM_KEYS = [
     'date_to',
     'backfill_id',
     'variant',
-    'watch_group',
-    'watch_category',
+    'highlight_group',
+    'highlight_category',
 ] as const
 
 export type ObservationsUrlParams = Partial<Record<(typeof OBSERVATION_LIST_URL_PARAM_KEYS)[number], string>>
@@ -292,12 +293,12 @@ export const ENABLED_OPTIONS: { value: EnabledFilter; label: string }[] = [
     { value: 'disabled', label: 'Disabled' },
 ]
 
-// Mirrors the backend `OBSERVATION_CREDITS_BY_MODEL` table (the scanner/estimate API responses are authoritative);
-// the picker needs a price per model before anything is saved, so it can't come from a per-instance response.
+// The backend bills from the same file, and the picker needs a price per model before anything is saved, so it can't
+// come from a per-instance response.
 export const OBSERVATION_CREDITS_BY_MODEL: Record<ScannerModelEnumApi, number> = {
-    [ScannerModelEnumApi.Gemini35FlashLite]: 2,
-    [ScannerModelEnumApi.Gemini3FlashPreview]: 5,
-    [ScannerModelEnumApi.Gemini38Flash]: 15,
+    [ScannerModelEnumApi.Gemini35FlashLite]: modelPricing.models['gemini-3.5-flash-lite'].credits_per_observation,
+    [ScannerModelEnumApi.Gemini3FlashPreview]: modelPricing.models['gemini-3-flash-preview'].credits_per_observation,
+    [ScannerModelEnumApi.Gemini38Flash]: modelPricing.models['gemini-3.8-flash'].credits_per_observation,
 }
 
 const MODEL_NAMES: Record<ScannerModelEnumApi, string> = {
@@ -313,27 +314,60 @@ const RETIRED_MODEL_NAMES: Record<string, string> = {
     'gemini-3.6-flash': 'Gemini 3.6 Flash',
 }
 
-export const MODEL_OPTIONS: { value: ScannerModelEnumApi; label: string }[] = Object.values(ScannerModelEnumApi).map(
-    (value) => ({
-        value,
-        label: `${MODEL_NAMES[value]} · ${formatCreditCount(OBSERVATION_CREDITS_BY_MODEL[value])}/observation`,
-    })
-)
+export type ModelNaming = 'model' | 'tier' | 'effort'
 
-// Falls back to the raw id for models retired before they were named here.
-export function modelLabel(model: string | null | undefined): string {
-    if (!model) {
-        return '—'
-    }
-    return MODEL_OPTIONS.find((opt) => opt.value === model)?.label ?? RETIRED_MODEL_NAMES[model] ?? model
+// Names the `vision-model-tier-naming` test arms show in place of the Gemini names, so a tier can later
+// map to a different model, a mix of models, or an in-house model.
+const MODEL_NAMES_BY_NAMING: Record<Exclude<ModelNaming, 'model'>, Record<ScannerModelEnumApi, string>> = {
+    tier: {
+        [ScannerModelEnumApi.Gemini35FlashLite]: 'Lite',
+        [ScannerModelEnumApi.Gemini3FlashPreview]: 'Normal',
+        [ScannerModelEnumApi.Gemini38Flash]: 'Advanced',
+    },
+    effort: {
+        [ScannerModelEnumApi.Gemini35FlashLite]: 'Quick',
+        [ScannerModelEnumApi.Gemini3FlashPreview]: 'Normal',
+        [ScannerModelEnumApi.Gemini38Flash]: 'Max',
+    },
 }
 
-/** Plain model name without the price suffix, for surfaces that show the price separately. */
-export function modelName(model: string | null | undefined): string {
+const MODEL_FIELD_LABELS: Record<ModelNaming, string> = {
+    model: 'Model',
+    tier: 'Model tier',
+    effort: 'Effort',
+}
+
+/** The `vision-model-tier-naming` arms: `control` keeps the Gemini names, `model-tier` and `effort` hide them. */
+export function modelTierNaming(variant: string | boolean | undefined): { fieldLabel: string; naming: ModelNaming } {
+    const naming: ModelNaming = variant === 'model-tier' ? 'tier' : variant === 'effort' ? 'effort' : 'model'
+    return { fieldLabel: MODEL_FIELD_LABELS[naming], naming }
+}
+
+/** Plain model name without the price suffix, for surfaces that show the price separately. A test arm shows
+ * "Legacy" for a model it has no name for, because the raw id carries the Gemini name. */
+export function modelName(model: string | null | undefined, naming: ModelNaming = 'model'): string {
     if (!model) {
         return '—'
     }
+    if (naming !== 'model') {
+        return MODEL_NAMES_BY_NAMING[naming][model as ScannerModelEnumApi] ?? 'Legacy'
+    }
     return MODEL_NAMES[model as ScannerModelEnumApi] ?? RETIRED_MODEL_NAMES[model] ?? model
+}
+
+export function modelOptions(naming: ModelNaming = 'model'): { value: ScannerModelEnumApi; label: string }[] {
+    return Object.values(ScannerModelEnumApi).map((value) => ({
+        value,
+        label: `${modelName(value, naming)} · ${formatCreditCount(OBSERVATION_CREDITS_BY_MODEL[value])}/observation`,
+    }))
+}
+
+// Falls back to the raw id for models retired before they were named here.
+export function modelLabel(model: string | null | undefined, naming: ModelNaming = 'model'): string {
+    if (!model) {
+        return '—'
+    }
+    return modelOptions(naming).find((opt) => opt.value === model)?.label ?? modelName(model, naming)
 }
 
 /** Fallback name for a scanner the user never named, e.g. "Hedgebox classifier". */
@@ -448,27 +482,6 @@ export type ScannerConfig =
     | ScorerScannerConfig
     | ExperimentScannerConfig
 
-export type SamplingMode = 'focused' | 'balanced' | 'comprehensive'
-
-// Ordered broadest to narrowest so the labels read as a ladder.
-export const SAMPLING_MODE_OPTIONS: { value: SamplingMode; label: string; description: string }[] = [
-    {
-        value: 'comprehensive',
-        label: 'All recordings',
-        description: 'Scans everything that matches your filters, whatever happens in the recording.',
-    },
-    {
-        value: 'balanced',
-        label: 'Medium and high activity recordings',
-        description: 'Skips recordings where almost nothing happens.',
-    },
-    {
-        value: 'focused',
-        label: 'High activity recordings only',
-        description: 'Scans just the busiest recordings. The fewest, and the most likely to be interesting.',
-    },
-]
-
 // hedgehog_config's nullable index-signature type trips DeepPartial and ProfilePicture; the UI never reads it.
 export type ScannerCreatedBy = Omit<UserBasicApi, 'hedgehog_config'>
 
@@ -482,7 +495,6 @@ export type BaseReplayScanner = Omit<
     > & {
         query: RecordingsQuery | null
         created_by: ScannerCreatedBy | null
-        sampling_mode: SamplingMode
         user_access_level: AccessControlLevel | null
     }
 

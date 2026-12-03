@@ -1,7 +1,9 @@
 import Table from 'cli-table3'
 import { styleText } from 'node:util'
 
-import type { Mode } from './agent'
+import { canDrawColors, strip } from '@/brand/draw'
+
+import { type Mode, personAtTerminal } from './agent'
 import { type HogError, SERVER_DETAIL_HIDDEN, withServerDetail } from './errors'
 import type { Runtime } from './runtime'
 
@@ -59,11 +61,42 @@ const STATUS_MARKS: Record<NonNullable<Report['status']>, { mark: string; styles
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
+interface Brand {
+    strip?: string
+    logo?: string[]
+}
+
 export class Output {
     constructor(
         private readonly runtime: Runtime,
-        private readonly mode: Mode
+        private readonly mode: Mode,
+        private readonly brand: Brand = {}
     ) {}
+
+    // Only a person at a color terminal that can show the drawing gets one, because asking the terminal
+    // for its background costs a round trip.
+    static async forBrand(runtime: Runtime, mode: Mode, draws: 'strip' | 'logo'): Promise<Output> {
+        const depth = runtime.stdoutColorDepth
+        const deepEnough = draws === 'logo' ? depth >= 24 : canDrawColors(depth)
+        if (!mode.color || !personAtTerminal(mode, runtime) || !deepEnough) {
+            return new Output(runtime, mode)
+        }
+        const background = await runtime.terminalBackground()
+        if (draws === 'strip') {
+            return new Output(runtime, mode, { strip: strip(depth, background) })
+        }
+        // A terminal that doesn't name its background gets no logo, rather than one that may vanish on it.
+        const logo = background ? (await import('@/brand/logo')).logo(background) : undefined
+        return new Output(runtime, mode, { logo })
+    }
+
+    strip(): string | undefined {
+        return this.brand.strip
+    }
+
+    logo(): string[] | undefined {
+        return this.brand.logo
+    }
 
     style(text: string, ...styles: Style[]): string {
         // hog decides about color itself, so styleText must not check the stream again.
@@ -74,9 +107,15 @@ export class Output {
         this.runtime.writeStdout(`${text}\n`)
     }
 
-    json(value: unknown): void {
+    // `first` names top-level keys to print before the sorted rest, so a reader that only sees the
+    // start of a long answer, like an agent whose tool output is truncated, still sees them.
+    json(value: unknown, { first = [] }: { first?: readonly string[] } = {}): void {
         const sorted = sortKeys(value)
-        this.line(this.mode.format === 'json' ? JSON.stringify(sorted) : JSON.stringify(sorted, null, 2))
+        const ordered =
+            first.length > 0 && sorted !== null && typeof sorted === 'object' && !Array.isArray(sorted)
+                ? withKeysFirst(sorted as Record<string, unknown>, first)
+                : sorted
+        this.line(this.mode.format === 'json' ? JSON.stringify(ordered) : JSON.stringify(ordered, null, 2))
     }
 
     // One JSON value per line, so a caller can stream and parse the lines one at a time.
@@ -161,16 +200,21 @@ export class Output {
         }
     }
 
-    error(error: HogError): void {
+    error(error: HogError, feedbackCommand?: string): void {
         const { message, hint } = printedFailure(error, this.mode.isCI)
         if (this.mode.format === 'json') {
-            const payload = { error: { ...error.details, code: error.code, message, hint } }
+            const payload = { error: { ...error.details, code: error.code, message, hint, feedback: feedbackCommand } }
             this.runtime.writeStderr(`${JSON.stringify(payload)}\n`)
             return
         }
         this.runtime.writeStderr(`${this.style('Error:', 'red', 'bold')} ${escapeControls(message)}\n`)
         if (hint) {
             this.runtime.writeStderr(`${this.style(escapeControls(hint), 'dim')}\n`)
+        }
+        if (feedbackCommand) {
+            this.runtime.writeStderr(
+                `${this.style(`Send feedback about this to the PostHog team: ${escapeControls(feedbackCommand)}`, 'dim')}\n`
+            )
         }
     }
 }
@@ -205,6 +249,12 @@ function sortKeys(value: unknown): unknown {
         )
     }
     return value
+}
+
+function withKeysFirst(value: Record<string, unknown>, first: readonly string[]): Record<string, unknown> {
+    const leading = first.filter((key) => Object.hasOwn(value, key))
+    const rest = Object.keys(value).filter((key) => !leading.includes(key))
+    return Object.fromEntries([...leading, ...rest].map((key) => [key, value[key]]))
 }
 
 function cellText(value: unknown): string {

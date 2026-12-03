@@ -1742,7 +1742,7 @@ export const getWorkflowEmailSandboxProvisionUrl = (projectId: string) => {
 }
 
 /**
- * The sandbox sender, which sends workflow email to organization members before a domain is verified.
+ * The PostHog test sender, which sends workflow email to organization members before a domain is verified.
  */
 export const workflowEmailSandboxProvision = async (
     projectId: string,
@@ -1759,7 +1759,7 @@ export const getWorkflowEmailSandboxStatusUrl = (projectId: string) => {
 }
 
 /**
- * The sandbox sender, which sends workflow email to organization members before a domain is verified.
+ * The PostHog test sender, which sends workflow email to organization members before a domain is verified.
  */
 export const workflowEmailSandboxStatus = async (
     projectId: string,
@@ -1914,6 +1914,46 @@ export const internalHogFlowsAccountAudienceCreate = async (teamId: string, opti
     })
 }
 
+export const getInternalHogFlowsBatchJobsAudiencePageCreateUrl = (teamId: string, batchJobId: string) => {
+    return `/api/projects/${teamId}/internal/hog_flows/batch_jobs/${batchJobId}/audience_page`
+}
+
+/**
+ * Internal endpoint for the Node batch resolver: one page of a run's stored audience, cursor-paginated
+ * in person id order. Requires Bearer token authentication via INTERNAL_API_SECRET.
+ */
+export const internalHogFlowsBatchJobsAudiencePageCreate = async (
+    teamId: string,
+    batchJobId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getInternalHogFlowsBatchJobsAudiencePageCreateUrl(teamId, batchJobId), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getInternalHogFlowsBatchJobsAudienceSnapshotCreateUrl = (teamId: string, batchJobId: string) => {
+    return `/api/projects/${teamId}/internal/hog_flows/batch_jobs/${batchJobId}/audience_snapshot`
+}
+
+/**
+ * Internal endpoint for the Node batch resolver: resolve the run's whole audience once, in the
+ * background. The first call starts it; later calls report its status. The resolver pages the
+ * stored audience through internal_batch_job_audience_page once the status is ready.
+ * Requires Bearer token authentication via INTERNAL_API_SECRET.
+ */
+export const internalHogFlowsBatchJobsAudienceSnapshotCreate = async (
+    teamId: string,
+    batchJobId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getInternalHogFlowsBatchJobsAudienceSnapshotCreateUrl(teamId, batchJobId), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getInternalHogFlowsBatchJobsStatusUpdateUrl = (teamId: string, batchJobId: string) => {
     return `/api/projects/${teamId}/internal/hog_flows/batch_jobs/${batchJobId}/status`
 }
@@ -1948,24 +1988,6 @@ export const getInternalHogFlowsUserBlastRadiusCreateUrl = (teamId: string) => {
  */
 export const internalHogFlowsUserBlastRadiusCreate = async (teamId: string, options?: RequestInit): Promise<void> => {
     return apiMutator<void>(getInternalHogFlowsUserBlastRadiusCreateUrl(teamId), {
-        ...options,
-        method: 'POST',
-    })
-}
-
-export const getInternalHogFlowsUserBlastRadiusPersonsCreateUrl = (teamId: string) => {
-    return `/api/projects/${teamId}/internal/hog_flows/user_blast_radius_persons`
-}
-
-/**
- * Internal endpoint for Node.js services to query user blast radius persons with pagination.
- * Requires Bearer token authentication via INTERNAL_API_SECRET.
- */
-export const internalHogFlowsUserBlastRadiusPersonsCreate = async (
-    teamId: string,
-    options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getInternalHogFlowsUserBlastRadiusPersonsCreateUrl(teamId), {
         ...options,
         method: 'POST',
     })

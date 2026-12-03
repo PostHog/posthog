@@ -31,16 +31,35 @@ class TestParser(SimpleTestCase):
         finder = find_placeholders(expr)
         self.assertTrue(finder.has_filters)
         self.assertTrue(finder.has_date_filters)
+        self.assertTrue(finder.has_predicate_filters)
         self.assertEqual(finder.placeholder_fields, [["foo"]])
         self.assertEqual(len(finder.placeholder_expressions), 1)
 
     @parameterized.expand(
-        [("filters",), ("filters.native(timestamp)",), ("filters.previous",), ("filters.previous.native(timestamp)",)]
+        [
+            ("filters", True),
+            ("filters.native(timestamp)", True),
+            ("filters.previous", True),
+            ("filters.previous.native(timestamp)", True),
+            ("filters.previous(timestamp AS timestamp)", True),
+            ("filters.dateRange.from", False),
+            ("filters.dateRange.to", False),
+            ("filters.previous.dateRange.from", False),
+            ("filters.previous.dateRange.to", False),
+        ]
     )
-    def test_find_placeholders_chain_filters(self, placeholder: str) -> None:
+    def test_find_placeholders_chain_filters(self, placeholder: str, is_predicate: bool) -> None:
         finder = find_placeholders(parse_select("select 1 from events where {" + placeholder + "}"))
         self.assertTrue(finder.has_filters)
         self.assertTrue(finder.has_date_filters)
+        self.assertEqual(finder.has_predicate_filters, is_predicate)
+
+    @parameterized.expand([("filters.interval",), ("filters.interval('week')",), ("filters.breakdown(a AS 'plan')",)])
+    def test_filter_values_do_not_apply_date_or_property_predicates(self, placeholder: str) -> None:
+        finder = find_placeholders(parse_select("SELECT {" + placeholder + "} FROM events"))
+        self.assertTrue(finder.has_filters)
+        self.assertFalse(finder.has_date_filters)
+        self.assertFalse(finder.has_predicate_filters)
 
     @parameterized.expand(
         [
@@ -78,6 +97,41 @@ class TestParser(SimpleTestCase):
         self.assertEqual(
             expr2,
             ast.Constant(value="bar"),
+        )
+
+    @parameterized.expand(
+        [
+            ("sample_number", "select 1 from events sample {0.1}", ast.SAMPLE_RATIO_ERROR),
+            (
+                "sample_expression_with_two_operands",
+                "select 1 from events sample {sql(1 / 10)}",
+                ast.SAMPLE_RATIO_ERROR,
+            ),
+            (
+                "sample_ratio_with_a_text_operand",
+                "select 1 from events sample {{'__hx_ast': 'RatioExpr', 'left': {'__hx_ast': 'Constant', 'value': '1'}}}",
+                ast.SAMPLE_RATIO_ERROR,
+            ),
+            (
+                "node_with_a_missing_field",
+                "select {{'__hx_ast': 'Field'}}",
+                "Invalid value of type 'NoneType' for 'Field.chain'",
+            ),
+        ]
+    )
+    def test_replace_placeholders_reports_an_invalid_result_as_a_query_error(
+        self, _name: str, query: str, message: str
+    ) -> None:
+        with self.assertRaisesMessage(QueryError, message):
+            replace_placeholders(parse_select(query), {})
+
+    def test_replace_placeholders_keeps_null_inside_sql(self) -> None:
+        expr = replace_placeholders(parse_expr("{sql(a = NULL)}"), {})
+        self.assertEqual(
+            clear_locations(expr),
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["a"]), right=ast.Constant(value=None)
+            ),
         )
 
     def test_replace_placeholders_error(self):

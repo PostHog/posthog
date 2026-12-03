@@ -26,6 +26,7 @@ logger = structlog.get_logger(__name__)
 MESSAGES_CACHE_TTL = 15  # Short TTL - messages need to appear quickly
 TICKETS_CACHE_TTL = 30  # Slightly longer - ticket list changes less frequently
 UNREAD_COUNT_CACHE_TTL = 30  # For dashboard polling - invalidated on changes
+AI_HANDOFF_COUNTS_CACHE_TTL = 20  # Shorter than the tab's poll, so each poll reads fresh counts
 
 # All possible status filter values for tickets cache invalidation
 _TICKETS_STATUS_VARIANTS: list[str | None] = [None, *[s.value for s in Status]]
@@ -40,17 +41,36 @@ def _make_cache_key(prefix: str, *args: str) -> str:
 # Widget Messages Cache
 # Caches both initial load (after=None) and polling (after=timestamp).
 # When polling, 'after' stays constant until a new message arrives,
-# so cache hits are common. Stale data expires via short TTL.
+# so cache hits are common. A new message changes last_message_at in the key, so the next poll misses.
 
 
-def get_messages_cache_key(team_id: int, ticket_id: str, after: str | None = None) -> str:
-    """Cache key for widget messages endpoint."""
-    return _make_cache_key("messages", str(team_id), ticket_id, after or "initial")
+def get_messages_cache_key(
+    team_id: int,
+    ticket_id: str,
+    last_message_at: str | None,
+    after: str | None = None,
+    *,
+    viewer_verified: bool = False,
+) -> str:
+    """Cache key for widget messages endpoint.
+
+    A verified viewer's response holds attachment URLs that an unverified viewer must not get,
+    so the two never share an entry.
+    """
+    key = _make_cache_key("messages", str(team_id), ticket_id, last_message_at or "none", after or "initial")
+    return f"{key}:verified" if viewer_verified else key
 
 
-def get_cached_messages(team_id: int, ticket_id: str, after: str | None = None) -> dict | None:
+def get_cached_messages(
+    team_id: int,
+    ticket_id: str,
+    last_message_at: str | None,
+    after: str | None = None,
+    *,
+    viewer_verified: bool = False,
+) -> dict | None:
     """Get cached messages response."""
-    key = get_messages_cache_key(team_id, ticket_id, after)
+    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after, viewer_verified=viewer_verified)
     try:
         return cache.get(key)
     except Exception:
@@ -58,9 +78,17 @@ def get_cached_messages(team_id: int, ticket_id: str, after: str | None = None) 
         return None
 
 
-def set_cached_messages(team_id: int, ticket_id: str, response_data: dict, after: str | None = None) -> None:
+def set_cached_messages(
+    team_id: int,
+    ticket_id: str,
+    response_data: dict,
+    last_message_at: str | None,
+    after: str | None = None,
+    *,
+    viewer_verified: bool = False,
+) -> None:
     """Cache messages response."""
-    key = get_messages_cache_key(team_id, ticket_id, after)
+    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after, viewer_verified=viewer_verified)
     try:
         cache.set(key, response_data, timeout=MESSAGES_CACHE_TTL)
     except Exception:
@@ -186,15 +214,6 @@ def set_cached_unread_count(team_id: int, count: int) -> None:
 def invalidate_unread_count_cache(team_id: int) -> None:
     """Invalidate unread count cache for a team."""
     key = get_unread_count_cache_key(team_id)
-    try:
-        cache.delete(key)
-    except Exception:
-        logger.warning("conversations_cache_delete_error", key=key)
-
-
-def invalidate_messages_cache(team_id: int, ticket_id: str) -> None:
-    """Invalidate the initial-load messages cache entry for a ticket (after=None). Polling entries (after=<ts>) expire via TTL."""
-    key = get_messages_cache_key(team_id, ticket_id, None)
     try:
         cache.delete(key)
     except Exception:
@@ -384,5 +403,30 @@ def set_cached_resolved_groups(team_id: int, distinct_ids: list[str], groups: di
     timeout = RESOLVED_GROUPS_CACHE_TTL if groups else RESOLVED_GROUPS_NEGATIVE_CACHE_TTL
     try:
         cache.set(key, groups or {}, timeout=timeout)
+    except Exception:
+        logger.warning("conversations_cache_set_error", key=key)
+
+
+# AI Handoff Counts Cache
+# Keyed per user, because the counts depend on which tickets the caller may see.
+
+
+def get_ai_handoff_counts_cache_key(team_id: int, user_id: int) -> str:
+    return _make_cache_key("ai_handoff_counts", str(team_id), str(user_id))
+
+
+def get_cached_ai_handoff_counts(team_id: int, user_id: int) -> dict[str, int] | None:
+    key = get_ai_handoff_counts_cache_key(team_id, user_id)
+    try:
+        return cache.get(key)
+    except Exception:
+        logger.warning("conversations_cache_get_error", key=key)
+        return None
+
+
+def set_cached_ai_handoff_counts(team_id: int, user_id: int, counts: dict[str, int]) -> None:
+    key = get_ai_handoff_counts_cache_key(team_id, user_id)
+    try:
+        cache.set(key, counts, timeout=AI_HANDOFF_COUNTS_CACHE_TTL)
     except Exception:
         logger.warning("conversations_cache_set_error", key=key)

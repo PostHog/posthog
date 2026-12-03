@@ -6,6 +6,7 @@ import { CyclotronInputType } from '~/cdp/schema/cyclotron'
 import { ACCESS_TOKEN_PLACEHOLDER } from '~/common/config/constants'
 import { logger } from '~/common/utils/logger'
 
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import {
     HogFunctionInvocationGlobals,
     HogFunctionInvocationGlobalsWithInputs,
@@ -14,7 +15,13 @@ import {
 } from '../types'
 import { throwIfDeadlinePassed } from '../utils/deadline'
 import { EncryptedFields } from '../utils/encryption-utils'
-import { HogConfigurationError, isHogVMErrorKind, withBytecodeContract } from '../utils/hog-error-classification'
+import {
+    HogConfigurationError,
+    hogVMErrorKindOf,
+    isHogLimitError,
+    isHogVMErrorKind,
+    withBytecodeContract,
+} from '../utils/hog-error-classification'
 import { execHog } from '../utils/hog-exec'
 import {
     INTEGRATION_REF_KEY,
@@ -31,6 +38,13 @@ import { PreferencesTokenSource, RecipientTokensService } from './messaging/reci
 export const EXTEND_OBJECT_KEY = '$$_extend_object'
 
 const EMAIL_INPUT_TYPES = ['native_email', 'email']
+
+const PLAIN_TEXT_TEMPLATE_IDS = new Set([NATIVE_PUSH_TEMPLATE_ID, slackDmTeamMemberTemplate.id])
+
+const ID_ONLY_INTEGRATION_TEMPLATE_IDS = new Set([slackDmTeamMemberTemplate.id])
+
+const isIdOnlyIntegrationFunction = (hogFunction: HogFunctionType): boolean =>
+    !!hogFunction.template_id && ID_ONLY_INTEGRATION_TEMPLATE_IDS.has(hogFunction.template_id)
 
 // Email fields that become headers or the plain-text part, where an HTML entity shows up literally.
 // `html` and `preheader` are not here: both are written into the HTML body, so their output stays escaped.
@@ -52,6 +66,8 @@ const accessTokenPlaceholderBase = (integrationId: number): string => `${ACCESS_
 
 const signedAccessTokenPlaceholder = (base: string, signature: string): string => `${base}_${signature.slice(0, 32)}`
 
+export type BuildInputsOptions = { recipientIdentifier?: (email: string) => string | Promise<string> }
+
 export class HogInputsService {
     constructor(
         private integrationManager: IntegrationManagerService,
@@ -64,7 +80,8 @@ export class HogInputsService {
         globals: HogFunctionInvocationGlobals,
         additionalInputs?: Record<string, any>,
         preferencesTokenSource?: PreferencesTokenSource,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        { recipientIdentifier = (email: string) => email }: BuildInputsOptions = {}
     ): Promise<Record<string, any>> {
         // TODO: Load the values from the integrationManager
         const newGlobals: HogFunctionInvocationGlobalsWithInputs = {
@@ -89,8 +106,12 @@ export class HogInputsService {
 
         // Build a lookup of schema types for rendering and post-render coercion
         const schemaTypes: Record<string, string> = {}
+        const secretKeys = new Set<string>()
         for (const schema of hogFunction.inputs_schema ?? []) {
             schemaTypes[schema.key] = schema.type
+            if (schema.secret) {
+                secretKeys.add(schema.key)
+            }
         }
 
         const _formatInput = async (input: CyclotronInputType, key: string): Promise<any> => {
@@ -108,7 +129,7 @@ export class HogInputsService {
                 // A device shows push text literally, so an HTML entity would reach the person as written.
                 const plainTextKeys = EMAIL_INPUT_TYPES.includes(schemaTypes[key])
                     ? new Set(EMAIL_PLAIN_TEXT_FIELDS.map((field) => `${key}.${field}`))
-                    : hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID
+                    : hogFunction.template_id && PLAIN_TEXT_TEMPLATE_IDS.has(hogFunction.template_id)
                       ? new Set([key])
                       : undefined
                 try {
@@ -117,7 +138,10 @@ export class HogInputsService {
                     return rendered
                 } catch (error) {
                     throwIfDeadlinePassed(signal)
-                    throw error
+                    const isSecret =
+                        secretKeys.has(key) ||
+                        (!!hogFunction.encrypted_inputs && Object.hasOwn(hogFunction.encrypted_inputs, key))
+                    throw isSecret ? redactSecretLiquidError(error, key) : error
                 }
             }
             if (templating === 'hog' && input?.bytecode) {
@@ -145,7 +169,11 @@ export class HogInputsService {
             // If we have an email value then we template it out to get the email address
             const emailValue = await _formatInput(emailInput, emailInputSchema.key)
             if (emailValue?.to?.email) {
-                const recipient = { team_id: hogFunction.team_id, identifier: emailValue.to.email }
+                const identifier = recipientIdentifier(emailValue.to.email)
+                const recipient = {
+                    team_id: hogFunction.team_id,
+                    identifier: typeof identifier === 'string' ? identifier : await identifier,
+                }
                 newGlobals.unsubscribe_url = this.recipientTokensService.generatePreferencesUrl(
                     recipient,
                     preferencesTokenSource
@@ -186,11 +214,19 @@ export class HogInputsService {
         globals: HogFunctionInvocationGlobals,
         additionalInputs?: Record<string, any>,
         preferencesTokenSource?: PreferencesTokenSource,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        options?: BuildInputsOptions
     ): Promise<HogFunctionInvocationGlobalsWithInputs> {
         return {
             ...globals,
-            inputs: await this.buildInputs(hogFunction, globals, additionalInputs, preferencesTokenSource, signal),
+            inputs: await this.buildInputs(
+                hogFunction,
+                globals,
+                additionalInputs,
+                preferencesTokenSource,
+                signal,
+                options
+            ),
         }
     }
 
@@ -245,7 +281,8 @@ export class HogInputsService {
     private resolveIntegration(
         integration: IntegrationType | null | undefined,
         teamId: HogFunctionType['team_id'],
-        decryptFailed = false
+        decryptFailed = false,
+        idOnly = false
     ): Record<string, any> | null {
         if (!integration || integration.team_id !== teamId) {
             return null
@@ -261,6 +298,9 @@ export class HogInputsService {
         }
         // An undecryptable field still holds ciphertext, so never hand out the secrets. The id stays so a
         // per-channel push send can fail just this channel.
+        if (idOnly) {
+            return markServerResolvedIntegration({ $integration_id: integration.id })
+        }
         if (decryptFailed) {
             return markServerResolvedIntegration({ $integration_id: integration.id, ...integration.config })
         }
@@ -322,7 +362,12 @@ export class HogInputsService {
                 return value
             }
             const resolved = isTrustedRef(key, value)
-                ? this.resolveIntegration(integrations[value[INTEGRATION_REF_KEY]], hogFunction.team_id)
+                ? this.resolveIntegration(
+                      integrations[value[INTEGRATION_REF_KEY]],
+                      hogFunction.team_id,
+                      false,
+                      isIdOnlyIntegrationFunction(hogFunction)
+                  )
                 : null
             if (resolved && (decryptFailures[value[INTEGRATION_REF_KEY]]?.length ?? 0) > 0) {
                 throw new HogConfigurationError(decryptIntegrationMessage(key))
@@ -388,7 +433,12 @@ export class HogInputsService {
         const returnInputs: Record<string, { value: Record<string, any> | Record<string, any>[] | null }> = {}
 
         const resolveIntegration = (id: number): Record<string, any> | null =>
-            this.resolveIntegration(integrations[id], hogFunction.team_id, (decryptFailures[id]?.length ?? 0) > 0)
+            this.resolveIntegration(
+                integrations[id],
+                hogFunction.team_id,
+                (decryptFailures[id]?.length ?? 0) > 0,
+                isIdOnlyIntegrationFunction(hogFunction)
+            )
 
         Object.entries(singleInputsToLoad).forEach(([key, id]) => {
             // Without this the template runs with an empty connection, and a URL built from it fails far from the cause.
@@ -565,7 +615,21 @@ for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data
 }
 
 const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
-    LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind
+    kind === 'limit' ? (LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind) : kind
+
+const REDACTED_SECRET_LIMIT_TIMEOUT = new WeakMap<Error, boolean>()
+
+// Only the time limit can pass on another attempt. The other limits fail the same way every time.
+export const isLiquidRenderTimeout = (error: unknown): boolean => {
+    if (!(error instanceof Error)) {
+        return false
+    }
+    const redactedTimeout = REDACTED_SECRET_LIMIT_TIMEOUT.get(error)
+    if (redactedTimeout !== undefined) {
+        return redactedTimeout
+    }
+    return isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
+}
 
 /**
  * A parse error or a refused filter fails the template on every event. Any other render error is
@@ -573,6 +637,9 @@ const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
  */
 const liquidErrorKind = (error: unknown): HogVMErrorKind => {
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) }
+    if (name === 'ParseError' || name === 'TokenizationError') {
+        return 'contract'
+    }
     if (message.includes('limit exceeded')) {
         return 'limit'
     }
@@ -593,6 +660,24 @@ const isPlainTextKey = (key: string | undefined, plainTextKeys: ReadonlySet<stri
         current = dot === -1 ? undefined : current.slice(0, dot)
     }
     return false
+}
+
+const redactSecretLiquidError = (error: unknown, key: string): unknown => {
+    const kind = hogVMErrorKindOf(error)
+    if (!kind) {
+        return error
+    }
+    const timedOut = isLiquidRenderTimeout(error)
+    const detail = timedOut ? ' (template render limit exceeded)' : ''
+    const message = `Liquid template in secret input ${key} could not be rendered${detail}`
+    const cause = new HogVMException(message, kind)
+    const redacted =
+        error instanceof HogConfigurationError
+            ? new HogConfigurationError(message, { cause })
+            : new Error(message, { cause })
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(redacted, timedOut)
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(cause, timedOut)
+    return redacted
 }
 
 export const formatLiquidInput = (
@@ -617,7 +702,11 @@ export const formatLiquidInput = (
             const message = error instanceof Error ? error.message : String(error)
             const kind = liquidErrorKind(error)
             liquidRenderFailures.inc({ reason: liquidFailureReason(message, kind) })
-            throw new Error(message, { cause: new HogVMException(message, kind) })
+            const cause = new HogVMException(message, kind)
+            if (kind === 'contract') {
+                throw new HogConfigurationError(message, { cause })
+            }
+            throw new Error(message, { cause })
         }
     }
 

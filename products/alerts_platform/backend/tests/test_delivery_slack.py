@@ -1,5 +1,7 @@
 from dataclasses import replace
+from email.message import Message
 from typing import Any, cast
+from urllib.error import HTTPError, URLError
 
 import pytest
 from posthog.test.base import APIBaseTest
@@ -9,28 +11,58 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
 
 from posthog.models.integration import Integration
 from posthog.slack.channels import MAX_HEADER_CHARS, MAX_SECTION_CHARS
 
+from products.alerts_platform.backend.delivery.dispatch import deliver
 from products.alerts_platform.backend.delivery.message import UNTRACKED_GROUPS_LABEL
-from products.alerts_platform.backend.delivery.slack import SlackTransport, blocks_for, content_for
-from products.alerts_platform.backend.delivery.transport import DeliveryError, DestinationMisconfigured, MessageHandle
+from products.alerts_platform.backend.delivery.slack import (
+    MAX_LINK_LINES,
+    SLACK_EDIT_TIMEOUT_SECONDS,
+    SLACK_SEND_TIMEOUT_SECONDS,
+    SlackTransport,
+    blocks_for,
+    content_for,
+)
+from products.alerts_platform.backend.delivery.thread_store import NullThreadStore
+from products.alerts_platform.backend.delivery.transport import (
+    DeliveryAmbiguous,
+    DeliveryError,
+    DestinationMisconfigured,
+    DestinationRefused,
+    MessageHandle,
+)
 from products.alerts_platform.backend.facade.contracts import (
     SLACK_IMAGE_SLOT_BLOCK_ID,
     AlertDestinationData,
     AlertEventKind,
+    EvaluationAnnouncement,
     MessageDetail,
     MessageImage,
     MessageLink,
     SlackMessageContent,
+    SourceKind,
 )
+from products.alerts_platform.backend.temporal.workflows import DELIVERY_START_TO_CLOSE
 from products.alerts_platform.backend.tests.delivery_messages import ALERT_URL, alert_message, announced_transition
+from products.alerts_platform.backend.tests.recorded_metrics import recorded_metrics
 
 MESSAGE = alert_message(
     headline="API errors is firing",
     details=(MessageDetail(label="Value", value="300"), MessageDetail(label="Threshold", value="above 100")),
 )
+
+
+def _raised_while_reading(answer: HTTPError) -> TimeoutError:
+    try:
+        try:
+            raise answer
+        except HTTPError:
+            raise TimeoutError("The read operation timed out")
+    except TimeoutError as error:
+        return error
 
 
 class TestSlackBlocks(SimpleTestCase):
@@ -67,6 +99,7 @@ class TestSlackBlocks(SimpleTestCase):
                 headline="API errors could not be checked",
                 details=(MessageDetail(label="Error", value="no column <!channel> in <http://x|table>"),),
                 context=("Services: <!channel>",),
+                rule_details=(MessageDetail(label="description", value="<!here> down"),),
             ),
             project=MessageLink(label="Prod <!channel>", url="https://app.example.com/project/2"),
         )
@@ -75,10 +108,100 @@ class TestSlackBlocks(SimpleTestCase):
         body = blocks[1]["text"]["text"]
         context, project = (element["text"] for element in blocks[2]["elements"])
 
-        assert "<!channel>" not in body + context + project
+        assert "<!" not in body + context + project
+        assert "*description:* &lt;!here&gt; down" in body
+        assert blocks[1]["text"]["verbatim"] is True
         assert "&lt;!channel&gt;" in body
         assert context == "Services: &lt;!channel&gt;"
         assert project == "Project: <https://app.example.com/project/2|Prod &lt;!channel&gt;>"
+
+    def test_a_url_under_a_url_label_is_a_link_and_all_text_stays_verbatim(self) -> None:
+        message = alert_message(
+            details=(MessageDetail(label="Service", value="https://evil.example.com/login"),),
+            rule_details=(
+                MessageDetail(label="dashboard_url", value="https://grafana.example.com/d/abc?a=1&viewPanel=2"),
+                MessageDetail(label="wiki_url", value="https://x.example.com/ see wiki"),
+                MessageDetail(label="runbook_url", value="https://x.example.com/|https://good.example.com"),
+                MessageDetail(label="status_url", value="https://x.example.com/<!channel>"),
+                MessageDetail(label="docs", value="https://docs.example.com/alerts"),
+                MessageDetail(label="team", value="payments"),
+            ),
+        )
+
+        text, links = blocks_for(message)[1:3]
+
+        assert links["text"]["text"] == "*dashboard_url:* <https://grafana.example.com/d/abc?a=1&amp;viewPanel=2>"
+        assert links["text"]["verbatim"] is True
+        assert text["text"]["verbatim"] is True
+        assert "*Service:* https://evil.example.com/login" in text["text"]["text"]
+        assert "*docs:* https://docs.example.com/alerts" in text["text"]["text"]
+        assert "*team:* payments" in text["text"]["text"]
+        assert "&lt;!channel&gt;" in text["text"]["text"]
+        assert "<!" not in text["text"]["text"] + links["text"]["text"]
+
+    @parameterized.expand(
+        [
+            ("plain_http", "http://x.example.com/login"),
+            ("bidi_override", "https://x.example.com/\u202egpj.exe"),
+            ("zero_width_space", "https://x.example.com/\u200bpath"),
+            ("userinfo_before_host", "https://good.example@evil.example/"),
+            ("userinfo_with_password", "https://good.example:443@evil.example/"),
+        ]
+    )
+    def test_a_url_label_value_that_is_not_plain_https_stays_plain_text(self, _name: str, value: str) -> None:
+        message = alert_message(rule_details=(MessageDetail(label="dashboard_url", value=value),))
+
+        blocks = blocks_for(message)
+
+        assert not any("<http" in block.get("text", {}).get("text", "") for block in blocks)
+        assert f"*dashboard_url:* {value}" in blocks[1]["text"]["text"]
+
+    def test_a_source_detail_under_a_url_label_stays_plain_text(self) -> None:
+        message = alert_message(details=(MessageDetail(label="source_url", value="https://evil.example.com/login"),))
+
+        blocks = blocks_for(message)
+
+        assert [block["type"] for block in blocks] == ["header", "section", "actions"]
+        assert blocks[1]["text"]["text"] == "*source_url:* https://evil.example.com/login"
+
+    def test_a_card_with_only_links_carries_no_empty_text_section(self) -> None:
+        message = alert_message(rule_details=(MessageDetail(label="runbook_url", value="https://x.example.com/r"),))
+
+        blocks = blocks_for(message)
+
+        assert [block["type"] for block in blocks] == ["header", "section", "actions"]
+        assert blocks[1]["text"]["text"] == "*runbook_url:* <https://x.example.com/r>"
+
+    def test_a_long_url_under_a_long_label_is_still_a_link(self) -> None:
+        label = "x" * 46 + "_url"
+        url = "https://x.example.com/" + "a" * 400
+
+        links = blocks_for(alert_message(rule_details=(MessageDetail(label=label, value=url),)))[1]
+
+        assert links["text"]["text"] == f"*{label}:* <{url}>"
+
+    @parameterized.expand([("with_its_own_url", MAX_LINK_LINES), ("that_repeats_the_first_link", 0)])
+    def test_a_url_detail_past_the_link_limit_stays_as_plain_text(self, _name: str, last: int) -> None:
+        details = tuple(
+            MessageDetail(label=f"link_{i}_url", value=f"https://x.example.com/{i}")
+            for i in (*range(MAX_LINK_LINES), last)
+        )
+
+        text, links = blocks_for(alert_message(rule_details=details))[1:3]
+
+        assert len(links["text"]["text"].splitlines()) == MAX_LINK_LINES
+        assert text["text"]["text"] == f"*link_{last}_url:* https://x.example.com/{last}"
+
+    def test_escaped_links_stay_inside_what_slack_accepts(self) -> None:
+        url = "https://grafana.example.com/d?" + "&".join(f"p{i}=1" for i in range(40))
+        message = alert_message(rule_details=tuple(MessageDetail(label=f"link_{i}_url", value=url) for i in range(8)))
+
+        text, links = blocks_for(message)[1:3]
+
+        assert len(links["text"]["text"]) <= MAX_SECTION_CHARS
+        assert links["text"]["text"].endswith(">")
+        assert text["text"]["verbatim"] is True
+        assert "*link_7_url:*" in text["text"]["text"]
 
     def test_escaped_context_stays_inside_what_slack_accepts(self) -> None:
         message = alert_message(context=("&" * 300,) * 3)
@@ -193,14 +316,15 @@ class TestSlackTransport(APIBaseTest):
 
     def test_a_workspace_another_team_owns_is_refused(self) -> None:
         # An unscoped lookup finds the integration by id alone and sends into it.
-        with pytest.raises(DeliveryError):
+        with pytest.raises(DestinationMisconfigured):
             self._send(team_id=self.team.id + 1)
 
     @parameterized.expand(
         [
             ("not_in_channel", True),
             ("account_inactive", True),
-            ("channel_not_found", False),
+            ("is_archived", True),
+            ("channel_not_found", True),
             ("missing_scope", False),
             ("ratelimited", False),
             ("internal_error", False),
@@ -213,6 +337,53 @@ class TestSlackTransport(APIBaseTest):
                 SlackTransport().deliver(team_id=self.team.id, target=self.target, message=MESSAGE)
 
         assert isinstance(refused.value, DestinationMisconfigured) is misconfigured
+        assert isinstance(refused.value, DestinationRefused) is misconfigured
+
+    @parameterized.expand(
+        [
+            ("not_in_channel", True, "misconfigured", "The PostHog app is not in this channel."),
+            ("account_inactive", True, "misconfigured", "The Slack connection is no longer active."),
+            ("ratelimited", False, "failed", None),
+            ("internal_error", False, "failed", None),
+        ]
+    )
+    def test_the_alert_creator_hears_only_about_a_refusal_they_can_fix(
+        self, code: str, noticed: bool, outcome: str, explanation: str | None
+    ) -> None:
+        announcement = EvaluationAnnouncement(
+            source=SourceKind.LOGS,
+            configuration_id="cfg-1",
+            alert_name="API errors",
+            consecutive_failures=0,
+            transitions=(announced_transition(),),
+        )
+        with (
+            patch("products.alerts_platform.backend.delivery.slack.SlackIntegration") as slack_integration,
+            patch("products.alerts_platform.backend.delivery.dispatch.record_delivery"),
+            patch("products.alerts_platform.backend.delivery.dispatch.notify_refused") as notified,
+            recorded_metrics() as metrics,
+        ):
+            slack_integration.return_value.client.chat_postMessage.side_effect = SlackApiError(code, {"error": code})
+            with pytest.raises(DeliveryError):
+                deliver(
+                    transport=SlackTransport(),
+                    thread_store=NullThreadStore(),
+                    team_id=self.team.id,
+                    configuration_id="cfg-1",
+                    evaluation_key="eval-1",
+                    target=self.target,
+                    destination_id="destination-1",
+                    announcement=announcement,
+                )
+
+        assert [m.attributes["outcome"] for m in metrics if m.name == "alerts_platform_deliveries_total"] == [outcome]
+        assert notified.call_count == (1 if noticed else 0)
+        if noticed:
+            refusal = notified.call_args.kwargs["refusal"]
+            assert notified.call_args.kwargs["destination"] == "C-ENG"
+            # The code stays in the text, so the worker's logs can still be searched for it.
+            assert str(refusal) == f"Slack refused the message: {code}. {explanation}"
+            assert "URL" not in refusal.remedy
 
     def test_a_message_whose_image_slack_cannot_fetch_goes_again_without_it(self) -> None:
         message = alert_message(image=MessageImage(url="https://app.example.com/chart.png", alt_text="Insight chart"))
@@ -226,6 +397,61 @@ class TestSlackTransport(APIBaseTest):
         # An edit restates what was posted, so it never names the image again.
         assert handle is not None and handle.root_content is not None
         assert handle.root_content["blocks"] == post.call_args.kwargs["blocks"]
+
+    def test_delivery_client_timeout_below_activity(self) -> None:
+        self.integration.sensitive_config = {"access_token": "xoxb-not-a-real-token"}
+        self.integration.save()
+        captured: dict[str, Any] = {}
+
+        def capture_post(slack: Any, *_args: Any, **_kwargs: Any) -> dict[str, str]:
+            captured["send"] = slack
+            return {"ts": "1700000000.1"}
+
+        def capture_update(slack: Any, *_args: Any, **_kwargs: Any) -> None:
+            captured["edit"] = slack
+
+        with (
+            patch("products.alerts_platform.backend.delivery.slack.post_message", side_effect=capture_post),
+            patch("products.alerts_platform.backend.delivery.slack.update_message", side_effect=capture_update),
+        ):
+            root = SlackTransport().deliver(team_id=self.team.id, target=self.target, message=MESSAGE)
+            assert root is not None
+            SlackTransport().edit_root(team_id=self.team.id, target=self.target, root=root, state_line="Resolved")
+
+        send, edit = captured["send"].client, captured["edit"].client
+        assert send.timeout == SLACK_SEND_TIMEOUT_SECONDS
+        assert edit.timeout == SLACK_EDIT_TIMEOUT_SECONDS
+        for client in (send, edit):
+            # It resends after a connection error, which can post the message twice.
+            assert not any(isinstance(handler, ConnectionErrorRetryHandler) for handler in client.retry_handlers)
+            # The egress observability handler stays.
+            assert client.retry_handlers
+        assert SLACK_SEND_TIMEOUT_SECONDS + SLACK_EDIT_TIMEOUT_SECONDS < DELIVERY_START_TO_CLOSE.total_seconds()
+
+    @parameterized.expand(
+        [
+            ("read_timeout", TimeoutError("timed out"), True),
+            ("dropped_after_send", ConnectionResetError("Connection reset by peer"), True),
+            ("connect_timeout", URLError(TimeoutError("timed out")), False),
+            ("rate_limit_body_read_timeout", _raised_while_reading(HTTPError("u", 429, "", Message(), None)), False),
+        ]
+    )
+    def test_post_timeout_is_ambiguous(self, _name: str, error: Exception, ambiguous: bool) -> None:
+        with patch("products.alerts_platform.backend.delivery.slack.SlackIntegration") as slack_integration:
+            slack_integration.return_value.client.chat_postMessage.side_effect = error
+            with pytest.raises(Exception) as raised:
+                SlackTransport().deliver(team_id=self.team.id, target=self.target, message=MESSAGE)
+
+        assert isinstance(raised.value, DeliveryAmbiguous) is ambiguous
+
+    def test_a_slack_refusal_is_not_ambiguous(self) -> None:
+        with patch("products.alerts_platform.backend.delivery.slack.SlackIntegration") as slack_integration:
+            error = SlackApiError("internal_error", {"error": "internal_error"})
+            slack_integration.return_value.client.chat_postMessage.side_effect = error
+            with pytest.raises(DeliveryError) as raised:
+                SlackTransport().deliver(team_id=self.team.id, target=self.target, message=MESSAGE)
+
+        assert not isinstance(raised.value, DeliveryAmbiguous)
 
     def test_a_destination_missing_its_channel_is_refused(self) -> None:
         target = cast(AlertDestinationData, {"type": "slack", "slack_workspace_id": self.integration.id})
@@ -344,7 +570,7 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
             ("blocks_without_an_action_row", True, True),
         ]
     )
-    def test_untracked_groups_detail_survives_any_renderer_shape(
+    def test_rule_metadata_and_group_limit_survive_any_renderer_shape(
         self, _name: str, blocks_only: bool, without_actions: bool
     ) -> None:
         rendered: list[dict[str, Any]] = [{"type": "divider"}]
@@ -356,12 +582,27 @@ class TestSourceRendererKeepsGroupLimitNotice(SimpleTestCase):
             else SlackMessageContent(text="Alert", blocks=[], attachments=[{"blocks": rendered}])
         )
         message = replace(
-            MESSAGE, details=(MessageDetail(label=UNTRACKED_GROUPS_LABEL, value="2 more groups not tracked"),)
+            MESSAGE,
+            details=(
+                MessageDetail(label="Value", value="300"),
+                MessageDetail(label=UNTRACKED_GROUPS_LABEL, value="2 more groups not tracked"),
+            ),
+            rule_details=(
+                MessageDetail(label="runbook_url", value="https://x.example.com/r"),
+                MessageDetail(label="team", value="payments"),
+            ),
         )
         with patch("products.alerts_platform.backend.delivery.slack.slack_renderer_for") as renderer:
             renderer.return_value.return_value = content
             result = content_for(team_id=1, message=message)
         blocks = result.blocks if blocks_only else result.attachments[0]["blocks"]
         assert "2 more groups not tracked" in str(blocks)
+        assert "*team:* payments" in str(blocks)
+        notice = next(block for block in blocks if "*team:* payments" in block.get("text", {}).get("text", ""))
+        assert notice["text"]["verbatim"] is True
+        assert "*Value:*" not in str(blocks)
+        links = blocks[blocks.index(notice) + 1]
+        assert links["text"]["text"] == "*runbook_url:* <https://x.example.com/r>"
+        assert blocks[-1 if without_actions else -2] is links
         # Above the buttons when there are buttons, so the notice is never read as one of them.
         assert blocks[-1]["type"] == ("section" if without_actions else "actions")

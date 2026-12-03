@@ -21,10 +21,18 @@ from .email_thread import (
 )
 from .github_comment_mapping import GithubCommentMapping
 from .inbound_event import ConversationInboundEvent, ConversationInboundEventSource, InboundPayloadTooLargeError
+from .intercom_import_job import IntercomImportJob
+from .mailgun_domain_registration import MailgunDomainRegistration
 from .purged_ticket_thread import PurgedTicketThread
+from .pylon_import_job import PylonImportJob
 from .restore_token import ConversationRestoreToken
 from .signing_secret import SigningSecret
-from .team_conversations_email_config import EmailChannel, EmailChannelConnectionStatus, EmailChannelKind
+from .team_conversations_email_config import (
+    SENDER_NAME_AUTHOR_PLACEHOLDER,
+    EmailChannel,
+    EmailChannelConnectionStatus,
+    EmailChannelKind,
+)
 from .team_conversations_slack_config import TeamConversationsSlackConfig
 from .team_conversations_teams_channel_sync import TeamConversationsTeamsChannelSync
 from .team_conversations_teams_config import TeamConversationsTeamsConfig
@@ -48,6 +56,7 @@ __all__ = [
     "EmailChannel",
     "EmailChannelConnectionStatus",
     "EmailChannelKind",
+    "SENDER_NAME_AUTHOR_PLACEHOLDER",
     "EmailChannelSetup",
     "EmailChannelSetupProvider",
     "EmailMessageMapping",
@@ -62,8 +71,11 @@ __all__ = [
     "EmailThreadParticipantKind",
     "GithubCommentMapping",
     "InboundPayloadTooLargeError",
+    "IntercomImportJob",
+    "MailgunDomainRegistration",
     "Priority",
     "PurgedTicketThread",
+    "PylonImportJob",
     "RuleType",
     "SigningSecret",
     "Status",

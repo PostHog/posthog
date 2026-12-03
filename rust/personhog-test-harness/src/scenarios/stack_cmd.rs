@@ -28,6 +28,12 @@ const LIVENESS_INTERVAL: Duration = Duration::from_secs(1);
 
 pub async fn run(args: StackArgs) -> Result<()> {
     seed::validate_table_name(&args.pg_target_table)?;
+    if args.followers > 0 && args.pg_target_table != "posthog_person" {
+        bail!(
+            "--followers needs --pg-target-table posthog_person: a replica reads people from \
+             that table only, so it would not see what the writer wrote to another"
+        );
+    }
     if args.publish && args.publishers == 0 {
         bail!("--publishers must be at least 1 with --publish");
     }
@@ -82,6 +88,7 @@ pub async fn run(args: StackArgs) -> Result<()> {
         bin_dir,
         leaders: args.leaders,
         routers: args.routers,
+        followers: args.followers,
         partitions: args.partitions,
         kafka_hosts: args.kafka_hosts.clone(),
         secondary_kafka_hosts: None,

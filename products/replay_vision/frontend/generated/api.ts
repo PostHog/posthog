@@ -49,6 +49,7 @@ import type {
     ReplayScannerApi,
     ReplayScannerBackfillApi,
     RetryResponseApi,
+    ScannerBreakdownReadoutApi,
     ScannerCreatorsResponseApi,
     ScannerDashboardResponseApi,
     ScannerImpactApi,
@@ -75,6 +76,7 @@ import type {
     VisionObservationsSearchSuggestionsRetrieveParams,
     VisionObservationsThumbnailRetrieveParams,
     VisionQuotaApi,
+    VisionRequestsListParams,
     VisionScannersBackfillsListParams,
     VisionScannersHighlightFeedRetrieveParams,
     VisionScannersImpactRetrieveParams,
@@ -735,6 +737,36 @@ export const environmentVisionQuotaSpendSeriesRetrieve = async (
     })
 }
 
+export const getVisionRequestsListUrl = (projectId: string, params: VisionRequestsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/requests/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/requests/`
+}
+
+/**
+ * The requests made with one `reference`, newest first, so a caller can find them again by its own id.
+ */
+export const visionRequestsList = async (
+    projectId: string,
+    params: VisionRequestsListParams,
+    options?: RequestInit
+): Promise<ObservationRequestApi[]> => {
+    return apiMutator<ObservationRequestApi[]>(getVisionRequestsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionRequestsCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/vision/requests/`
 }
@@ -1185,6 +1217,24 @@ export const visionScannersBackfillsEstimateCreate = async (
     })
 }
 
+export const getVisionScannersBreakdownListUrl = (projectId: string, scannerId: string) => {
+    return `/api/projects/${projectId}/vision/scanners/${scannerId}/breakdown/`
+}
+
+/**
+ * Breakdown for a scanner whose scope labels the sessions it watches: observation counts and distinct people per label, plus the aggregate for the scanner's own answer format. A monitor reports its verdict mix, a classifier its tag shares, a scorer its score spread, and a summarizer none, because prose is compared by its scout rather than counted.
+ */
+export const visionScannersBreakdownList = async (
+    projectId: string,
+    scannerId: string,
+    options?: RequestInit
+): Promise<ScannerBreakdownReadoutApi> => {
+    return apiMutator<ScannerBreakdownReadoutApi>(getVisionScannersBreakdownListUrl(projectId, scannerId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionScannersObservationsListUrl = (
     projectId: string,
     scannerId: string,
@@ -1612,7 +1662,7 @@ export const getVisionScannersVariantsListUrl = (projectId: string, scannerId: s
 }
 
 /**
- * Per-variant readout for an experiment scanner: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
+ * Per-variant readout for a scanner that watches an experiment: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
  */
 export const visionScannersVariantsList = async (
     projectId: string,

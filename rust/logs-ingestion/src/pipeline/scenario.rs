@@ -18,6 +18,11 @@ use crate::pattern::MESSAGE_KEYS;
 use crate::rate_limiter::{Clock, KeyRoot, TokenBucketRedis};
 use crate::retention::{compile_retention_rule_set, CompiledRetentionRuleSet, RetentionRuleRow};
 use crate::sampling::{compile_rule_set, CompiledRuleSet, SamplingRuleRow};
+use crate::transformations::functions::row_from_js;
+use crate::transformations::{
+    HogFunction, HogFunctionMonitoring, LogsTransformerConfig, LogsTransformerService,
+    StaticHogFunctions,
+};
 
 use super::config::LogsIngestionConsumerConfig;
 use super::consumer::LogsIngestionConsumer;
@@ -231,7 +236,8 @@ pub struct Recorded {
 struct ScenarioTeams {
     by_id: HashMap<i64, Team>,
     by_token: HashMap<String, Team>,
-    lookup_faults: HashMap<String, JsValue>,
+    /// `None` fails every lookup; `Some(n)` fails the next `n`.
+    lookup_faults: Mutex<HashMap<String, (Option<u64>, JsValue)>>,
     by_id_faults: Mutex<HashMap<i64, (u64, JsValue)>>,
     missing: Vec<i64>,
     recorded: Arc<Recorded>,
@@ -253,8 +259,15 @@ impl TeamManager for ScenarioTeams {
     }
 
     async fn get_team_by_token(&self, token: &str) -> anyhow::Result<Option<Team>> {
-        if let Some(spec) = self.lookup_faults.get(token) {
-            return Err(to_error(spec));
+        if let Some((left, spec)) = self.lookup_faults.lock().unwrap().get_mut(token) {
+            match left {
+                None => return Err(to_error(spec)),
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    return Err(to_error(spec));
+                }
+                Some(_) => {}
+            }
         }
         Ok(self.by_token.get(token).cloned())
     }
@@ -509,6 +522,43 @@ fn faults_with_times(v: Option<&JsValue>) -> HashMap<i64, (u64, JsValue)> {
         .collect()
 }
 
+pub const PARITY_SITE_URL: &str = "http://localhost:8010";
+
+fn scenario_transformer(
+    scenario: &JsValue,
+    outputs: Arc<CapturingOutputs>,
+    clock: Clock,
+) -> Option<Arc<dyn LogsTransformer>> {
+    let rows = match get(scenario, "hog_functions") {
+        Some(JsValue::Array(rows)) => rows,
+        _ => return None,
+    };
+    let functions = rows
+        .iter()
+        .map(|row| Arc::new(HogFunction::from_row(row_from_js(row))))
+        .collect();
+    let setting = |key: &str| {
+        get(scenario, "config")
+            .and_then(|c| n(get(c, key)))
+            .unwrap_or(0.0)
+    };
+    Some(Arc::new(LogsTransformerService::new(
+        Arc::new(StaticHogFunctions(functions)),
+        Arc::new(HogFunctionMonitoring::new(outputs, clock.clone(), true)),
+        LogsTransformerConfig {
+            site_url: PARITY_SITE_URL.to_string(),
+            hog_timeout_ms: setting("LOGS_TRANSFORMATIONS_HOG_TIMEOUT_MS"),
+            message_budget_ms: setting("LOGS_TRANSFORMATIONS_MESSAGE_BUDGET_MS"),
+            batch_budget_ms: setting("LOGS_TRANSFORMATIONS_BATCH_BUDGET_MS"),
+            batch_deadline_ms: f64::INFINITY,
+            max_error_logs_per_function_per_message: setting(
+                "LOGS_TRANSFORMATIONS_MAX_ERROR_LOGS_PER_FUNCTION",
+            ) as usize,
+        },
+        clock,
+    )))
+}
+
 pub struct ScenarioConsumer {
     pub consumer: LogsIngestionConsumer,
     pub outputs: Arc<CapturingOutputs>,
@@ -582,10 +632,12 @@ pub fn scenario_parts(
             .iter()
             .map(|t| (t.api_token.clone(), t.clone()))
             .collect(),
-        lookup_faults: entries(get(scenario, "team_lookup_faults"))
-            .into_iter()
-            .map(|(k, v)| (k, v.clone()))
-            .collect(),
+        lookup_faults: Mutex::new(
+            entries(get(scenario, "team_lookup_faults"))
+                .into_iter()
+                .map(|(k, v)| (k, (n(get(v, "times")).map(|t| t as u64), v.clone())))
+                .collect(),
+        ),
         by_id_faults: Mutex::new(faults_with_times(get(scenario, "team_by_id_faults"))),
         missing: arr(get(scenario, "team_by_id_missing"))
             .iter()
@@ -651,7 +703,7 @@ pub fn scenario_parts(
                 recorded: recorded.clone(),
             }) as _
         }),
-        logs_transformer: None,
+        logs_transformer: scenario_transformer(scenario, outputs.clone(), clock.clone()),
         retention_rules: Some(Arc::new(ScenarioRetention(
             field("retention_rules"),
             Compiled::default(),

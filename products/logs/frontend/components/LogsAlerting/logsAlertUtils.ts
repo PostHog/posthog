@@ -18,11 +18,8 @@ import {
     SlackChannelType,
 } from '~/types'
 
-import {
-    AlertPagerDutyRegion,
-    AlertPagerDutySeverity,
-    pagerDutyDestinationLabel,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { pagerDutyDestinationLabel } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { hogFunctionStringInput, listedDestinationKey } from 'products/alerts/frontend/logic/alertNotifications'
 import { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 export type LogsAlertEventKind = 'firing' | 'resolved' | 'broken' | 'errored' | 'incident_opened' | 'incident_closed'
@@ -136,28 +133,6 @@ export type LogsAlertNotificationType =
     | typeof LOGS_ALERT_NOTIFICATION_TYPE_TEAMS
     | typeof LOGS_ALERT_NOTIFICATION_TYPE_PAGERDUTY
 
-export type PendingLogsAlertNotification =
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_SLACK
-          slackWorkspaceId: number
-          slackChannelId: string
-          slackChannelName?: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_WEBHOOK
-          webhookUrl: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_TEAMS
-          webhookUrl: string
-      }
-    | {
-          type: typeof LOGS_ALERT_NOTIFICATION_TYPE_PAGERDUTY
-          routingKey: string
-          severity: AlertPagerDutySeverity
-          region: AlertPagerDutyRegion
-      }
-
 // Filter used to list every HogFunction tied to a given alert, regardless of which
 // event kind it handles. Deliberately omits the `events` array: the backend
 // create endpoint fans out into one HogFunction per event kind, and JSONB `@>`
@@ -233,14 +208,15 @@ export function resolveGroupLabel(group: LogsAlertDestinationGroup, slackChannel
 
 export function groupLogsAlertDestinations(
     hogFunctions: HogFunctionType[],
-    resolveSlackLabel: (channelValue: string) => string | null
+    resolveSlackLabel: (channelValue: string) => string | null,
+    destinationIds: string[][] = []
 ): LogsAlertDestinationGroup[] {
     const groups = new Map<string, LogsAlertDestinationGroup>()
     for (const hf of hogFunctions) {
         const templateId = hf.template_id ?? hf.template?.id
-        const slackChannelValue = hf.inputs?.channel?.value as string | undefined
-        const destinationWebhookUrl = hf.inputs?.webhookUrl?.value as string | undefined
-        const webhookUrl = hf.inputs?.url?.value as string | undefined
+        const slackChannelValue = hogFunctionStringInput(hf, 'channel')
+        const destinationWebhookUrl = hogFunctionStringInput(hf, 'webhookUrl')
+        const webhookUrl = hogFunctionStringInput(hf, 'url')
         let key: string
         let type: LogsAlertNotificationType
         let label: string
@@ -268,6 +244,7 @@ export function groupLogsAlertDestinations(
             key = `unknown:${hf.id}`
             label = hf.name
         }
+        key = listedDestinationKey(hf.id, destinationIds) ?? key
 
         const existing = groups.get(key)
         if (existing) {

@@ -1,22 +1,25 @@
 """Experiment reads for the Slack app, which unfurls links to experiments."""
 
 from products.experiments.backend.facade.contracts import ExperimentUnfurl, ExperimentUnfurlVariant
-from products.experiments.backend.models.experiment import Experiment
+from products.experiments.backend.models.experiment import Experiment, experiment_variants
 from products.feature_flags.backend.facade.config import ConfigFormatError
+from products.feature_flags.backend.facade.rules import ExperimentRuleError
 
 
 def get_experiment_unfurl(*, team_id: int, experiment_id: int) -> ExperimentUnfurl | None:
     """What a link preview shows for an experiment of the team. None when the team has none with this id, or it is deleted."""
     experiment = (
-        Experiment.objects.filter(team_id=team_id, pk=experiment_id, deleted=False)
+        Experiment.objects.for_team(team_id)
+        .not_deleted()
+        .filter(pk=experiment_id)
         .select_related("feature_flag")
         .first()
     )
     if experiment is None:
         return None
     try:
-        variants = experiment.feature_flag.variants
-    except ConfigFormatError:
+        variants = experiment_variants(experiment)
+    except (ConfigFormatError, ExperimentRuleError):
         variants = []
     return ExperimentUnfurl(
         id=experiment.id,

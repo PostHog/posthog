@@ -20,6 +20,7 @@ import {
     MinimalAppMetric,
     MinimalLogEntry,
     WarehouseWebhookPayload,
+    isEmailQueue,
 } from '../../types'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
 import { createInvocationResult } from '../../utils/invocation-utils'
@@ -42,13 +43,14 @@ import {
     SandboxEmailActionHandler,
     SandboxEmailStep,
     SandboxEmailTestClient,
+    sendsOnSandboxSender,
 } from './actions/email_sandbox'
 import { ExitHandler } from './actions/exit.handler'
 import { HogFunctionHandler } from './actions/hog_function'
 import { RandomCohortBranchHandler } from './actions/random_cohort_branch'
 import { SlackAppLookup, TriggerHandler } from './actions/trigger.handler'
 import { WaitUntilTimeWindowHandler } from './actions/wait_until_time_window'
-import { buildConversionWatcher } from './conversion-watcher'
+import { buildConversionWatcher, runStartedAt } from './conversion-watcher'
 import { HogFlowDuplicateObserverService } from './hogflow-duplicate-observer.service'
 import { HogFlowFunctionsService } from './hogflow-functions.service'
 import { hasSensitiveMessageStep } from './hogflow-sensitivity'
@@ -85,9 +87,12 @@ const TRIGGER_MISMATCH_EXITS: ReadonlySet<string> = new Set([
 
 const PER_SEND_METADATA_KEYS = [
     'teamCapped',
+    'teamCappedAt',
     'suppressionLookupAttempts',
     'attachmentLoadRetries',
+    'ownershipCheckRetries',
     'teamBudgetClaimed',
+    'workflowRateClaimed',
 ] as const
 
 const SEND_WITH_FILES_METADATA_KEYS = ['attachmentDueAt', 'attachmentDeferrals'] as const
@@ -233,7 +238,8 @@ export class HogFlowExecutorService {
             email_sandbox: new SandboxEmailActionHandler(
                 { enabled: options.sandboxEmail?.enabled ?? false },
                 options.sandboxEmail?.send ?? null,
-                options.sandboxEmail?.testClient ?? null
+                options.sandboxEmail?.testClient ?? null,
+                emailStatusService
             ),
             exit: new ExitHandler(),
         }
@@ -384,11 +390,13 @@ export class HogFlowExecutorService {
 
         const runsOneActionOnly = invocation.queue === SANDBOX_QUEUE
 
+        let emailSentEarlierInDequeue = false
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
                 if (result.error) {
@@ -437,7 +445,7 @@ export class HogFlowExecutorService {
      */
     private async conversionAtEnrollment(
         invocation: CyclotronJobInvocationHogFlow
-    ): Promise<{ metric: MinimalAppMetric; event: HogFunctionCapturedEvent | null } | null> {
+    ): Promise<{ metrics: MinimalAppMetric[]; event: HogFunctionCapturedEvent | null } | null> {
         const { hogFlow } = invocation
         if (!invocation.person || !hogFlow.conversion?.filters?.length || !hogFlow.conversion.bytecode?.length) {
             return null
@@ -452,15 +460,16 @@ export class HogFlowExecutorService {
             return null
         }
         const distinctId = invocation.state.event?.distinct_id
+        const metric: MinimalAppMetric = {
+            team_id: hogFlow.team_id,
+            app_source_id: invocation.parentRunId ?? hogFlow.id,
+            instance_id: hogFlow.id,
+            metric_kind: 'other',
+            metric_name: 'conversion',
+            count: 1,
+        }
         return {
-            metric: {
-                team_id: hogFlow.team_id,
-                app_source_id: invocation.parentRunId ?? hogFlow.id,
-                instance_id: hogFlow.id,
-                metric_kind: 'other',
-                metric_name: 'conversion',
-                count: 1,
-            },
+            metrics: [metric, { ...metric, metric_name: 'conversion_by_start', timestamp: runStartedAt(invocation) }],
             // Mirrors the matcher's payload so both paths produce the same billable event. A run with
             // no distinct_id has nothing to attribute the capture to; the metric still counts.
             event: distinctId
@@ -481,14 +490,14 @@ export class HogFlowExecutorService {
     }
 
     private recordEnrollment(
-        enrollmentConversion: { metric: MinimalAppMetric; event: HogFunctionCapturedEvent | null } | null,
+        enrollmentConversion: { metrics: MinimalAppMetric[]; event: HogFunctionCapturedEvent | null } | null,
         watcher: ConversionWatcherRow | null,
         metrics: MinimalAppMetric[],
         capturedPostHogEvents: HogFunctionCapturedEvent[],
         conversionWatchers: ConversionWatcherRow[]
     ): void {
         if (enrollmentConversion) {
-            metrics.push(enrollmentConversion.metric)
+            metrics.push(...enrollmentConversion.metrics)
             if (enrollmentConversion.event) {
                 capturedPostHogEvents.push(enrollmentConversion.event)
             }
@@ -696,6 +705,8 @@ export class HogFlowExecutorService {
                             : `[Person:${invocation.person?.id ?? 'unknown'}|${invocation.person?.name ?? 'unknown'}] matches conversion filters`
                 }
                 break
+            case 'exit_only_at_end':
+                break
         }
 
         if (shouldExit && hogFlow.trigger.type === 'cohort' && triggerMatch === false) {
@@ -728,6 +739,7 @@ export class HogFlowExecutorService {
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         // queuePriority is carried over explicitly: createInvocationResult resets it to
@@ -736,10 +748,9 @@ export class HogFlowExecutorService {
         // run whose email action isn't the first action executed.
         const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
             queuePriority: invocation.queuePriority,
-            queueMetadata:
-                invocation.queue === 'email'
-                    ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
-                    : undefined,
+            queueMetadata: isEmailQueue(invocation.queue)
+                ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
+                : undefined,
         })
         result.finished = false // Typically we are never finished unless we error or exit
 
@@ -779,7 +790,10 @@ export class HogFlowExecutorService {
                 actionType: currentAction.type,
             })
 
-            const handler = this.actionHandlers[currentAction.type]
+            const handler =
+                this.actionHandlers[
+                    sendsOnSandboxSender(invocation, currentAction) ? 'email_sandbox' : currentAction.type
+                ]
             if (!handler) {
                 throw new Error(`Action type '${currentAction.type}' not supported`)
             }
@@ -790,6 +804,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    emailSentEarlierInDequeue: options?.emailSentEarlierInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.

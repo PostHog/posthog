@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from threading import Barrier
-from uuid import UUID
+from threading import Barrier, Event
+from uuid import UUID, uuid4
 
 import pytest
 import time_machine
@@ -14,16 +14,24 @@ from django.db.utils import IntegrityError
 from parameterized import parameterized
 
 from posthog.models import Team, User
+from posthog.test.waiting import wait_until
 
 from products.error_tracking.backend.hogql_queries.issue_state_overlay import latest_issue_state_watermark
+from products.error_tracking.backend.logic import team_flags
+from products.error_tracking.backend.logic.issue_tags import registry, writer
+from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueAssignment,
     ErrorTrackingIssueFingerprintV2,
     ErrorTrackingIssueMergeResult,
+    ErrorTrackingIssueTag,
     ErrorTrackingSpikeEvent,
     ErrorTrackingSymbolSet,
 )
+
+OLDER_RELEASE = datetime(2025, 1, 1, tzinfo=UTC)
+NEWER_RELEASE = datetime(2025, 2, 1, tzinfo=UTC)
 
 
 class ErrorTrackingIssueTestMixin:
@@ -113,13 +121,75 @@ class TestErrorTracking(ErrorTrackingIssueTestMixin, BaseTest):
         target = self.create_issue(["fingerprint_two"])
         ErrorTrackingIssue.objects.filter(id=source.id).update(status=source_status)
         target.status = target_status
-        target.save(update_fields=["status"])
+        target.resolved_at = datetime(2025, 1, 1, tzinfo=UTC)
+        target.save(update_fields=["status", "resolved_at"])
+        reopened = expected_status != target_status
 
         target.merge(issue_ids=[source.id])
 
-        assert target.status == expected_status
+        assert (target.status, target.resolved_at is None) == (expected_status, reopened)
         target.refresh_from_db()
-        assert target.status == expected_status
+        assert (target.status, target.resolved_at is None) == (expected_status, reopened)
+
+    @parameterized.expand(
+        [
+            ("source_from_an_older_release", "new_release", NEWER_RELEASE, "active", OLDER_RELEASE, "resolved"),
+            ("source_from_the_same_release", "new_release", NEWER_RELEASE, "active", NEWER_RELEASE, "resolved"),
+            ("source_from_a_newer_release", "new_release", OLDER_RELEASE, "active", NEWER_RELEASE, "active"),
+            ("source_without_release_history", "new_release", NEWER_RELEASE, "active", None, "active"),
+            ("target_without_release_history", "new_release", None, "active", OLDER_RELEASE, "active"),
+            ("resolved_until_next_occurrence", "next_occurrence", NEWER_RELEASE, "active", OLDER_RELEASE, "active"),
+            ("resolved_before_modes_were_recorded", None, NEWER_RELEASE, "active", OLDER_RELEASE, "active"),
+            (
+                "resolved_source_from_a_newer_release",
+                "new_release",
+                OLDER_RELEASE,
+                "resolved",
+                NEWER_RELEASE,
+                "resolved",
+            ),
+        ]
+    )
+    def test_merge_into_a_resolved_issue_follows_its_resolve_mode(
+        self,
+        _name: str,
+        resolved_until: str | None,
+        target_release: datetime | None,
+        source_status: str,
+        source_release: datetime | None,
+        expected_status: str,
+    ) -> None:
+        source = self.create_issue(["fingerprint_one"])
+        target = self.create_issue(["fingerprint_two"])
+        ErrorTrackingIssue.objects.filter(id=source.id).update(
+            status=source_status,
+            latest_release_id=uuid4() if source_release else None,
+            latest_release_created_at=source_release,
+        )
+        ErrorTrackingIssue.objects.filter(id=target.id).update(
+            status="resolved",
+            resolved_at=datetime(2025, 3, 1, tzinfo=UTC),
+            resolved_until=resolved_until,
+            latest_release_id=uuid4() if target_release else None,
+            latest_release_created_at=target_release,
+        )
+        target.refresh_from_db()
+
+        target.merge(issue_ids=[source.id])
+
+        target.refresh_from_db()
+        reopened = expected_status == "active"
+        assert (target.status, target.resolved_at is None, target.resolved_until is None) == (
+            expected_status,
+            reopened,
+            reopened or resolved_until is None,
+        )
+        expected_release = (
+            max((release for release in (target_release, source_release) if release is not None), default=None)
+            if reopened
+            else target_release
+        )
+        assert target.latest_release_created_at == expected_release
 
     def test_merging_multiple_issues_at_once(self):
         issue_one = self.create_issue(["fingerprint_one"])
@@ -490,3 +560,94 @@ class TestErrorTrackingMergeConcurrency(ErrorTrackingIssueTestMixin, NonAtomicBa
         )
         assert len(source_fingerprint_issue_ids) == 2
         assert len(set(source_fingerprint_issue_ids)) == 1
+
+
+class TestErrorTrackingTagWriteDuringMerge(ErrorTrackingIssueTestMixin, NonAtomicBaseTest):
+    def _run_merge_once_tag_writer_waits(
+        self, *, merge_locked: Event, writer_pids: list[int], target_issue_id: UUID, source_issue_id: UUID
+    ) -> ErrorTrackingIssueMergeResult:
+        close_old_connections()
+        carry_issue_tags_on_merge = writer.carry_issue_tags_on_merge
+
+        def writer_waits_on_a_lock() -> bool:
+            if not writer_pids:
+                return False
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", [writer_pids[0]])
+                return cursor.fetchone() == ("Lock",)
+
+        def carry_once_tag_writer_waits(target: ErrorTrackingIssue, source_issue_ids: list[UUID]) -> None:
+            merge_locked.set()
+            wait_until(writer_waits_on_a_lock, message="the tag writer never waited on a lock")
+            carry_issue_tags_on_merge(target=target, source_issue_ids=source_issue_ids)
+
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '10s'")
+                cursor.execute("SET statement_timeout = '15s'")
+            with patch.object(writer, "carry_issue_tags_on_merge", side_effect=carry_once_tag_writer_waits):
+                return ErrorTrackingIssue.objects.get(id=target_issue_id).merge(issue_ids=[source_issue_id]).result
+        finally:
+            close_old_connections()
+
+    def _run_tag_write_once_merge_locks(self, *, merge_locked: Event, writer_pids: list[int], issue_id: UUID) -> bool:
+        close_old_connections()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '10s'")
+                cursor.execute("SET statement_timeout = '15s'")
+                cursor.execute("SELECT pg_backend_pid()")
+                writer_pids.append(cursor.fetchone()[0])
+            assert merge_locked.wait(timeout=5)
+            answer = TagAnswer(value=False, probability=None, model=None, question_version=1, set_by=self.user)
+            cause_in_trace = next(tag for tag in registry.ISSUE_TAG_DEFINITIONS if tag.key == "cause_in_trace")
+            return writer.set_issue_tag(
+                self.team.id, issue_id, cause_in_trace, answer, ErrorTrackingIssueTag.Source.MANUAL
+            )
+        finally:
+            close_old_connections()
+
+    @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
+    def test_first_tag_write_on_the_target_during_a_merge_does_not_deadlock(self):
+        target_issue = self.create_issue(["target_fingerprint"])
+        source_issue = self.create_issue(["source_fingerprint"])
+        ErrorTrackingIssueTag.objects.for_team(self.team.id).create(
+            team=self.team,
+            issue=source_issue,
+            key="cause_in_trace",
+            value=True,
+            source=ErrorTrackingIssueTag.Source.JEV,
+            question_version=1,
+        )
+        merge_locked = Event()
+        writer_pids: list[int] = []
+
+        with (
+            patch("products.error_tracking.backend.models.update_error_tracking_issue_fingerprint_overrides"),
+            patch("products.error_tracking.backend.models.sync_issues_to_clickhouse"),
+            patch.object(writer, "sync_issue_tag_to_clickhouse"),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            tag_write = executor.submit(
+                self._run_tag_write_once_merge_locks,
+                merge_locked=merge_locked,
+                writer_pids=writer_pids,
+                issue_id=target_issue.id,
+            )
+            merge = executor.submit(
+                self._run_merge_once_tag_writer_waits,
+                merge_locked=merge_locked,
+                writer_pids=writer_pids,
+                target_issue_id=target_issue.id,
+                source_issue_id=source_issue.id,
+            )
+
+            assert merge.result(timeout=20) == ErrorTrackingIssueMergeResult.MERGED
+            assert tag_write.result(timeout=20) is True
+
+        # The person's removal waits for the merge, so it replaces the label the merge carried.
+        assert list(
+            ErrorTrackingIssueTag.objects.for_team(self.team.id)
+            .filter(issue=target_issue, key="cause_in_trace")
+            .values_list("source", "value")
+        ) == [(ErrorTrackingIssueTag.Source.MANUAL, False)]

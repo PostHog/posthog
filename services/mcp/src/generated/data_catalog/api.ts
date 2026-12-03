@@ -77,7 +77,12 @@ export const DataCatalogMetricsListQueryParams = () => zod.object({
     definition_kind: zod.string().optional().describe('Only metrics with this query node kind.'),
     limit: zod.number().optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
-    search: zod.string().optional().describe('A search term.'),
+    search: zod
+        .string()
+        .optional()
+        .describe(
+            "Word search, plus semantic search when the organization approved AI data processing. Send up to 5 key terms for the metric, separated by commas: its likely name, a synonym, and any acronym with its spelled-out form, such as 'mrr, monthly recurring revenue, subscription revenue'. Results come best match first, 20 by default, and match_reason says why each one matched."
+        ),
     status: zod.string().optional().describe('Only metrics with this review status.'),
 })
 
@@ -384,9 +389,6 @@ export const dataCatalogRelationshipProposalsCreateBodyJoiningTableKeyMax = 400
 
 export const dataCatalogRelationshipProposalsCreateBodyFieldNameMax = 400
 
-export const dataCatalogRelationshipProposalsCreateBodyConfidenceMin = 0
-export const dataCatalogRelationshipProposalsCreateBodyConfidenceMax = 1
-
 export const DataCatalogRelationshipProposalsCreateBody = () => zod.object({
     source_table_name: zod
         .string()
@@ -409,12 +411,6 @@ export const DataCatalogRelationshipProposalsCreateBody = () => zod.object({
         .max(dataCatalogRelationshipProposalsCreateBodyFieldNameMax)
         .describe('Accessor the join adds to the source table.'),
     configuration: zod.unknown().optional().describe('Extra join configuration, e.g. a field mapping.'),
-    confidence: zod
-        .number()
-        .min(dataCatalogRelationshipProposalsCreateBodyConfidenceMin)
-        .max(dataCatalogRelationshipProposalsCreateBodyConfidenceMax)
-        .nullish()
-        .describe('Discovery confidence in this join, 0-1.'),
     reasoning: zod.string().optional().describe('Why this join is proposed.'),
     evidence: zod.unknown().optional().describe('Sampling evidence: match rates, sample values.'),
 })

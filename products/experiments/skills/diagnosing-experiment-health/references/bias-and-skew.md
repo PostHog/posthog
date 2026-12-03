@@ -6,8 +6,8 @@ appeared, or users are showing up under multiple variants.
 ## Before diagnosing
 
 Read three values first.
-The first two come from the exposure data of the Step 1.5 snapshot (`exposures` in `experiment-results-get`), the third from `experiment-get`.
-`experiment-results-get` runs queries: call it once, after the stored results and the change history of the snapshot, and reuse its `exposures` for every check in this file.
+The first two come from the exposure data of the Step 1.5 snapshot (`exposures` in `experiment-health-get`), the third from `experiment-get`.
+`experiment-health-get` runs the exposure query: call it once, after the stored results and the change history of the snapshot, and reuse its `exposures` for every check in this file.
 The first two are computed on the population the experiment analyzes, which a query of your own does not reproduce.
 
 1. **The sample ratio test: `exposures.sample_ratio_mismatch.p_value`.**
@@ -85,7 +85,7 @@ So a user can see the banner while the summary shows a clean split.
 The warning is real: point the user to the expanded table, and state the exact share from `exposures.bias_risk`.
 
 <!-- Source for maintainers (may rot): MULTIPLE_VARIANT_WARNING_THRESHOLD and filterLowMultipleVariant in
-frontend/src/scenes/experiments/utils.ts; Exposures.tsx in frontend/src/scenes/experiments/ExperimentView. -->
+products/experiments/frontend/utils.ts; Exposures.tsx in frontend/src/scenes/experiments/ExperimentView. -->
 
 **Mechanism.** Multi-variant users are dropped, but the smaller variant loses a _larger fraction_ of its
 assignments than the larger variant. Multi-device / multi-session / signup-flow users tend to be

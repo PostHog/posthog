@@ -1,4 +1,5 @@
 import os
+import re
 import atexit
 import threading
 from collections.abc import Callable, Iterator, Mapping
@@ -22,6 +23,11 @@ PH_US_HOST = "https://us.i.posthog.com"
 
 PH_EU_API_KEY = "phc_dZ4GK1LRjhB97XozMSkEwPXx7OVANaJEwLErkY1phUF"
 PH_EU_HOST = "https://eu.i.posthog.com"
+
+# A `sync_mode` client sends, and retries, in the calling thread. One retry recovers a send whose
+# connection dropped, and the short timeout keeps both tries under the SDK's default wait for one.
+SYNC_SEND_MAX_RETRIES = 1
+SYNC_SEND_TIMEOUT_SECONDS = 5
 
 logger = structlog.get_logger(__name__)
 
@@ -48,8 +54,102 @@ def suppress_last_seen_updates(message: dict[str, Any]) -> dict[str, Any]:
 BeforeSend = Callable[[dict[str, Any]], dict[str, Any] | None]
 
 
+def _query_without_sql_filters(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _query_without_sql_filters(item)
+            for key, item in value.items()
+            if not (value.get("kind") == "HogQLQuery" and key == "filters")
+        }
+    if isinstance(value, list):
+        return [_query_without_sql_filters(item) for item in value]
+    return value
+
+
+def has_filtered_sql_query(value: Any) -> bool:
+    if isinstance(value, dict):
+        return (value.get("kind") == "HogQLQuery" and bool(value.get("filters"))) or any(
+            has_filtered_sql_query(item) for item in value.values()
+        )
+    if isinstance(value, list):
+        return any(has_filtered_sql_query(item) for item in value)
+    return False
+
+
+def filter_sql_query_capture(message: dict[str, Any]) -> dict[str, Any] | None:
+    properties = message.get("properties", {})
+    has_filtered_sql = has_filtered_sql_query(properties)
+    # Exception chains and stack context can include expanded SQL beyond the query metadata.
+    if message.get("event") == "$exception" and (has_filtered_sql or has_filtered_sql_query(get_query_tags().query)):
+        return None
+    if has_filtered_sql:
+        properties = _query_without_sql_filters(properties)
+    if properties.get("query_type") == "HogQLQuery":
+        # ClickHouse errors can embed the compiled SQL with filter values substituted.
+        properties = {key: value for key, value in properties.items() if key != "error_message"}
+    return {**message, "properties": properties}
+
+
 def self_hosted_capture_reaches_posthog() -> bool:
     return is_hobby() and not settings.TEST and not settings.SELF_CAPTURE
+
+
+_URL_SEPARATOR = r"(?:/|%2F)"
+_UUID = r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}"
+_URL_VALUE = r"[^/?#&%\s\"'<>\\]+"
+# The query of a reset link runs to its end in one greedy match, and a second pattern finds the token in it.
+# Two passes keep the scan linear, whatever the length or number of the query parameters.
+_RESET_QUERY = re.compile(
+    rf"{_URL_SEPARATOR}(?:reset|reset_2fa){_URL_SEPARATOR}{_UUID}{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*", re.IGNORECASE
+)
+_QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
+
+
+def _redact_query_token(query: re.Match[str]) -> str:
+    return _QUERY_TOKEN.sub(r"\1:token", query.group(0))
+
+
+# Mirrors frontend/src/lib/utils/sensitiveUrlRedaction.ts. Password reset, two-factor reset and email
+# verification links carry a token after the user id. The id of an invite link is itself the secret.
+_SENSITIVE_URL_SEGMENTS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
+    (
+        re.compile(
+            rf"({_URL_SEPARATOR}(?:reset|reset_2fa|verify_email){_URL_SEPARATOR}{_UUID}{_URL_SEPARATOR}){_URL_VALUE}",
+            re.IGNORECASE,
+        ),
+        r"\1:token",
+    ),
+    (_RESET_QUERY, _redact_query_token),
+    (re.compile(rf"({_URL_SEPARATOR}signup{_URL_SEPARATOR}){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
+    # Invite signup passes the invite id to social login in the query.
+    (re.compile(rf"((?:\?|&|%3F|%26)invite_id(?:=|%3D)){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
+)
+_MAY_HOLD_SENSITIVE_URL = re.compile(r"reset|verify_email|signup|invite_id", re.IGNORECASE)
+
+
+def _redact_sensitive_urls(value: Any) -> Any:
+    """Returns the value itself when nothing in it changes, so an event without these URLs is not copied."""
+    if isinstance(value, str):
+        if not _MAY_HOLD_SENSITIVE_URL.search(value):
+            return value
+        redacted = value
+        for pattern, replacement in _SENSITIVE_URL_SEGMENTS:
+            redacted = pattern.sub(replacement, redacted)
+        return value if redacted == value else redacted
+    if isinstance(value, dict):
+        redacted_dict = {key: _redact_sensitive_urls(item) for key, item in value.items()}
+        return value if all(redacted_dict[key] is item for key, item in value.items()) else redacted_dict
+    if isinstance(value, list):
+        redacted_list = [_redact_sensitive_urls(item) for item in value]
+        return value if all(new is old for new, old in zip(redacted_list, value)) else redacted_list
+    return value
+
+
+def redact_sensitive_url_segments(message: dict[str, Any]) -> dict[str, Any]:
+    # The request context stamps the request URL on every event, and query tags carry the referer.
+    properties = message.get("properties")
+    redacted = _redact_sensitive_urls(properties)
+    return message if redacted is properties else {**message, "properties": redacted}
 
 
 def default_before_send(*, private_scout_capture: bool, self_hosted: bool) -> BeforeSend:
@@ -60,9 +160,9 @@ def default_before_send(*, private_scout_capture: bool, self_hosted: bool) -> Be
         hooks.append(filter_scout_experiment_capture)
     if self_hosted:
         hooks.append(drop_exception_capture)
+    hooks.append(filter_sql_query_capture)
+    hooks.append(redact_sensitive_url_segments)
     hooks.append(suppress_last_seen_updates)
-    if len(hooks) == 1:
-        return hooks[0]
 
     def chained(message: dict[str, Any]) -> dict[str, Any] | None:
         for hook in hooks:
@@ -73,6 +173,13 @@ def default_before_send(*, private_scout_capture: bool, self_hosted: bool) -> Be
         return message
 
     return chained
+
+
+def _persisted_on_self_hosted(key: str) -> bool:
+    # A self-hosted install has no flag service to evaluate against, so the operator turns flags on
+    # with PERSISTED_FEATURE_FLAGS. The frontend already treats those keys as on, and the backend
+    # must agree, or the UI calls endpoints that its flag check rejects.
+    return key in settings.PERSISTED_FEATURE_FLAGS and not is_cloud()
 
 
 def feature_enabled_or_false(
@@ -86,6 +193,8 @@ def feature_enabled_or_false(
     disable_geoip: bool | None = None,
     device_id: str | None = None,
 ) -> bool:
+    if _persisted_on_self_hosted(key):
+        return True
     return (
         posthoganalytics.feature_enabled(
             key,
@@ -117,6 +226,8 @@ def get_feature_flag_or_none(
     Local evaluation cannot read stored person properties, so a flag with person-property
     conditions needs `person_properties` passed here, or those conditions fall through and the
     result diverges from what /flags gives the browser for the same person."""
+    if _persisted_on_self_hosted(key):
+        return True
     try:
         # The library annotates the return as Optional[FeatureFlag], but at runtime a plain
         # variant string or bool comes back, so cast like ee/hogai/utils/feature_flags.py does.
@@ -228,11 +339,11 @@ def ph_scoped_capture(
         raise errors[0]
 
 
-_background_client: Any = None
+_background_clients: dict[str | None, Any] = {}
 _background_client_lock = threading.Lock()
 
 
-def ph_background_capture() -> ScopedCapture:
+def ph_background_capture(event_region: str | None = None) -> ScopedCapture:
     """Capture through a process-lifetime client whose batches the SDK's consumer
     thread delivers in the background — no per-call client setup or blocking flush.
 
@@ -241,18 +352,32 @@ def ph_background_capture() -> ScopedCapture:
     Delivery is best-effort: a bounded flush runs at interpreter exit, so don't use
     this where delivery must be confirmed before checkpointing durable state.
     """
-    global _background_client
-    if _background_client is None:
+    client = _background_clients.get(event_region)
+    if client is None:
         with _background_client_lock:
-            if _background_client is None:
-                _background_client = get_client()
+            client = _background_clients.get(event_region)
+            if client is None:
+                client = get_client()
+                if client and event_region is not None:
+                    # The client's own `region` super property would otherwise overwrite the event's region.
+                    client.super_properties["region"] = event_region
                 # The SDK's own atexit hook only joins the consumer mid-batch without
                 # draining the queue. atexit is LIFO, so this flush (registered after
                 # the client's hook) runs first and drains what a graceful shutdown
                 # enqueued last. Bounded (SDK default 10s) so a dead network can't
                 # stall process exit.
-                atexit.register(_background_client.flush)
-    return ScopedCapture(_background_client)
+                atexit.register(client.flush)
+                _background_clients[event_region] = client
+    return ScopedCapture(client)
+
+
+def flush_background_capture() -> None:
+    """Drain the process-lifetime clients, for a process that exits without running atexit hooks."""
+    for client in list(_background_clients.values()):
+        try:
+            client.flush()
+        except Exception:
+            logger.warning("background_capture_flush_failed", exc_info=True)
 
 
 def get_client(region: str = "US", **kwargs: Any):
@@ -284,7 +409,10 @@ def get_client(region: str = "US", **kwargs: Any):
             if next_message is None:
                 return None
             message = next_message
-        return suppress_last_seen_updates(message)
+        filtered_message = filter_sql_query_capture(message)
+        if filtered_message is None:
+            return None
+        return suppress_last_seen_updates(redact_sensitive_url_segments(filtered_message))
 
     kwargs["before_send"] = capture_filter
 
@@ -292,7 +420,6 @@ def get_client(region: str = "US", **kwargs: Any):
         api_key,
         host=host,
         super_properties={"region": region},
-        _use_ai_lane=True,
-        _enable_multimodal_capture=True,
+        enable_full_ai_capture=True,
         **kwargs,
     )

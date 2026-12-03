@@ -20,7 +20,11 @@ import {
     emailSuppressionConfigFromEnv,
 } from './email-suppression.service'
 import { createFrequencyCapValkeyPool } from './frequency-cap-valkey-pool'
-import { FrequencyCapCheck, RecipientPreferencesService } from './recipient-preferences.service'
+import {
+    FrequencyCapCheck,
+    FrequencyCapHoldOptions,
+    RecipientPreferencesService,
+} from './recipient-preferences.service'
 import { RecipientTokensService } from './recipient-tokens.service'
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -165,6 +169,7 @@ describe('RecipientPreferencesService', () => {
                 expect(mockRecipientsManagerGet).toHaveBeenCalledWith({
                     teamId: team.id,
                     identifier: 'test@example.com',
+                    anyCase: true,
                 })
                 expect(mockRecipientsManagerGetPreference).toHaveBeenCalledWith(
                     recipient,
@@ -186,6 +191,18 @@ describe('RecipientPreferencesService', () => {
                 ])
 
                 expect(result).toBe(expected)
+            })
+
+            it('uses an opt-out this run made for another spelling of the address', async () => {
+                const action = createEmailAction('Test@Example.com', '123e4567-e89b-12d3-a456-426614174000')
+                const invocation = createFunctionStepInvocation(action)
+                mockRecipientsManagerGet.mockResolvedValue(null)
+
+                const result = await service.shouldSkipAction(invocation, action, [
+                    { identifier: 'test@example.com', categoryId: '$all' },
+                ])
+
+                expect(result).toBe('opted_out')
             })
 
             it('should return false if recipient is opted in', async () => {
@@ -230,6 +247,7 @@ describe('RecipientPreferencesService', () => {
                 expect(mockRecipientsManagerGet).toHaveBeenCalledWith({
                     teamId: team.id,
                     identifier: 'test@example.com',
+                    anyCase: true,
                 })
                 expect(mockRecipientsManagerGetPreference).not.toHaveBeenCalled()
             })
@@ -617,6 +635,26 @@ describe('RecipientPreferencesService', () => {
                 }
             )
 
+            it('keeps a push distinct ID that looks like an email address case-sensitive for run opt-outs', async () => {
+                const action = createPushAction('123e4567-e89b-12d3-a456-426614174000', 'marketing')
+                const invocation = createFunctionStepInvocation(action)
+                invocation.state.globals.person = {
+                    ...invocation.state.globals.person!,
+                    distinct_id: 'User@example.com',
+                }
+                mockRecipientsManagerGet.mockResolvedValue(null)
+
+                const result = await service.shouldSkipAction(invocation, action, [
+                    { identifier: 'user@example.com', categoryId: '$all' },
+                ])
+
+                expect(result).toBeNull()
+                expect(mockRecipientsManagerGet).toHaveBeenCalledWith({
+                    teamId: team.id,
+                    identifier: 'User@example.com',
+                })
+            })
+
             it('should return false for a transactional push without checking preferences', async () => {
                 const action = createPushAction('123e4567-e89b-12d3-a456-426614174000', 'transactional')
                 const invocation = createFunctionStepInvocation(action)
@@ -750,7 +788,7 @@ describe('RecipientPreferencesService', () => {
             expect(await checkAt(emailAction(), start + 2 * day)).toEqual({
                 capped: true,
                 nextSlotAt: start + 7 * day,
-                holdHours: null,
+                hold: null,
             })
             expect(await sendAt(emailAction(), start + 7 * day + 1)).toBe(false)
         })
@@ -777,7 +815,122 @@ describe('RecipientPreferencesService', () => {
             expect(await visitAt(start + 25 * hour)).toEqual({
                 capped: true,
                 nextSlotAt: start + 47 * hour,
-                holdHours: 12,
+                hold: null,
+            })
+        })
+
+        describe('held sends', () => {
+            const day = 24 * 60 * 60 * 1000
+            const start = 1_800_000_000_000
+            const action = emailAction()
+            const checkHeld = async (
+                invocation: CyclotronJobInvocationHogFunction,
+                at: number,
+                hold: FrequencyCapHoldOptions = { canHold: true }
+            ): Promise<FrequencyCapCheck> => {
+                jest.spyOn(Date, 'now').mockReturnValue(at)
+                return cappedService.checkFrequencyCap(invocation, action, hold)
+            }
+            const heldUntil = (deadlineAt: number): FrequencyCapHoldOptions => ({
+                canHold: true,
+                deadlineAt: new Date(deadlineAt).toISOString(),
+            })
+
+            it('gives a freed slot to held sends in the order they were capped', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 48 }
+                const [first, second, tooLate, fresh] = [1, 2, 3, 4].map(() => createFunctionStepInvocation(action))
+
+                expect(await sendAt(emailAction(), start)).toBe(false)
+                expect(await checkHeld(first, start + 1)).toMatchObject({
+                    capped: true,
+                    nextSlotAt: start + day,
+                    hold: { deadlineAt: start + 1 + 2 * day },
+                })
+                expect(await checkHeld(second, start + 2)).toMatchObject({
+                    capped: true,
+                    nextSlotAt: start + 2 * day,
+                    hold: { deadlineAt: start + 2 + 2 * day },
+                })
+                expect(await checkHeld(tooLate, start + 3)).toMatchObject({ capped: true, hold: null })
+
+                // The slot frees before the held sends wake. A new send waits behind both of them.
+                expect(await checkHeld(fresh, start + day + 1, { canHold: false })).toEqual({
+                    capped: true,
+                    nextSlotAt: start + 3 * day + 1,
+                    hold: null,
+                })
+                expect(await checkHeld(second, start + day + 1, heldUntil(start + 2 + 2 * day))).toMatchObject({
+                    capped: true,
+                    nextSlotAt: start + 2 * day + 1,
+                })
+                expect(await checkHeld(first, start + day + 1, heldUntil(start + 1 + 2 * day))).toEqual({
+                    capped: false,
+                })
+            })
+
+            it('skips a send instead of holding it once the line is full', async () => {
+                frequencyCap = { max_messages: 20, window_days: 1, hold_hours: 168 }
+                for (let i = 0; i < 20; i++) {
+                    expect(await sendAt(emailAction(), start + i)).toBe(false)
+                }
+                const held = []
+                for (let i = 0; i < 100; i++) {
+                    held.push(await checkHeld(createFunctionStepInvocation(action), start + 100 + i))
+                }
+
+                expect(held.every((check) => check.capped && check.hold)).toBe(true)
+                expect(await checkHeld(createFunctionStepInvocation(action), start + 300)).toMatchObject({
+                    capped: true,
+                    hold: null,
+                })
+            })
+
+            it('ranks a held send that has no place in line, such as one held before a deploy, by its deadline', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 48 }
+                const [heldEarlier, newer] = [1, 2].map(() => createFunctionStepInvocation(action))
+
+                expect(await sendAt(emailAction(), start)).toBe(false)
+                await checkHeld(newer, start + 2)
+
+                expect(await checkHeld(heldEarlier, start + day + 1, heldUntil(start + 1 + 2 * day))).toEqual({
+                    capped: false,
+                })
+            })
+
+            it('does not save a slot for a held send that will skip before it', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 24 }
+                const hour = 60 * 60 * 1000
+                const [sent, expiring, newer] = [1, 2, 3].map(() => createFunctionStepInvocation(action))
+
+                await checkHeld(sent, start)
+                await checkHeld(expiring, start + hour)
+                // The email queue sends the first message late, which moves its slot past the held send's deadline.
+                await checkHeld(sent, start + 12 * hour)
+
+                expect(await checkHeld(newer, start + 13 * hour)).toMatchObject({
+                    capped: true,
+                    nextSlotAt: start + 36 * hour,
+                    hold: { deadlineAt: start + 37 * hour },
+                })
+            })
+
+            it.each([
+                ['is released', 48, start + day + 1, true],
+                ['passes its deadline', 49, start + 1 + 49 * 60 * 60 * 1000, false],
+            ])('lets the next held send take the slot when the send ahead %s', async (_, holdHours, at, release) => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: holdHours }
+                const [first, second] = [1, 2].map(() => createFunctionStepInvocation(action))
+
+                expect(await sendAt(emailAction(), start)).toBe(false)
+                const firstCheck = await checkHeld(first, start + 1)
+                await checkHeld(second, start + 2)
+                if (release && firstCheck.capped && firstCheck.hold) {
+                    await cappedService.releaseFrequencyCapHold(team.id, firstCheck.hold.line)
+                }
+
+                expect(await checkHeld(second, at, heldUntil(start + 2 + holdHours * 60 * 60 * 1000))).toEqual({
+                    capped: false,
+                })
             })
         })
 
@@ -799,6 +952,82 @@ describe('RecipientPreferencesService', () => {
             expect(await sendAt(pushToNamed, 1_800_000_000_001)).toBe(true)
             expect(persons.getCyclotronPerson).toHaveBeenCalledWith(team.id, 'named-user', 'distinct_id')
             expect(await sendAt(emailAction(), 1_800_000_000_002)).toBe(false)
+        })
+
+        describe('for an email the email worker will skip', () => {
+            const at = 1_800_000_000_000
+
+            type Unsendable = {
+                suspendedAt?: string
+                providerStatus?: string
+                pausedAt?: string
+                to?: { email: string } | null
+            }
+
+            const capOneMessageAWeek = async ({ suspendedAt, providerStatus }: Unsendable = {}): Promise<void> => {
+                jest.mocked(teamWorkflowsConfig.getFrequencyCap).mockRestore()
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `INSERT INTO workflows_teamworkflowsconfig
+                        (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
+                         email_sending_suspension_reason, marketing_frequency_cap_max_messages,
+                         marketing_frequency_cap_window_days, email_sending_suspended_at, ses_tenant_sending_status)
+                     VALUES ($1, false, 'off', '', 1, 7, $2, $3)`,
+                    [team.id, suspendedAt ?? null, providerStatus ?? ''],
+                    'test-cap-one-message-a-week'
+                )
+            }
+            const checkEmailAt = (sendAt: number, { pausedAt, to }: Unsendable = {}): Promise<FrequencyCapCheck> => {
+                const action = emailAction()
+                if (to !== undefined) {
+                    action.config.inputs.email.value.to = to
+                }
+                const invocation = createFunctionStepInvocation(action)
+                if (pausedAt) {
+                    invocation.hogFunction.metadata = { email_sending_paused_at: pausedAt }
+                }
+                jest.spyOn(Date, 'now').mockReturnValue(sendAt)
+                return cappedService.checkFrequencyCap(invocation, action)
+            }
+            const push: Extract<HogFlowAction, { type: 'function_push' }> = {
+                id: 'push',
+                name: 'Send push',
+                description: '',
+                type: 'function_push',
+                filters: null,
+                config: { template_id: 'template-native-push', inputs: {} },
+                created_at: Date.now(),
+                updated_at: Date.now(),
+            }
+            const pausedWorkflow: Unsendable = { pausedAt: '2026-11-17T00:00:00Z' }
+
+            it.each<[string, Unsendable]>([
+                ['a team that staff suspended', { suspendedAt: '2026-11-17T00:00:00Z' }],
+                ['a team whose provider paused sending', { providerStatus: 'DISABLED' }],
+                ['a workflow with paused email', pausedWorkflow],
+                ['a blank recipient address', { to: { email: ' ' } }],
+                ['no recipient', { to: null }],
+            ])('takes no slot for %s', async (_, unsendable) => {
+                await capOneMessageAWeek(unsendable)
+
+                expect(await checkEmailAt(at, unsendable)).toEqual({ capped: false })
+                expect(await sendAt(push, at + 1)).toBe(false)
+            })
+
+            it('lets it through at the cap, so the email worker records why it did not send', async () => {
+                await capOneMessageAWeek()
+                expect(await sendAt(emailAction(), at)).toBe(false)
+                expect(await sendAt(emailAction(), at + 1)).toBe(true)
+
+                expect(await checkEmailAt(at + 2, pausedWorkflow)).toEqual({ capped: false })
+            })
+
+            it('still counts a push on a team with suspended email', async () => {
+                await capOneMessageAWeek({ suspendedAt: '2026-11-17T00:00:00Z' })
+
+                expect(await sendAt(push, at)).toBe(false)
+                expect(await sendAt(push, at + 1)).toBe(true)
+            })
         })
 
         it.each([

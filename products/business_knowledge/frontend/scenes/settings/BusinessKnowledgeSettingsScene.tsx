@@ -1,7 +1,9 @@
-import { NotFound } from 'lib/components/NotFound'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useValues } from 'kea'
+import { router } from 'kea-router'
+
 import { SceneExport } from 'scenes/sceneTypes'
 import { Settings } from 'scenes/settings/Settings'
+import type { SettingId } from 'scenes/settings/types'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
@@ -11,17 +13,20 @@ import { BusinessKnowledgeTabs } from '../../components/BusinessKnowledgeTabs/Bu
 
 export const BUSINESS_KNOWLEDGE_SETTINGS_LOGIC_KEY = 'businessKnowledgeSettings'
 
+const SETTING_IDS: SettingId[] = [
+    'business-knowledge-connect-agent',
+    'business-knowledge-learn-from-support',
+    'business-knowledge-github-repos',
+]
+
 export const scene: SceneExport = {
     component: BusinessKnowledgeSettingsScene,
     productKey: ProductKey.BUSINESS_KNOWLEDGE,
 }
 
 export function BusinessKnowledgeSettingsScene(): JSX.Element {
-    const isEnabled = useFeatureFlag('PRODUCT_BUSINESS_KNOWLEDGE')
-
-    if (!isEnabled) {
-        return <NotFound object="Business knowledge" caption="This feature is not enabled for your project." />
-    }
+    const { hashParams } = useValues(router)
+    const linkedSettingId = SETTING_IDS.find((id) => id === hashParams.selectedSetting)
 
     return (
         <SceneContent>
@@ -34,7 +39,7 @@ export function BusinessKnowledgeSettingsScene(): JSX.Element {
             <Settings
                 logicKey={BUSINESS_KNOWLEDGE_SETTINGS_LOGIC_KEY}
                 sectionId="environment-business-knowledge"
-                settingId="business-knowledge-learn-from-support"
+                settingId={linkedSettingId ?? 'business-knowledge-connect-agent'}
                 handleLocally
             />
         </SceneContent>

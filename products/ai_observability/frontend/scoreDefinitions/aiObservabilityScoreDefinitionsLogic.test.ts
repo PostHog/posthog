@@ -42,6 +42,12 @@ const mockScoreDefinition: ScoreDefinition = {
     kind: 'categorical',
     archived: false,
     current_version: 2,
+    scope: 'item',
+    suite_keys: [],
+    calculation: 'reported',
+    composition: null,
+    input_scorers: [],
+    dependent_composite_count: 0,
     current_version_id: null,
     config: {
         options: [
@@ -55,10 +61,13 @@ const mockScoreDefinition: ScoreDefinition = {
         distinct_id: 'test-distinct-id-1',
         first_name: 'Test',
         email: 'test@example.com',
+        type: 'human',
         hedgehog_config: null,
     },
     created_at: '2026-03-11T00:00:00Z',
     updated_by: null,
+    created_by_project_key_id: null,
+    updated_by_project_key_id: null,
     updated_at: '2026-03-11T00:00:00Z',
     team: MOCK_DEFAULT_TEAM.id,
 }
@@ -128,6 +137,30 @@ describe('aiObservabilityScoreDefinitionsLogic', () => {
             String(MOCK_DEFAULT_TEAM.id),
             expect.objectContaining({ tags: JSON.stringify(source === 'url' ? ['shared'] : ['quality']), offset: 0 })
         )
+    })
+
+    it('refreshes cached scorers when saving replaces the editor route with the list', async () => {
+        router.actions.push(urls.aiObservabilityScorers())
+        const logic = aiObservabilityScoreDefinitionsLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.scoreDefinitions.results).toEqual([mockScoreDefinition])
+
+        router.actions.push(urls.aiObservabilityScorer(mockScoreDefinition.id))
+        const updated = { ...mockScoreDefinition, name: 'Updated quality', current_version: 3 }
+        mockAIObservabilityScoreDefinitionsList.mockResolvedValue({
+            results: [updated],
+            count: 1,
+            next: null,
+            previous: null,
+        })
+
+        await expectLogic(logic, () => router.actions.replace(urls.aiObservabilityScorers())).toFinishAllListeners()
+
+        expect(logic.values.scoreDefinitions.results).toEqual([updated])
+        mockAIObservabilityScoreDefinitionsList.mockClear()
+        await expectLogic(logic, () => router.actions.replace(urls.aiObservabilityScorers())).toFinishAllListeners()
+        expect(mockAIObservabilityScoreDefinitionsList).not.toHaveBeenCalled()
     })
 
     it('updates filters and resets pagination', async () => {

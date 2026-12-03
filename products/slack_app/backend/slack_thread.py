@@ -1,4 +1,5 @@
 import re
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -9,6 +10,7 @@ from uuid import UUID
 import structlog
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationNotFound
@@ -18,7 +20,14 @@ from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_b
 from products.slack_app.backend.analytics import capture_slack_event, slack_session_id
 from products.slack_app.backend.feature_flags import is_slack_app_forking_enabled
 from products.slack_app.backend.logic.feature_tips.offer import TipRequest, offer_feature_tip
+from products.slack_app.backend.logic.fork.menu import fork_menu_actions_block, fork_menu_element
 from products.slack_app.backend.logic.interview_recruitment import FrustrationInviteRequest, offer_frustration_invite
+from products.slack_app.backend.logic.message_sentiment import (
+    UNHAPPY_SENTIMENTS,
+    SentimentResponseRequest,
+    SentimentResult,
+    respond_to_sentiment,
+)
 from products.slack_app.backend.logic.reply_suggestions import (
     clear_open_suggestions,
     remember_open_suggestions,
@@ -27,11 +36,10 @@ from products.slack_app.backend.logic.reply_suggestions import (
     slack_reply_attribution,
 )
 from products.slack_app.backend.services.slack_messages import (
+    SLACK_PROGRESS_MESSAGE_TS_KEY,
     RunFooter,
     app_home_url,
     context_block,
-    fork_menu_actions_block,
-    fork_menu_element,
     leading_mention_prefix,
     load_run_footer,
     normalize_labeled_mentions_to_bare,
@@ -57,17 +65,43 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-PROGRESS_MESSAGE_MARKER = "Working on task..."
+# One header per run, so a card that updates in place keeps its header while threads still see variety.
+PROGRESS_MESSAGE_HEADERS = (
+    "*Hedgehog on the job* :hedgehog:",
+    "*The hedgehog is on it* :hedgehog:",
+    "*Spikes up, getting to work* :hedgehog:",
+    "*Hedgehog mode: on* :hedgehog:",
+    "*One hedgehog, coming right up* :hedgehog:",
+    "*Quills out, let's go* :hedgehog:",
+)
+# Cards posted before the copy change still carry this text and must stay editable.
+LEGACY_PROGRESS_MESSAGE_MARKER = "Working on task..."
 UPSTREAM_PROVIDER_FAILURE_MESSAGE = (
     "The upstream AI provider failed to process the request. Please retry the task in a few minutes."
 )
 UPSTREAM_PROVIDER_ERROR_STATUS_PATTERN = re.compile(r"\bapi error:\s*(?:429|5\d\d)\b", re.IGNORECASE)
 SANDBOX_TASK_SPEND_LIMIT_MARKER = "this agent run reached its spend limit"
+# The agent server stores a failure as "<error_type>: <message>", and the card shows only the message.
+_ERROR_TYPE_PREFIX_PATTERN = re.compile(r"^[a-z]+(?:_[a-z]+)+:\s+")
+# A thread reply starts the next run, so the card drops "start the task again" and keeps any settings link after it.
+_START_TASK_AGAIN_PATTERN = re.compile(
+    r"(?:,\s*then|\.\s*then|\.)\s*start the task again\.?(?:\s+(?P<url>https?://\S+))?$", re.IGNORECASE
+)
+_SENTENCE_BREAK_PATTERN = re.compile(r"(?<=\.)\s+")
+_ERROR_TEXT_LIMIT = 200
 DEFAULT_FAILURE_RECOVERY_HINT = (
     "Reply in this thread with `retry` to try again from the latest checkpoint, "
     "or add the missing details and I'll re-plan before continuing."
 )
 _TASK_FIELD_LIMIT = 256
+
+
+def pick_variant(variants: tuple[str, ...], seed: str | None) -> str:
+    if not seed:
+        return variants[0]
+    return variants[zlib.crc32(seed.encode()) % len(variants)]
+
+
 _MARKDOWN_CHUNK_LIMIT = 12000
 _SECTION_TEXT_LIMIT = 3000
 
@@ -77,6 +111,9 @@ _SECTION_TEXT_LIMIT = 3000
 _BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_format"})
 # Slack closed the stream, so every later append and the stop call fail the same way.
 _STREAM_ENDED_ERROR_CODE = "message_not_in_streaming_state"
+_MESSAGE_NOT_FOUND_ERROR_CODE = "message_not_found"
+# The reaction or its message is already gone, so there is nothing left to remove.
+_ABSENT_REACTION_ERRORS = frozenset({"no_reaction", _MESSAGE_NOT_FOUND_ERROR_CODE})
 
 
 class ReplyKind(StrEnum):
@@ -156,7 +193,7 @@ def _status_chunks(task_updates: list[dict[str, Any]] | None, markdown_text: str
 
 
 def _format_task_error(error: str) -> str:
-    error = error.strip()
+    error = _ERROR_TYPE_PREFIX_PATTERN.sub("", error.strip(), count=1)
     if not error:
         return "Unknown error"
 
@@ -167,6 +204,18 @@ def _format_task_error(error: str) -> str:
         return UPSTREAM_PROVIDER_FAILURE_MESSAGE
 
     return error
+
+
+def _split_fix_steps(error: str) -> tuple[str, str | None]:
+    start_again = _START_TASK_AGAIN_PATTERN.search(error)
+    if start_again is None:
+        return error, None
+    sentences = _SENTENCE_BREAK_PATTERN.split(error[: start_again.start()], maxsplit=1)
+    summary = sentences[0].rstrip(".") + "."
+    fix_steps = [sentences[1].rstrip(".") + "."] if len(sentences) > 1 else []
+    if start_again["url"]:
+        fix_steps.append(start_again["url"])
+    return summary, " ".join(fix_steps) or None
 
 
 @dataclass(frozen=False)
@@ -258,6 +307,7 @@ class SlackThreadHandler:
         actor_slack_user_id: str | None = None,
         turn_trace_id: str | None = None,
         turn_person_message: str | None = None,
+        turn_person_message_ts: str | None = None,
     ) -> None:
         self.context = context
         self.run_footer = run_footer or RunFooter()
@@ -267,6 +317,8 @@ class SlackThreadHandler:
         self.turn_trace_id = turn_trace_id
         # What the person said to start this turn, so reply suggestions know what they asked for.
         self.turn_person_message = turn_person_message
+        # The context's ts is the message that opened the run, so a later turn carries its own message's ts here.
+        self.turn_person_message_ts = turn_person_message_ts or context.user_message_ts
         # Who this reply is for, which can differ from the task creator because a thread
         # outlives its opener.
         self.actor_slack_user_id = actor_slack_user_id or context.mentioning_slack_user_id
@@ -274,11 +326,12 @@ class SlackThreadHandler:
         self._team_id_looked_up = False
         self._client: WebClient | None = None
         self._bot_user_id: str | None = None
-        self._fork_flag: bool | None = None
+        self._shared_channel_off: bool | None = None
         self._last_answer: _PostedAnswer | None = None
         # Safe to keep for the handler's life: each activity call builds a fresh handler.
         self._muted_cache: dict[tuple[str | None, bool], bool] = {}
         self.stream_ended = False
+        self.progress_message_ts = self.run_footer.progress_message_ts
 
     @classmethod
     def for_run(
@@ -289,6 +342,7 @@ class SlackThreadHandler:
         actor_slack_user_id: str | None = None,
         turn_trace_id: str | None = None,
         turn_person_message: str | None = None,
+        turn_person_message_ts: str | None = None,
         include_thread_cost: bool = False,
     ) -> "SlackThreadHandler":
         """A handler whose footer describes ``run_id``.
@@ -302,6 +356,7 @@ class SlackThreadHandler:
             actor_slack_user_id=actor_slack_user_id,
             turn_trace_id=turn_trace_id,
             turn_person_message=turn_person_message,
+            turn_person_message_ts=turn_person_message_ts,
         )
 
         handler.task_run_id = str(run_id) if run_id is not None else None
@@ -399,18 +454,13 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` outside the rollout.
+        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
-        nothing to describe off the integration lookup behind the flag — the same
-        bargain `_footer_block` makes.
+        nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        # Memoized like the sibling gates: a reply asks for this up to three times, and
-        # the flag is evaluated remotely.
-        if self._fork_flag is None:
-            self._fork_flag = is_slack_app_forking_enabled(integration)
-        if not self._fork_flag:
+        if not is_slack_app_forking_enabled(integration):
             return None
         return fork_menu_element(integration.id)
 
@@ -432,7 +482,7 @@ class SlackThreadHandler:
         One append per block, and both after the answer's: a request Slack rejects must
         cost that control alone, never the reply and never its sibling.
         """
-        if self.stream_ended:
+        if self.stream_ended or self._shared_channel_turned_off():
             return
         for block, failure in (
             (self._fork_menu_actions_block(), "slack_app_fork_menu_append_failed"),
@@ -462,12 +512,36 @@ class SlackThreadHandler:
                 logger.warning("slack_auth_test_failed", error=str(e))
         return self._bot_user_id
 
+    def _shared_channel_turned_off(self) -> bool:
+        """Whether an admin turned off replies in this Slack Connect channel after the run started.
+
+        Safe to keep for the handler's life: each activity call builds a fresh handler, so the next one
+        sees a switch that changed mid-run.
+        """
+        if self._shared_channel_off is None:
+            from products.slack_app.backend.logic.shared_channels import (  # noqa: PLC0415 — models import this module's package
+                approved_shared_channel_turned_off,
+            )
+
+            try:
+                self._shared_channel_off = approved_shared_channel_turned_off(
+                    self._get_integration(), self.context.channel
+                )
+            except IntegrationNotFound:
+                self._shared_channel_off = False
+            if self._shared_channel_off:
+                logger.info("slack_app_thread_post_skipped_shared_channel_off", channel=self.context.channel)
+        return self._shared_channel_off
+
     def _post_in_thread(self, **kwargs: Any) -> Any:
         """Post in the run's thread, or nothing at all once the prompt it answers is gone.
 
         Every lifecycle card and relayed answer goes through here, so a user who deletes
-        the prompt mid-run simply stops hearing from us.
+        the prompt mid-run simply stops hearing from us. The same holds for a Slack Connect
+        channel an admin turned off mid-run.
         """
+        if self._shared_channel_turned_off():
+            return None
         return post_slack_thread_reply(
             self._get_client(),
             channel=self.context.channel,
@@ -476,7 +550,9 @@ class SlackThreadHandler:
         )
 
     def _find_progress_message_ts(self) -> str | None:
-        """Find existing progress message in the thread."""
+        """The progress card's ``ts``: the stored one, or a search of the thread for runs that predate storing it."""
+        if self.progress_message_ts:
+            return self.progress_message_ts
         try:
             client = self._get_client()
             bot_user_id = self._get_bot_user_id()
@@ -491,7 +567,10 @@ class SlackThreadHandler:
             messages: list[dict[str, Any]] = response.get("messages", [])
 
             for msg in messages:
-                if msg.get("user") == bot_user_id and PROGRESS_MESSAGE_MARKER in msg.get("text", ""):
+                text = msg.get("text", "")
+                if msg.get("user") == bot_user_id and (
+                    any(header in text for header in PROGRESS_MESSAGE_HEADERS) or LEGACY_PROGRESS_MESSAGE_MARKER in text
+                ):
                     return msg.get("ts")
         except Exception as e:
             logger.warning("slack_find_progress_message_failed", error=str(e))
@@ -500,7 +579,7 @@ class SlackThreadHandler:
     def update_reaction(self, emoji: str) -> None:
         """Swap the reaction on the user's mention message."""
         target_ts = self.context.user_message_ts
-        if not target_ts:
+        if not target_ts or self._shared_channel_turned_off():
             return
         try:
             client = self._get_client()
@@ -515,6 +594,26 @@ class SlackThreadHandler:
             )
         except Exception as e:
             logger.warning("slack_update_reaction_failed", error=str(e))
+
+    def clear_working_reaction(self) -> None:
+        """Remove the :eyes: from the message this turn answers, once the answer is in the thread.
+
+        The activity that posts the answer does not run again for the same answer, so a rate-limited
+        removal retries here. It uses a client of its own, so that the posts of this handler keep
+        their own retry policy. Slack refuses a rate-limited request without acting on it, which makes
+        the retry safe.
+        """
+        target_ts = self.turn_person_message_ts
+        if not target_ts:
+            return
+        try:
+            client = SlackIntegration(self._get_integration()).client
+            client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=1))
+            client.reactions_remove(channel=self.context.channel, timestamp=target_ts, name="eyes")
+        except Exception as e:
+            if isinstance(e, SlackApiError) and e.response.get("error") in _ABSENT_REACTION_ERRORS:
+                return
+            logger.warning("slack_clear_working_reaction_failed", error=str(e))
 
     def start_status_stream(
         self,
@@ -531,7 +630,7 @@ class SlackThreadHandler:
         if first_markdown_text:
             first_markdown_text = self._with_leading_mention(first_markdown_text)
         chunks = _status_chunks(task_updates, first_markdown_text)
-        if not chunks:
+        if not chunks or self._shared_channel_turned_off():
             return None
         if plan_title:
             chunks.insert(0, _plan_update_chunk(plan_title))
@@ -697,6 +796,8 @@ class SlackThreadHandler:
         """Attach uploaded files to a message whose stream has closed, keeping its blocks and text.
 
         A streaming message cannot hold a file, and chat.update is the only way to add one later."""
+        if self._shared_channel_turned_off():
+            return False
         try:
             self._get_client().chat_update(channel=self.context.channel, ts=ts, file_ids=file_ids)
         except Exception as e:
@@ -708,6 +809,10 @@ class SlackThreadHandler:
         if not chunks:
             return True
         if self.stream_ended:
+            return False
+        if self._shared_channel_turned_off():
+            # The answer then falls back to a thread reply, which refuses too.
+            self.stream_ended = True
             return False
         try:
             self._get_client().chat_appendStream(channel=self.context.channel, ts=ts, chunks=chunks)
@@ -730,7 +835,7 @@ class SlackThreadHandler:
         running on and against is a property of the task, and the thread already has
         one place that describes it while it works.
         """
-        text = f"*{PROGRESS_MESSAGE_MARKER}* :hourglass_flowing_sand:\nStage: {stage}"
+        text = f"{pick_variant(PROGRESS_MESSAGE_HEADERS, self.task_run_id)}\n{stage}"
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": text}},
         ]
@@ -739,19 +844,28 @@ class SlackThreadHandler:
         if footer:
             blocks.append(footer)
 
+        if self._shared_channel_turned_off():
+            return
         try:
             client = self._get_client()
             progress_ts = self._find_progress_message_ts()
 
             if progress_ts:
-                client.chat_update(
-                    channel=self.context.channel,
-                    ts=progress_ts,
-                    text=text,
-                    blocks=blocks,
-                )
-            else:
-                self._post_in_thread(text=text, blocks=blocks)
+                try:
+                    client.chat_update(
+                        channel=self.context.channel,
+                        ts=progress_ts,
+                        text=text,
+                        blocks=blocks,
+                    )
+                except SlackApiError as e:
+                    if e.response.get("error") != _MESSAGE_NOT_FOUND_ERROR_CODE:
+                        raise
+                    progress_ts = None
+            if not progress_ts:
+                response = self._post_in_thread(text=text, blocks=blocks)
+                progress_ts = response.get("ts") if response else None
+            self._remember_progress_ts(progress_ts)
         except Exception as e:
             logger.exception("slack_progress_update_failed", error=str(e))
 
@@ -761,7 +875,7 @@ class SlackThreadHandler:
         task_url: str | None,
         reply_target_slack_user_id: str | None = None,
         bot_authored: bool = False,
-    ) -> None:
+    ) -> bool:
         """Post the single per-run "PR opened" card.
 
         Used at every lifecycle moment a run surfaces a PR for the first
@@ -781,7 +895,7 @@ class SlackThreadHandler:
         """
         reply_target_slack_user_id = self.notification_target(reply_target_slack_user_id)
         mention_prefix = f"<@{reply_target_slack_user_id}> " if reply_target_slack_user_id else ""
-        header = f"{mention_prefix}*Pull request opened* :rocket:"
+        header = f"{mention_prefix}*Hedgehog shipped a PR* :hedgehog: :rocket:"
 
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
@@ -790,9 +904,9 @@ class SlackThreadHandler:
         if bot_authored:
             blocks.append(context_block(self._personal_github_hint()))
 
-        self.capture_reply_posted(
-            ReplyKind.PR_OPENED, delivered=self._delete_progress_and_post(header, blocks, task_url=task_url)
-        )
+        delivered = self._delete_progress_and_post(header, blocks, task_url=task_url)
+        self.capture_reply_posted(ReplyKind.PR_OPENED, delivered=delivered)
+        return delivered
 
     def post_pr_closed(
         self,
@@ -809,7 +923,9 @@ class SlackThreadHandler:
         """
         reply_target_slack_user_id = self.notification_target(reply_target_slack_user_id)
         mention_prefix = f"<@{reply_target_slack_user_id}> " if reply_target_slack_user_id else ""
-        outcome = "*Pull request merged* :tada:" if merged else "*Pull request closed without merging*"
+        outcome = (
+            "*Merged! The hedgehog is proud* :tada:" if merged else "*PR closed, the hedgehog lets it go* :fallen_leaf:"
+        )
         header = f"{mention_prefix}{outcome}"
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
@@ -953,7 +1069,7 @@ class SlackThreadHandler:
         semantics). This card is the "task finished without opening a PR"
         terminal state.
         """
-        header = "*Task Completed* :hedgehog:"
+        header = "*All done, hedgehog out* :hedgehog:"
 
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
@@ -967,14 +1083,18 @@ class SlackThreadHandler:
         self, error: str, task_url: str | None, recovery_hint: str | None = DEFAULT_FAILURE_RECOVERY_HINT
     ) -> None:
         """Post the error message. The session link is in the footer."""
-        header = "*Task Failed* :x:"
-        error = _format_task_error(error)
-        truncated_error = error[:200] if len(error) > 200 else error
+        header = "*The hedgehog hit a snag* :hedgehog: :boom:"
+        summary, fix_steps = _split_fix_steps(_format_task_error(error))
+        truncated_error = summary[:_ERROR_TEXT_LIMIT]
 
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": header}},
             {"type": "section", "text": {"type": "mrkdwn", "text": truncated_error}},
         ]
+        if fix_steps:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": f"*To fix it:* {fix_steps[:_ERROR_TEXT_LIMIT]}"}}
+            )
         if recovery_hint:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": recovery_hint}})
 
@@ -995,10 +1115,33 @@ class SlackThreadHandler:
         try:
             client = self._get_client()
             progress_ts = self._find_progress_message_ts()
-            if progress_ts:
+            if not progress_ts:
+                return
+            try:
                 client.chat_delete(channel=self.context.channel, ts=progress_ts)
+            except SlackApiError as e:
+                if e.response.get("error") != _MESSAGE_NOT_FOUND_ERROR_CODE:
+                    raise
+            self._remember_progress_ts(None)
         except Exception as e:
             logger.warning("slack_delete_progress_failed", error=str(e))
+
+    def _remember_progress_ts(self, ts: str | None) -> None:
+        if ts == self.progress_message_ts:
+            return
+        self.progress_message_ts = ts
+        if not self.task_run_id:
+            return
+        # Deferred, matching `load_run_footer`.
+        from products.tasks.backend.facade.api import update_task_run_state  # noqa: PLC0415
+
+        try:
+            if ts:
+                update_task_run_state(self.task_run_id, updates={SLACK_PROGRESS_MESSAGE_TS_KEY: ts})
+            else:
+                update_task_run_state(self.task_run_id, remove_keys=[SLACK_PROGRESS_MESSAGE_TS_KEY])
+        except Exception as e:
+            logger.warning("slack_progress_ts_store_failed", run_id=self.task_run_id, error=str(e))
 
     def _delete_progress_and_post(
         self,
@@ -1080,7 +1223,7 @@ class SlackThreadHandler:
         a plain-text answer with no blocks, or an answer composed with chart cards.
         """
         offered = self._suggestions_block(answer_markdown) if answer_markdown else None
-        if offered is None:
+        if offered is None or self._shared_channel_turned_off():
             return
         suggestions, block = offered
         answer = self._last_answer
@@ -1123,9 +1266,27 @@ class SlackThreadHandler:
         )
 
     def offer_feature_tip(self) -> None:
-        """Offer one private prompt under the answer: an interview invitation if the reader is frustrated, else a tip."""
-        if not self.actor_slack_user_id:
+        """React to how the reader feels, then offer one private prompt under the answer: an interview invitation
+        if the reader is unhappy, else a tip."""
+        if not self.actor_slack_user_id or self._shared_channel_turned_off():
             return
+        result: SentimentResult | None = None
+        try:
+            result = respond_to_sentiment(
+                SentimentResponseRequest(
+                    integration=self._get_integration(),
+                    slack_user_id=self.actor_slack_user_id,
+                    posthog_user=self._actor_posthog_user,
+                    channel=self.context.channel,
+                    thread_ts=self.context.thread_ts,
+                    person_message=self.turn_person_message,
+                    person_message_ts=self.turn_person_message_ts,
+                    run_id=self.task_run_id,
+                    trace_id=self.turn_trace_id,
+                )
+            )
+        except Exception:
+            logger.warning("slack_app_sentiment_response_failed", exc_info=True)
         try:
             if offer_frustration_invite(
                 FrustrationInviteRequest(
@@ -1137,6 +1298,7 @@ class SlackThreadHandler:
                     signal="message",
                     person_message=self.turn_person_message,
                     trace_id=self.turn_trace_id,
+                    unhappy=result.sentiment in UNHAPPY_SENTIMENTS if result is not None else None,
                 )
             ):
                 return

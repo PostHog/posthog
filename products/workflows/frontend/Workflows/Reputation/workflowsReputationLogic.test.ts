@@ -1,9 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 
 import { supportLogic } from 'lib/components/Support/supportLogic'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -18,8 +16,12 @@ const allowance: EmailSendingAllowanceApi = {
     max_tier: 4,
     emails_per_day: 50000,
     max_batch_audience: 25000,
+    rate_limited_max_batch_audience: null,
     emails_sent_last_day: 18400,
     enforced: true,
+    next_tier: null,
+    recent_rates: null,
+    recent_changes: [],
 }
 
 describe('workflowsReputationLogic', () => {
@@ -28,17 +30,12 @@ describe('workflowsReputationLogic', () => {
         initKeaTests()
     })
 
-    it.each([
-        ['shows the request on a paid plan with the flag on', true, true],
-        ['hides the request when the flag is off', false, false],
-    ])('%s', async (_name, flagOn, expected) => {
+    it('shows the request on a paid plan', async () => {
         const logic = workflowsReputationLogic()
         logic.mount()
         billingLogic.actions.loadBillingSuccess({ subscription_level: 'paid' } as BillingType)
-        const flag = FEATURE_FLAGS.WORKFLOWS_SENDING_TIER_REQUESTS
-        featureFlagLogic.actions.setFeatureFlags(flagOn ? [flag] : [], { [flag]: flagOn })
 
-        expect(logic.values.canRequestSendingTierIncrease).toBe(expected)
+        expect(logic.values.canRequestSendingTierIncrease).toBe(true)
     })
 
     it('opens the support composer with the tier request details attached', async () => {

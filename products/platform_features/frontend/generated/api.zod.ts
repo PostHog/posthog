@@ -22,7 +22,7 @@ export const createBodyIpRestrictionsItemMax = 64
 export const createBodyIpRestrictionsMax = 100
 
 export const CreateBody = /* @__PURE__ */ zod.object({
-    name: zod.string().max(createBodyNameMax),
+    name: zod.string().max(createBodyNameMax).describe('Name of the organization.'),
     logo_media_id: zod.uuid().nullish(),
     enforce_2fa: zod.boolean().nullish(),
     enforce_verified_domains: zod
@@ -119,7 +119,7 @@ export const updateBodyIpRestrictionsItemMax = 64
 export const updateBodyIpRestrictionsMax = 100
 
 export const UpdateBody = /* @__PURE__ */ zod.object({
-    name: zod.string().max(updateBodyNameMax),
+    name: zod.string().max(updateBodyNameMax).describe('Name of the organization.'),
     logo_media_id: zod.uuid().nullish(),
     enforce_2fa: zod.boolean().nullish(),
     enforce_verified_domains: zod
@@ -216,7 +216,7 @@ export const partialUpdateBodyIpRestrictionsItemMax = 64
 export const partialUpdateBodyIpRestrictionsMax = 100
 
 export const PartialUpdateBody = /* @__PURE__ */ zod.object({
-    name: zod.string().max(partialUpdateBodyNameMax).optional(),
+    name: zod.string().max(partialUpdateBodyNameMax).optional().describe('Name of the organization.'),
     logo_media_id: zod.uuid().nullish(),
     enforce_2fa: zod.boolean().nullish(),
     enforce_verified_domains: zod
@@ -314,6 +314,15 @@ export const MembersPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('\* `1` - member\n\* `8` - administrator\n\* `15` - owner'),
 })
 
+export const OrganizationPersonalApiKeysRollAllBody = /* @__PURE__ */ zod.object({
+    skip_rolled_since: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            "Leave keys alone that were rolled at or after this time. To retry a roll of all keys without rolling its keys again, pass the 'started_at' that the earlier attempt returned."
+        ),
+})
+
 /**
  * Create a new managed reverse proxy. Provide the domain you want to proxy through. The response includes the CNAME target you need to add as a DNS record. Once the CNAME is configured, the proxy will be automatically verified and provisioned.
  */
@@ -404,6 +413,12 @@ export const AdvancedActivityLogsExportCreateBody = /* @__PURE__ */ zod.object({
         id: zod.number(),
         uuid: zod.uuid(),
         distinct_id: zod.string().max(advancedActivityLogsExportCreateBodyUserDistinctIdMax).nullish(),
+        type: zod
+            .enum(['human', 'service_account'])
+            .describe('\* `human` - Human\n\* `service_account` - Service account')
+            .describe(
+                'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+            ),
         first_name: zod.string().max(advancedActivityLogsExportCreateBodyUserFirstNameMax).optional(),
         last_name: zod.string().max(advancedActivityLogsExportCreateBodyUserLastNameMax).optional(),
         email: zod.email().max(advancedActivityLogsExportCreateBodyUserEmailMax),
@@ -609,6 +624,40 @@ export const CommentsSendToSlackCreateBody = /* @__PURE__ */ zod.object({
         .max(commentsSendToSlackCreateBodyChannelIdMax)
         .describe(
             "Slack channel ID to create the mirrored thread in. The bot must be a member of the channel. The channel's display name is resolved server-side."
+        ),
+})
+
+/**
+ * Start a discussion from a Slack thread that already exists. The thread's first message becomes the discussion's opening comment, and its replies are imported shortly after. From then on, replies on either side sync across, as for a discussion sent with send_to_slack. A Slack thread can back only one discussion, so linking a thread that already syncs is a 400. 404 when the feature is not enabled for the team.
+ */
+export const commentsLinkSlackThreadCreateBodyScopeMax = 79
+
+export const commentsLinkSlackThreadCreateBodyItemIdMax = 72
+
+export const commentsLinkSlackThreadCreateBodyUrlMax = 2048
+
+export const commentsLinkSlackThreadCreateBodyUrlRegExp = new RegExp(
+    '^\\s\*https:\/\/([A-Za-z0-9-]+\\.)\*slack\\.com\/archives\/[A-Z0-9]+\/p\\d{16}\/?([?#]\\S\*)?\\s\*$'
+)
+
+export const CommentsLinkSlackThreadCreateBody = /* @__PURE__ */ zod.object({
+    scope: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyScopeMax)
+        .describe('Resource type the discussion is attached to (e.g. Ticket).'),
+    item_id: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyItemIdMax)
+        .describe('ID of the resource the discussion is attached to.'),
+    integration_id: zod
+        .number()
+        .describe("ID of the Slack integration (kind='slack') whose bot reads and replies in the thread."),
+    url: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyUrlMax)
+        .regex(commentsLinkSlackThreadCreateBodyUrlRegExp)
+        .describe(
+            "Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel."
         ),
 })
 

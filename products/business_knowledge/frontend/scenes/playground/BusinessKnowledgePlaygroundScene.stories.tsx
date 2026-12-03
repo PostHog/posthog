@@ -1,7 +1,6 @@
 import { Meta, StoryObj } from '@storybook/react'
 import { waitFor, within } from '@testing-library/react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
@@ -94,6 +93,8 @@ const searchResults: KnowledgeSearchResultApi[] = [
         ].join('\n\n'),
         is_generated: false,
         url: 'https://example.com/help/refunds',
+        matched_by: 'both',
+        similarity: 0.82,
     },
     {
         chunk_id: 'chunk-2',
@@ -107,6 +108,8 @@ const searchResults: KnowledgeSearchResultApi[] = [
         content: 'Priority support is included on the Enterprise plan.',
         is_generated: false,
         url: '',
+        matched_by: 'semantic',
+        similarity: 0.61,
     },
 ]
 
@@ -121,7 +124,6 @@ const meta: Meta = {
         layout: 'fullscreen',
         viewMode: 'story',
         mockDate: '2023-01-28T10:00:00Z',
-        featureFlags: [FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE],
         pageUrl: urls.businessKnowledgePlayground(chat.id),
         testOptions: { waitForLoadersToDisappear: false, waitForSelector: SAVED_CHAT_SELECTORS },
     },

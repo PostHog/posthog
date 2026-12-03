@@ -1,6 +1,5 @@
 import time
 import datetime as dt
-from typing import Literal
 
 from django.utils import timezone
 
@@ -15,17 +14,19 @@ from temporalio.exceptions import ApplicationError
 from posthog.schema import RecordingsQuery
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.enqueue_claims import pending_enqueue_claims_for_scanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import (
-    SETTLE_INTERVAL,
     ReplayScanner,
-    ScannerType,
+    ScannerDisabledReason,
+    SweepPauseReason,
     initial_watermark,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.filter_errors import (
+    FILTER_ERROR_RECHECK,
     clear_filter_error,
     filter_error_message,
     filter_error_pending,
@@ -42,7 +43,8 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     build_candidate_batch,
 )
 from products.replay_vision.backend.queries.variant_sampling import variant_sampling_plan_for_scope
-from products.replay_vision.backend.scanner_access import UnrunnableReason, unrunnable_reason
+from products.replay_vision.backend.scanner_access import unrunnable_reason
+from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
 from products.replay_vision.backend.temporal.constants import (
     DEEP_SWEEP_INTERVAL,
     DEEP_SWEEP_MAX_EXECUTION_SECONDS,
@@ -51,9 +53,7 @@ from products.replay_vision.backend.temporal.constants import (
     PRIMING_LOOKBACK,
     PRIMING_MAX_EXECUTION_SECONDS,
     PRIMING_SCAN_SESSIONS,
-    SCANNER_SCHEDULE_INTERVAL,
 )
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import (
     record_candidate_page_full,
     record_deep_candidates,
@@ -62,16 +62,22 @@ from products.replay_vision.backend.temporal.metrics import (
 )
 from products.replay_vision.backend.temporal.read_meter_types import (
     buckets_or_pre_split,
-    current_sweep_throttle_factor,
     deep_spend_bytes_per_day,
     deep_sweep_throttle_factor,
 )
+from products.replay_vision.backend.temporal.sweep_cadence import (
+    SWEEP_PAUSE_RECHECK,
+    SWEEP_PAUSE_RECHECK_EXPERIMENT_PAUSED,
+    SWEEP_PAUSE_RECHECK_SOON,
+)
+from products.replay_vision.backend.temporal.sweep_pause import pause_sweep, resume_after_pause
 from products.replay_vision.backend.temporal.sweep_types import (
     CandidateSessionPayload,
     FindScannerCandidatesInputs,
     FindScannerCandidatesOutput,
 )
 from products.replay_vision.backend.variant_analysis import pause_variant_analysis_scouts
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 
 @frozen
@@ -95,14 +101,13 @@ def _experiment_lifecycle_block(scanner: ReplayScanner) -> _LifecycleBlock | Non
     None when the scanner watches no experiment or the experiment is running. A pause turns the
     flag off, so an exposed user's sessions from then on show no variant, and attributing them to
     one would mislabel the readout. An archived experiment with no end date has no known end to
-    sweep up to, so it stops like a pause. Only the experiment type is judged: a legacy scanner
-    targeting an experiment through the column predates this gate, and changing those on deploy
-    is not its call.
+    sweep up to, so it stops like a pause.
+
+    Judged on the scope rather than the scanner type, so a scanner narrowed only by the `scope`
+    column stops with its experiment. That also ends the carve-out legacy column-targeted scanners
+    had: they now stop when their experiment ends, where before they swept on.
     """
-    if scanner.scanner_type != ScannerType.EXPERIMENT:
-        return None
-    scope = scanner.experiment_scope()
-    experiment_id = (scope or {}).get("experiment_id")
+    experiment_id = experiment_id_of(scanner)
     if experiment_id is None:
         return None
     # Deferred: the experiments replay facade pulls in the recordings query modules, which circle
@@ -121,7 +126,7 @@ def _experiment_lifecycle_block(scanner: ReplayScanner) -> _LifecycleBlock | Non
     return None
 
 
-def _stop_variant_analysis(scanner: ReplayScanner) -> bool:
+def stop_variant_analysis(scanner: ReplayScanner) -> bool:
     """Pause the scanner's variant analysis scouts and return whether that worked.
 
     A failure here leaves the scout running one more day, which must never fail the tick.
@@ -138,8 +143,9 @@ def _stop_variant_analysis(scanner: ReplayScanner) -> bool:
 
 def _swept_past(scanner: ReplayScanner, end: dt.datetime) -> bool:
     """Whether both passes have covered everything up to `end`."""
-    deep_done = scanner.deep_swept_through is None or scanner.deep_swept_through >= end
-    return scanner.last_swept_at >= end and deep_done
+    state = scanner.sweep_state
+    deep_done = state.deep_swept_through is None or state.deep_swept_through >= end
+    return state.last_swept_at >= end and deep_done
 
 
 def _seconds_left(started_at: float) -> float:
@@ -159,32 +165,27 @@ def _fail_on_filter_error(scanner: ReplayScanner, error: Exception) -> None:
     ) from error
 
 
-def _disable_unrunnable_scanner(
-    scanner: ReplayScanner, reason: UnrunnableReason | Literal["experiment_deleted"]
-) -> FindScannerCandidatesOutput:
+def _turn_off_unrunnable_scanner(scanner: ReplayScanner, reason: ScannerDisabledReason) -> FindScannerCandidatesOutput:
     """Turn the scanner off so the reconciler drops its schedule and the owner sees it off, not silently idle.
 
     An experiment scanner's scouts are paused first: a disabled scanner has no schedule left to retry a
-    failed pause, so a failure keeps the scanner on and the next tick tries again.
+    failed pause, so a failure keeps the scanner on and the next tick tries again. Judged on the
+    scope, so a scanner narrowed only by the `scope` column pauses its scouts too.
     """
-    if scanner.scanner_type == ScannerType.EXPERIMENT and not _stop_variant_analysis(scanner):
+    if experiment_id_of(scanner) is not None and not stop_variant_analysis(scanner):
         record_sweep_outcome(f"{reason}_pause_failed")
         return FindScannerCandidatesOutput(candidates=[], saturated=False)
-    # nosemgrep: semgrep.rules.security.replay-vision-alert-state-direct-mutation — disables a ReplayScanner, not an alert; scanners have no state machine.
-    scanner.enabled = False
-    scanner.save(update_fields=["enabled"])
+    scanner.turn_off(reason)
     record_sweep_outcome(reason)
     activity.logger.info("replay_vision.sweep.disabled_unrunnable_scanner scanner_id=%s reason=%s", scanner.id, reason)
     return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
 
-@activity.defn
-@track_activity()
-def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> FindScannerCandidatesOutput:
+def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerCandidatesOutput:
     # `enabled=True` short-circuits sweeps the instant a scanner is disabled.
     scanner = (
         ReplayScanner.objects.filter(pk=inputs.scanner_id, team_id=inputs.team_id, enabled=True)
-        .select_related("team__organization", "created_by")
+        .select_related("team__organization", "created_by", "sweep_state")
         .first()
     )
     if scanner is None:
@@ -192,13 +193,15 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
 
     # Without AI consent or the creator's recording access a scanner can never spend, so turn it off instead of leaving it silently idle.
     if reason := unrunnable_reason(scanner):
-        return _disable_unrunnable_scanner(scanner, reason)
+        return _turn_off_unrunnable_scanner(scanner, reason)
+
+    resume_after_pause(scanner)
 
     lifecycle_block = _experiment_lifecycle_block(scanner)
     sweep_until: dt.datetime | None = None
     if lifecycle_block is not None and lifecycle_block.kind == "deleted":
         # A deleted experiment can't resolve a population again.
-        return _disable_unrunnable_scanner(scanner, "experiment_deleted")
+        return _turn_off_unrunnable_scanner(scanner, ScannerDisabledReason.EXPERIMENT_DELETED)
     if lifecycle_block is not None:
         end = lifecycle_block.end_date
         if end is None or _swept_past(scanner, end):
@@ -206,12 +209,16 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
             # relaunch, but a disabled scanner has no schedule left to notice either. So skip the
             # tick instead, before any ClickHouse read. Both watermarks move to now, as a re-enable
             # does, so the sweep picks up from the resume or relaunch and never bills the gap.
-            if lifecycle_block.kind != "paused":
-                # A pause resumes, and the scout can sit it out. An ended or archived experiment's
-                # data stops changing, so its scout would only re-read the same summaries on the
-                # customer's bill.
-                _stop_variant_analysis(scanner)
+            if lifecycle_block.kind == "paused":
+                # A pause resumes, and the scout can sit it out.
+                recheck = SWEEP_PAUSE_RECHECK_EXPERIMENT_PAUSED
+            else:
+                # An ended or archived experiment's data stops changing, so its scout would only re-read
+                # the same summaries on the customer's bill. A failed shutdown is retried by the next
+                # recheck, so that comes sooner.
+                recheck = SWEEP_PAUSE_RECHECK if stop_variant_analysis(scanner) else SWEEP_PAUSE_RECHECK_SOON
             record_sweep_outcome("experiment_over")
+            pause_sweep(scanner, SweepPauseReason.EXPERIMENT_NOT_RUNNING, timezone.now() + recheck)
             horizon = initial_watermark()
             return FindScannerCandidatesOutput(
                 candidates=[], saturated=False, swept_through=horizon, deep_swept_through=horizon
@@ -220,17 +227,21 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
         # sweeping with the horizon capped at the end, so the readout gets the whole run.
         sweep_until = end
 
-    if scanner.scanner_type == ScannerType.EXPERIMENT and scanner.created_by is None:
+    if experiment_id_of(scanner) is not None and scanner.created_by is None:
         # The exposure filter runs as the creator and refuses a userless caller, as each scan's
         # variant lookup does. Skip before any read instead of building a query that can only be
-        # refused. The watermark holds, like any other skipped tick.
+        # refused. The watermark holds, like any other skipped tick. Judged on the scope, because a
+        # scanner narrowed only by the `scope` column now carries an exposure filter too.
         record_sweep_outcome("no_principal")
+        pause_sweep(scanner, SweepPauseReason.NO_PRINCIPAL, timezone.now() + SWEEP_PAUSE_RECHECK)
         return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     if filter_error_pending(scanner):
         # The filter failed recently and fails the same way until someone edits it, so skip the
         # query. The watermark holds, like any other skipped tick.
         record_sweep_outcome("filter_error")
+        assert scanner.sweep_state.filter_error_at is not None
+        pause_sweep(scanner, SweepPauseReason.FILTER_ERROR, scanner.sweep_state.filter_error_at + FILTER_ERROR_RECHECK)
         return FindScannerCandidatesOutput(candidates=[], saturated=False)
 
     try:
@@ -241,17 +252,11 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
             f"ReplayScanner {inputs.scanner_id} has malformed query: {exc}", non_retryable=True
         ) from exc
 
-    if _throttled(scanner):
-        record_sweep_outcome("throttled")
-        # No watermark advance, so the next executed sweep covers the skipped range in one query.
-        return FindScannerCandidatesOutput(candidates=[], saturated=False)
-
     started_at = time.monotonic()
     limit = inputs.candidate_limit if inputs.candidate_limit is not None else DEFAULT_CANDIDATE_LIMIT
     variant_plan = variant_sampling_plan_for_scope(
         scanner.team,
-        scanner_type=scanner.scanner_type,
-        scope=scanner.experiment_scope(),
+        scope=scope_for(scanner),
         scanner_config=scanner.scanner_config,
         sampling_rate=scanner.sampling_rate,
         user=scanner.created_by,
@@ -263,11 +268,10 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
         query=query,
         # The exposure filter's access check runs as the creator, matching the defence-in-depth check above.
         user=scanner.created_by,
-        last_swept_at=scanner.last_swept_at,
+        last_swept_at=scanner.sweep_state.last_swept_at,
         sampling_rate=scanner.sampling_rate,
         sampling_salt=str(scanner.id),
-        sampling_mode=scanner.sampling_mode,
-        last_seen_session_id=scanner.last_seen_session_id or None,
+        last_seen_session_id=scanner.sweep_state.last_seen_session_id or None,
         candidate_limit=limit,
         events_lookback=SWEEP_EVENTS_LOOKBACK,
         # Exclusion is applied below against the fetched batch instead.
@@ -277,7 +281,7 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
         variant_sampling_rates=variant_rates,
     )
     # The fast walk has reached the end; only the deep pass is still behind it.
-    fast_done = sweep_until is not None and scanner.last_swept_at >= sweep_until
+    fast_done = sweep_until is not None and scanner.sweep_state.last_swept_at >= sweep_until
     try:
         batch = build_candidate_batch([], [], limit, limit) if fast_done else candidate_query.run_batch(limit)
     except (DRFValidationError, PermissionDenied):
@@ -311,7 +315,7 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
         _fail_on_filter_error(scanner, exc)
         raise
     clear_filter_error(scanner)
-    candidates = [c for c in fetched if c.session_id not in excluded]
+    candidates = _drop_observed(scanner, [c for c in fetched if c.session_id not in excluded])
 
     # Deep candidates dispatch alongside fast ones, so the two share one in-flight budget: the deep
     # pass gets whatever headroom the fast pass left. At zero there is nothing left to dispatch, which
@@ -319,11 +323,11 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
     deep_candidates: list[CandidateSession] = []
     deep_progress: _DeepProgress | None = None
     deep_limit = limit - len(candidates)
-    if scanner.deep_swept_through is None:
+    if scanner.sweep_state.deep_swept_through is None:
         # Seed the deep clock at the fast watermark; everything before this deploy was swept
         # full-width. This happens whatever the headroom, because the fast watermark advances on every
         # tick: seeding only once headroom frees up would leave the range in between with no deep pass.
-        deep_progress = _DeepProgress(swept_through=scanner.last_swept_at)
+        deep_progress = _DeepProgress(swept_through=scanner.sweep_state.last_swept_at)
     elif deep_limit > 0:
         try:
             deep_candidates, deep_progress = _deep_sweep(
@@ -344,13 +348,15 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
     # its page has observations without waiting for new sessions to land and settle. Strictly behind
     # the fast walk's range (bounded by the pre-advance watermark), so the two can't overlap.
     priming_candidates: list[CandidateSession] = []
-    priming_limit = min(PRIMING_SCAN_SESSIONS, limit - len(candidates) - len(deep_candidates))
-    if scanner.primed_at is None and priming_limit > 0:
-        priming_candidates = _priming_pass(scanner, query, priming_limit)
+    priming_headroom = limit - len(candidates) - len(deep_candidates)
+    if scanner.sweep_state.primed_at is None and priming_headroom > 0:
+        priming_candidates = _priming_pass(scanner, query, priming_headroom)
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.
-        ReplayScanner.objects.filter(pk=scanner.pk, primed_at__isnull=True).update(primed_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk, primed_at__isnull=True).update(
+            primed_at=timezone.now()
+        )
 
     # Sessions that repeatedly exhausted the rasterizer's whole retry envelope (the Class B
     # compositor wedge) get quarantined for the counter's TTL window; each dispatch would otherwise
@@ -368,15 +374,19 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
 
     if deep_candidates:
         record_deep_candidates(len(deep_candidates))
+    # A full page counts even when every row was filtered out, because more matching recordings are waiting.
+    found = bool(candidates or deep_candidates or priming_candidates or batch.saturated)
+    if found:
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
     record_sweep_outcome(
-        "candidates_found" if candidates or deep_candidates or priming_candidates else "no_candidates",
+        "candidates_found" if found else "no_candidates",
         candidates=len(candidates) + len(deep_candidates) + len(priming_candidates),
     )
     return FindScannerCandidatesOutput(
         candidates=[CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in candidates],
         saturated=batch.saturated,
         # Held at the fast watermark once the walk reached the end, so the advance never moves it back.
-        swept_through=scanner.last_swept_at if fast_done else candidate_query.settle_cutoff,
+        swept_through=scanner.sweep_state.last_swept_at if fast_done else candidate_query.settle_cutoff,
         keyset_end=batch.keyset_end,
         keyset_session_id=batch.keyset_session_id,
         deep_candidates=[
@@ -388,6 +398,8 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
             CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in priming_candidates
         ],
         variant_sampling_rates=variant_rates,
+        started_from_last_swept_at=scanner.sweep_state.last_swept_at,
+        started_from_last_seen_session_id=scanner.sweep_state.last_seen_session_id,
     )
 
 
@@ -396,48 +408,38 @@ def find_scanner_candidates_activity(inputs: FindScannerCandidatesInputs) -> Fin
 _DEEP_SWEEP_MAX_EXCLUSIONS = 20_000
 
 
-def _throttled(scanner: ReplayScanner) -> bool:
-    """True when this tick should be skipped to keep the scanner inside its 24h read budget.
-
-    The factor stretches the effective cadence: factor N means one executed sweep per N schedule
-    intervals. Distance is measured watermark-to-settle-horizon, so a saturated keyset walk (watermark
-    lagging behind the horizon) is never throttled harder while it drains its backlog.
-    """
-    now = dt.datetime.now(dt.UTC)
-    factor = current_sweep_throttle_factor(
-        scanner.fast_read_bytes_by_hour,
-        scanner.sweep_read_bytes_by_hour,
-        scanner.sweep_throttle_factor_override,
-        now,
-    )
-    if factor <= 1:
-        return False
-    return (now - SETTLE_INTERVAL) - scanner.last_swept_at < SCANNER_SCHEDULE_INTERVAL * factor
-
-
-def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) -> list[CandidateSession]:
+def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, headroom: int) -> list[CandidateSession]:
     """A few of the freshest already-settled recordings from before the fast walk's range.
 
-    Ignores the scanner's sampling rate (priming exists to produce examples now) but keeps its
-    sampling mode, so a surfacing-scored scanner still primes on the sessions it would surface.
+    Ignores the scanner's sampling rate, since priming exists to produce examples now.
     Never raises: priming is advisory and must not fail the tick that carries the real sweep.
     """
     window_start = timezone.now() - PRIMING_LOOKBACK
-    if window_start >= scanner.last_swept_at:
+    if window_start >= scanner.sweep_state.last_swept_at:
         # The watermark already covers the whole priming window (a scanner that sat throttled or
         # unswept for over a day); there is nothing behind the fast walk to prime from.
         return []
     try:
+        # Excluded inside the query so a pass re-armed after a refused claim spends its limit on unscanned sessions, and the slice loses nothing because a pass only runs below the allowance.
+        observed = list(
+            ReplayObservation.objects.filter(team_id=scanner.team_id, scanner_id=scanner.id).values_list(
+                "session_id", flat=True
+            )[:PRIMING_SCAN_SESSIONS]
+        )
+        # Priming only tops a scanner up to PRIMING_SCAN_SESSIONS observations from any source, counting dispatches still in flight, so retries cannot prime past that.
+        owed = PRIMING_SCAN_SESSIONS - len(observed) - pending_enqueue_claims_for_scanner(scanner.id)
+        if owed <= 0:
+            return []
         return WindowedCandidateQuery(
             team=scanner.team,
             query=query,
             window_start=window_start,
-            window_end=scanner.last_swept_at,
+            window_end=scanner.sweep_state.last_swept_at,
             query_type="ReplayVisionPrimingCandidateQuery",
             sampling_rate=1.0,
             sampling_salt=str(scanner.id),
-            sampling_mode=scanner.sampling_mode,
-            candidate_limit=limit,
+            exclude_session_ids=observed,
+            candidate_limit=min(owed, headroom),
             max_execution_time_seconds=PRIMING_MAX_EXECUTION_SECONDS,
             scanner_id=str(scanner.id),
         ).run()
@@ -480,21 +482,23 @@ def _deep_sweep(
     `DEEP_SWEEP_INTERVAL`, excluding sessions the scanner already observed. Bounded above by
     `last_swept_at` so it never overlaps the fast keyset's territory.
     """
-    assert scanner.deep_swept_through is not None  # seeded by the caller before the first pass runs
-    swept_through = scanner.deep_swept_through
+    state = scanner.sweep_state
+    assert state.deep_swept_through is not None  # seeded by the caller before the first pass runs
+    swept_through = state.deep_swept_through
     now = timezone.now()
-    if swept_through >= scanner.last_swept_at:
+    if swept_through >= state.last_swept_at:
         return [], None
     # Cadence runs off the last attempt, not the progress watermark: the watermark deliberately stays
     # put when a pass is cut short, and gating on it would let every such pass re-run on the next tick.
-    last_attempt = scanner.deep_attempted_at or swept_through
+    last_attempt = state.deep_attempted_at or swept_through
     # The factor is >= 1, so the unstretched interval is a sound pre-filter that skips pricing the
     # spend buckets on the ~143 of 144 ticks where the pass is not remotely due.
     if now - last_attempt < DEEP_SWEEP_INTERVAL:
         return [], None
     factor = deep_sweep_throttle_factor(
         deep_spend_bytes_per_day(
-            buckets_or_pre_split(scanner.deep_read_bytes_by_hour, scanner.sweep_read_bytes_by_hour), now
+            buckets_or_pre_split(state.deep_read_bytes_by_hour, state.sweep_read_bytes_by_hour),
+            now,
         )
     )
     if now - last_attempt < DEEP_SWEEP_INTERVAL * factor:
@@ -504,13 +508,13 @@ def _deep_sweep(
     # this pass would only re-find what the fast pass already dispatched — advance and skip the query.
     # `updated_at` is compared against the attempt stamp (both wall-clock) and is safe to read as
     # "query may have changed" because watermarks advance through queryset updates, which skip it.
-    settled_since_last_edit = scanner.deep_attempted_at is not None and scanner.updated_at <= scanner.deep_attempted_at
+    settled_since_last_edit = state.deep_attempted_at is not None and scanner.updated_at <= state.deep_attempted_at
     if settled_since_last_edit and not fast_query.matches_on_events():
-        return [], _DeepProgress(swept_through=scanner.last_swept_at)
+        return [], _DeepProgress(swept_through=state.last_swept_at)
     # An edit invalidates the cursor: it points partway into a window the new filters have never walked.
-    cursor_session_id = (scanner.deep_seen_session_id if settled_since_last_edit else None) or None
+    cursor_session_id = (state.deep_seen_session_id if settled_since_last_edit else None) or None
 
-    window_end = min(scanner.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
+    window_end = min(state.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
 
     budget = _deep_execution_budget(seconds_remaining)
     if budget == 0:
@@ -539,7 +543,6 @@ def _deep_sweep(
         query_type=DEEP_SWEEP_CANDIDATE_QUERY_TYPE,
         sampling_rate=scanner.sampling_rate,
         sampling_salt=str(scanner.id),
-        sampling_mode=scanner.sampling_mode,
         exclude_session_ids=observed_session_ids,
         candidate_limit=limit,
         max_execution_time_seconds=budget,
@@ -548,7 +551,7 @@ def _deep_sweep(
     )
     # Stamped before the query, so a pass that times out still counts against the cadence. Queryset
     # update rather than save(): `updated_at` means "the scanner was edited", which the skip above reads.
-    ReplayScanner.objects.filter(pk=scanner.id).update(deep_attempted_at=now)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.id).update(deep_attempted_at=now)
     deep_candidates = deep_query.run()
 
     if len(deep_candidates) == limit:
@@ -558,15 +561,24 @@ def _deep_sweep(
         progress = _DeepProgress(swept_through=last.session_end, seen_session_id=last.session_id)
     else:
         progress = _DeepProgress(swept_through=window_end)
-    if deep_candidates:
-        # The in-query exclusion is a bounded cost optimization; this filter is what guarantees an
-        # already-observed session never burns dispatch headroom, however far past the cap the backlog is.
-        already_observed = set(
-            ReplayObservation.objects.filter(
-                team_id=scanner.team_id,
-                scanner_id=scanner.id,
-                session_id__in=[c.session_id for c in deep_candidates],
-            ).values_list("session_id", flat=True)
-        )
-        deep_candidates = [c for c in deep_candidates if c.session_id not in already_observed]
-    return deep_candidates, progress
+    # The in-query exclusion is a bounded cost optimization; this filter is what guarantees an
+    # already-observed session never burns dispatch headroom, however far past the cap the backlog is.
+    return _drop_observed(scanner, deep_candidates), progress
+
+
+def _drop_observed(scanner: ReplayScanner, candidates: list[CandidateSession]) -> list[CandidateSession]:
+    """Drop sessions this scanner already has an observation row for.
+
+    A recording that is still growing matches the fast walk again after it was observed, and admission
+    refuses it. Filtering here saves starting an apply workflow that exits at its first activity.
+    """
+    if not candidates:
+        return candidates
+    observed = set(
+        ReplayObservation.objects.filter(
+            team_id=scanner.team_id,
+            scanner_id=scanner.id,
+            session_id__in=[c.session_id for c in candidates],
+        ).values_list("session_id", flat=True)
+    )
+    return [c for c in candidates if c.session_id not in observed]

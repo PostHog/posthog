@@ -36,6 +36,7 @@ from products.error_tracking.backend.facade import (
     api as facade_api,
     contracts,
     queries as query_facade,
+    recommendations as recommendations_facade,
     summaries as summaries_facade,
 )
 from products.error_tracking.backend.facade.query_utils import (
@@ -54,6 +55,7 @@ from products.error_tracking.backend.facade.query_utils import (
     build_issue_filters,
     build_issue_where,
     build_list_issue,
+    build_missing_symbols,
     build_property_group,
     build_search_query,
     build_sparkline,
@@ -69,13 +71,14 @@ from products.error_tracking.backend.facade.query_utils import (
     map_issue_breakdown,
     normalize_volume_resolution,
     pick_fields,
-    trend_volume_resolution,
+    unresolved_in_app_frame_ids,
 )
 from products.error_tracking.backend.presentation.views.query_serializers import (
     ErrorTrackingIssueBreakdownSerializer,
     ErrorTrackingIssueDetailSerializer,
     ErrorTrackingIssueEventsQueryRequestSerializer,
     ErrorTrackingIssueEventsResponseSerializer,
+    ErrorTrackingIssueMissingSymbolsSerializer,
     ErrorTrackingIssueQueryRequestSerializer,
     ErrorTrackingIssuesListQueryRequestSerializer,
     ErrorTrackingIssuesListResponseSerializer,
@@ -94,6 +97,20 @@ def summary_payload(summary: contracts.ErrorTrackingIssueSummary) -> dict[str, o
             "generated_at": summary.generated_at.isoformat(),
         }
     )
+
+
+def external_issue_payload(reference: contracts.ErrorTrackingExternalReference) -> dict[str, object]:
+    return {
+        "id": str(reference.id),
+        "integration": {
+            "id": reference.integration.id,
+            "kind": reference.integration.kind,
+            "display_name": reference.integration.display_name,
+        },
+        "external_url": reference.external_url,
+        "external_id": reference.external_id,
+        "title": reference.title,
+    }
 
 
 class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -209,7 +226,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             issueId=issue_id,
             dateRange=DateRange(**date_range),
             filterTestAccounts=filter_test_accounts,
-            volumeResolution=trend_volume_resolution(volume_resolution),
+            volumeResolution=volume_resolution,
             limit=1,
             orderBy="last_seen",
             orderDirection="DESC",
@@ -218,7 +235,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             withLastEvent=False,
             tags={"productKey": "error_tracking"},
         )
-        data = query_facade.run_error_tracking_query(self.team, query)
+        data = query_facade.run_error_tracking_query(self.team, query, align_volume_buckets_to_midpoint=True)
         raw_results_value = data.get("results")
         raw_results: list[object] = raw_results_value if isinstance(raw_results_value, list) else []
         if not raw_results:
@@ -242,6 +259,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 started_at=started_at,
                 include_breakdown=include_breakdown,
                 include_sparkline=include_sparkline,
+                missing_symbols_frames=None,
             )
         issue = cast(dict[str, object], raw_results[0])
         event_properties = self._issue_event_properties(
@@ -265,10 +283,16 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 filter_test_accounts=False,
                 select=RELEASE_EVENT_SELECTS,
             )
+        missing_symbols = self._missing_symbols(issue_id, event_properties)
         payload = compact_dict(
             {
                 **pick_fields(issue, ISSUE_FIELDS),
                 "top_in_app_frame": build_top_in_app_frame(issue, event_properties),
+                "missing_symbols": (
+                    ErrorTrackingIssueMissingSymbolsSerializer(instance=missing_symbols).data
+                    if missing_symbols
+                    else None
+                ),
                 "latest_release": extract_release(event_properties),
                 "first_release": extract_release(first_event_properties),
                 "impact": build_impact(issue),
@@ -286,7 +310,22 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             started_at=started_at,
             include_breakdown=include_breakdown,
             include_sparkline=include_sparkline,
+            missing_symbols_frames=missing_symbols.frames if missing_symbols else 0,
         )
+
+    def _missing_symbols(
+        self, issue_id: str, event_properties: dict[str, object]
+    ) -> contracts.StackTraceMissingSymbols | None:
+        frame_ids = unresolved_in_app_frame_ids(event_properties)
+        if not frame_ids:
+            return None
+        # The hint is optional, so a failed frame lookup still returns the issue facts.
+        try:
+            frames = recommendations_facade.find_frames_missing_symbols(self.team.id, frame_ids)
+        except Exception as error:
+            capture_exception(error, {"team_id": self.team.id, "issue_id": issue_id})
+            return None
+        return build_missing_symbols(event_properties, frames)
 
     def _issue_response(
         self,
@@ -298,6 +337,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         started_at: float,
         include_breakdown: bool,
         include_sparkline: bool,
+        missing_symbols_frames: int | None,
     ) -> Response:
         summary_started_at = time.monotonic()
         # The summary is optional, so a failed lookup still returns the issue facts.
@@ -309,6 +349,15 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 status=contracts.IssueSummaryStatus.UNAVAILABLE, summary=None, reason=None
             )
         summary_finished_at = time.monotonic()
+        # Linked work is optional too, so a failed provider lookup still returns the issue facts.
+        external_issues: list[contracts.ErrorTrackingExternalReference] | None
+        try:
+            external_issues = facade_api.list_issue_external_references(self.team.id, issue_basics.id)
+        except Exception as error:
+            capture_exception(error, {"team_id": self.team.id, "issue_id": issue_id})
+            external_issues = None
+        if external_issues is not None:
+            payload["external_issues"] = [external_issue_payload(reference) for reference in external_issues]
         if summary_read.summary is not None:
             payload["summary"] = summary_payload(summary_read.summary)
         payload["summary_status"] = summary_read.status.value
@@ -322,6 +371,8 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             include_sparkline=include_sparkline,
             summary_status=summary_read.status.value,
             summary_reason=summary_read.reason.value if summary_read.reason is not None else None,
+            external_issue_count=len(external_issues) if external_issues is not None else None,
+            missing_symbols_frames=missing_symbols_frames,
             facts_ms=round((summary_started_at - started_at) * 1000),
             summary_wait_ms=round((summary_finished_at - summary_started_at) * 1000),
         )

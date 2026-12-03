@@ -3,13 +3,12 @@ import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 
 import { router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
 
-import { LemonDialog } from '@posthog/lemon-ui'
+import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 import * as dashboardsApi from '@posthog/products-dashboards/frontend/generated/api'
 
 import { ApiError } from 'lib/api'
-import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
-import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
+import { OrganizationMembershipLevel } from 'lib/constants'
 import {
     MANAGED_TRINO_SCHEMA_SCOPE,
     databaseTableListLogic,
@@ -24,6 +23,7 @@ import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
+import type { MockSignature } from '~/mocks/utils'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { dataVisualizationLogic } from '~/queries/nodes/DataVisualization/dataVisualizationLogic'
 import * as queryRunner from '~/queries/query'
@@ -41,6 +41,7 @@ import { ChartDisplayType, InsightShortId, InsightModel } from '~/types'
 
 import { BIEditorView, DEFAULT_BI_CONFIG, buildBIQuery } from 'products/business_intelligence/frontend/biEditorTypes'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
+import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { CONNECTION_SAVE_AS_VIEW_REASON } from 'products/data_warehouse/frontend/shared/viewEngine'
 import { sqlEditorDraftStorage } from 'products/data_warehouse/frontend/sqlEditorDraftStorage'
 
@@ -59,6 +60,11 @@ import { SQLEditorMode } from './sqlEditorModes'
 // tests without the full React component tree — disable auto-mounting
 jest.mock('lib/utils/kea-logic-builders', () => ({
     permanentlyMount: () => () => {},
+}))
+
+jest.mock('lib/components/MCPHint/mcpHintLogic', () => ({
+    ...jest.requireActual('lib/components/MCPHint/mcpHintLogic'),
+    tryShowMCPHint: jest.fn(),
 }))
 
 const MOCK_INSIGHT_SHORT_ID = 'abc123' as InsightShortId
@@ -377,6 +383,25 @@ describe('sqlEditorLogic', () => {
         }
     })
 
+    it('shows the agent hint for a user-initiated run but not when suppressed', async () => {
+        const response = { results: [[1]], columns: ['value'], types: [['value', 'UInt8']] }
+        const querySpy = jest.spyOn(queryRunner, 'performQuery').mockResolvedValue(response as never)
+        try {
+            logic = sqlEditorLogic({ tabId: 'agent-hint', mode: SQLEditorMode.Embedded })
+            logic.mount()
+            await expectLogic(databaseLogic).toFinishAllListeners()
+            jest.mocked(tryShowMCPHint).mockClear()
+
+            logic.actions.runQuery('SELECT 1', undefined, false, true)
+            expect(tryShowMCPHint).not.toHaveBeenCalled()
+
+            logic.actions.runQuery('SELECT 1')
+            expect(tryShowMCPHint).toHaveBeenCalledWith('sql.execute', { derivedPrompt: 'Run this SQL: SELECT 1' })
+        } finally {
+            querySpy.mockRestore()
+        }
+    })
+
     describe('local draft recovery', () => {
         const mountEditor = (mode = SQLEditorMode.FullScene): void => {
             logic = sqlEditorLogic({ tabId: TAB_ID, mode, monaco: createMockMonaco(), editor: createMockEditor() })
@@ -510,11 +535,11 @@ describe('sqlEditorLogic', () => {
             logic.unmount()
             initKeaTests()
             mountEditor()
-            serverViewQuery = 'SELECT latest_saved'
             await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
                 .toDispatchActions(['createTab', 'setQueryInput'])
                 .toFinishAllListeners()
                 .toMatchValues({ queryInput: 'SELECT unfinished', hasEditorChanges: true })
+            serverViewQuery = 'SELECT latest_saved'
 
             await expectLogic(logic, () => {
                 logic.actions.discardChanges()
@@ -708,44 +733,143 @@ describe('sqlEditorLogic', () => {
             }
         })
 
-        it('preserves the view revision the recovered edits were based on', async () => {
-            serverViewHistoryId = 'original-revision'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            logic.actions.setQueryInput('SELECT unfinished')
-            logic.unmount()
-            initKeaTests()
-            serverViewHistoryId = 'new-revision'
-            serverViewQuery = 'SELECT another_edit'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('original-revision')
-            expect(
-                sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)?.get()
-            ).toMatchObject({ edited_history_id: 'original-revision' })
-            await expectLogic(logic, () =>
-                logic.actions.updateView({
-                    id: MOCK_VIEW.id,
-                    query: { kind: NodeKind.HogQLQuery, query: 'SELECT unfinished' },
-                    edited_history_id: 'original-revision',
-                    types: [],
-                })
-            )
-                .toDispatchActions(['_setSuggestionPayload'])
-                .toFinishAllListeners()
-                .toNotHaveDispatchedActions([
-                    'updateViewSuccess',
-                    dataWarehouseViewsLogic.actionTypes.updateDataWarehouseSavedQuery,
-                ])
-            expect(logic.values.suggestionPayload).toMatchObject({
-                originalValue: 'SELECT another_edit',
-                suggestedValue: 'SELECT unfinished',
+        it.each([SQLEditorMode.FullScene, SQLEditorMode.BusinessIntelligence])(
+            'recovers unused variable selections with the local draft (%s)',
+            async (mode) => {
+                const editorUrl =
+                    mode === SQLEditorMode.BusinessIntelligence ? urls.businessIntelligence() : urls.sqlEditor()
+                const variables = [{ variableId: 'region-id', code_name: 'region', value: 'West', isNull: false }]
+                mountEditor(mode)
+                await expectLogic(logic, () =>
+                    router.actions.push(editorUrl, { open_query: 'SELECT 1' })
+                ).toFinishAllListeners()
+                logic.actions.setSelectedVariables(variables)
+                expect(logic.values.sourceQuery.source.variables).toBeUndefined()
+                logic.unmount()
+                initKeaTests()
+                mountEditor(mode)
+                await expectLogic(logic, () => router.actions.push(editorUrl)).toFinishAllListeners()
+                expect(logic.values.activeTab?.selectedVariables).toEqual(variables)
+                logic.actions.setSelectedVariables([])
+                logic.unmount()
+                initKeaTests()
+                mountEditor(mode)
+                await expectLogic(logic, () => router.actions.push(editorUrl)).toFinishAllListeners()
+                expect(logic.values.activeTab?.selectedVariables).toEqual([])
+            }
+        )
+
+        it('uses recovered variable values on the first run of an unchanged saved insight', async () => {
+            const query = 'SELECT {variables.region}'
+            const selectedVariable = { variableId: 'region-id', code_name: 'region', value: 'West', isNull: false }
+            useMocks({
+                post: { '/api/environments/:team_id/query/:query_kind/': queryEndpointMock },
+                get: {
+                    '/api/environments/:team_id/insights/': [
+                        200,
+                        {
+                            results: [
+                                {
+                                    ...MOCK_INSIGHT,
+                                    query: {
+                                        ...MOCK_INSIGHT_QUERY,
+                                        source: {
+                                            ...MOCK_INSIGHT_QUERY.source,
+                                            query,
+                                            variables: { 'region-id': { ...selectedVariable, value: 'East' } },
+                                        },
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
             })
+            sqlEditorDraftStorage(
+                MOCK_DEFAULT_USER.uuid,
+                MOCK_DEFAULT_TEAM.id,
+                `insight:${MOCK_INSIGHT_SHORT_ID}`
+            )?.set({
+                q: query,
+                selected_variables: [selectedVariable],
+            })
+            mountEditor()
+            await expectLogic(logic, () =>
+                router.actions.push(urls.sqlEditor(), { open_insight: MOCK_INSIGHT_SHORT_ID })
+            )
+                .toDispatchActions(['runQuery'])
+                .toFinishAllListeners()
+            const dataLogic = dataNodeLogic.findMounted({ key: logic.values.dataLogicKey })!
+            await expectLogic(dataLogic).toDispatchActions(['loadDataSuccess'])
+            const requestBodies = await Promise.all(queryEndpointMock.mock.calls.map(([{ request }]) => request.json()))
+            const queryRequests = requestBodies
+                .map((body) => body.query)
+                .filter((request) => request.kind === NodeKind.HogQLQuery)
+            expect(queryRequests).toHaveLength(1)
+            expect(queryRequests[0].variables).toEqual({ 'region-id': selectedVariable })
         })
+
+        it.each([
+            ['keeps the recovered edits on top of', 'accept', 'SELECT unfinished'],
+            ['drops the recovered edits for', 'reject', 'SELECT another_edit'],
+        ])(
+            '%s the newer saved view when the view changed after the edits began',
+            async (_name, choice, expectedQuery) => {
+                const storedDraft = (): ReturnType<NonNullable<ReturnType<typeof sqlEditorDraftStorage>>['get']> =>
+                    sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)!.get()
+                serverViewHistoryId = 'original-revision'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+                logic.actions.setQueryInput('SELECT unfinished')
+                logic.unmount()
+                initKeaTests()
+                serverViewHistoryId = 'new-revision'
+                serverViewQuery = 'SELECT another_edit'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+
+                expect(logic.values).toMatchObject({
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: {
+                        originalValue: 'SELECT another_edit',
+                        suggestedValue: 'SELECT unfinished',
+                        acceptText: 'Keep my edits',
+                        rejectText: 'Use saved version',
+                    },
+                })
+                expect(storedDraft()).toMatchObject({
+                    q: 'SELECT unfinished',
+                    edited_history_id: 'original-revision',
+                })
+
+                if (choice === 'accept') {
+                    logic.props.editor!.getValue = () => logic.values.suggestedQueryInput
+                    logic.actions.onAcceptSuggestedQueryInput()
+                } else {
+                    logic.actions.onRejectSuggestedQueryInput()
+                }
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values).toMatchObject({
+                    queryInput: expectedQuery,
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: null,
+                })
+                if (choice === 'accept') {
+                    expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('new-revision')
+                    expect(storedDraft()).toMatchObject({
+                        q: 'SELECT unfinished',
+                        baseline_query: 'SELECT another_edit',
+                        edited_history_id: 'new-revision',
+                    })
+                } else {
+                    expect(storedDraft()).toBeNull()
+                }
+            }
+        )
 
         it('clears the local draft after reverting to the saved query', async () => {
             mountEditor()
@@ -1104,57 +1228,27 @@ describe('sqlEditorLogic', () => {
 
     describe('title section', () => {
         it.each([
-            [
-                'SQL v2',
-                true,
-                null,
-                'SQL query',
-                {
-                    type: NotebookNodeType.SQLV2,
-                    attrs: {
-                        nodeId: expect.any(String),
-                        code: 'SELECT * FROM events LIMIT 10',
-                        returnVariable: '',
-                        edit: true,
-                    },
-                },
-            ],
-            [
-                'legacy SQL',
-                false,
-                MOCK_INSIGHT,
-                MOCK_INSIGHT.name,
-                {
-                    type: NotebookNodeType.Query,
-                    attrs: {
-                        query: {
-                            kind: NodeKind.DataTableNode,
-                            source: {
-                                kind: NodeKind.HogQLQuery,
-                                query: 'SELECT * FROM events LIMIT 10',
-                            },
+            [null, 'SQL query'],
+            [MOCK_INSIGHT, MOCK_INSIGHT.name],
+        ])('builds a SQL notebook with the source title', (editingInsight, expectedTitle) => {
+            const notebook = buildSqlNotebook('SELECT * FROM events LIMIT 10', null, editingInsight)
+            expect(notebook).toMatchObject({
+                title: expectedTitle,
+                content: [
+                    {
+                        type: NotebookNodeType.SQLV2,
+                        attrs: {
+                            nodeId: expect.any(String),
+                            code: 'SELECT * FROM events LIMIT 10',
+                            returnVariable: '',
+                            edit: true,
                         },
-                        edit: true,
                     },
-                },
-            ],
-        ])(
-            'builds a %s notebook from the current SQL',
-            (_case, isFlagOn, editingInsight, expectedTitle, expectedNode) => {
-                const notebook = buildSqlNotebook('SELECT * FROM events LIMIT 10', null, editingInsight, {
-                    [FEATURE_FLAGS.REVAMPED_PY_NOTEBOOKS]: isFlagOn,
-                })
-
-                expect(notebook).toMatchObject({
-                    title: expectedTitle,
-                    content: [expectedNode],
-                })
-
-                const markdown = getMarkdownNotebookMarkdown(defaultNotebookContent(notebook.title, notebook.content))
-
-                expect(markdown).not.toContain('hideFilters')
-            }
-        )
+                ],
+            })
+            const markdown = getMarkdownNotebookMarkdown(defaultNotebookContent(notebook.title, notebook.content))
+            expect(markdown).not.toContain('hideFilters')
+        })
 
         it('shows loading view title when opening a view from URL before view loads', async () => {
             logic = sqlEditorLogic({
@@ -1634,6 +1728,11 @@ describe('sqlEditorLogic', () => {
             })
             visualizationLogic.mount()
 
+            logic.actions.setSourceQuery({
+                ...MOCK_INSIGHT_QUERY,
+                source: { ...MOCK_INSIGHT_QUERY.source, variables: {} },
+            })
+            expect(logic.values.hasEditorChanges).toEqual(false)
             expect(editorRootLogic.values.updateInsightButtonEnabled).toEqual(false)
 
             logic.actions.setQueryInput('SELECT count() FROM events WHERE event = $pageview')
@@ -1803,6 +1902,39 @@ describe('sqlEditorLogic', () => {
                     queryInput: 'SELECT count() FROM events',
                     editingMetricName: 'my_metric',
                 })
+        })
+
+        it('names the breadcrumb and title after the opened metric', async () => {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/data_catalog/metrics/my_metric/': [
+                        200,
+                        {
+                            name: 'my_metric',
+                            definition: { kind: NodeKind.HogQLQuery, query: 'SELECT count() FROM events' },
+                        },
+                    ],
+                },
+            })
+
+            logic = sqlEditorLogic({
+                tabId: TAB_ID,
+                monaco: createMockMonaco(),
+                editor: createMockEditor(),
+            })
+            logic.mount()
+            editorRootLogic = editorSceneLogic({ tabId: TAB_ID })
+            editorRootLogic.mount()
+
+            router.actions.push(urls.sqlEditor(), { source: 'metric', edit_metric: 'my_metric' })
+
+            await expectLogic(logic).toDispatchActions(['createTab', 'setQueryInput'])
+
+            expect(editorRootLogic.values.titleSectionProps).toMatchObject({
+                name: 'my_metric',
+                forceBackTo: { path: urls.dataCatalogMetric('my_metric') },
+            })
+            expect(editorRootLogic.values.breadcrumbs.map((crumb) => crumb.name)).toEqual(['SQL query', 'my_metric'])
         })
 
         it('opens another metric when the editor already holds a query', async () => {
@@ -2036,6 +2168,49 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.metricPrefill).toBeNull()
         })
 
+        const updateOpenMetric = (): void => {
+            logic.actions.setEditingMetricName(PREFILL.name)
+            logic.actions.updateEditingMetric()
+        }
+
+        it.each([
+            ['saving a new metric', {}, (): void => logic.actions.saveAsMetricSubmit(PREFILL)],
+            [
+                'updating a metric on a direct connection',
+                { connectionId: 'connection-1', sendRawQuery: true },
+                updateOpenMetric,
+            ],
+            ['updating a metric on managed Trino', { executionTarget: 'managed_trino' as const }, updateOpenMetric],
+        ])('leaves editor state out of the definition when %s', async (_case, engineFields, save) => {
+            const definitions: Record<string, unknown>[] = []
+            const recordDefinition: MockSignature = async ({ request }) => {
+                definitions.push(((await request.json()) as Record<string, any>).definition)
+                return [200, { name: PREFILL.name }]
+            }
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/data_catalog/metrics/': recordDefinition,
+                    '/api/projects/:team_id/data_catalog/metrics/:name/approve/': () => [200, {}],
+                },
+                patch: { '/api/projects/:team_id/data_catalog/metrics/:name/': recordDefinition },
+            })
+            mountEditor()
+            router.actions.push(urls.sqlEditor())
+            await expectLogic(logic).toDispatchActions(['createTab'])
+            logic.actions.setQueryInput('SELECT count() FROM events')
+            logic.actions.setSourceQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, variables: {}, filters: {}, ...engineFields },
+            })
+
+            save()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(definitions).toEqual([
+                { kind: NodeKind.HogQLQuery, query: 'SELECT count() FROM events', ...engineFields },
+            ])
+        })
+
         it('asks before it overwrites a taken name, and lands the overwrite as proposed', async () => {
             const createBodies: Record<string, any>[] = []
             let approvals = 0
@@ -2178,6 +2353,61 @@ describe('sqlEditorLogic', () => {
         }
 
         it.each([
+            ['view', 'selection'],
+            ['insight', 'selection'],
+            ['view', 'cursor'],
+            ['insight', 'cursor'],
+        ])('preserves the %s save target through diff acceptance (%s)', async (target, mode) => {
+            const openForm = jest.spyOn(LemonDialog, 'openForm').mockImplementation(() => {})
+            const savedQueries: string[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/warehouse_saved_queries/': async ({ request }) => {
+                        const body = (await request.json()) as { query: HogQLQuery }
+                        savedQueries.push(body.query.query)
+                        return [200, { ...MOCK_VIEW, ...body }]
+                    },
+                    '/api/environments/:team_id/insights/': async ({ request }) => {
+                        const body = (await request.json()) as { query: DataVisualizationNode }
+                        savedQueries.push(body.query.source.query)
+                        return [200, { ...MOCK_INSIGHT, ...body }]
+                    },
+                },
+            })
+            const editor = {
+                ...createMockEditor(),
+                getModel: () => ({ getValueInRange: () => 'SELECT 2', getOffsetAt: () => 35 }),
+                getSelection: jest.fn(() => ({ isEmpty: () => mode !== 'selection' })),
+                getPosition: jest.fn(() => ({ lineNumber: 1, column: 36 })),
+            }
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor })
+            logic.mount()
+            logic.actions.setQueryInput('SELECT 1 UNION ALL SELECT 2; SELECT 3')
+            const dataLogic = dataNodeLogic({ key: logic.values.dataLogicKey, query: logic.values.sourceQuery.source })
+            const unmountData = dataLogic.mount()
+            logic.actions.reviewQuerySave((candidates) => {
+                if (target === 'view') {
+                    logic.actions.saveAsView(false, undefined, candidates)
+                } else {
+                    logic.actions.saveAsInsight(candidates)
+                }
+            })
+            editor.getSelection.mockReturnValue({ isEmpty: () => true })
+            editor.getPosition.mockReturnValue({ lineNumber: 1, column: 1 })
+            editor.getModel = () => ({ getValueInRange: () => '', getOffsetAt: () => 0 })
+            expect(openForm).not.toHaveBeenCalled()
+            logic.actions.onAcceptSuggestedQueryInput()
+            await expectLogic(logic).toFinishAllListeners()
+            const form = openForm.mock.calls.at(-1)?.[0] as any
+            expect(form.title).toBe(target === 'view' ? 'Save as view' : 'Save as new insight')
+            await form.onSubmit({ ...form.initialValues, name: 'selected_query', viewName: 'selected_query' })
+            await expectLogic(logic).toFinishAllListeners()
+            expect(savedQueries).toEqual([mode === 'selection' ? 'SELECT 2' : 'SELECT 3'])
+            unmountData()
+            openForm.mockRestore()
+        })
+
+        it.each([
             ['view', (): void => logic.actions.saveAsView()],
             ['endpoint', (): void => logic.actions.saveAsEndpoint()],
         ])('refuses to save a selected identifier as a %s', async (_target, openDialog) => {
@@ -2215,6 +2445,87 @@ describe('sqlEditorLogic', () => {
     })
 
     describe('Update view', () => {
+        it.each([false, true])(
+            'saves the current SQL with matching result types only (latest run: %s)',
+            async (latestRun) => {
+                const updateBodies: Record<string, unknown>[] = []
+                useMocks({
+                    patch: {
+                        '/api/environments/:team_id/warehouse_saved_queries/:id/': async ({ request }) => {
+                            const body = (await request.json()) as Record<string, unknown>
+                            updateBodies.push(body)
+                            return [200, { ...MOCK_VIEW, query: body.query }]
+                        },
+                    },
+                })
+                logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+                logic.mount()
+                logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+                await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+                logic.actions.setQueryInput('SELECT 2')
+                logic.actions.setLastRunQuery({
+                    ...logic.values.sourceQuery,
+                    source: { ...logic.values.sourceQuery.source, query: latestRun ? 'SELECT 2' : 'SELECT 1' },
+                })
+                const dataLogic = dataNodeLogic({
+                    key: logic.values.dataLogicKey,
+                    query: logic.values.sourceQuery.source,
+                    autoLoad: false,
+                })
+                dataLogic.mount()
+                dataLogic.actions.loadDataSuccess({ results: [[1]], columns: ['value'], types: [['value', 'UInt8']] })
+                logic.actions.updateEditingView()
+                expect(logic.values.suggestionPayload).toBeNull()
+                await expectLogic(logic).toDispatchActions(['updateViewSuccess']).toFinishAllListeners()
+                expect(updateBodies).toHaveLength(1)
+                expect(updateBodies[0]).toMatchObject({
+                    query: { query: 'SELECT 2' },
+                    types: latestRun ? [['value', 'UInt8']] : [],
+                })
+                dataLogic.unmount()
+            }
+        )
+
+        it('treats an initialized empty variable map as the same query as the latest run', async () => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setLastRunQuery(logic.values.sourceQuery)
+            logic.actions.setSourceQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, variables: {} },
+            })
+            expect(logic.values.isSourceQueryLastRun).toBe(true)
+            expect(logic.values.hasEditorChanges).toBe(false)
+            logic.actions.setSourceQuery({
+                ...logic.values.sourceQuery,
+                source: {
+                    ...logic.values.sourceQuery.source,
+                    variables: {
+                        'example-variable': { variableId: 'example-variable', code_name: 'limit', value: 10 },
+                    },
+                },
+            })
+            expect(logic.values.isSourceQueryLastRun).toBe(false)
+            expect(logic.values.hasEditorChanges).toBe(true)
+        })
+
+        it('treats changed filters as different from the latest run', async () => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setLastRunQuery(logic.values.sourceQuery)
+            expect(logic.values.isSourceQueryLastRun).toBe(true)
+            logic.actions.setSourceQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, filters: { dateRange: { date_from: '-30d' } } },
+            })
+            expect(logic.values.hasEditorChanges).toBe(true)
+            expect(logic.values.isSourceQueryLastRun).toBe(false)
+        })
+
         it('confirms a breaking column change and retries with an acknowledgement', async () => {
             const updateBodies: Record<string, any>[] = []
             useMocks({
@@ -2256,7 +2567,9 @@ describe('sqlEditorLogic', () => {
                 query: { kind: NodeKind.HogQLQuery, query: 'SELECT 2' },
                 types: [],
             })
+            expect(logic.values.viewUpdateInProgress).toBe(true)
             await expectLogic(logic).toDispatchActions(['updateView', 'updateViewSuccess']).toFinishAllListeners()
+            expect(logic.values.viewUpdateInProgress).toBe(false)
 
             expect(open).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -2268,6 +2581,63 @@ describe('sqlEditorLogic', () => {
             expect(updateBodies[0].acknowledge_breaking_changes).toBeUndefined()
             expect(updateBodies[1].acknowledge_breaking_changes).toBe(true)
             open.mockRestore()
+        })
+
+        it('keeps the editor locked until a breaking column change is canceled and reports the unsaved view', async () => {
+            const updateBodies: Record<string, any>[] = []
+            useMocks({
+                patch: {
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': async ({ request }) => {
+                        updateBodies.push((await request.json()) as Record<string, any>)
+                        return [
+                            400,
+                            {
+                                code: 'breaking_column_change',
+                                detail: 'This change removes columns that downstream views use.',
+                                extra: {
+                                    removed_columns: ['legacy_value'],
+                                    affected_views: ['weekly_summary'],
+                                    affected_view_count: 1,
+                                    has_hidden_affected_views: false,
+                                },
+                            },
+                        ]
+                    },
+                },
+            })
+            let closeDialog: (() => void) | undefined
+            let markDialogOpened!: () => void
+            const dialogOpened = new Promise<void>((resolve) => {
+                markDialogOpened = resolve
+            })
+            const open = jest.spyOn(LemonDialog, 'open').mockImplementation((options) => {
+                closeDialog = options.onAfterClose
+                markDialogOpened()
+            })
+            const toast = jest.spyOn(lemonToast, 'info').mockImplementation(() => 'x')
+            logic = sqlEditorLogic({
+                tabId: TAB_ID,
+                monaco: createMockMonaco(),
+                editor: createMockEditor(),
+            })
+            logic.mount()
+
+            logic.actions.updateView({
+                id: MOCK_VIEW.id,
+                query: { kind: NodeKind.HogQLQuery, query: 'SELECT 2' },
+                types: [],
+            })
+            expect(logic.values.viewUpdateInProgress).toBe(true)
+            await dialogOpened
+            expect(logic.values.viewUpdateInProgress).toBe(true)
+            closeDialog?.()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.viewUpdateInProgress).toBe(false)
+            expect(updateBodies).toHaveLength(1)
+            expect(toast).toHaveBeenCalledWith('View was not saved')
+            open.mockRestore()
+            toast.mockRestore()
         })
 
         it('advances the saved baseline after updating so reverting to the original query re-enables Update view', async () => {
@@ -2360,38 +2730,115 @@ describe('sqlEditorLogic', () => {
         })
 
         it.each([
-            [false, 'Update view'],
-            [true, 'Update and re-materialize view'],
-        ])(
-            'reviewViewUpdate gates the save behind the inline diff (shouldRematerialize=%s)',
-            async (shouldRematerialize, acceptText) => {
-                logic = sqlEditorLogic({
-                    tabId: TAB_ID,
-                    monaco: createMockMonaco(),
-                    editor: createMockEditor(),
-                })
-                logic.mount()
+            ['view', 'Update view'],
+            ['materialized', 'Update and re-materialize view'],
+            ['insight', 'Update insight'],
+            ['new', 'Save query'],
+        ])('shows a save diff for %s without saving until accepted', async (kind, acceptText) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+            logic.actions.createTab(
+                savedQuery,
+                kind === 'view' || kind === 'materialized'
+                    ? { ...MOCK_VIEW, is_materialized: kind === 'materialized' }
+                    : undefined,
+                kind === 'insight' ? MOCK_INSIGHT : undefined
+            )
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setLastRunQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, query: savedQuery },
+            })
+            logic.actions.setQueryInput('SELECT 2')
+            const save = jest.fn()
+            logic.actions.reviewQuerySave(save)
+            expect(logic.values.suggestionPayload).toMatchObject({
+                originalValue: savedQuery,
+                suggestedValue: 'SELECT 2',
+                acceptText,
+            })
+            expect(save).not.toHaveBeenCalled()
+            logic.actions.onRejectSuggestedQueryInput()
+            expect(save).not.toHaveBeenCalled()
+            expect(logic.values.queryInput).toBe('SELECT 2')
+            logic.actions.reviewQuerySave(save)
+            logic.actions.onAcceptSuggestedQueryInput()
+            expect(save).toHaveBeenCalledTimes(1)
+            expect(logic.values.suggestionPayload).toBeNull()
+        })
 
-                logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
-                await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+        it.each([
+            ['view', 'SELECT 2'],
+            ['insight', 'SELECT 2'],
+            ['view', ''],
+        ])('shows unsaved %s edits %j against the saved query before discarding them', async (kind, editedQuery) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+            logic.actions.createTab(
+                savedQuery,
+                kind === 'view' ? MOCK_VIEW : undefined,
+                kind === 'insight' ? MOCK_INSIGHT : undefined
+            )
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setQueryInput(editedQuery)
 
-                logic.actions.setQueryInput('SELECT 2')
-                logic.actions.reviewViewUpdate({
-                    id: MOCK_VIEW.id,
-                    query: { kind: NodeKind.HogQLQuery, query: 'SELECT 2' },
-                    shouldRematerialize,
-                    types: [],
-                })
-                await expectLogic(logic).toDispatchActions(['reviewViewUpdate']).toFinishAllListeners()
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                originalQueryInput: savedQuery,
+                suggestedQueryInput: editedQuery,
+                acceptText: 'Discard changes',
+            })
+            logic.actions.onRejectSuggestedQueryInput()
+            expect(logic.values).toMatchObject({ queryInput: editedQuery, hasEditorChanges: true })
 
-                // The edit is shown as an accept/reject diff (saved query vs edits), not saved
-                // immediately, and the accept label reflects whether it re-materializes.
-                expect(logic.values.suggestionPayload?.originalValue).toBe(MOCK_VIEW.query.query)
-                expect(logic.values.suggestionPayload?.acceptText).toBe(acceptText)
-            }
-        )
+            logic.actions.reviewEditorChanges('edited_tag')
+            logic.actions.onAcceptSuggestedQueryInput()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values).toMatchObject({
+                queryInput: savedQuery,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
 
-        it('reviewEditingViewUpdate builds the update from the open view, the edit and the last run', async () => {
+        it.each([
+            [
+                'only settings changed',
+                (): void =>
+                    logic.actions.setSourceQuery({
+                        ...logic.values.sourceQuery,
+                        source: {
+                            ...logic.values.sourceQuery.source,
+                            filters: { dateRange: { date_from: '-30d' } },
+                        },
+                    }),
+            ],
+            [
+                'the diff is already open',
+                (): void => {
+                    logic.actions.setQueryInput('SELECT 2')
+                    logic.actions.reviewEditorChanges('edited_tag')
+                },
+            ],
+        ])('discards without opening a diff when %s', async (_case, makeEdit) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.createTab(MOCK_VIEW.query.query, MOCK_VIEW)
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            makeEdit()
+            expect(logic.values.hasEditorChanges).toBe(true)
+
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                queryInput: MOCK_VIEW.query.query,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
+
+        it('updateEditingView builds the update from the open view, the edit and the last run', async () => {
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
                 mode: SQLEditorMode.Embedded,
@@ -2401,21 +2848,26 @@ describe('sqlEditorLogic', () => {
             logic.actions.editView(MOCK_VIEW.query.query, { ...MOCK_VIEW, is_materialized: true })
             await expectLogic(logic).toDispatchActions(['editView', 'createTab', 'updateTab'])
             logic.actions.setQueryInput('SELECT 2')
+            logic.actions.setLastRunQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, query: 'SELECT 2' },
+            })
 
             // The data node is mounted by the editor's visualization in the app, and not reachable from a host.
             const editorDataNodeLogic = dataNodeLogic({
                 key: logic.values.dataLogicKey,
                 query: { kind: NodeKind.HogQLQuery, query: 'SELECT 2' },
+                autoLoad: false,
             })
             editorDataNodeLogic.mount()
             editorDataNodeLogic.actions.loadDataSuccess({ results: [], types: [['two', 'UInt8']] } as any)
 
-            logic.actions.reviewEditingViewUpdate()
+            logic.actions.updateEditingView()
             await expectLogic(logic)
                 .toDispatchActions([
-                    'reviewEditingViewUpdate',
+                    'updateEditingView',
                     (action) =>
-                        action.type === logic.actionTypes.reviewViewUpdate &&
+                        action.type === logic.actionTypes.updateView &&
                         action.payload.view.id === MOCK_VIEW.id &&
                         action.payload.view.query.query === 'SELECT 2' &&
                         action.payload.view.shouldRematerialize === true &&
@@ -2791,10 +3243,7 @@ describe('sqlEditorLogic', () => {
             limit: 1000,
             sort: null,
         }
-        it.each([true, false])('opens a saved BI insight with rollout enabled=%s', async (enabled) => {
-            featureFlagLogic.actions.setFeatureFlags(enabled ? [FEATURE_FLAGS.SQL_EDITOR_BI_MODE] : [], {
-                [FEATURE_FLAGS.SQL_EDITOR_BI_MODE]: enabled,
-            })
+        it('opens a saved BI insight without rollout flags', async () => {
             const getInsight = jest.spyOn(insightsApi, 'getByShortId').mockResolvedValue({
                 ...MOCK_INSIGHT,
                 query: {
@@ -2809,15 +3258,12 @@ describe('sqlEditorLogic', () => {
                 router.actions.push(urls.sqlEditor({ insightShortId: MOCK_INSIGHT_SHORT_ID }))
             ).toFinishAllListeners()
             expect(router.values.location.pathname).toBe(
-                `/project/${MOCK_DEFAULT_TEAM.id}${enabled ? urls.businessIntelligence() : urls.insightView(MOCK_INSIGHT_SHORT_ID)}`
+                `/project/${MOCK_DEFAULT_TEAM.id}${urls.businessIntelligence()}`
             )
             getInsight.mockRestore()
         })
 
         it('redirects bookmarked SQL editor BI links with their query state', () => {
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SQL_EDITOR_BI_MODE], {
-                [FEATURE_FLAGS.SQL_EDITOR_BI_MODE]: true,
-            })
             logic = sqlEditorLogic({ tabId: TAB_ID })
             logic.mount()
             router.actions.push(
@@ -3225,7 +3671,7 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.sendRawQueryEnabled).toEqual(false)
         })
 
-        it('forces raw SQL mode when the selected connection does not support HogQL', async () => {
+        it.each([true, false])('handles a raw-only connection with allowRawSql=%s', async (allowRawSql) => {
             useMocks({
                 get: {
                     '/api/projects/:team_id/external_data_sources/connections/': [
@@ -3246,6 +3692,7 @@ describe('sqlEditorLogic', () => {
             })
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
+                allowRawSql,
                 monaco: createMockMonaco(),
                 editor: createMockEditor(),
             })
@@ -3256,12 +3703,53 @@ describe('sqlEditorLogic', () => {
             router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'raw-conn-1' })
 
             await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
-            await expectLogic(logic).toDispatchActions(['setSendRawQuery'])
+            await expectLogic(connectionSelectorLogic()).toFinishAllListeners()
+            await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.selectedConnectionSupportsHogQL).toEqual(false)
-            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(true)
-            expect(logic.values.sendRawQueryEnabled).toEqual(true)
-            expect(String(router.values.hashParams.raw)).toEqual('1')
+            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(allowRawSql ? true : undefined)
+            expect(logic.values.sendRawQueryEnabled).toEqual(allowRawSql)
+            expect(router.values.hashParams.raw).toEqual(allowRawSql ? 1 : undefined)
+        })
+
+        it('keeps raw SQL disabled across bindings and source changes for the same tab', async () => {
+            logic = sqlEditorLogic({
+                tabId: TAB_ID,
+                monaco: createMockMonaco(),
+                editor: createMockEditor(),
+            })
+            logic.mount()
+            router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'conn-123', raw: '1' })
+            await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
+
+            const restrictedBinding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: false })
+            const unmountRestrictedBinding = restrictedBinding.mount()
+            const binding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: undefined })
+            const unmountBinding = binding.mount()
+            try {
+                expect(binding.values.rawSqlAllowed).toBe(false)
+                binding.actions.setSendRawQuery(true)
+                binding.actions.setExecutionTarget('managed_trino')
+                expect(binding.values.sourceQuery.source.executionTarget).toBeUndefined()
+
+                binding.actions.setSourceQuery({
+                    ...binding.values.sourceQuery,
+                    source: {
+                        ...binding.values.sourceQuery.source,
+                        connectionId: 'conn-456',
+                        sendRawQuery: true,
+                    },
+                })
+                await expectLogic(binding).toFinishAllListeners()
+
+                expect(binding.values.sourceQuery.source.connectionId).toBe('conn-456')
+                expect(binding.values.sourceQuery.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.activeTab?.sourceQuery?.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.sendRawQueryEnabled).toBe(false)
+            } finally {
+                unmountBinding()
+                unmountRestrictedBinding()
+            }
         })
 
         it('strips legacy top-level connection ids when source query changes', async () => {
@@ -3535,6 +4023,42 @@ describe('sqlEditorLogic', () => {
     })
 
     describe('AI suggestion undo', () => {
+        it('delivers an AI fix only to the requesting editor tab', async () => {
+            let finish: ((response: [number, { query: string; trace_id: string }]) => void) | undefined
+            let started!: () => void
+            const requestStarted = new Promise<void>((resolve) => {
+                started = resolve
+            })
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/fix_hogql/': () =>
+                        new Promise<[number, { query: string; trace_id: string }]>((resolve) => {
+                            finish = resolve
+                            started()
+                        }),
+                },
+            })
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            logic.actions.updateTab({ uri: { path: `tab-${TAB_ID}` }, name: 'First query' } as any)
+            logic.actions.setQueryInput('SELECT broken')
+            const other = sqlEditorLogic({ tabId: 'other-tab', monaco: createMockMonaco(), editor: createMockEditor() })
+            other.mount()
+            other.actions.updateTab({ uri: { path: 'tab-other-tab' }, name: 'Other query' } as any)
+            other.actions.setQueryInput('SELECT 2')
+            logic.actions.fixErrors('SELECT broken', 'Unknown identifier')
+            await requestStarted
+            await expectLogic(logic).toMatchValues({ fixErrorsLoading: true })
+            expect(other.values.fixErrorsLoading).toBe(false)
+            finish!([200, { query: 'SELECT 1', trace_id: 'example-trace' }])
+            await expectLogic(logic).toDispatchActions(['fixErrorsSuccess']).toFinishAllListeners()
+            expect(logic.values.suggestionPayload?.suggestedValue).toBe('SELECT 1')
+            expect(logic.values.queryInput).toBe('SELECT broken')
+            expect(other.values.suggestionPayload).toBeNull()
+            expect(other.values.queryInput).toBe('SELECT 2')
+            other.unmount()
+        })
+
         const ORIGINAL = 'SELECT 1'
         const ACCEPTED = 'SELECT 2 FROM events'
 

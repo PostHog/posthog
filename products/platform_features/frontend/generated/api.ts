@@ -24,14 +24,19 @@ import type {
     CommentSlackThreadApi,
     CommentsListParams,
     DiagnosticReportApi,
+    LinkSlackThreadApi,
     ListParams,
     MemberOffboardingResourceApi,
+    MemberScopedApiKeysApi,
     MembersListParams,
     OrganizationAIAccessRequestResponseApi,
     OrganizationApi,
     OrganizationDataFreshnessApi,
     OrganizationMemberApi,
     OrganizationMemberGithubLoginApi,
+    OrganizationPersonalAPIKeyActionResultApi,
+    OrganizationPersonalAPIKeyBulkActionResultApi,
+    OrganizationPersonalAPIKeyRollAllRequestApi,
     OrganizationRemoveBlockedMembersResponseApi,
     PaginatedActivityLogListApi,
     PaginatedApprovalPolicyListApi,
@@ -353,8 +358,8 @@ export const membersScopedApiKeysRetrieve = async (
     organizationId: string,
     userUuid: string,
     options?: RequestInit
-): Promise<OrganizationMemberApi> => {
-    return apiMutator<OrganizationMemberApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
+): Promise<MemberScopedApiKeysApi> => {
+    return apiMutator<MemberScopedApiKeysApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
         ...options,
         method: 'GET',
     })
@@ -385,6 +390,79 @@ export const personalApiKeysList = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getOrganizationPersonalApiKeysRevokeUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/${id}/revoke/`
+}
+
+export const organizationPersonalApiKeysRevoke = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyActionResultApi>(
+        getOrganizationPersonalApiKeysRevokeUrl(organizationId, id),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRollUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/${id}/roll/`
+}
+
+export const organizationPersonalApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyActionResultApi>(
+        getOrganizationPersonalApiKeysRollUrl(organizationId, id),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRevokeAllUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/revoke_all/`
+}
+
+export const organizationPersonalApiKeysRevokeAll = async (
+    organizationId: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyBulkActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyBulkActionResultApi>(
+        getOrganizationPersonalApiKeysRevokeAllUrl(organizationId),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRollAllUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/roll_all/`
+}
+
+export const organizationPersonalApiKeysRollAll = async (
+    organizationId: string,
+    organizationPersonalAPIKeyRollAllRequestApi?: OrganizationPersonalAPIKeyRollAllRequestApi,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyBulkActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyBulkActionResultApi>(
+        getOrganizationPersonalApiKeysRollAllUrl(organizationId),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(organizationPersonalAPIKeyRollAllRequestApi),
+        }
+    )
 }
 
 export const getProxyRecordsListUrl = (organizationId: string) => {
@@ -1232,6 +1310,24 @@ export const commentsThreadRetrieve = async (projectId: string, id: string, opti
     })
 }
 
+export const getCommentsUnlinkSlackThreadCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/comments/${id}/unlink_slack_thread/`
+}
+
+/**
+ * Undo link_slack_thread on a discussion's opening comment: stop syncing the Slack thread and remove the discussion it created, opening comment and replies. The thread stays in Slack and can be linked again. 400 for a discussion that wasn't linked from an existing thread. 403 for anyone but the person who linked it or an organization admin. 404 when the feature is not enabled for the team.
+ */
+export const commentsUnlinkSlackThreadCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getCommentsUnlinkSlackThreadCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getCommentsCountRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/comments/count/`
 }
@@ -1240,6 +1336,26 @@ export const commentsCountRetrieve = async (projectId: string, options?: Request
     return apiMutator<void>(getCommentsCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getCommentsLinkSlackThreadCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/comments/link_slack_thread/`
+}
+
+/**
+ * Start a discussion from a Slack thread that already exists. The thread's first message becomes the discussion's opening comment, and its replies are imported shortly after. From then on, replies on either side sync across, as for a discussion sent with send_to_slack. A Slack thread can back only one discussion, so linking a thread that already syncs is a 400. 404 when the feature is not enabled for the team.
+ */
+export const commentsLinkSlackThreadCreate = async (
+    projectId: string,
+    linkSlackThreadApi: LinkSlackThreadApi,
+    options?: RequestInit
+): Promise<CommentApi> => {
+    return apiMutator<CommentApi>(getCommentsLinkSlackThreadCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(linkSlackThreadApi),
     })
 }
 

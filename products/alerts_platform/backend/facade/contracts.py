@@ -7,18 +7,24 @@ contract check watches this file to decide whether they must retest.
 
 from __future__ import annotations
 
+import re
 import hashlib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
 
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertCheckStatus, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import (
+    DeliveryPath,
+    PlatformAlertCheckStatus,
+    PlatformAlertKind,
+    PlatformAlertState,
+)
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -35,6 +41,7 @@ class SourceKind(StrEnum):
     WAREHOUSE_DESTINATION = "warehouse_destination"
     METRICS = "metrics"
     TRACES = "traces"
+    ERROR_TRACKING = "error_tracking"
 
 
 @frozen
@@ -52,6 +59,11 @@ class AlertBatchKey:
 
     team_id: int
     slot: str
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD
+    # The count travels with the key because a batch cannot recount it: a chunk that finished first
+    # has already moved its checks out of the slot, so a recount assigns the rest differently.
+    chunk: int = 0
+    chunks: int = 1
 
 
 @frozen
@@ -97,6 +109,7 @@ class SourceEvaluationInputs:
     source: SourceKind
     cutoff: str
     batch_key: AlertBatchKey
+    start_offset_seconds: float = 0.0
 
 
 # Where a source keeps its bound inside `source_config`. Each source gives it its own shape and
@@ -127,8 +140,10 @@ DEFAULT_MAX_INSTANCES: Final = 100
 MAX_INSTANCES_CEILING: Final = 100
 # The largest value a Postgres `integer` column holds, which bounds every stored count and duration.
 MAX_STORED_INTEGER: Final = 2_147_483_647
-# The most recent checks an N-of-M decision can look back over.
+# The most recent checks an N-of-M decision can look back over, unless the kind sets its own.
 MAX_EVALUATION_PERIODS: Final = 10
+# The largest window any kind allows. The API publishes it, and each kind enforces its own.
+MAX_SOURCE_EVALUATION_PERIODS: Final = 1441
 
 
 @frozen
@@ -203,6 +218,8 @@ class InstanceCheckState:
     snooze_until: datetime | None = None
     firing_started_at: datetime | None = None
     last_seen_at: datetime | None = None
+    # A failing check status replaces the state, so this keeps whether the row still holds a firing.
+    failed_while_firing: bool = False
 
     def at_rest(self, now: datetime) -> bool:
         """Holds a slot and nothing else: not firing, failing or muted."""
@@ -238,6 +255,8 @@ class InstanceCheckState:
             snooze_until=max(snoozes, default=None),
             firing_started_at=firing_started_at,
             last_seen_at=last_seen_at,
+            failed_while_firing=check_status != PlatformAlertCheckStatus.OK
+            and state == PlatformAlertState.FIRING.value,
         )
 
 
@@ -274,7 +293,13 @@ class PlatformAlertCheckInput:
     # The calendar half of the schedule, so a source can tell when its own cadence has moved.
     recurrence_unit: str | None = None
     anchor_time: str | None = None
+    created_at: datetime | None = None
+    evaluated_until: datetime | None = None
     created_by_id: int | None = None
+    # When the owner last changed, so a source can tell its own history from the platform's.
+    owner_changed_at: datetime | None = None
+    # The label names the team's routes match on, which a group keeps first when its labels are cut.
+    routed_label_names: frozenset[str] = frozenset()
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -375,7 +400,14 @@ class PlatformAlertUpsert:
     # Written only when the upsert creates the copy. An existing copy keeps the grouping its own
     # edits set, because a source row stores none.
     grouping: Grouping = Grouping()
+    # Written only when the upsert creates the copy, as `grouping` is, because a source row stores none.
+    send_resolved: bool = True
     created_by_id: int | None = None
+    # None keeps the copy's own, so a source that records no first enable leaves the copy's alone.
+    first_enabled_at: datetime | None = None
+    # When the source alert was created. The copy keeps it, so readers that sort a copy beside alerts
+    # with no source row order it by the alert's age rather than by when it was copied.
+    created_at: datetime | None = None
 
 
 @frozen
@@ -392,31 +424,6 @@ class PlatformOwnershipHandover:
     at: datetime
 
 
-class HandbackRefusal(StrEnum):
-    """Why the platform keeps an alert its source asked for back."""
-
-    # The platform keys its incidents by episode, which the source's own stack cannot address, so a
-    # firing alert stays until it resolves.
-    FIRING = "firing"
-    # A platform check may be running and could record or notify after the handback.
-    CHECK_DUE = "check_due"
-    # A handback carries one alert. Grouped alerts stay, and so does a calendar schedule its source
-    # does not run.
-    NOT_PORTABLE = "not_portable"
-
-
-@frozen
-class PlatformHandback:
-    """The runtime state the source carries on from when the platform hands an alert back."""
-
-    state: PlatformAlertState
-    last_notified_at: datetime | None
-    consecutive_failures: int
-    next_check_at: datetime | None
-    # False when the platform switched the copy off, such as for a configuration it cannot run.
-    enabled: bool = True
-
-
 @frozen
 class PlatformAlertRuntime:
     """Where an alert the platform owns stands, and the settings only its copy stores, for a source
@@ -428,6 +435,10 @@ class PlatformAlertRuntime:
     next_check_at: datetime | None
     grouping: Grouping
     labels: dict[str, str]
+    annotations: dict[str, str]
+    send_resolved: bool
+    # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
 
 @frozen
@@ -502,6 +513,7 @@ class PlatformCheckEvent:
     error_message: str | None
     # The group the check moved. Empty for an alert that does not group.
     grouping_key: str = ""
+    source_detail: dict[str, Any] = field(default_factory=dict)
 
 
 @frozen
@@ -525,6 +537,13 @@ class ControlChangeKind(StrEnum):
     UNSNOOZE = "unsnooze"
     RESET = "reset"
     CONFIG_CHANGE = "config_change"
+    # An operator handed a logs alert back from the platform to the logs stack. The platform never
+    # records one itself: only a copy of the logs stack's history carries it.
+    HANDBACK = "handback"
+
+    @property
+    def recorded_by_platform(self) -> bool:
+        return self is not ControlChangeKind.HANDBACK
 
 
 @frozen
@@ -560,6 +579,123 @@ class PlatformControlHistory:
     changes: tuple[PlatformControlChange, ...]
     oldest_at: datetime
     toggle_before: ControlChangeKind | None
+
+
+@frozen
+class LegacyHistoryEntry:
+    """One row of a source's own history, to be copied into the platform's history before the source
+    deletes it. Either a control-plane change, stored on the configuration's row, or a check of the
+    ungrouped instance."""
+
+    legacy_id: UUID
+    kind: ControlChangeKind | Literal[AlertEventKind.CHECK]
+    occurred_at: datetime
+    previous_state: PlatformAlertState
+    state: PlatformAlertState
+    value: float | None = None
+    error_message: str | None = None
+    query_duration_ms: int | None = None
+    source_detail: dict[str, Any] = field(default_factory=dict)
+
+
+@frozen
+class LegacyAlertHistory:
+    """One alert's own history rows, and how many of its rows carry a field the copy leaves out, by field."""
+
+    entries: tuple[LegacyHistoryEntry, ...]
+    left_out: dict[str, int] = field(default_factory=dict)
+    # False when the source shows only the platform's checks since the cutover, not its parallel run.
+    platform_checks_replace_source: bool = True
+
+
+@frozen
+class LegacyHistoryCopy:
+    """What copying one alert's legacy history did, or would do on a dry run.
+
+    Every entry lands in exactly one count, so `legacy == already_copied + covered + to_copy`.
+    `covered` counts the rows the platform recorded itself, and `copied` is zero on a dry run.
+    """
+
+    configuration_id: UUID
+    legacy: int
+    already_copied: int
+    covered: int
+    to_copy: int
+    copied: int
+
+
+@frozen
+class LegacyAlertHistoryCopy:
+    """One alert's copy, with how many of its rows carry a field the copy leaves out, by field."""
+
+    team_id: int
+    alert_id: UUID
+    copy: LegacyHistoryCopy
+    left_out: dict[str, int]
+
+    @property
+    def unfinished(self) -> bool:
+        return self.copy.to_copy > self.copy.copied
+
+    @property
+    def summary(self) -> str:
+        counts = self.copy
+        dropped = "".join(f", {count} without their {name}" for name, count in self.left_out.items() if count)
+        return (
+            f"Team {self.team_id} alert {self.alert_id}: {counts.legacy} legacy, {counts.already_copied} copied "
+            f"before, {counts.covered} recorded by the platform, {counts.to_copy} to copy, {counts.copied} copied"
+            f"{dropped}"
+        )
+
+
+@frozen
+class LegacyHistoryCopyRun:
+    alerts: tuple[LegacyAlertHistoryCopy, ...]
+    failed_team_ids: tuple[int, ...]
+
+    @property
+    def unfinished(self) -> tuple[LegacyAlertHistoryCopy, ...]:
+        return tuple(alert for alert in self.alerts if alert.unfinished)
+
+    def report(self, source: SourceKind, *, applied: bool, unfinished_only: bool) -> tuple[str, ...]:
+        copies = [alert.copy for alert in self.alerts]
+        totals = (
+            f"{source.value}: {len(copies)} alerts, {sum(c.legacy for c in copies)} legacy rows, "
+            f"{sum(c.already_copied for c in copies)} copied before, {sum(c.covered for c in copies)} recorded by "
+            f"the platform, {sum(c.to_copy for c in copies)} to copy, {sum(c.copied for c in copies)} copied now"
+            + ("" if applied else " (dry run)")
+        )
+        alerts = self.unfinished if unfinished_only else self.alerts
+        return (*(alert.summary for alert in alerts), totals)
+
+
+@frozen
+class LegacyRowSwitchOff:
+    """One team's run: how many alerts the platform owns, and how many of their source rows were on."""
+
+    team_id: int
+    owned_alerts: int
+    switched_off: int
+
+
+@frozen
+class LegacyRowSwitchOffRun:
+    teams: tuple[LegacyRowSwitchOff, ...]
+    failed_team_ids: tuple[int, ...]
+
+    def report(self, source: SourceKind, *, applied: bool) -> tuple[str, ...]:
+        verb = "switched off" if applied else "to switch off"
+        lines = tuple(
+            f"Team {team.team_id}: {team.owned_alerts} platform-owned alerts, {team.switched_off} rows {verb}"
+            for team in self.teams
+            if team.switched_off
+        )
+        totals = (
+            f"{source.value}: {len(self.teams)} teams, {sum(team.owned_alerts for team in self.teams)} "
+            f"platform-owned alerts, {sum(team.switched_off for team in self.teams)} rows {verb}"
+            + ("" if applied else " (dry run)")
+        )
+        return (*lines, totals)
 
 
 @frozen
@@ -635,12 +771,13 @@ class AlertEventKind(StrEnum):
     BROKEN = "broken"
     # A follow-up about a firing that already went out. History readers leave it out of the checks.
     VERDICT_CHANGED = "verdict_changed"
+    APPEARED = "appeared"
 
     @property
     def delivered_as(self) -> AlertEventKind:
-        """The kind a destination hears this as. No destination can list a follow-up, so a follow-up
-        reaches the destinations of the firing it follows, the way that firing did."""
-        return AlertEventKind.FIRING if self is AlertEventKind.VERDICT_CHANGED else self
+        """The kind a destination hears this as. No destination can list a follow-up or an appearance,
+        so each reaches the destinations a firing would."""
+        return AlertEventKind.FIRING if self in (AlertEventKind.VERDICT_CHANGED, AlertEventKind.APPEARED) else self
 
 
 @frozen
@@ -777,6 +914,10 @@ class PlatformAlertOutcome:
     # The delivery this check decided on, held back until its source or the safety net releases it.
     # The source leaves it out of the deliveries it starts.
     held_delivery: HeldDelivery | None = None
+    # The end of the window a check read, for a source that reads closed windows. It is written with
+    # the check's groups, so a window is announced once: a check that records nothing leaves the next
+    # one to read it again.
+    evaluated_until: datetime | None = None
 
     @classmethod
     def ungrouped(
@@ -909,6 +1050,14 @@ class AnnouncedTransition:
 
 
 @frozen
+class RuleMetadata:
+    """The labels and annotations the alert's author set, as stored. Annotation templates are not rendered yet."""
+
+    labels: dict[str, str] = field(default_factory=dict)
+    annotations: dict[str, str] = field(default_factory=dict)
+
+
+@frozen
 class EvaluationAnnouncement:
     """What one evaluation left for a destination to say.
 
@@ -928,6 +1077,26 @@ class EvaluationAnnouncement:
     # a group without anyone being told.
     overflowed: int = 0
     overflow_is_lower_bound: bool = False
+    # Read when the delivery runs, unlike the transition snapshots, so a retry shows a later edit.
+    rule: RuleMetadata = field(default_factory=RuleMetadata)
+
+
+@frozen
+class HandoffSend:
+    """One send a routing or destination edit owes a destination about a group that is firing.
+
+    A destination that gains the firing hears it now, so its later resolve has something to close. An
+    incident manager that loses it hears the resolve, so the incident does not stay open. The
+    destination is named by id and read when the send runs, so no credential travels on the payload.
+    """
+
+    grouping_key: str
+    # The firing the send concerns, which names the incident and the Slack thread.
+    episode_started_at: datetime
+    # An `AlertDestination` id, or an `AlertReceiver` id when `routed`.
+    destination_id: str
+    routed: bool
+    gained: bool
 
 
 @frozen
@@ -971,10 +1140,16 @@ class AlertDeliveryRequest:
     owned_by_platform: bool = False
     overflowed: int = 0
     overflow_is_lower_bound: bool = False
+    # A source's legacy webhook body and events describe its threshold alerts, so an appearance alert's
+    # deliveries never use them, including its failures.
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD
     # How many activities the delivery workflow splits an evaluation into, by `MAX_TRANSITIONS_PER_DELIVERY`,
     # and which of them one activity sends. The workflow sets `part`.
     parts: int = 1
     part: int = 0
+    # Set on a request for the hand-over workflow, after an edit moved firings between incident
+    # managers. It reads the rows that opened those firings, and writes no history.
+    handoff: tuple[HandoffSend, ...] = ()
 
     def to_stored(self) -> dict[str, Any]:
         return asdict(self)
@@ -1078,11 +1253,26 @@ class NativeConfigurationMatch:
     # that orders matches, on the same scale a source's own searched rows have.
     is_exact: bool | None = None
     search_score: float | None = None
+    # Set for a copy, whose source row's id stays its public id.
+    legacy_configuration_id: UUID | None = None
+
+    @property
+    def public_id(self) -> UUID:
+        return self.legacy_configuration_id or self.id
+
+
+@frozen
+class OwnedCopyKey:
+    """One copy the platform owns, with what a source sorts and filters it on beside its own rows."""
+
+    created_at: datetime
+    legacy_configuration_id: UUID
+    created_by_id: int | None
 
 
 @frozen
 class EnabledNativeConfiguration:
-    """One enabled alert of a kind with no source row, with what a source's own readers of its
+    """One enabled alert of a kind with no source row, or a copy the platform owns, with what a source's own readers of its
     enabled alerts need, such as the insight an insight alert watches."""
 
     id: UUID
@@ -1091,6 +1281,29 @@ class EnabledNativeConfiguration:
     created_at: datetime
     created_by_id: int | None
     source_config: dict[str, Any]
+    # Set for a copy the platform owns, whose source row's id stays its public id.
+    legacy_configuration_id: UUID | None = None
+
+    @property
+    def public_id(self) -> UUID:
+        return self.legacy_configuration_id or self.id
+
+
+@frozen
+class HeldAlertSearchMatch:
+    """One alert the platform holds the settings of, as a source's search shows it: an alert with no
+    source row, or a copy the platform owns."""
+
+    public_id: UUID
+    team_id: int
+    name: str
+    enabled: bool
+    # What the source's own read gates check, such as the insight an insight alert watches.
+    source_config: dict[str, Any]
+    check_interval_minutes: int
+    snooze_until: datetime | None
+    # The full-text rank of the name, or None when the search had no query.
+    rank: float | None
 
 
 @frozen
@@ -1105,6 +1318,7 @@ class PlatformAlertConfigurationView:
     name: str
     enabled: bool
     source_kind: str
+    alert_kind: str
     source_config: dict[str, Any]
     check_interval_minutes: int
     recurrence_unit: str | None
@@ -1112,6 +1326,7 @@ class PlatformAlertConfigurationView:
     evaluation_periods: int
     datapoints_to_alarm: int
     cooldown_minutes: int
+    send_resolved: bool
     schedule_restriction: dict[str, Any] | None
     next_check_at: datetime | None
     consecutive_failures: int
@@ -1157,6 +1372,7 @@ class PlatformAlertConfigurationEdit:
     annotations: dict[str, str] = field(default_factory=dict)
     # Only a native create reads it, because an edit never moves the schedule. None takes the kind's default.
     check_interval_minutes: int | None = None
+    send_resolved: bool = True
 
 
 class InvalidPlatformAlertEdit(ValueError):
@@ -1232,8 +1448,9 @@ class SourceAdmission(Protocol):
     """Decides whether a team may add an alert of the kind, or turn one on. The platform calls it on a
     create, where `current` is None, and on an edit that turns the alert on, and on no other edit.
 
-    `check_interval_minutes` is the alert's stored cadence on an edit, and the kind's fixed cadence on
-    a native create. It is None on a create through the source, which sets the cadence itself.
+    `check_interval_minutes` is the cadence the alert will run on: the stored one or the one an edit
+    chooses, and on a native create the one it chose or the kind's default. It is None on a create
+    through the source, which sets the cadence itself.
 
     It runs in the write's transaction, after the platform takes a lock for the team and kind, so two
     concurrent writes cannot both pass a count. It raises `PlatformAlertCreateRefused` to refuse a
@@ -1281,6 +1498,37 @@ class NativeAlertRemoveDestinations(Protocol):
 
 
 @frozen
+class PlatformAlertReader:
+    """A person, or a person's API key, that reads alerts through the platform API."""
+
+    user_id: int
+    # The API key's scopes, or None for a session, which carries no scopes.
+    key_scopes: frozenset[str] | None
+
+
+class ViewableSourceObjects(Protocol):
+    """Which of `object_ids` the reader may view. The ids are the values alerts of the kind store under
+    the `source_config` key that names what they watch. Ids the reader may not view are left out."""
+
+    def __call__(
+        self, *, team_id: int, object_ids: Collection[int | str], reader: PlatformAlertReader
+    ) -> Collection[int | str]: ...
+
+
+@frozen
+class SourceObjectAccess:
+    """For a kind whose alerts each show one object of the source product: access to the kind does not
+    give access to every object, so a read checks the object of each alert.
+
+    The hook replaces the kind's read gate. A read skips the resource access check and the
+    `<resource>:read` token scope, so `viewable` must apply the object's access level and any token
+    scope itself, as `viewable_alert_insights` does."""
+
+    source_config_key: str
+    viewable: ViewableSourceObjects
+
+
+@frozen
 class NativeAlertLifecycle:
     """How the platform creates and deletes alerts of a kind whose source keeps no row for them.
 
@@ -1289,21 +1537,25 @@ class NativeAlertLifecycle:
     """
 
     check_interval_minutes: int
+    # True when every destination of the kind's alerts is an `AlertDestination` row, which delivery sends
+    # to alone. False when the source keeps HogFunction destinations, which `remove_destinations` removes.
+    platform_destinations: bool
     # Each cadence a create may choose, with the calendar unit it repeats on, since a month is not a fixed
     # number of minutes. None for a kind with one fixed cadence.
     check_intervals: Mapping[int, str | None] | None = None
-    # The most alerts of the kind a team can have, or None for no cap.
-    max_per_team: int | None = None
-    # Removes the HogFunction destinations of any deleted alert the platform owns. None for a kind
-    # whose destinations are `AlertDestination` rows, which go with the configuration.
+    # The most alerts of the kind a team can have, a callable from the team id to that number, or None for no cap.
+    max_per_team: int | Callable[[int], int] | None = None
+    # Removes the HogFunction destinations of any deleted alert the platform owns. Required when
+    # `platform_destinations` is False. A kind with rows needs none: its rows go with the configuration,
+    # and the platform retires the HogFunctions they link to.
     remove_destinations: NativeAlertRemoveDestinations | None = None
     # False for a kind whose alerts without a source row the platform deletes but does not create
     # yet. The API then neither publishes nor accepts a create of the kind.
     creates: bool = True
 
-    @property
-    def platform_destinations(self) -> bool:
-        return self.remove_destinations is None
+    def __post_init__(self) -> None:
+        if not self.platform_destinations and self.remove_destinations is None:
+            raise ValueError("A kind whose destinations are HogFunctions needs `remove_destinations`.")
 
 
 @frozen
@@ -1331,7 +1583,8 @@ class SourceConfigSpec:
 
     A kind can have both. `mirror` and `delete` then serve the alerts that have a source row, and
     `native` serves the ones that have none. A create goes through `create`, unless `native_create`
-    says the team's new alerts get no source row.
+    says the team's new alerts get no source row. A kind with no `mirror` keeps none of an alert's
+    settings on its source row, so an edit treats a copy as an alert with no source row.
     """
 
     model: type[BaseModel]
@@ -1354,6 +1607,8 @@ class SourceConfigSpec:
     # A new kind names its own flag, so it opens on its own schedule while the others stay generally
     # available.
     rollout_flag: str | None = None
+    # The most recent checks an alert of the kind may look back over, up to `MAX_SOURCE_EVALUATION_PERIODS`.
+    max_evaluation_periods: int = MAX_EVALUATION_PERIODS
     # A PostHog feature flag that opens every API action on this kind in place of `platform-alerts`.
     # The source product can then release its alerts on its own flag, while `platform-alerts` keeps
     # the other kinds and the platform's own pages closed.
@@ -1363,6 +1618,13 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
+    # run, so the hook must check object access and token scopes itself. None when the kind's read gate
+    # is enough.
+    object_access: SourceObjectAccess | None = None
+    # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
+    # shows only the alerts the platform holds (a copy its source owns is a shadow).
+    read_only: bool = False
 
     @property
     def creatable(self) -> bool:
@@ -1378,6 +1640,22 @@ class SourceConfigSpec:
 
 
 SourceConfigLoader = Callable[[], SourceConfigSpec]
+
+
+@frozen
+class LegacyCopyExpectation:
+    """What the copy of one platform-owned alert should store, built from its source row."""
+
+    legacy_configuration_id: UUID
+    team_id: int
+    # None when the row has no platform form, such as an insight cadence the platform never runs.
+    upsert: PlatformAlertUpsert | None
+    extra_columns: Mapping[str, Any] = field(default_factory=dict)
+
+
+# One page of a source's platform-owned rows, ordered by id: `(team_id or None for every team,
+# after this id, limit)`.
+LegacyDriftSource = Callable[[int | None, UUID | None, int], Sequence[LegacyCopyExpectation]]
 
 
 @frozen
@@ -1435,6 +1713,7 @@ class DestinationType(LabeledStrEnum):
     WEBHOOK = "webhook", "Webhook"
     TEAMS = "teams", "Microsoft Teams"
     PAGERDUTY = "pagerduty", "PagerDuty"
+    INCIDENT_IO = "incident_io", "incident.io"
     EMAIL = "email", "Email"
     IN_APP = "in_app", "In-app notification"
 
@@ -1463,6 +1742,11 @@ class IncidentAction(StrEnum):
     RESOLVE = "resolve"
 
 
+# The ID goes into the URL path of every send, so delivery checks it again rather than trust the stored value.
+# Anchored because DRF's RegexField searches rather than matches the whole value.
+INCIDENT_IO_ALERT_SOURCE_CONFIG_ID_RE: Final = re.compile(r"\A[0-9A-Za-z]{26}\Z")
+
+
 class AlertDestinationData(TypedDict):
     type: DestinationType
     slack_workspace_id: NotRequired[int]
@@ -1475,6 +1759,9 @@ class AlertDestinationData(TypedDict):
     pagerduty_routing_key: NotRequired[str]
     pagerduty_severity: NotRequired[str]
     pagerduty_region: NotRequired[str]
+    incident_io_alert_source_config_id: NotRequired[str]
+    # Secret-bearing: reads show only its last four characters.
+    incident_io_secret: NotRequired[str]
     email_addresses: NotRequired[list[str]]
     # Users rather than addresses, so a send reaches each one's current address, and only while they have access.
     email_user_ids: NotRequired[list[int]]
@@ -1493,13 +1780,14 @@ DESTINATION_EVENT_KINDS: Final = frozenset(
 
 # Turns on team-wide receivers and routes for a team, in delivery and in the API that edits them.
 ROUTING_FLAG: Final = "platform-alerts-routing"
-# The types routed delivery sends to. It skips incident managers, and email and in-app need
-# recipients that belong to one alert.
+# The types routed delivery sends to. Email and in-app need recipients that belong to one alert.
 ROUTABLE_DESTINATION_TYPES: Final = (
     DestinationType.SLACK,
     DestinationType.WEBHOOK,
     DestinationType.TEAMS,
     DestinationType.DISCORD,
+    DestinationType.PAGERDUTY,
+    DestinationType.INCIDENT_IO,
 )
 
 
@@ -1511,6 +1799,7 @@ class NewAlertDestination:
     event_kinds: tuple[AlertEventKind, ...]
     enabled: bool = True
     legacy_hog_function_ids: tuple[UUID, ...] = ()
+    keeps_legacy_webhook_body: bool = False
 
 
 @frozen
@@ -1524,6 +1813,44 @@ class StoredAlertDestination:
     enabled: bool
     consecutive_failures: int
     legacy_hog_function_ids: tuple[UUID, ...]
+    keeps_legacy_webhook_body: bool = False
+
+
+@frozen
+class DeliveryTestOutcome:
+    """What sending a test message to an alert's destinations did: how many took it, and how many refused or failed."""
+
+    sent: int
+    failed: int
+
+
+@frozen
+class SourceDestination:
+    """One destination on the page of an alert whose source keeps HogFunctions for it.
+
+    Until a source's rollback window ends, a destination added there is both an `AlertDestination`
+    row and the HogFunctions it copies, and the HogFunctions send. An older one is HogFunctions
+    only, and one whose HogFunctions were deleted elsewhere is a row only.
+    """
+
+    # The `AlertDestination` row, or None for HogFunctions no row copies.
+    destination_id: UUID | None
+    hog_function_ids: tuple[UUID, ...]
+    data: AlertDestinationData
+    enabled: bool
+    # For a row whose HogFunctions are gone, the ids it still copies. A client that recorded the
+    # destination by its HogFunction ids, such as Terraform, finds and deletes it by these.
+    retired_hog_function_ids: tuple[UUID, ...] = ()
+
+
+@frozen
+class DeletedSourceDestinations:
+    """What a source destination delete removed on the platform side."""
+
+    # The type of each deleted row, by row id.
+    row_types: Mapping[UUID, str]
+    # The HogFunctions the rows named by id copied, which the source deletes too.
+    copied_hog_function_ids: frozenset[UUID]
 
 
 class AlertDestinationValidationError(Exception):
@@ -1664,6 +1991,17 @@ class AlertDelivery:
     at: str  # ISO-8601 timestamp
 
 
+class LinkedHogFunctionRetirer(Protocol):
+    """Switches off and soft-deletes the named HogFunctions of one alert, which `AlertDestination` rows
+    linked to when a person customized them. `alert_id` is the alert's public id. The product that owns
+    HogFunctions registers it.
+
+    It runs in the caller's transaction, so a delete that fails keeps them.
+    """
+
+    def __call__(self, *, team_id: int, alert_id: UUID, hog_function_ids: Collection[UUID]) -> None: ...
+
+
 class LiveHogFunctionLookup(Protocol):
     """Which of these HogFunctions still exist, enabled or not. The product that owns them registers it."""
 
@@ -1740,6 +2078,9 @@ class SourceDescription:
     # Slack elements that act on the alert from the message, such as a snooze menu, beside the
     # buttons. They are Slack's own Block Kit, so every other provider leaves them out.
     slack_elements: tuple[dict[str, Any], ...] = ()
+    # Replaces the platform's headline, such as "New log pattern in api", for a transition that is
+    # not a failure. A failure keeps the platform's headline for the same reason as its details.
+    headline: str | None = None
 
 
 class SourceDescriber(Protocol):
@@ -2077,3 +2418,88 @@ class DestinationSend:
     path: DeliveryPath
     succeeded: bool
     error: str | None
+
+
+class OccurrenceKind(StrEnum):
+    """Whether an identity is new to the project, or came back after a person resolved it."""
+
+    NEW = "new"
+    REAPPEARED = "reappeared"
+
+
+APPEARANCE_IDENTITY_LABEL: Final = "identity"
+APPEARANCE_GROUPING: Final = Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=(APPEARANCE_IDENTITY_LABEL,))
+APPEARANCE_DETAIL_KEY: Final = "appearance"
+
+
+@frozen
+class Occurrence:
+    """One identity that appeared, or reappeared, in a window an occurrence store was asked about.
+
+    `first_seen_at` is the source's own first sighting of the identity. Every message about it
+    threads on that time, so a reappearance replies under the message that announced it.
+    `occurred_at` is when this occurrence happened, which places it in a check's window.
+    """
+
+    identity_key: str
+    kind: OccurrenceKind
+    first_seen_at: datetime
+    occurred_at: datetime
+    labels: dict[str, str] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+@frozen
+class OccurrenceWindow:
+    """What the registry recorded in a window, oldest first.
+
+    `read_until` is set when the read stopped at its limit: the window is complete only up to it, and
+    the next check starts there. `truncated` is set when rows before `read_until` were left out.
+    """
+
+    occurrences: tuple[Occurrence, ...]
+    truncated: bool = False
+    read_until: datetime | None = None
+
+
+@frozen
+class SeenIdentity:
+    """One identity a feed saw in a window, at its earliest sighting there."""
+
+    identity_key: str
+    seen_at: datetime
+    labels: dict[str, str] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+    # Its latest sighting in the window, so an identity resolved inside the window can still come back
+    # in it. None means the earliest sighting is the only one the feed reports.
+    last_seen_at: datetime | None = None
+
+
+@frozen
+class OccurrenceFeed:
+    """What a source without detection of its own gives the platform's registry.
+
+    The registry asks the feed what it saw since the registry last asked, and records every
+    identity. It does not filter, because an alert's filters decide only what that alert announces.
+    """
+
+    ready_until: Callable[[int, datetime], datetime]
+    # Called as (team_id, since, until, limit, offset). Identities come earliest first, in an order that
+    # stays the same between calls, so the registry can page through one instant with more than a read holds.
+    seen: Callable[[int, datetime, datetime, int, int], Sequence[SeenIdentity]]
+    # How far back the first read of a project goes. Identities seen there are known before any
+    # alert can announce them, so an alert does not announce what the project already had.
+    seed_lookback: timedelta
+
+
+# A client sends `skip` in this header on a read that must not count as managing the alert. The
+# PostHog Terraform provider is to send it on the read that follows an import in the same run,
+# because that import may be a plan that nobody applies. The provider marks the import in its
+# private state and clears the mark on that read. A provider without the mark stamps every read.
+MANAGED_READ_HEADER: Final = "X-PostHog-Managed-Read"
+
+MANAGED_VIA_HELP: Final = (
+    "When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as "
+    "`terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages "
+    "the alert. Empty when no such client has read or changed it."
+)

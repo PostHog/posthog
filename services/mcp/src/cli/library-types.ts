@@ -64,8 +64,38 @@ export interface ApiSearchResult {
     truncated: boolean
 }
 
+export interface ApiCatalogDroppedTool {
+    name: string
+    reason: string
+    /** hog has a built-in version of the tool, which serves instead. Otherwise the tool is unavailable. */
+    builtIn: boolean
+}
+
+export interface ApiCatalogStatus {
+    source: 'downloaded' | 'bundled'
+    build: string | null
+    tools: number
+    dropped: ApiCatalogDroppedTool[]
+    rejected: string | null
+}
+
+export type AnalyticsEventHandler = (event: string, properties: Record<string, unknown>) => void
+
+/** The user's feature flags by key: `true` or `false`, or the variant of a multivariate flag. */
+export type FeatureFlagValues = Record<string, boolean | string | undefined>
+
+export interface ApiToolLibraryOptions {
+    catalog?: unknown
+    /** Gets the values of the flags the catalog's tools name. Without it, every tool behind a flag stays hidden. */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
+    // Takes each analytics event, such as `$mcp_tool_call`, instead of the library sending it. The
+    // caller sends it under its own identity, after its opt-outs and without making the call wait.
+    onEvent?: AnalyticsEventHandler
+}
+
 export interface ApiToolLibrary {
     tools(): ApiToolSummary[]
+    catalog(): ApiCatalogStatus
     search(query: string): Promise<ApiSearchResult>
     /** A summary of the tool's input schema, or of one field when `fieldPath` names it. */
     schema(tool: string, fieldPath?: string): Promise<unknown>
@@ -207,6 +237,8 @@ export interface SkillsLibraryOptions {
     responseTimeoutMs?: number
     downloadTimeoutMs?: number
     now?: () => number
+    /** Gets the values of the flags the downloaded skills name. Without it, every skill behind a flag stays hidden. */
+    featureFlags?: (keys: string[]) => Promise<FeatureFlagValues>
 }
 
 export interface SkillsLibrary {

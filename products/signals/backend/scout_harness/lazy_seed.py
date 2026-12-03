@@ -76,7 +76,7 @@ _BYTECODE_CACHE_DIR = "__pycache__"
 # from this module's call sites. Keep the values in sync with skill_services.py.
 _MAX_SKILL_BODY_BYTES = 1_000_000
 _MAX_SKILL_FILE_BYTES = 1_000_000
-_MAX_SKILL_FILE_COUNT = 200
+_MAX_SKILL_FILE_COUNT = 500
 # Matches `LLMSkillFile.path` model `max_length` — checked at parse time so an oversized
 # canonical path fails with a clear error instead of a Postgres `value too long` DataError.
 _MAX_SKILL_FILE_PATH_LENGTH = 500
@@ -759,8 +759,41 @@ def is_operational_scout(skill_name: str) -> bool:
     False for a custom scout, and for a canonical specialist. Callers must confirm the name is
     canonical first — a team's own `signals-scout-*` skill can share a canonical name, and it
     inherits nothing from disk, least of all a role that exempts it from the harness's controls.
+    For a scout config, use `operational.operational_config_q` or
+    `operational.unedited_operational_skill_names`, which make that check.
     """
     return skill_name in _canonical_operational_scouts()
+
+
+@lru_cache(maxsize=1)
+def canonical_fleet_digest() -> str | None:
+    """One hash over the canonical fleet on disk, covering everything that decides a project's rows.
+
+    Each skill contributes its content hash plus the config-shaping frontmatter that the content
+    hash leaves out on purpose (`scout-tags`, `scout-role`, `scout-display-name`, the retirement
+    marker, and the structured-output schema that `scout-structured-output-schema` points at),
+    because a change to any of them changes what a sync writes. `None` when the fleet
+    cannot be read or is empty, so a caller never reads a parse failure as a fleet change.
+    """
+    try:
+        canonicals = discover_canonical_skills()
+    except CanonicalSkillParseError:
+        return None
+    if not canonicals:
+        return None
+    entries = sorted(
+        [
+            canonical.name,
+            _compute_canonical_hash(canonical),
+            list(canonical.config_tags),
+            canonical.role,
+            canonical.display_name,
+            canonical.deprecation.as_metadata() if canonical.deprecation else None,
+            canonical.structured_output_schema,
+        ]
+        for canonical in canonicals
+    )
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def reset_canonical_caches() -> None:
@@ -773,6 +806,7 @@ def reset_canonical_caches() -> None:
     """
     for cache in (
         canonical_skill_names,
+        canonical_fleet_digest,
         _canonical_config_tags,
         _canonical_display_names,
         _canonical_operational_scouts,

@@ -3,6 +3,32 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 # Descriptions sourced from the official Vapi API reference (https://docs.vapi.ai/api-reference)
 # and the OpenAPI spec served at https://api.vapi.ai/api-json.
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "analytics": {
+        "description": "Daily call totals in UTC across all available history. Full refresh includes changes to past calls.",
+        "docs_url": "https://api.vapi.ai/api-json",
+        "columns": {
+            "date": "Date of the daily total in UTC.",
+            "callCount": "Number of calls.",
+            "totalCost": "Sum of call costs.",
+            "totalDuration": "Sum of call durations.",
+            "totalMinutesUsed": "Sum of call minutes used.",
+        },
+    },
+    "structured_outputs": {
+        "description": "Definitions of structured outputs that extract data from conversations. Full refresh includes changes to existing definitions.",
+        "docs_url": "https://api.vapi.ai/api-json",
+        "columns": {
+            "id": "Unique identifier for the structured output.",
+            "orgId": "Identifier for the organization that owns the structured output.",
+            "name": "Name of the structured output.",
+            "description": "Description of the data to extract.",
+            "schema": "JSON schema that defines the extracted data.",
+            "assistantIds": "Identifiers for linked assistants.",
+            "workflowIds": "Identifiers for linked workflows.",
+            "createdAt": "ISO 8601 timestamp when the definition was created.",
+            "updatedAt": "ISO 8601 timestamp when the definition was last updated.",
+        },
+    },
     "calls": {
         "description": "Phone and web calls handled by Vapi voice assistants, squads, or workflows, including transcript artifacts, analysis, ended reason, and per-component cost breakdown.",
         "docs_url": "https://docs.vapi.ai/api-reference/calls/list",
@@ -194,6 +220,55 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "callsCounterEnded": "Number of campaign calls that have ended.",
             "createdAt": "ISO 8601 date-time string of when the campaign was created.",
             "updatedAt": "ISO 8601 date-time string of when the campaign was last updated.",
+        },
+    },
+    "scorecards": {
+        "description": "Scorecards that grade completed calls by awarding points per metric, based on conditions over the call's structured outputs.",
+        "docs_url": "https://docs.vapi.ai/api-reference/observability-scorecard/scorecard-controller-get-paginated",
+        "columns": {
+            "id": "Unique identifier for the scorecard.",
+            "orgId": "Unique identifier for the org that this scorecard belongs to.",
+            "name": "Name of the scorecard, for user reference only.",
+            "description": "Description of the scorecard, for user reference only.",
+            "metrics": "Metrics used to evaluate calls, each with a set of conditions and the points awarded when they match.",
+            "assistantIds": "IDs of the assistants this scorecard is linked to.",
+            "createdAt": "ISO 8601 date-time string of when the scorecard was created.",
+            "updatedAt": "ISO 8601 date-time string of when the scorecard was last updated.",
+        },
+    },
+    "evals": {
+        "description": "Eval definitions: mock conversations used to test an assistant or squad's responses and tool calls.",
+        "docs_url": "https://docs.vapi.ai/api-reference/eval/eval-controller-get-paginated",
+        "columns": {
+            "id": "Unique identifier for the eval.",
+            "orgId": "Unique identifier for the org that this eval belongs to.",
+            "name": "Name of the eval.",
+            "description": "Description of the eval and its purpose.",
+            "type": "Type of the eval (currently always chat.mockConversation).",
+            "messages": "Mock conversation used to evaluate the flow of the conversation, including the checks on assistant messages.",
+            "createdAt": "ISO 8601 date-time string of when the eval was created.",
+            "updatedAt": "ISO 8601 date-time string of when the eval was last updated.",
+        },
+    },
+    "eval_runs": {
+        "description": "Runs of an eval against an assistant or squad, with status, per-eval results, and cost.",
+        "docs_url": "https://docs.vapi.ai/api-reference/eval/eval-controller-get-runs-paginated",
+        "columns": {
+            "id": "Unique identifier for the eval run.",
+            "orgId": "Unique identifier for the org that this eval run belongs to.",
+            "evalId": "ID of the eval that was run.",
+            "eval": "Transient eval that was run, when the run did not reference a saved eval.",
+            "target": "Assistant or squad the eval was run against.",
+            "type": "Type of the run (currently always eval).",
+            "status": "Status of the eval run (queued, running, or ended).",
+            "endedReason": "Reason the eval run ended (e.g. mockConversation.done, error, timeout).",
+            "endedMessage": "Message that explains why the run ended, when it did not end normally.",
+            "results": "Results of the eval run, one item per eval.",
+            "cost": "Total cost of the eval run in USD.",
+            "costs": "Breakdown of the eval run cost in USD.",
+            "createdAt": "ISO 8601 date-time string of when the eval run was created.",
+            "startedAt": "ISO 8601 date-time string of when the eval run started.",
+            "endedAt": "ISO 8601 date-time string of when the eval run ended.",
         },
     },
 }

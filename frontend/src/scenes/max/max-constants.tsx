@@ -207,8 +207,9 @@ const OUTCOMES_THAT_MINT_AN_OBSERVATION = ['started', 'already_running', 'alread
  */
 function replayVisionScanWidgetDef(toolCall: EnhancedToolCall): ReplayVisionScanWidgetDef | null {
     const payload = toolCall.result?.ui_payload?.scan_replay_vision_sessions
-    const scanId = typeof payload?.scan_id === 'string' ? payload.scan_id : null
-    if (!scanId || !Array.isArray(payload?.results)) {
+    // Older payloads carry only `scan_id`, which named the scanner before it named the scan request.
+    const scanId = payload?.scanner_id ?? payload?.scan_id
+    if (typeof scanId !== 'string' || !Array.isArray(payload?.results)) {
         return null
     }
     const results = payload.results as { session_id?: unknown; scan_outcome?: unknown }[]
@@ -740,7 +741,11 @@ export const TOOL_DEFINITIONS: Record<AssistantTool, ToolDefinition> = {
         modes: [AgentMode.ErrorTracking],
         displayFormatter: (toolCall) => {
             if (toolCall.status === 'completed') {
-                return 'Found issues'
+                const issues = toolCall.result?.ui_payload?.search_error_tracking_issues?.issues
+                if (!Array.isArray(issues)) {
+                    return 'Searched issues'
+                }
+                return issues.length > 0 ? 'Found issues' : 'No issues found'
             }
             return 'Searching issues...'
         },
@@ -925,6 +930,18 @@ export const TOOL_DEFINITIONS: Record<AssistantTool, ToolDefinition> = {
                 return 'Rate a result'
             }
             return 'Rate a result...'
+        },
+    },
+    get_replay_vision_observation_stats: {
+        name: 'Count observations',
+        description: "Count observations: a scanner's exact total and its breakdown by status and result",
+        icon: iconForType('session_replay'),
+        modes: [AgentMode.SessionReplay],
+        displayFormatter: (toolCall) => {
+            if (toolCall.status === 'completed') {
+                return 'Counted observations'
+            }
+            return 'Counting observations...'
         },
     },
     analyze_replay_vision_impact: {
@@ -1472,10 +1489,7 @@ export const TOOL_DEFINITIONS: Record<AssistantTool, ToolDefinition> = {
 }
 
 export const MODE_DEFINITIONS: Record<
-    Exclude<
-        AgentMode,
-        AgentMode.Plan | AgentMode.Execution | AgentMode.Research | AgentMode.Sandbox | AgentMode.UserInterview
-    >,
+    Exclude<AgentMode, AgentMode.Plan | AgentMode.Execution | AgentMode.Research | AgentMode.Sandbox>,
     ModeDefinition
 > = {
     [AgentMode.ProductAnalytics]: {

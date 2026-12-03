@@ -3,6 +3,7 @@ import json
 import asyncio
 import hashlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, field, fields
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -64,6 +65,7 @@ _INVALID_VALUE_ERROR = (
 
 class AccountPropertySyncPhase(StrEnum):
     LOAD_STATE = "load_state"
+    LOAD_SEGMENT_ACCOUNTS = "load_segment_accounts"
     READ_STAGED_ROWS = "read_staged_rows"
     DIFF_VALUES = "diff_values"
     MATCH_ACCOUNTS = "match_accounts"
@@ -379,20 +381,70 @@ async def _write_snapshot_hashes(
                         continue
 
 
+def _segment_accounts(team_id: int, segment: AccountPropertySyncSegment) -> QuerySet[Account]:
+    accounts = Account.objects.for_team(team_id).filter(churned_at__isnull=True)
+    if segment == AccountPropertySyncSegment.TRACKED:
+        return accounts.filter(ignored_at__isnull=True)
+    return accounts.filter(ignored_at__isnull=False)
+
+
+def _segment_external_ids(team_id: int, segment: AccountPropertySyncSegment) -> frozenset[str]:
+    external_ids = _segment_accounts(team_id, segment).values_list("external_id", flat=True)
+    return frozenset(external_id for external_id in external_ids.iterator() if external_id)
+
+
+async def _load_segment_external_ids(team_id: int, segment: AccountPropertySyncSegment) -> frozenset[str]:
+    return await database_sync_to_async(_segment_external_ids, thread_sensitive=False)(team_id, segment)
+
+
+@frozen(frozen=False)
+class _SegmentExternalIdsLoad:
+    task: "asyncio.Future[frozenset[str]]"
+    holders: int = 0
+
+
+class _SharedSegmentExternalIds:
+    """Loads a segment's account external IDs once for the source syncs of one run that overlap in this process.
+
+    A large segment holds hundreds of thousands of IDs, and the fanout path syncs many sources at the same time.
+    The entry is removed when its last holder exits, so a later run or a retry after a failed load reads the set again.
+    """
+
+    def __init__(self, load: Callable[[int, AccountPropertySyncSegment], Awaitable[frozenset[str]]]) -> None:
+        self._load = load
+        self._loads: dict[tuple[int, str, str], _SegmentExternalIdsLoad] = {}
+
+    @asynccontextmanager
+    async def hold(
+        self, team_id: int, job_id: str, segment: AccountPropertySyncSegment
+    ) -> AsyncIterator[frozenset[str]]:
+        key = (team_id, job_id, segment.value)
+        load = self._loads.get(key)
+        if load is None:
+            load = _SegmentExternalIdsLoad(task=asyncio.ensure_future(self._load(team_id, segment)))
+            # Every holder can be cancelled before it reads the result, so retrieve it here to keep the exception quiet.
+            load.task.add_done_callback(lambda task: task.cancelled() or task.exception())
+            self._loads[key] = load
+        load.holders += 1
+        try:
+            # One cancelled holder must not cancel the load that the other holders wait on.
+            yield await asyncio.shield(load.task)
+        finally:
+            load.holders -= 1
+            if load.holders == 0 and self._loads.get(key) is load:
+                del self._loads[key]
+
+
+_shared_segment_external_ids = _SharedSegmentExternalIds(_load_segment_external_ids)
+
+
 def _matching_account_ids(
     team_id: int, segment: AccountPropertySyncSegment, external_ids: list[str]
 ) -> dict[str, UUID]:
     matching: dict[str, UUID] = {}
     for start in range(0, len(external_ids), _ACCOUNT_LOOKUP_CHUNK_SIZE):
         chunk = external_ids[start : start + _ACCOUNT_LOOKUP_CHUNK_SIZE]
-        accounts = Account.objects.for_team(team_id).filter(
-            external_id__in=chunk,
-            churned_at__isnull=True,
-        )
-        if segment == AccountPropertySyncSegment.TRACKED:
-            accounts = accounts.filter(ignored_at__isnull=True)
-        else:
-            accounts = accounts.filter(ignored_at__isnull=False)
+        accounts = _segment_accounts(team_id, segment).filter(external_id__in=chunk)
         matching.update(
             (external_id, account_id)
             for external_id, account_id in accounts.values_list("external_id", "id")
@@ -568,18 +620,19 @@ async def _load_prior_hashes(
     )
 
 
-async def _apply_staged_rows(
+async def _apply_staged_row_batches(
     *,
     team_id: int,
     binding: WarehouseBinding,
     job_id: str,
     segment: AccountPropertySyncSegment,
+    segment_external_ids: frozenset[str],
     states: list[SourceSyncState],
     counts: dict[str, int],
     log: FilteringBoundLogger,
-    columns: list[str] | None = None,
-    start_batch: int = 0,
-    on_batch_applied: Callable[[int], Awaitable[None]] | None = None,
+    columns: list[str] | None,
+    start_batch: int,
+    on_batch_applied: Callable[[int], Awaitable[None]] | None,
 ) -> None:
     batch_index = start_batch
     batches = aiter(_iter_parquet_row_batches(team_id, binding, job_id, columns=columns, skip_batches=start_batch))
@@ -609,7 +662,7 @@ async def _apply_staged_rows(
             changed = {
                 external_id: value
                 for external_id, value in values_by_external_id.items()
-                if state.prior_hashes.get(external_id) != _value_hash(value)
+                if external_id in segment_external_ids and state.prior_hashes.get(external_id) != _value_hash(value)
             }
             state.changed += len(changed)
             counts["changed"] += len(changed)
@@ -668,6 +721,44 @@ async def _apply_staged_rows(
         batch_index += 1
         if on_batch_applied is not None:
             await on_batch_applied(batch_index)
+
+
+async def _apply_staged_rows(
+    *,
+    team_id: int,
+    binding: WarehouseBinding,
+    job_id: str,
+    segment: AccountPropertySyncSegment,
+    states: list[SourceSyncState],
+    counts: dict[str, int],
+    log: FilteringBoundLogger,
+    columns: list[str] | None = None,
+    start_batch: int = 0,
+    on_batch_applied: Callable[[int], Awaitable[None]] | None = None,
+) -> None:
+    phase_started_at = asyncio.get_running_loop().time()
+    # Load the set on every run: an account that joins the segment has no hash here yet, so its next run syncs it.
+    async with _shared_segment_external_ids.hold(team_id, job_id, segment) as segment_external_ids:
+        _record_phase_duration(
+            log,
+            segment,
+            AccountPropertySyncPhase.LOAD_SEGMENT_ACCOUNTS,
+            phase_started_at,
+            {"segment_accounts": len(segment_external_ids)},
+        )
+        await _apply_staged_row_batches(
+            team_id=team_id,
+            binding=binding,
+            job_id=job_id,
+            segment=segment,
+            segment_external_ids=segment_external_ids,
+            states=states,
+            counts=counts,
+            log=log,
+            columns=columns,
+            start_batch=start_batch,
+            on_batch_applied=on_batch_applied,
+        )
 
 
 async def _persist_states(

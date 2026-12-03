@@ -5,6 +5,7 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
+import { experimentSceneLogic } from 'scenes/experiments/experimentSceneLogic'
 import { exposureCriteriaModalLogic } from 'scenes/experiments/ExperimentView/exposureCriteriaModalLogic'
 import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import { FeatureFlagsTab } from 'scenes/feature-flags/featureFlagsLogic'
@@ -16,18 +17,23 @@ import { METRIC_CONTEXTS } from '../modals/ExperimentMetricModal/experimentMetri
 import { metricSourceModalLogic } from '../modals/MetricSourceModal/metricSourceModalLogic'
 import type { ExperimentHealthFindingActionKind } from './experimentHealthFindingEvents'
 import { HealthFreezeExposureButton } from './HealthFreezeExposureButton'
+import { HealthMoveStartDateButton } from './HealthMoveStartDateButton'
+import type { HealthPanelFinding } from './healthPanelFindings'
 
 export function HealthFindingActionButton({
     actionKind,
+    evidence,
     onClick,
 }: {
     actionKind: ExperimentHealthFindingActionKind
+    evidence: HealthPanelFinding['evidence']
     onClick: () => void
 }): JSX.Element | null {
     const { experiment, exposureCriteria } = useValues(experimentLogic)
     const { openDistributionModal, openFinishExperimentModal, openReleaseConditionsModal } = useActions(modalsLogic)
     const { openExposureCriteriaModal } = useActions(exposureCriteriaModalLogic)
     const { openMetricSourceModal } = useActions(metricSourceModalLogic)
+    const { setActiveTabKey } = useActions(experimentSceneLogic)
 
     const canEdit = userHasAccess(
         AccessControlResourceType.Experiment,
@@ -155,5 +161,19 @@ export function HealthFindingActionButton({
             )
         case 'freeze_exposure':
             return <HealthFreezeExposureButton buttonProps={editProps} onClick={onClick} />
+        case 'move_start_date':
+            return <HealthMoveStartDateButton evidence={evidence} buttonProps={editProps} onClick={onClick} />
+        case 'show_setup_code':
+            return (
+                <LemonButton
+                    {...buttonProps}
+                    onClick={() => {
+                        onClick()
+                        setActiveTabKey('code')
+                    }}
+                >
+                    Show setup code
+                </LemonButton>
+            )
     }
 }

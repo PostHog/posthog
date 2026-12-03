@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -8,16 +11,31 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.sources_cache import clear_sources_cache
+from posthog.hogql.direct_connection import INVALID_CONNECTION_ID_ERROR
+from posthog.hogql.printer import prepare_and_print_ast
+
 from posthog.constants import AvailableFeature
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import OrganizationMembership, PersonalAPIKey, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.customer_analytics.backend.logic.account_views import (
     InvalidAccountViewContent,
     validate_account_view_content,
+    validate_sql_query_widget_config,
 )
-from products.customer_analytics.backend.models import Account, AccountView
+from products.customer_analytics.backend.models import Account, AccountView, DisplayType
+from products.customer_analytics.backend.test.factories import create_custom_property_definition
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseCredential,
+    DataWarehouseTable,
+    ExternalDataSchema,
+    ExternalDataSource,
+)
+from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 
 def account_view_content(*components: str) -> dict:
@@ -32,7 +50,43 @@ def account_view_content(*components: str) -> dict:
     }
 
 
+INVALID_SQL_CONNECTION_IDS: list[object] = [
+    None,
+    "",
+    " ",
+    "not-a-uuid",
+    "11111111111141118111111111111111",
+    123,
+    True,
+    {},
+    [],
+]
+
+
 class TestAccountViewContentValidation(SimpleTestCase):
+    @parameterized.expand([(50, True), (51, False)])
+    def test_component_count_limit(self, count: int, valid: bool) -> None:
+        content = account_view_content(*(f'<Usage nodeId="usage-{index}" />' for index in range(count)))
+        if valid:
+            validate_account_view_content(content)
+        else:
+            with self.assertRaises(InvalidAccountViewContent) as error:
+                validate_account_view_content(content)
+            assert error.exception.errors == ["Account views support up to 50 components."]
+
+    @parameterized.expand([(10, True), (11, False)])
+    def test_sql_component_count_limit(self, count: int, valid: bool) -> None:
+        config = json.dumps({"query": "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"})
+        content = account_view_content(
+            *(f'<SqlQuery nodeId="sql-{index}" config={{{config}}} />' for index in range(count))
+        )
+        if valid:
+            validate_account_view_content(content)
+        else:
+            with self.assertRaises(InvalidAccountViewContent) as error:
+                validate_account_view_content(content)
+            assert error.exception.errors == ["Account views support up to 10 SQL query components."]
+
     @parameterized.expand(
         [
             ("unknown_native_key", {"properties": [{"kind": "account", "key": "arbitrary_key"}]}),
@@ -81,6 +135,8 @@ class TestAccountViewContentValidation(SimpleTestCase):
                 "Recent recordings",
             ),
             ('<Automations nodeId="automations-one" span={6} />', "Automations"),
+            ('<Context nodeId="context-one" span={12} />', "Context"),
+            ('<DotMatrix nodeId="matrix-one" span={6} />', "Dot matrix"),
         ]
     )
     def test_accepts_account_widget(self, component: str, expected_text: str) -> None:
@@ -88,6 +144,171 @@ class TestAccountViewContentValidation(SimpleTestCase):
         validated, text_content = validate_account_view_content(content)
         self.assertEqual(validated, content)
         self.assertEqual(text_content, expected_text)
+
+    @parameterized.expand(
+        [
+            ("unsupported_field", {"query": "SELECT 1"}),
+            ("unknown_dataset", {"dataset": "production"}),
+            ("wrong_dataset_type", {"dataset": {}}),
+            ("unknown_mode", {"mode": "users"}),
+            ("wrong_mode_type", {"mode": []}),
+            ("wrong_selection_shape", {"selectedSeries": "product"}),
+            ("wrong_selection_key_type", {"selectedSeries": [1]}),
+            ("empty_selection_key", {"selectedSeries": [""]}),
+            ("long_selection_key", {"selectedSeries": ["x" * 129]}),
+            ("duplicate_selection_key", {"selectedSeries": ["replay", "replay"]}),
+            ("too_many_selection_keys", {"selectedSeries": [str(index) for index in range(65)]}),
+            ("identity", {"accountId": "example-account"}),
+            ("weeks_out_of_range", {"weeks": 3}),
+            ("duplicate_metric_id", {"metricIds": ["m", "m"]}),
+            ("unknown_source_kind", {"source": {"kind": "warehouse"}}),
+            ("preset_source_with_query", {"source": {"kind": "product_usage", "query": "SELECT 1"}}),
+            ("hogql_source_without_mapping", {"source": {"kind": "hogql", "query": "SELECT 1"}}),
+            (
+                "hogql_source_blank_query",
+                {"source": {"kind": "hogql", "query": " ", "mapping": {"row": "a", "column": "b"}}},
+            ),
+            (
+                "hogql_source_mapping_without_column",
+                {"source": {"kind": "hogql", "query": "SELECT 1", "mapping": {"row": "a", "size": "b"}}},
+            ),
+        ]
+    )
+    def test_rejects_invalid_dot_matrix_config(self, _name: str, config: dict) -> None:
+        with self.assertRaises(InvalidAccountViewContent):
+            validate_account_view_content(
+                account_view_content(f'<DotMatrix nodeId="matrix-one" config={{{json.dumps(config)}}} />')
+            )
+
+    @parameterized.expand(
+        [
+            ({},),
+            ({"dataset": "ci", "mode": "count", "selectedSeries": ["build", "test"]},),
+            ({"weeks": 12, "metricIds": ["metric-one"], "selectedSeries": ["metric-one"]},),
+            ({"source": None},),
+            ({"source": {"kind": "product_usage"}},),
+            ({"source": {"kind": "hogql", "query": "SELECT 1", "mapping": {"row": "person", "column": "week"}}},),
+            (
+                {
+                    "source": {
+                        "kind": "hogql",
+                        "query": "SELECT 1",
+                        "mapping": {"row": "person", "column": "week", "user": "person_id", "rowLabel": "email"},
+                    }
+                },
+            ),
+        ]
+    )
+    def test_accepts_dot_matrix_config(self, config: dict) -> None:
+        content = account_view_content(f'<DotMatrix nodeId="matrix-one" config={{{json.dumps(config)}}} />')
+        self.assertEqual(validate_account_view_content(content), (content, "Dot matrix"))
+
+    @parameterized.expand(
+        [
+            *[
+                (
+                    case["name"],
+                    {"query": case["query"]},
+                    None
+                    if case["valid"]
+                    else case.get(
+                        "error", "SQL query must use {account_external_id} to filter results to the current account."
+                    ),
+                )
+                for case in json.loads(
+                    (Path(__file__).parents[2] / "frontend/components/Accounts/accountSqlQuery.test.json").read_text()
+                )
+            ],
+            (
+                "invalid_sql",
+                {"query": "select * from engagements where"},
+                "Enter a valid SQL query.",
+            ),
+            ("blank", {"query": "  "}, "SQL query config needs a query."),
+            ("not_a_string", {"query": 1}, "SQL query config needs a query."),
+            (
+                "connection",
+                {
+                    "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+                    "connectionId": "11111111-1111-4111-8111-111111111111",
+                    "visualization": {"display": "ActionsTable"},
+                },
+                None,
+            ),
+            (
+                "unscoped_connection_query",
+                {
+                    "query": "SELECT account_id FROM engagements",
+                    "connectionId": "11111111-1111-4111-8111-111111111111",
+                },
+                "SQL query must use {account_external_id} to filter results to the current account.",
+            ),
+            *[
+                (
+                    f"invalid_connection_{index}",
+                    {
+                        "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+                        "connectionId": connection_id,
+                    },
+                    "SQL connectionId must be a UUID string. Choose a connection again.",
+                )
+                for index, connection_id in enumerate(INVALID_SQL_CONNECTION_IDS)
+            ],
+            (
+                "extra_field",
+                {"query": "select {account_external_id}", "limit": 10},
+                "SQL query config must contain only a query, an optional connection, and optional visualization settings.",
+            ),
+        ]
+    )
+    def test_sql_query_config(self, _name: str, config: dict, expected_error: str | None) -> None:
+        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+        if expected_error is None:
+            assert validate_account_view_content(content) == (content, "SQL query")
+        else:
+            with self.assertRaises(InvalidAccountViewContent) as context:
+                validate_account_view_content(content)
+            assert context.exception.errors == [f"Component 1: {expected_error}"]
+
+    @parameterized.expand(
+        [
+            (20, ["_H", 1, 32, "input", 1, 1, 32, "value", 1, 1, 11, 38], None),
+            (
+                21,
+                ["_H", 1, 32, "input", 1, 1, 32, "value", 1, 1, 11, 38],
+                "SQL tables support up to 20 conditional formatting rules. Remove extra rules.",
+            ),
+            (1, ["bad"], "SQL conditional formatting bytecode is invalid. Recreate the formatting rule."),
+            (1, ["_H", 1], "SQL conditional formatting bytecode is invalid. Recreate the formatting rule."),
+            (1, ["_H", 1, 39, -2], "SQL conditional formatting bytecode is invalid. Recreate the formatting rule."),
+            (
+                1,
+                ["_H", 1, *([0] * 255)],
+                "SQL conditional formatting bytecode is invalid. Recreate the formatting rule.",
+            ),
+        ]
+    )
+    def test_sql_formatting_limits(self, count: int, bytecode: list, expected_error: str | None) -> None:
+        config = {
+            "query": "SELECT name FROM system.accounts WHERE external_id = {account_external_id}",
+            "visualization": {
+                "display": "ActionsTable",
+                "tableSettings": {
+                    "conditionalFormatting": [
+                        {
+                            "id": str(index),
+                            "columnName": "name",
+                            "input": "example",
+                            "color": "#FFADAD",
+                            "templateId": "equals",
+                            "bytecode": bytecode,
+                        }
+                        for index in range(count)
+                    ]
+                },
+            },
+        }
+        assert validate_sql_query_widget_config(config) == ([] if expected_error is None else [expected_error])
 
     def test_rejects_span_outside_twelve_columns(self) -> None:
         with self.assertRaises(InvalidAccountViewContent) as context:
@@ -97,9 +318,369 @@ class TestAccountViewContentValidation(SimpleTestCase):
 
 
 class TestAccountViews(APIBaseTest):
+    def _create_sql_source(
+        self, *, team: Team | None = None, source_type: str = ExternalDataSourceType.CLICKHOUSE
+    ) -> ExternalDataSource:
+        return ExternalDataSource.objects.create(
+            team=team or self.team,
+            source_type=source_type,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={"host": "example.com", "database": "example", "schema": "public", "catalog": "example"},
+        )
+
+    def _create_sql_table(
+        self, source: ExternalDataSource, column_name: str = "account_id", *, table_name: str = "engagements"
+    ) -> DataWarehouseTable:
+        table = DataWarehouseTable.objects.create(
+            team=source.team,
+            name=table_name,
+            format="Parquet",
+            external_data_source=source,
+            url_pattern="direct://clickhouse",
+            columns={column_name: {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+        )
+        ExternalDataSchema.objects.create(team=source.team, source=source, table=table, name=table_name)
+        return table
+
+    @parameterized.expand(
+        [
+            ("wrong_team", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            ("deleted", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            ("missing", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            (
+                "raw_only",
+                status.HTTP_403_FORBIDDEN,
+                "SQL account widgets require a connection with HogQL support. Choose another connection.",
+            ),
+            ("direct_disabled", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            (
+                "warehouse_query",
+                status.HTTP_403_FORBIDDEN,
+                "The SQL query must be valid and accessible to the person saving it.",
+            ),
+            (
+                "malformed",
+                status.HTTP_400_BAD_REQUEST,
+                "SQL connectionId must be a UUID string. Choose a connection again.",
+            ),
+        ]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_rejects_unavailable_connection(
+        self, source_state: str, expected_status: int, expected_error: str
+    ) -> None:
+        source_team = Team.objects.create(organization=self.organization) if source_state == "wrong_team" else self.team
+        source_type = (
+            ExternalDataSourceType.BIGQUERY if source_state == "raw_only" else ExternalDataSourceType.CLICKHOUSE
+        )
+        source = self._create_sql_source(team=source_team, source_type=source_type)
+        self._create_sql_table(source)
+        if source_state == "deleted":
+            source.deleted = True
+            source.save()
+        elif source_state == "direct_disabled":
+            source.access_method = ExternalDataSource.AccessMethod.WAREHOUSE
+            source.direct_query_enabled = False
+            source.save()
+        connection_id = (
+            "not-a-uuid" if source_state == "malformed" else str(uuid4() if source_state == "missing" else source.id)
+        )
+        query = (
+            "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"
+            if source_state == "warehouse_query"
+            else "SELECT account_id FROM engagements WHERE account_id = {account_external_id}"
+        )
+        content = account_view_content(
+            f'<SqlQuery nodeId="sql-one" config={{{json.dumps({"query": query, "connectionId": connection_id})}}} />'
+        )
+
+        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        assert expected_error in str(response.json())
+        assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
+    @parameterized.expand(
+        [
+            ExternalDataSourceType.CLICKHOUSE,
+            ExternalDataSourceType.POSTGRES,
+            ExternalDataSourceType.MYSQL,
+            ExternalDataSourceType.SNOWFLAKE,
+            ExternalDataSourceType.REDSHIFT,
+            ExternalDataSourceType.TRINO,
+            ExternalDataSourceType.MOTHERDUCK,
+        ]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_accepts_hogql_connection_engines(self, source_type: str) -> None:
+        source = self._create_sql_source(source_type=source_type)
+        self._create_sql_table(source)
+        config = {
+            "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+            "connectionId": str(source.id),
+        }
+        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+
+        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    @parameterized.expand(["external_data_source", "warehouse_table"])
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_connection_checks_saving_user_access(self, resource: str) -> None:
+        source = self._create_sql_source()
+        table = self._create_sql_table(source)
+        self._create_sql_table(source, table_name="public_engagements")
+        membership = OrganizationMembership.objects.get(user=self.editor, organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource=resource,
+            resource_id=str(source.id if resource == "external_data_source" else table.id),
+            access_level="none",
+            organization_member=membership,
+        )
+        content = account_view_content(
+            *(
+                f'<SqlQuery nodeId="sql-{index}" config={{{json.dumps({"query": f"SELECT account_id FROM {name} WHERE account_id = {{account_external_id}}", "connectionId": str(source.id)})}}} />'
+                for index, name in enumerate(["public_engagements", "engagements"])
+            )
+        )
+
+        with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+            allowed_response = self.client.post(
+                self.endpoint, {"name": "Allowed SQL view", "content": content}, format="json"
+            )
+            assert allowed_response.status_code == status.HTTP_201_CREATED, allowed_response.json()
+            self.client.force_login(self.editor)
+            response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
+    @parameterized.expand(
+        [
+            ("same_source", status.HTTP_201_CREATED),
+            ("matching_source", status.HTTP_201_CREATED),
+            ("different_columns", status.HTTP_403_FORBIDDEN),
+            ("matching_source_distinct_query", status.HTTP_201_CREATED),
+            ("different_columns_distinct_query", status.HTTP_403_FORBIDDEN),
+            ("invalid_second_query", status.HTTP_403_FORBIDDEN),
+            ("warehouse", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widgets_authorize_each_query_per_connection(self, second_source: str, expected_status: int) -> None:
+        source = self._create_sql_source()
+        self._create_sql_table(source)
+        first_config = {
+            "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+            "connectionId": str(source.id),
+            "visualization": {"display": "ActionsTable", "tableSettings": {"pinnedColumns": ["account_id"]}},
+        }
+        second_config = {**first_config}
+        if second_source == "warehouse":
+            second_config.pop("connectionId")
+        elif second_source == "invalid_second_query":
+            second_config["query"] = "SELECT missing_column FROM engagements WHERE account_id = {account_external_id}"
+        elif second_source != "same_source":
+            other_source = self._create_sql_source()
+            self._create_sql_table(
+                other_source, "other_account_id" if second_source.startswith("different_columns") else "account_id"
+            )
+            second_config["connectionId"] = str(other_source.id)
+            if second_source.endswith("distinct_query"):
+                second_config["query"] = (
+                    "SELECT count(account_id) FROM engagements WHERE account_id = {account_external_id}"
+                )
+        content = account_view_content(
+            *(
+                f'<SqlQuery nodeId="sql-{index}" config={{{json.dumps(config)}}} />'
+                for index, config in enumerate([first_config, second_config])
+            )
+        )
+
+        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_201_CREATED:
+            assert AccountView.objects.for_team(self.team.id).get(id=response.json()["id"]).content == content
+        else:
+            assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_connection_uses_fresh_catalog(self) -> None:
+        source = self._create_sql_source()
+        self.addCleanup(clear_sources_cache)
+        Database.create_for(team=self.team, user=self.user, connection_id=str(source.id), use_cached_sources=True)
+        table = self._create_sql_table(source)
+        config = {
+            "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+            "connectionId": str(source.id),
+        }
+        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+
+        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert AccountView.objects.for_team(self.team.id).get(id=response.json()["id"]).content == content
+
+        table.columns = {"other_account_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}}
+        table.save()
+        response = self.client.post(self.endpoint, {"name": "Changed SQL view", "content": content}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert not AccountView.objects.for_team(self.team.id).filter(name="Changed SQL view").exists()
+
+    @parameterized.expand([False, True])
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widgets_share_one_catalog_per_save(self, use_connection: bool) -> None:
+        create_custom_property_definition(team_id=self.team.id, name="ARR", display_type=DisplayType.NUMBER, key="arr")
+        connection_config = {}
+        queries = [
+            "SELECT name FROM system.accounts WHERE external_id = {account_external_id}",
+            "SELECT external_id FROM system.accounts WHERE external_id = {account_external_id} AND {custom_arr} > 0",
+        ]
+        if use_connection:
+            source = self._create_sql_source()
+            self._create_sql_table(source)
+            connection_config = {"connectionId": str(source.id)}
+            queries = [
+                "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+                "SELECT count() FROM engagements WHERE account_id = {account_external_id} AND {custom_arr} > 0",
+            ]
+        content = account_view_content(
+            *(
+                f'<SqlQuery nodeId="sql-{index}" config={{{json.dumps({"query": query, **connection_config})}}} />'
+                for index, query in enumerate(queries)
+            )
+        )
+        with patch.object(Database, "create_for", wraps=Database.create_for) as create_catalog:
+            response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert create_catalog.call_count == 1
+        assert AccountView.objects.for_team(self.team.id).get(id=response.json()["id"]).content == content
+
+    @parameterized.expand(
+        [(use_connection, boundary) for use_connection in [False, True] for boundary in ["catalog", "compiler"]]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 5)
+    def test_sql_validation_deadline_prevents_saving(self, use_connection: bool, boundary: str) -> None:
+        connection_config = {}
+        query = "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"
+        if use_connection:
+            source = self._create_sql_source()
+            self._create_sql_table(source)
+            connection_config = {"connectionId": str(source.id)}
+            query = "SELECT account_id FROM engagements WHERE account_id = {account_external_id}"
+        content = account_view_content(
+            *(
+                f'<SqlQuery nodeId="sql-{index}" config={{{json.dumps({"query": f"{query} LIMIT {index + 1}", **connection_config})}}} />'
+                for index in range(3)
+            )
+        )
+        clock = [0]
+        create_catalog = Database.create_for
+
+        def load_catalog(*args: Any, **kwargs: Any) -> Database:
+            database = create_catalog(*args, **kwargs)
+            if boundary == "catalog":
+                clock[0] = 6
+            return database
+
+        def compile_query(*args: Any, **kwargs: Any) -> object:
+            result = prepare_and_print_ast(*args, **kwargs)
+            if boundary == "compiler":
+                clock[0] += 3
+            return result
+
+        with (
+            patch("products.customer_analytics.backend.logic.account_views.monotonic", side_effect=lambda: clock[0]),
+            patch.object(Database, "create_for", side_effect=load_catalog),
+            patch("posthog.hogql.metadata.prepare_and_print_ast", side_effect=compile_query),
+        ):
+            response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "SQL validation took too long" in str(response.json())
+        assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
+    @parameterized.expand(
+        [
+            (can_query, expected_status, use_connection)
+            for can_query, expected_status in [(False, status.HTTP_403_FORBIDDEN), (True, status.HTTP_201_CREATED)]
+            for use_connection in [False, True]
+        ]
+    )
+    @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
+    def test_sql_widget_writes_require_query_scope(
+        self, can_query: bool, expected_status: int, use_connection: bool
+    ) -> None:
+        view = self._create()
+        config = {"query": "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"}
+        if use_connection:
+            source = self._create_sql_source()
+            self._create_sql_table(source)
+            config = {
+                "query": "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
+                "connectionId": str(source.id),
+            }
+        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Account view editor",
+            secure_value=hash_key_value(token),
+            scopes=["account:read", "account:write", *(["query:read"] if can_query else [])],
+        )
+        self.client.logout()
+        response = self.client.post(
+            self.endpoint,
+            {"name": "SQL view", "content": content},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == expected_status, response.json()
+
+        response = self.client.patch(
+            f"{self.endpoint}{view['id']}/",
+            {"version": view["version"], "content": content},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == (status.HTTP_200_OK if can_query else status.HTTP_403_FORBIDDEN), response.json()
+        saved = AccountView.objects.for_team(self.team.id).get(id=view["id"])
+        assert saved.content == (content if can_query else view["content"])
+
+    def test_sql_widget_write_checks_referenced_resources(self) -> None:
+        credential = DataWarehouseCredential.objects.create(
+            team=self.team, access_key="example-key", access_secret="example-secret"
+        )
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="example_engagements",
+            format="Parquet",
+            credential=credential,
+            url_pattern="https://example.com/data/*",
+            columns={"account_id": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True}},
+        )
+        self.client.force_login(self.editor)
+        content = account_view_content(
+            '<SqlQuery nodeId="sql-one" config={{"query":"SELECT account_id FROM example_engagements WHERE account_id = {account_external_id}"}} />'
+        )
+        membership = OrganizationMembership.objects.get(user=self.editor, organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_table",
+            resource_id=str(table.id),
+            access_level="none",
+            organization_member=membership,
+        )
+        with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+            response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
+
     def setUp(self) -> None:
         super().setUp()
-        self.enterContext(patch("posthoganalytics.feature_enabled", return_value=True))
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -154,6 +735,27 @@ class TestAccountViews(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         return response.json()
+
+    @parameterized.expand(
+        [
+            ({"dataset": "ci", "mode": "count", "selectedSeries": ["build"]},),
+            ({"source": None},),
+            ({"source": {"kind": "product_usage"}},),
+            ({"source": {"kind": "hogql", "query": "SELECT 1 AS r, 2 AS c", "mapping": {"row": "r", "column": "c"}}},),
+        ]
+    )
+    def test_dot_matrix_config_roundtrips_and_rejects_invalid_updates(self, config: dict) -> None:
+        content = account_view_content(f'<DotMatrix nodeId="matrix-one" config={{{json.dumps(config)}}} />')
+        response = self.client.post(self.endpoint, {"name": "Dot matrix", "content": content}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        view = response.json()
+        self.assertEqual(self.client.get(f"{self.endpoint}{view['id']}/").json()["content"], content)
+        invalid = account_view_content('<DotMatrix nodeId="matrix-one" config={{"dataset":"production"}} />')
+        update = self.client.patch(
+            f"{self.endpoint}{view['id']}/", {"version": view["version"], "content": invalid}, format="json"
+        )
+        self.assertEqual(update.status_code, status.HTTP_400_BAD_REQUEST, update.json())
+        self.assertEqual(self.client.get(f"{self.endpoint}{view['id']}/").json()["content"], content)
 
     def test_properties_widgets_roundtrip_independent_ordered_selections_with_stale_references(self) -> None:
         first = {

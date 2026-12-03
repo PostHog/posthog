@@ -8,6 +8,7 @@ from django.http.response import HttpResponseBase
 
 import orjson
 import structlog
+from clickhouse_driver.errors import Error as ClickHouseDriverError
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
 from opentelemetry import trace
@@ -32,6 +33,7 @@ from posthog.schema import (
     QueryRequest,
     QueryResponseAlternative,
     QueryScanResponse,
+    QueryStatus,
     QueryStatusResponse,
     QueryUpgradeRequest,
     QueryUpgradeResponse,
@@ -39,6 +41,13 @@ from posthog.schema import (
 
 from posthog.hogql.ai import PromptUnclear, write_sql_from_prompt
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    PRODUCT_RESOURCE_TABLES,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    readable_product_resources,
+)
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import enrich_hogql_validation_error
 
@@ -59,11 +68,10 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import get_http_request_id, get_query_tag_value, get_query_tags, tag_queries
 from posthog.constants import AvailableFeature
 from posthog.errors import (
-    GENERIC_INTERNAL_CH_ERROR_MESSAGE,
     ExposedCHQueryError,
-    InternalCHQueryError,
+    clickhouse_error_message,
+    error_code_from_type,
     internal_ch_error_user_message,
-    look_up_clickhouse_error_code_meta,
 )
 from posthog.event_usage import (
     AnalyticsProps,
@@ -78,9 +86,10 @@ from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 from posthog.hogql_queries.query_failure_handling import captured_elsewhere
 from posthog.hogql_queries.query_runner import ExecutionMode, execution_mode_from_refresh
 from posthog.hogql_queries.warehouse_suggestion_notes import credential_access
+from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.models.utils import uuid7
-from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks
+from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks, scopes_missing_after_legacy_fallback
 from posthog.query_scan import slot as query_scan_slot
 from posthog.query_scan.flag import QueryScanMode, get_query_scan_flag
 from posthog.query_scan.serve import analysis_with_prompt
@@ -96,15 +105,34 @@ from posthog.rate_limit import (
     HogQLQueryThrottle,
 )
 from posthog.schema_migrations.upgrade import upgrade
-from posthog.scopes import APIScopeObject
+from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.customer_analytics.backend.facade.api import validate_account_users_access
-from products.customer_analytics.backend.facade.constants import ACCOUNT_USERS_QUERY_STATUS_LABEL_PREFIX
+from products.customer_analytics.backend.facade.api import (
+    get_activity_query_status_scopes,
+    validate_account_activity_access,
+    validate_account_users_access,
+    validate_activity_query_property_access,
+    validate_book_activity_access,
+    validate_book_activity_accounts_access,
+    validate_book_activity_people_access,
+)
+from products.customer_analytics.backend.facade.constants import (
+    ACCOUNT_ACTIVITY_MATRIX_QUERY_STATUS_LABEL_PREFIX,
+    ACCOUNT_USERS_QUERY_STATUS_LABEL_PREFIX,
+    BOOK_ACTIVITY_ACCOUNTS_QUERY_STATUS_LABEL_PREFIX,
+    BOOK_ACTIVITY_MATRIX_QUERY_STATUS_LABEL_PREFIX,
+    BOOK_ACTIVITY_PEOPLE_QUERY_STATUS_LABEL_PREFIX,
+)
+from products.experiments.backend.facade.warehouse_native_access import (
+    WAREHOUSE_NATIVE_QUERY_STATUS_LABEL_PREFIX,
+    validate_warehouse_native_connection_access,
+)
 from products.managed_warehouse.backend.facade import query_labels as managed_warehouse_query_labels
 from products.managed_warehouse.backend.facade.query_execution import validate_managed_trino_raw_access
 from products.metrics.backend.facade.api import derived_metric_resources
 from products.metrics.backend.facade.contracts import DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX
+from products.tracing.backend.facade.contracts import TRACING_QUERY_STATUS_LABEL
 from products.warehouse_sources.backend.facade.models import is_managed_warehouse_connection_ready
 
 from common.hogvm.python.utils import HogVMException
@@ -221,12 +249,17 @@ def _process_query_request(
 # API token must hold the product scope, not just query:read, to run them through
 # the generic endpoint.
 _QUERY_KIND_SCOPES: dict[str, list[str]] = {
+    "AccountActivityMatrixQuery": ["query:read", "account:read", "person:read"],
+    "BookActivityMatrixQuery": ["query:read", "account:read"],
+    "BookActivityPeopleQuery": ["query:read", "account:read", "person:read"],
+    "BookActivityFirstsQuery": ["query:read", "account:read", "person:read"],
     "InboxUsageQuery": ["query:read", "signal_usage:read"],
     "AccountUsersQuery": ["query:read", "account:read", "person:read"],
     "AccountsTableQuery": ["query:read", "account:read"],
     "ErrorTrackingFingerprintProjectionQuery": ["query:read", "error_tracking:read"],
     "ErrorTrackingReleasesQuery": ["query:read", "error_tracking:read"],
     "ErrorTrackingIssueEventsQuery": ["query:read", "error_tracking:read"],
+    "LogsQuery": ["query:read", "logs:read"],
     "MetricsQuery": ["metrics:read"],
     "MetricsHistogramQuery": ["metrics:read"],
     # Both scopes listed: this result replaces the view's default query:read
@@ -284,6 +317,18 @@ def get_query_request_analytics_properties(request: HttpRequest | Request) -> An
     if http_request_id := get_http_request_id():
         analytics_props["http_request_id"] = http_request_id
     return analytics_props
+
+
+def _result_belongs_to_share(query_status: QueryStatus, sharing_configuration: SharingConfiguration) -> bool:
+    # Only a result this share computed. Matching the shared insight or dashboard isn't enough: a member's
+    # run of the same insight can hold rows the share was never allowed to compute.
+    if f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" not in (query_status.labels or []):
+        return False
+    # The share may have stopped covering the insight since it computed this, for example when the
+    # insight was removed from the shared dashboard. Check the share's current contents, not the past.
+    if query_status.insight_id is not None:
+        return query_status.insight_id in sharing_configuration.get_connected_insight_ids()
+    return True
 
 
 class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
@@ -474,12 +519,9 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             if extra is not None:
                 validation_error.extra = extra  # type: ignore[attr-defined]
             raise validation_error
-        except InternalCHQueryError as e:
-            self.handle_column_ch_error(e)
+        except ClickHouseDriverError as e:
             capture_exception(e)
-            error_code = look_up_clickhouse_error_code_meta(e).name
-            user_message = internal_ch_error_user_message(error_code)
-            replacement = APIException(user_message or GENERIC_INTERNAL_CH_ERROR_MESSAGE)
+            replacement = APIException(clickhouse_error_message(e), code=error_code_from_type(e))
             scan_extra = _scan_extra(e)
             if scan_extra:
                 replacement.extra = scan_extra  # type: ignore[attr-defined]
@@ -523,27 +565,58 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             show_progress or request.query_params.get("showProgress", False) == "true"
         )  # TODO: Remove this once we have a consistent naming convention
         query_status = get_query_status(team_id=self.team.pk, query_id=pk, show_progress=show_progress)
-        account_users_account_id = next(
-            (
-                label.removeprefix(ACCOUNT_USERS_QUERY_STATUS_LABEL_PREFIX)
-                for label in query_status.labels or []
-                if label.startswith(ACCOUNT_USERS_QUERY_STATUS_LABEL_PREFIX)
-            ),
-            None,
-        )
-        if account_users_account_id is not None:
+        held_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+        required_scopes = get_activity_query_status_scopes(query_status.labels or [])
+        if (
+            held_scopes is not None
+            and "*" not in held_scopes
+            and required_scopes is not None
+            and scopes_missing_after_legacy_fallback(request, self, held_scopes, required_scopes)
+        ):
+            raise PermissionDenied("This API key does not have the required scopes to read this query.")
+        if required_scopes is not None:
             try:
-                validate_account_users_access(
-                    self.team, request.user if isinstance(request.user, User) else None, account_users_account_id
+                validate_activity_query_property_access(
+                    self.team, request.user if isinstance(request.user, User) else None, query_status.labels or []
                 )
             except UserAccessControlError as error:
                 raise PermissionDenied(str(error)) from error
+        for label_prefix, validate_account_access in (
+            (ACCOUNT_USERS_QUERY_STATUS_LABEL_PREFIX, validate_account_users_access),
+            (ACCOUNT_ACTIVITY_MATRIX_QUERY_STATUS_LABEL_PREFIX, validate_account_activity_access),
+            (BOOK_ACTIVITY_MATRIX_QUERY_STATUS_LABEL_PREFIX, validate_book_activity_access),
+            (BOOK_ACTIVITY_ACCOUNTS_QUERY_STATUS_LABEL_PREFIX, validate_book_activity_accounts_access),
+            (BOOK_ACTIVITY_PEOPLE_QUERY_STATUS_LABEL_PREFIX, validate_book_activity_people_access),
+        ):
+            for labeled_account_id in (
+                label.removeprefix(label_prefix)
+                for label in query_status.labels or []
+                if label.startswith(label_prefix)
+            ):
+                try:
+                    validate_account_access(
+                        self.team,
+                        request.user if isinstance(request.user, User) else None,
+                        labeled_account_id,
+                        access=self.user_access_control,
+                    )
+                except UserAccessControlError as error:
+                    raise PermissionDenied(str(error)) from error
         self._enforce_derived_metric_source_access(request, query_status.labels or [])
+        self._enforce_tracing_access(request, query_status.labels or [])
+        self._enforce_product_table_access(request, query_status)
         if managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL in (query_status.labels or []):
             try:
                 validate_managed_trino_raw_access(self.team, request.user if isinstance(request.user, User) else None)
             except ExposedHogQLError as error:
                 raise PermissionDenied(str(error)) from error
+        for label in query_status.labels or []:
+            if label.startswith(WAREHOUSE_NATIVE_QUERY_STATUS_LABEL_PREFIX):
+                validate_warehouse_native_connection_access(
+                    self.team,
+                    request.user if isinstance(request.user, User) else None,
+                    label.removeprefix(WAREHOUSE_NATIVE_QUERY_STATUS_LABEL_PREFIX),
+                )
         managed_connection_id = next(
             (
                 label.removeprefix(managed_warehouse_query_labels.MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX)
@@ -603,6 +676,57 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     cast(APIScopeObject, resource), "viewer"
                 ):
                     raise PermissionDenied(f"You do not have access to {resource}.")
+
+    def _enforce_product_table_access(self, request: Request, query_status: QueryStatus) -> None:
+        labels = query_status.labels or []
+        # A share token authorizes only its own results and the insight or dashboard it shares.
+        sharing_configuration = getattr(request.successful_authenticator, "sharing_configuration", None)
+        if sharing_configuration is not None:
+            if not _result_belongs_to_share(query_status, sharing_configuration):
+                raise PermissionDenied("This query result can't be read through this share link.")
+            return
+        # A run a share link computed is readable only through that share: it ran with the share's
+        # access, which can cover objects the reader can't see.
+        if any(label.startswith(SHARED_LINK_QUERY_STATUS_LABEL_PREFIX) for label in labels):
+            raise PermissionDenied("This query result can only be read through the share link that ran it.")
+        user: Any = request.user
+        if not isinstance(user, User):
+            if user.is_anonymous:
+                raise PermissionDenied("This query result can't be read without signing in.")
+            return
+        # The result can hold rows from every product its submitter could read, so its reader needs the same.
+        # A result without any product label predates them and may hold any product, so it needs all of them.
+        product_labels = [label for label in labels if label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)]
+        if product_labels:
+            resources = {label.removeprefix(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX) for label in product_labels}
+            resources.discard(NO_PRODUCT_ACCESS_LABEL_VALUE)
+        else:
+            resources = set(PRODUCT_RESOURCE_TABLES)
+        denied = sorted(
+            resources
+            - readable_product_resources(
+                user_id=request.user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+            )
+        )
+        if denied:
+            raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
+
+    def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
+        if TRACING_QUERY_STATUS_LABEL not in labels:
+            return
+        missing = scopes_caller_lacks(request, ["tracing:read"])
+        if missing:
+            raise InsufficientScope(missing, detail="Span queries also need: tracing:read.")
+        # No shared page renders spans, and a share token doesn't tie the caller to the query it names.
+        if request.user.is_anonymous:
+            raise PermissionDenied("Span query results can't be read through a share link.")
+        if isinstance(request.user, User):
+            from products.tracing.backend.facade.api import assert_tracing_viewer  # noqa: PLC0415
+
+            try:
+                assert_tracing_viewer(request.user, self.team)
+            except UserAccessControlError as error:
+                raise PermissionDenied(str(error)) from error
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT})
     @action(methods=["POST"], detail=False)
@@ -716,16 +840,6 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         # Nothing here knows the run that asked, so the prompt carries the findings without a run line.
         scan = QueryScanResponse(analysis=analysis_with_prompt(slot.analysis))
         return Response(scan.model_dump(by_alias=True, exclude_none=True), status=status.HTTP_200_OK)
-
-    def handle_column_ch_error(self, error):
-        if getattr(error, "message", None):
-            match = re.search(r"There's no column.*in table", error.message)
-            if match:
-                # TODO: remove once we support all column types
-                raise ValidationError(
-                    match.group(0) + ". Note: While in beta, not all column types may be fully supported"
-                )
-        return
 
     def _tag_client_query_id(self, query_id: str | None):
         if query_id is None:

@@ -1,11 +1,16 @@
+import { MOCK_DEFAULT_USER, MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.mock'
+
 import { Decorator, Meta, StoryObj } from '@storybook/react'
+import { waitFor } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { useEffect, useRef } from 'react'
 
-import { API_SCOPES } from 'lib/scopes'
+import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
+import preflightJson from '~/mocks/fixtures/_preflight.json'
 
 // Every story shares one server-injected app context, so a key a story writes outlives it.
 // Snapshot the listed keys synchronously before the story (and its consent logic) mounts, apply
@@ -36,26 +41,20 @@ function withOAuthApplication(overrides: Record<string, unknown>): Decorator {
 
 // Writes the scope resolution the server would have sent for the story's `oauthRequest`, before the scene mounts.
 const withScopeResolution: Decorator = function ScopeResolutionDecorator(Story, { parameters }): JSX.Element {
-    const { scope, resolvedScopes } = (parameters.oauthRequest ?? {}) as { scope?: string; resolvedScopes?: string[] }
+    const { scope, resolvedScopes, alreadyGrantedScopes } = (parameters.oauthRequest ?? {}) as {
+        scope?: string
+        resolvedScopes?: string[]
+        alreadyGrantedScopes?: string[]
+    }
     useAppContextOverride(['oauth_scope_resolution'], (appContext) => {
         appContext.oauth_scope_resolution = {
             scopes: resolvedScopes ?? (scope ? scope.split(' ') : []),
             was_defaulted: !scope,
+            already_granted_scopes: alreadyGrantedScopes ?? [],
+            ...(alreadyGrantedScopes ? { earlier_access: { scoped_teams: [], scoped_organizations: [] } } : {}),
         }
     })
     return <Story />
-}
-
-// The visual-regression runner lets a fullscreen scene grow to its full content height, which
-// would leave the scrolling permission column and the pinned action row out of the snapshot.
-// Pin the app shell to a window-sized box so the snapshot shows what a person actually sees.
-const withPinnedSceneHeight: Decorator = function PinnedSceneHeightDecorator(Story): JSX.Element {
-    return (
-        <>
-            <style>{'.Navigation3000 { height: 640px !important; min-height: 0 !important; }'}</style>
-            <Story />
-        </>
-    )
 }
 
 // The app shell has a `100vh` min-height, so when the viewport at capture time is taller than the
@@ -123,29 +122,57 @@ export default meta
 
 type Story = StoryObj<{}>
 
-// A client that sends no `scope` at all: the server defaults the request to the app's ceiling,
-// so every row arrives selected at its highest level with the bulk actions available.
-export const DefaultScopes: Story = {
-    decorators: [withContentSceneHeight, withOAuthApplication({ required_scopes: [] })],
+// Both required scopes show a lock, and experiment:read is required without being requested.
+export const FewPermissions: Story = {
+    decorators: [withOAuthApplication({ required_scopes: ['experiment:read', 'feature_flag:write'] })],
     render: () => <App />,
-    parameters: authorizeParameters(undefined, [
-        'openid',
-        'email',
-        'profile',
-        'feature_flag:write',
-        'insight:write',
-        'dashboard:write',
-        'query:read',
-    ]),
+    parameters: authorizeParameters('openid email feature_flag:read query:read dashboard:write insight:write'),
 }
 
-// Identity-only grant: the client asked for scopes outside the app's ceiling, so the server
-// resolved the request down to the OIDC scopes. Permissions render as a plain checkmark list
-// with no access selectors and no bulk actions.
-export const IdentityOnlyScopes: Story = {
+// The narrow width is an OAuth popup window, where group labels truncate.
+export const ManyPermissions: Story = {
+    decorators: [withContentSceneHeight, withOAuthApplication({ required_scopes: ['feature_flag:read'] })],
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters(
+            'openid profile email organization:read project:read project:write feature_flag:write ' +
+                'experiment:write insight:write dashboard:write query:read survey:write ' +
+                'event_definition:write error_tracking:read logs:read'
+        ),
+        testOptions: { viewportWidths: ['narrow', 'wide'] },
+    },
+}
+
+export const StepUp: Story = {
+    decorators: [withOAuthApplication({ required_scopes: [] })],
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters('openid email insight:read dashboard:write feature_flag:write'),
+        oauthRequest: {
+            scope: 'openid email insight:read dashboard:write feature_flag:write',
+            alreadyGrantedScopes: ['openid', 'email', 'insight:read', 'dashboard:read'],
+        },
+    },
+}
+
+export const FullAccess: Story = {
+    decorators: [withOAuthApplication({ required_scopes: [] })],
+    render: () => <App />,
+    parameters: authorizeParameters('*'),
+}
+
+export const IdentityOnly: Story = {
     decorators: [withOAuthApplication({ required_scopes: [] })],
     render: () => <App />,
     parameters: authorizeParameters('openid email profile'),
+}
+
+// A client that sends no `scope` at all: the server defaults the request to the app's ceiling, and a
+// banner says so.
+export const DefaultScopes: Story = {
+    decorators: [withContentSceneHeight, withOAuthApplication({ required_scopes: [] })],
+    render: () => <App />,
+    parameters: authorizeParameters(undefined, ['openid', 'email', 'profile', 'feature_flag:write', 'query:read']),
 }
 
 // The logo is a third-party icon this repo already serves, so the snapshot never reaches out to a
@@ -154,23 +181,6 @@ export const WithApplicationLogo: Story = {
     decorators: [withOAuthApplication({ name: 'Zapier', logo_uri: '/static/services/zapier.png' })],
     render: () => <App />,
     parameters: authorizeParameters(),
-}
-
-// Mixed: feature_flag:write is required but only read was requested (locked at write), and
-// experiment:read is required but unrequested (an extra locked row). Both render in the
-// checkmark list with a "Required" tag, while the rest keep their access selectors.
-export const WithRequiredScopes: Story = {
-    decorators: [withOAuthApplication({ required_scopes: ['experiment:read', 'feature_flag:write'] })],
-    render: () => <App />,
-    parameters: authorizeParameters('feature_flag:read query:read dashboard:write'),
-}
-
-// Wildcard request: a single "All PostHog data" row where Read expands to every grantable
-// object's read scope and Write grants `*`.
-export const WildcardScope: Story = {
-    decorators: [withOAuthApplication({ required_scopes: [] })],
-    render: () => <App />,
-    parameters: authorizeParameters('*'),
 }
 
 // Sets the server flag that says one of the user's organizations has access-control rules.
@@ -185,37 +195,31 @@ const withAccessControls: Decorator = function AccessControlsDecorator(Story): J
 export const AccessControlsApply: Story = {
     decorators: [withAccessControls, withOAuthApplication({ required_scopes: [] })],
     render: () => <App />,
-    parameters: authorizeParameters(
-        'openid profile email project:read feature_flag:read feature_flag:write insight:write query:read'
-    ),
+    parameters: authorizeParameters('openid feature_flag:write query:read'),
 }
 
-// The consent page has no sidebar, so it only gets narrow in a narrow browser window, such as
-// an OAuth popup. There the group labels truncate and the counts hide, so the controls keep
-// their place. This story snapshots the runner's narrow viewport to show that.
-export const ManyOptionalScopesNarrow: Story = {
-    decorators: [withOAuthApplication({ required_scopes: [] })],
-    render: () => <App />,
-    parameters: {
-        ...authorizeParameters(
-            'openid profile email user:read user:write organization:read project:read project:write ' +
-                'feature_flag:read feature_flag:write experiment:read experiment:write insight:read ' +
-                'insight:write dashboard:read dashboard:write query:read survey:read survey:write ' +
-                'event_definition:read event_definition:write error_tracking:read logs:read tracing:read'
-        ),
-        testOptions: { viewportWidths: ['narrow'] },
-    },
+const withEmaIssuerConsent: Decorator = function EmaIssuerConsentDecorator(Story): JSX.Element {
+    useAppContextOverride(['oauth_ema_issuer_consent'], (appContext) => {
+        appContext.oauth_ema_issuer_consent = {
+            scope: 'ema_issuer:manage',
+            organizations: [
+                { id: '1', name: 'Hedgebox', verified_domains: ['hedgebox.net'], disabled_reason: null },
+                {
+                    id: '2',
+                    name: 'Hedgebox staging',
+                    verified_domains: [],
+                    disabled_reason: 'Only admins of this organization can set up enterprise-managed auth.',
+                },
+            ],
+        }
+    })
+    return <Story />
 }
 
-const everyScopeRequest = ['openid', 'profile', 'email', ...API_SCOPES.map(({ key }) => `${key}:write`)].join(' ')
-
-// The worst case for the layout: a client that asks for every scope PostHog has, which is one
-// permission row per scope object. The rows scroll inside the card, and the action row keeps
-// Cancel and Authorize on screen the whole way down.
-export const EveryScopeRequested: Story = {
-    decorators: [withPinnedSceneHeight, withOAuthApplication({ required_scopes: [] })],
+export const EnterpriseManagedAuthSetup: Story = {
+    decorators: [withContentSceneHeight, withEmaIssuerConsent, withOAuthApplication({ name: 'Claude' })],
     render: () => <App />,
-    parameters: authorizeParameters(everyScopeRequest),
+    parameters: authorizeParameters('ema_issuer:manage', ['ema_issuer:manage']),
 }
 
 export const NoOrganization: Story = {
@@ -239,4 +243,179 @@ export const NoOrganization: Story = {
     ],
     render: () => <App />,
     parameters: { ...authorizeParameters(), testOptions: { snapshotBrowsers: [] } },
+}
+
+// The server sets this flag when a first-party or auto-approved app would get a code from a sign-in that is too old.
+const withReauthenticationRequired: Decorator = function ReauthenticationRequiredDecorator(Story): JSX.Element {
+    useAppContextOverride(['oauth_reauthentication_required'], (appContext) => {
+        appContext.oauth_reauthentication_required = true
+    })
+    return <Story />
+}
+
+const reauthenticationDecorators = [
+    withReauthenticationRequired,
+    withOAuthApplication({ name: 'PostHog Code', required_scopes: [] }),
+    mswDecorator({ post: { '/api/login/precheck': { sso_enforcement: null, saml_available: false } } }),
+]
+
+export const ReauthenticationRequired: Story = {
+    decorators: reauthenticationDecorators,
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters(),
+        testOptions: { waitForSelector: '.LemonModal', snapshotBrowsers: [] },
+    },
+}
+
+// After the person closes the sign-in prompt, the page keeps a way to sign in again or to cancel.
+export const ReauthenticationDismissed: Story = {
+    decorators: reauthenticationDecorators,
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters(),
+        testOptions: { waitForSelector: '[data-attr="oauth-authorize-reauthenticate"]', snapshotBrowsers: [] },
+    },
+    play: async () => {
+        await waitFor(() => {
+            if (!timeSensitiveAuthenticationLogic.findMounted()?.values.showAuthenticationModal) {
+                throw new Error('Waiting for the sign-in prompt')
+            }
+        })
+        timeSensitiveAuthenticationLogic.findMounted()?.actions.setDismissedReauthentication(true)
+    },
+}
+
+const withSetupStep: Decorator = function SetupStepDecorator(Story): JSX.Element {
+    useAppContextOverride(['oauth_connect_setup_step'], (appContext) => {
+        appContext.oauth_connect_setup_step = true
+    })
+    return <Story />
+}
+
+const GITHUB_INTEGRATION = {
+    id: 1,
+    kind: 'github',
+    display_name: 'example',
+    config: { account: { name: 'example', type: 'Organization' } },
+    created_at: '2023-01-31T00:00:00Z',
+}
+
+const setupStepDecorators = (integrations: (typeof GITHUB_INTEGRATION)[]): Decorator[] => [
+    withContentSceneHeight,
+    withSetupStep,
+    withOAuthApplication({ name: 'Claude', required_scopes: [] }),
+    mswDecorator({
+        get: {
+            '/_preflight': { ...preflightJson, cloud: true, realm: 'cloud', wizard_cloud_run_available: true },
+            '/api/organizations/:organization_id/projects/': {
+                results: [{ id: MOCK_TEAM_ID, name: 'Default project', organization: MOCK_ORGANIZATION_ID }],
+            },
+            '/api/projects/:team_id/integrations/': { results: integrations },
+            '/api/projects/:team_id/integrations/:id/github_repos/': {
+                repositories: [
+                    {
+                        id: 1,
+                        name: 'sample-project',
+                        full_name: 'example/sample-project',
+                        archived: false,
+                        private: false,
+                        can_push: true,
+                    },
+                ],
+                has_more: false,
+            },
+        },
+        post: {
+            '/api/projects/:team_id/file_system/home_folder/': { id: 'home-folder', path: 'Home' },
+            '/api/projects/:team_id/wizard/installs/': {
+                run_id: '0189c5a2-0000-0000-0000-000000000001',
+                status: 'created',
+                url: '/project/1/wizard/runs',
+            },
+        },
+    }),
+]
+
+async function clickWhenEnabled(canvasElement: HTMLElement, dataAttr: string): Promise<void> {
+    const button = await waitFor(() => {
+        const element = canvasElement.querySelector<HTMLElement>(`[data-attr="${dataAttr}"]`)
+        if (!element || element.getAttribute('aria-disabled') === 'true') {
+            throw new Error(`Waiting for ${dataAttr}`)
+        }
+        return element
+    })
+    await userEvent.click(button)
+}
+
+async function openSetupStep(canvasElement: HTMLElement, option?: string): Promise<void> {
+    await clickWhenEnabled(canvasElement, 'oauth-authorize-submit')
+    if (option) {
+        await clickWhenEnabled(canvasElement, `oauth-setup-step-option-${option}`)
+    }
+}
+
+// The step belongs to one scene and has no visual contract to protect, so these stories only check that each state renders.
+const setupStepParameters = { ...authorizeParameters('openid query:read'), testOptions: { snapshotBrowsers: [] } }
+
+// The consent page arrives with the signed-in user in its app context, so it can list projects on mount. Storybook
+// fetches the user instead, and a scene that mounts before the user arrives lists no projects and hides the GitHub option.
+function preloadCurrentUser(): () => void {
+    const appContext = (window as any).POSTHOG_APP_CONTEXT
+    const originalUser = appContext.current_user
+    appContext.current_user = MOCK_DEFAULT_USER
+    return () => {
+        appContext.current_user = originalUser
+    }
+}
+
+export const SetupStepOptions: Story = {
+    decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => openSetupStep(canvasElement),
+}
+
+export const SetupStepCodingAgentPrompt: Story = {
+    decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => openSetupStep(canvasElement, 'hog_setup'),
+}
+
+export const SetupStepConnectGitHub: Story = {
+    decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
+}
+
+export const SetupStepPickRepository: Story = {
+    decorators: setupStepDecorators([GITHUB_INTEGRATION]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
+}
+
+export const SetupStepPullRequestStarted: Story = {
+    decorators: setupStepDecorators([GITHUB_INTEGRATION]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => {
+        await openSetupStep(canvasElement, 'github')
+        await clickWhenEnabled(canvasElement, 'oauth-setup-step-open-pull-request')
+    },
+}
+
+export const SetupStepNoCodebase: Story = {
+    decorators: setupStepDecorators([]),
+    beforeEach: preloadCurrentUser,
+    render: () => <App />,
+    parameters: setupStepParameters,
+    play: async ({ canvasElement }) => openSetupStep(canvasElement, 'no_codebase'),
 }

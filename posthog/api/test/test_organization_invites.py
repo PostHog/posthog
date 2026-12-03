@@ -4,12 +4,13 @@ from datetime import timedelta
 
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
 from django.db import connection
+from django.test import override_settings
 from django.utils import timezone
 from django.utils.timezone import now
 
@@ -17,15 +18,15 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
-from posthog.helpers.email_utils import ESPSuppressionReason, ESPSuppressionResult
+from posthog.invite_analytics import invite_distinct_id
 from posthog.models import User
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
-from posthog.models.instance_setting import set_instance_setting
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_invite import OrganizationInvite
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.products import Products
 from posthog.schema_enums import ProductItemCategory
@@ -191,7 +192,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @patch("posthoganalytics.capture")
     def test_add_organization_invite_with_email(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         email = "x@x.com"
 
         with self.settings(EMAIL_ENABLED=True, SITE_URL="http://test.posthog.com"):
@@ -220,6 +221,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
                     "last_name": self.user.last_name,
                     "is_email_verified": self.user.is_email_verified,
                     "hedgehog_config": None,
+                    "type": "human",
                     "role_at_organization": None,
                 },
                 "is_expired": False,
@@ -242,7 +244,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         # Assert capture call for invitee
         mock_capture.assert_any_call(
             event="user invited",
-            distinct_id=f"invite_{invite_id}",
+            distinct_id=invite_distinct_id(invite_id),
             properties=capture_props,
             groups={"instance": ANY, "organization": str(self.team.organization_id)},
         )
@@ -268,28 +270,29 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("suppressed", ESPSuppressionReason.SUPPRESSED, True),
-            ("not_suppressed", None, False),
-            ("api_failure", ESPSuppressionReason.API_FAILURE_FALLBACK, False),
+            ("suppressed", 422, {"type": "invalid_request", "code": "recipient_suppressed"}, True),
+            ("unreachable", 422, {"type": "invalid_request", "code": "recipient_unreachable"}, True),
+            ("sent", 202, {"message_id": "m1"}, False),
         ]
     )
-    @patch("posthog.tasks.email.EmailMessage")
-    @patch("posthog.tasks.email.check_esp_suppression")
+    @patch("posthog.email.requests.post")
     @patch("posthog.tasks.email.ph_scoped_capture")
-    def test_add_organization_invite_flags_esp_suppressed_email(
-        self, _name, reason, expected_suppressed, mock_scoped_capture, mock_check, _mock_email_message
+    def test_add_organization_invite_flags_an_address_workflows_refuses(
+        self, _name, status_code, body, expected_suppressed, mock_scoped_capture, mock_post
     ):
-        set_instance_setting("EMAIL_HOST", "localhost")
-        mock_check.return_value = ESPSuppressionResult(
-            is_suppressed=reason is not None, from_cache=False, reason=reason
-        )
+        mock_post.return_value = MagicMock(status_code=status_code, text="error", json=MagicMock(return_value=body))
         capture = mock_scoped_capture.return_value.__enter__.return_value
 
-        with self.settings(EMAIL_ENABLED=True, SITE_URL="http://test.posthog.com", CUSTOMER_IO_API_KEY="test-key"):
+        with self.settings(
+            EMAIL_ENABLED=True,
+            SITE_URL="http://test.posthog.com",
+            POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test",
+            POSTHOG_HOST="https://us.posthog.com",
+        ):
             response = self.client.post("/api/organizations/@current/invites/", {"target_email": "x@x.com"})
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        mock_check.assert_called_once_with("x@x.com")
+        self.assertEqual(mock_post.call_args.kwargs["json"]["to"], "x@x.com")
         list_response = self.client.get("/api/organizations/@current/invites/")
         self.assertEqual(list_response.json()["results"][0]["email_suppressed"], expected_suppressed)
         events = [c.kwargs["event"] for c in capture.call_args_list]
@@ -303,7 +306,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         """
         Email is available on the instance, but the user creating the invite does not want to send an email to the invitee.
         """
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         email = "x@x.com"
 
         with self.settings(EMAIL_ENABLED=True, SITE_URL="http://test.posthog.com"):
@@ -458,14 +461,19 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (subject, most_specific, bulk)
+            (subject, most_specific, bulk, False)
             for subject in ["default", "default_role", "member"]
             for most_specific in [False, True]
             for bulk in [False, True]
         ]
+        + [
+            (subject, most_specific, False, True)
+            for subject in ["default_role", "member"]
+            for most_specific in [False, True]
+        ]
     )
     def test_invite_fails_if_inviter_does_not_have_access_to_team(
-        self, subject: str, most_specific: bool, bulk: bool
+        self, subject: str, most_specific: bool, bulk: bool, under_member_default: bool
     ) -> None:
         email = "invitee@example.com"
         count = OrganizationInvite.objects.count()
@@ -492,6 +500,10 @@ class TestOrganizationInvitesAPI(APIBaseTest):
             role=role,
             organization_member=self.organization_membership if subject == "member" else None,
         )
+        if under_member_default:
+            AccessControl.objects.create(
+                team=private_team, access_level="member", resource="project", resource_id=str(private_team.id)
+            )
         denied_response = self.client.get(f"/api/projects/{private_team.id}/")
         self.assertEqual(denied_response.status_code, status.HTTP_404_NOT_FOUND)
         payload = {
@@ -562,10 +574,15 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         self.assertEqual(OrganizationInvite.objects.count(), count)
 
     @parameterized.expand(
-        [(subject, most_specific) for subject in ["default", "role", "member"] for most_specific in [False, True]]
+        [
+            (subject, most_specific, False)
+            for subject in ["default", "role", "member"]
+            for most_specific in [False, True]
+        ]
+        + [(subject, most_specific, True) for subject in ["role", "member"] for most_specific in [False, True]]
     )
     def test_invite_fails_if_inviter_level_is_lower_than_requested_level_on_member_restricted_project(
-        self, subject: str, most_specific: bool
+        self, subject: str, most_specific: bool, under_admin_default: bool
     ) -> None:
         email = "invitee@example.com"
         count = OrganizationInvite.objects.count()
@@ -592,6 +609,10 @@ class TestOrganizationInvitesAPI(APIBaseTest):
             role=role,
             organization_member=organization_membership if subject == "member" else None,
         )
+        if under_admin_default:
+            AccessControl.objects.create(
+                team=restricted_team, access_level="admin", resource="project", resource_id=str(restricted_team.id)
+            )
         response = self.client.post(
             "/api/organizations/@current/invites/",
             {
@@ -670,7 +691,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @patch("posthoganalytics.capture")
     def test_allow_bulk_creating_invites(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         count = OrganizationInvite.objects.count()
         payload = self.helper_generate_bulk_invite_payload(7)
@@ -723,7 +744,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         # Assert capture call for invitee
         mock_capture.assert_any_call(
             event="user invited",
-            distinct_id=f"invite_{OrganizationInvite.objects.last().id}",  # type: ignore
+            distinct_id=invite_distinct_id(OrganizationInvite.objects.last().id),  # type: ignore
             properties={
                 "name_provided": True,
                 "current_invite_count": 7,
@@ -1514,7 +1535,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
     @patch("posthoganalytics.capture")
     def test_add_organization_invite_case_insensitive_email_normalization(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         mixed_case_email = "Test.User@Example.COM"
         expected_normalized_email = "test.user@example.com"
 
@@ -1533,7 +1554,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         self.assertEqual(response_data["target_email"], expected_normalized_email)
 
     def test_add_organization_invite_case_insensitive_duplicate_prevention(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         base_email = "user@example.com"
 
         # Create first invite with lowercase email
@@ -1580,6 +1601,16 @@ class TestOrganizationInvitesAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], "existing_member")
         self.assertEqual(response.json()["attr"], "target_email")
+        self.assertEqual(OrganizationInvite.objects.count(), 0)
+
+    def test_cannot_invite_a_service_account_address(self):
+        other_organization = Organization.objects.create(name="Other")
+        User.objects.create_and_join(other_organization, "Deploys@Example.com", None, type=UserType.SERVICE_ACCOUNT)
+
+        response = self.client.post("/api/organizations/@current/invites/", {"target_email": "deploys@example.com"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "not_human")
         self.assertEqual(OrganizationInvite.objects.count(), 0)
 
     def test_user_join_with_default_role(self):
@@ -1726,7 +1757,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 class TestOnboardingDelegationInviteAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         # Delegation grants ADMIN-level access on accept; the caller must themselves hold ADMIN+.
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
@@ -1962,7 +1993,7 @@ class TestOnboardingSkipAPI(APIBaseTest):
 class TestDelegationCancellationUnsuppressesRedirect(APIBaseTest):
     def setUp(self):
         super().setUp()
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
@@ -1991,7 +2022,7 @@ class TestDelegationCancellationUnsuppressesRedirect(APIBaseTest):
 class TestOnboardingDelegationStateTransitionTable(APIBaseTest):
     def setUp(self):
         super().setUp()
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 

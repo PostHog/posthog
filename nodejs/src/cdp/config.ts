@@ -1,6 +1,9 @@
 import {
     KAFKA_APP_METRICS_2,
     KAFKA_CDP_EVENTS_DLQ,
+    KAFKA_CDP_INTAKE_DLQ,
+    KAFKA_CDP_INTAKE_TRANSACTIONAL_EMAIL,
+    KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK,
     KAFKA_CDP_SES_WEBHOOKS,
     KAFKA_EMAIL_STATUS,
     KAFKA_EVENTS_JSON,
@@ -9,11 +12,12 @@ import {
     KAFKA_MESSAGE_ASSETS,
     KAFKA_WAREHOUSE_SOURCE_WEBHOOKS,
 } from '~/common/config/kafka-topics'
-import { isDevEnv, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isHostedCloud, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
 
 import { ClickhouseConfig, getDefaultClickhouseConfig } from '../common/clickhouse-config'
 import {
     CdpProducerName,
+    MSK_CDP_INTAKE_PRODUCER,
     WAREHOUSE_PRODUCER,
     WARPSTREAM_CYCLOTRON_PRODUCER,
     WARPSTREAM_INGESTION_PRODUCER,
@@ -46,14 +50,21 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_RATE_LIMITER_REFILL_RATE: number
     CDP_RATE_LIMITER_TTL: number
     CDP_HOG_FILTERS_TELEMETRY_TEAMS: string
+    // 'true' requires the MMDB, 'false' disables it, empty uses the default of the CDP mode.
+    CDP_MMDB_ENABLED: string
     DISABLE_OPENTELEMETRY_TRACING: boolean
     CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_KIND: CyclotronJobQueueKind
     CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: CyclotronJobQueueSource
     CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: string
+    // Keys for sealed job state only, kept apart from ENCRYPTION_SALT_KEYS. Comma-separated, newest first. Whenever a key
+    // is set, transactional sends are sealed, and so is a webhook run with a sensitive step while it is on the intake topic.
+    CDP_SEALED_STATE_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
     CDP_LEGACY_EVENT_CONSUMER_TOPIC: string
     CDP_LEGACY_EVENT_CONSUMER_INCLUDE_WEBHOOKS: boolean
+    CDP_LEGACY_EVENT_CONSUMER_PLUGINS_SKIP_BY_TEAM_HEADER: boolean
+    CDP_LEGACY_EVENT_CONSUMER_WEBHOOKS_SKIP_BY_TEAM_HEADER: boolean
 
     CDP_EVENTS_CONSUMER_TOPIC: string
     CDP_EVENTS_CONSUMER_GROUP_ID: string
@@ -61,6 +72,14 @@ export type CdpConfig = ClickhouseConfig & {
     // cdp_events_unmatched_event_name_invoked stays at zero.
     CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
+    // How long the matcher holds an event batch to look it up together with the batches after it.
+    // 0 looks up every batch alone. It can only merge as many batches as CONSUMER_MAX_BACKGROUND_TASKS.
+    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: number
+    // Sends the conversion watcher and waiting run lookups of a batch as one statement instead of two.
+    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: boolean
+    // Sends the lookups as named prepared statements, so each connection plans them once. Through PgBouncer this
+    // needs max_prepared_statements above 0.
+    CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: boolean
 
     CDP_CYCLOTRON_BATCH_DELAY_MS: number
     CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: number
@@ -72,9 +91,22 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_COMPRESS_VM_STATE: boolean
     CDP_CYCLOTRON_USE_BULK_COPY_JOB: boolean
     CDP_CYCLOTRON_COMPRESS_KAFKA_DATA: boolean
+    CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: boolean
+    CDP_CYCLOTRON_RELEASE_WRITE_RETRY: boolean
+    CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: string
     // Off until Django emits `$workflow_step_resume`, or parked steps never wake.
     CDP_HOGFLOW_AWAITED_STEPS_ENABLED: boolean
     WORKFLOWS_SANDBOX_SENDER_ENABLED: boolean
+    SES_SANDBOX_CONFIGURATION_SET: string
+    SES_SANDBOX_TENANT_NAME: string
+    WORKFLOWS_SANDBOX_DAILY_TEAM_CAP: number
+    WORKFLOWS_SANDBOX_DAILY_RECIPIENT_CAP: number
+    WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST: string
+    WORKFLOWS_SANDBOX_CAPS_VALKEY_PORT: number
+    WORKFLOWS_SANDBOX_CAPS_VALKEY_PASSWORD: string
+    WORKFLOWS_SANDBOX_CAPS_VALKEY_TLS: boolean
+    WORKFLOWS_SANDBOX_EMAIL_TEST_URL: string
+    WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET: string
     // Comma-separated log sources, such as `hog_flow`, that also send their logs to the logs product. Empty sends none.
     CDP_INTERNAL_LOGS_SOURCES: string
     // Django produces cdp_internal_events to the cyclotron cluster; empty inherits the consumer default.
@@ -102,6 +134,26 @@ export type CdpConfig = ClickhouseConfig & {
     // Check the cdp_valkey_mirror_operations_total mismatch/failed counts for a feature before
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
+    // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
+    //   "off"     - no counting.
+    //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
+    //   "enforce" - a batch that crashed the worker MAX_ATTEMPTS times goes unprocessed to cdp_cyclotron_hogdlq.
+    // The hogdlq worker quarantines such a message in both shadow and enforce: it records a terminal failure and skips it.
+    CDP_BATCH_QUARANTINE_MODE: string
+    // A batch that crashed the worker this many times is poisoned.
+    CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: number
+    // Must outlive a crash loop with restart backoff, so a key that no success clears still goes away.
+    CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: number
+    // Every batch waits for the count, so a slow Valkey must not stall the consumer.
+    CDP_BATCH_QUARANTINE_VALKEY_TIMEOUT_MS: number
+    // A poisoned message flags only the partitions fetched with it, while a bad deploy or an outage that kills
+    // the worker flags nearly all of them. Past this many flagged partitions within the key TTL, the guard
+    // stops setting aside and the worker stalls, so the lag alerts page instead of the DLQ filling.
+    CDP_BATCH_QUARANTINE_MAX_FLAGGED_PARTITIONS: number
+    // A function with this many distinct invocations quarantined within the window shows up in the
+    // cdp_quarantined_functions gauge, which the on-call alert reads.
+    CDP_QUARANTINE_ESCALATION_THRESHOLD: number
+    CDP_QUARANTINE_ESCALATION_WINDOW_SECONDS: number
 
     SES_RATE_LIMITER_VALKEY_HOST: string
     SES_RATE_LIMITER_VALKEY_PORT: number
@@ -115,12 +167,12 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_FREQUENCY_CAP_VALKEY_PASSWORD: string
     CDP_FREQUENCY_CAP_VALKEY_TLS: boolean
 
-    // Valkey for caller-supplied idempotency keys, such as an `Idempotency-Key` header. When it is
-    // unset, each route decides what a request with a key does.
-    CDP_IDEMPOTENCY_VALKEY_HOST: string
-    CDP_IDEMPOTENCY_VALKEY_PORT: number
-    CDP_IDEMPOTENCY_VALKEY_PASSWORD: string
-    CDP_IDEMPOTENCY_VALKEY_TLS: boolean
+    // Valkey for the daily per-team byte budget of email attachment uploads. When it is unset, the upload route
+    // answers 503.
+    CDP_EMAIL_ATTACHMENTS_VALKEY_HOST: string
+    CDP_EMAIL_ATTACHMENTS_VALKEY_PORT: number
+    CDP_EMAIL_ATTACHMENTS_VALKEY_PASSWORD: string
+    CDP_EMAIL_ATTACHMENTS_VALKEY_TLS: boolean
 
     CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: number
     CDP_SES_RATE_LIMIT_CAPACITY: number
@@ -168,6 +220,15 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EVENTS_DLQ_PRODUCER: CdpProducerName
     CDP_SES_WEBHOOKS_TOPIC: string
     CDP_SES_WEBHOOKS_PRODUCER: CdpProducerName
+    CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC: string
+    CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: string
+    CDP_INTAKE_DLQ_TOPIC: string
+    CDP_INTAKE_DLQ_DRAIN: boolean
+    // An intake consumer's dead letters, on the cluster it reads from.
+    CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
+    // Per pod: batch email requests in flight. A batch over the cap gets 503 over_capacity.
+    CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: number
+    CDP_INTAKE_MSK_PRODUCER: CdpProducerName
     // Replay worker. Scaled to zero replicas; an operator scales it up to drain the topic.
     CDP_DLQ_REPLAY_TOPIC: string
 
@@ -188,6 +249,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated allowlist of SNS Topic ARNs the SES webhook accepts events from. Empty string
     // means no restriction (dev/test); production should set this to the workflow SES topic ARN(s).
     SES_ALLOWED_SNS_TOPIC_ARNS: string
+    SES_SANDBOX_ALLOWED_SNS_TOPIC_ARNS: string
+    SES_SANDBOX_FROM_ADDRESS: string
 
     // Consecutive soft bounces before an address is auto-suppressed. Tunable without a deploy.
     EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD: number
@@ -211,6 +274,10 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose tracked sends add ph_workflow_run=<invocation id> to links
     // on the sender's own domain, so a landing page visit can be joined to the email that led to it.
     CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: string
+    CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
+    // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.
+    CDP_EMAIL_TEXT_PART_TEAMS: string
+    CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
     CDP_EMAIL_ATTACHMENTS_S3_PREFIX: string
@@ -222,6 +289,9 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EMAIL_ATTACHMENTS_MAX_IN_FLIGHT: number
     CDP_EMAIL_ATTACHMENTS_MEMORY_BUDGET_FRACTION: number
     CDP_EMAIL_ATTACHMENTS_TEAMS: string
+    // Comma-separated team ids, or "*", whose code sends may set headers and tags. Every other team's send with them answers
+    // as an older pipeline would, so Django refuses the field instead of an old worker dropping it mid-deploy.
+    CDP_EMAIL_CALLER_FIELDS_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: number
     CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: string
 
@@ -267,6 +337,7 @@ export type CdpConfig = ClickhouseConfig & {
     // workflow step). Its own key: the Celery and Temporal workers mint it, no other tier does.
     // Same comma-separated rotation and fail-closed-when-empty semantics.
     WORKFLOWS_STEP_RESUME_JWT_SECRET: string
+    CDP_LIQUID_VALIDATE_JWT_SECRET: string
     // Scoped JWT keys verifying Django's transactional email sends. Its own key: only Django
     // mints it. Same comma-separated rotation and fail-closed-when-empty semantics.
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: string
@@ -286,6 +357,7 @@ export type CdpConfig = ClickhouseConfig & {
     WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRET: string
     // Scoped JWT keys signing the workflow engine's "Opt out of messages" calls to Django. Its own key, for the same reason.
     WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: string
+    WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET: string
     CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: number
     CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: number
     CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: number
@@ -333,19 +405,26 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_RATE_LIMITER_REFILL_RATE: 100,
         CDP_RATE_LIMITER_TTL: 60 * 60 * 24,
         CDP_HOG_FILTERS_TELEMETRY_TEAMS: '',
+        CDP_MMDB_ENABLED: '',
         DISABLE_OPENTELEMETRY_TRACING: false,
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_KIND: 'hog',
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+        CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
         CDP_LEGACY_EVENT_CONSUMER_INCLUDE_WEBHOOKS: false,
+        CDP_LEGACY_EVENT_CONSUMER_PLUGINS_SKIP_BY_TEAM_HEADER: false,
+        CDP_LEGACY_EVENT_CONSUMER_WEBHOOKS_SKIP_BY_TEAM_HEADER: false,
 
         CDP_EVENTS_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
         CDP_EVENTS_CONSUMER_GROUP_ID: 'cdp-processed-events-consumer',
         CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
+        CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
+        CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: false,
+        CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: false,
 
         CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
         CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,
@@ -357,8 +436,21 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_COMPRESS_VM_STATE: isProdEnv() ? false : true,
         CDP_CYCLOTRON_USE_BULK_COPY_JOB: isProdEnv() ? false : true,
         CDP_CYCLOTRON_COMPRESS_KAFKA_DATA: true,
+        CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
+        CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+        CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
         CDP_HOGFLOW_AWAITED_STEPS_ENABLED: isProdEnv() ? false : true,
         WORKFLOWS_SANDBOX_SENDER_ENABLED: false,
+        SES_SANDBOX_CONFIGURATION_SET: '',
+        SES_SANDBOX_TENANT_NAME: '',
+        WORKFLOWS_SANDBOX_DAILY_TEAM_CAP: 0,
+        WORKFLOWS_SANDBOX_DAILY_RECIPIENT_CAP: 0,
+        WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST: '',
+        WORKFLOWS_SANDBOX_CAPS_VALKEY_PORT: 6379,
+        WORKFLOWS_SANDBOX_CAPS_VALKEY_PASSWORD: '',
+        WORKFLOWS_SANDBOX_CAPS_VALKEY_TLS: false,
+        WORKFLOWS_SANDBOX_EMAIL_TEST_URL: '',
+        WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET: '',
         CDP_INTERNAL_LOGS_SOURCES: '',
         CDP_INTERNAL_EVENTS_CONSUMER_METADATA_BROKER_LIST: '',
         CDP_REDIS_HOST: '127.0.0.1',
@@ -376,6 +468,13 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_READER_PORT: 6379,
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
+        CDP_BATCH_QUARANTINE_MODE: 'off',
+        CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
+        CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,
+        CDP_BATCH_QUARANTINE_VALKEY_TIMEOUT_MS: 500,
+        CDP_BATCH_QUARANTINE_MAX_FLAGGED_PARTITIONS: 32,
+        CDP_QUARANTINE_ESCALATION_THRESHOLD: 3,
+        CDP_QUARANTINE_ESCALATION_WINDOW_SECONDS: 60 * 60,
 
         // Dev points at the compose stack's Valkey (same instance as CDP_VALKEY) so the SES gate,
         // per-workflow email rate limits, and the MX-validation cache are exercisable locally.
@@ -389,10 +488,10 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_FREQUENCY_CAP_VALKEY_PASSWORD: '',
         CDP_FREQUENCY_CAP_VALKEY_TLS: false,
 
-        CDP_IDEMPOTENCY_VALKEY_HOST: isTestEnv() || isDevEnv() ? '127.0.0.1' : '',
-        CDP_IDEMPOTENCY_VALKEY_PORT: isTestEnv() || isDevEnv() ? 6390 : 6379,
-        CDP_IDEMPOTENCY_VALKEY_PASSWORD: '',
-        CDP_IDEMPOTENCY_VALKEY_TLS: false,
+        CDP_EMAIL_ATTACHMENTS_VALKEY_HOST: isTestEnv() || isDevEnv() ? '127.0.0.1' : '',
+        CDP_EMAIL_ATTACHMENTS_VALKEY_PORT: isTestEnv() || isDevEnv() ? 6390 : 6379,
+        CDP_EMAIL_ATTACHMENTS_VALKEY_PASSWORD: '',
+        CDP_EMAIL_ATTACHMENTS_VALKEY_TLS: false,
 
         CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: 100,
         CDP_SES_RATE_LIMIT_CAPACITY: 50,
@@ -442,6 +541,13 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_DLQ_PRODUCER: WARPSTREAM_CYCLOTRON_PRODUCER,
         CDP_SES_WEBHOOKS_TOPIC: KAFKA_CDP_SES_WEBHOOKS,
         CDP_SES_WEBHOOKS_PRODUCER: WARPSTREAM_CYCLOTRON_PRODUCER,
+        CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC: KAFKA_CDP_INTAKE_TRANSACTIONAL_EMAIL,
+        CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK,
+        CDP_INTAKE_DLQ_TOPIC: KAFKA_CDP_INTAKE_DLQ,
+        CDP_INTAKE_DLQ_DRAIN: false,
+        CDP_INTAKE_DLQ_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
+        CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 8,
+        CDP_INTAKE_MSK_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_DLQ_REPLAY_TOPIC: KAFKA_CDP_EVENTS_DLQ,
 
         CDP_EMAIL_TRACKING_URL: 'http://localhost:8010',
@@ -462,6 +568,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         SES_TRACKED_CONFIGURATION_SET: 'posthog-messaging',
         SES_UNTRACKED_CONFIGURATION_SET: 'posthog-messaging-untracked',
         SES_ALLOWED_SNS_TOPIC_ARNS: '',
+        SES_SANDBOX_ALLOWED_SNS_TOPIC_ARNS: '',
+        SES_SANDBOX_FROM_ADDRESS: '',
         EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD: 5,
         EMAIL_SUPPRESSION_GLOBAL_HARD_BOUNCE_ENFORCE: false,
 
@@ -471,6 +579,9 @@ export function getDefaultCdpConfig(): CdpConfig {
         EMAIL_TEAM_SENDING_CAP_DAILY_BY_TIER: '100,1000,3000,10000,30000,100000,300000,1000000',
         CDP_EMAIL_UTM_LINK_SCANNER_TEAMS: '',
         CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: '',
+        CDP_EMAIL_TEMPLATE_TAGS_TEAMS: '',
+        CDP_EMAIL_TEXT_PART_TEAMS: '',
+        CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',
         CDP_EMAIL_ATTACHMENTS_S3_REGION: 'us-east-1',
         CDP_EMAIL_ATTACHMENTS_S3_PREFIX: 'attachments',
@@ -482,6 +593,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_ATTACHMENTS_MAX_IN_FLIGHT: 4,
         CDP_EMAIL_ATTACHMENTS_MEMORY_BUDGET_FRACTION: 0.5,
         CDP_EMAIL_ATTACHMENTS_TEAMS: '',
+        CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: 50_000_000_000,
         CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: '',
 
@@ -523,6 +635,9 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_STEP_RESUME_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflows-step-resume-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
+        CDP_LIQUID_VALIDATE_JWT_SECRET:
+            (isTestEnv() || isDevEnv()) && !isHostedCloud() ? 'local-dev-cdp-liquid-validate-jwt' : '',
+        // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET:
             isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-email-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
@@ -537,6 +652,8 @@ export function getDefaultCdpConfig(): CdpConfig {
             isTestEnv() || isDevEnv() ? 'local-dev-workflow-add-to-static-cohort-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-message-opt-out-jwt' : '',
+        WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET:
+            isTestEnv() || isDevEnv() ? 'local-dev-workflow-slack-dm-team-member-jwt' : '',
         CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: 600,
         CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: 200,
         CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: 300,

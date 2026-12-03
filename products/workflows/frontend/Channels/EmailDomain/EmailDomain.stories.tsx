@@ -1,17 +1,18 @@
 import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 
 import { Meta, StoryObj } from '@storybook/react'
+import { fireEvent, within } from '@testing-library/dom'
 import { useActions } from 'kea'
 import { useEffect, useMemo } from 'react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { organizationLogic } from 'scenes/organizationLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
 
 import type { DataSuggestionApi } from '../../generated/api.schemas'
-import { FakeDnsHost, FakeEmailDomainBackend, FakeRecord } from './__mocks__/fakeEmailDomainBackend'
+import { FakeDnsHost, FakeEmailDomainBackend, FakeRecord, fakeImportProvider } from './__mocks__/fakeEmailDomainBackend'
 import { emailDomainAgentLogic } from './emailDomainAgentLogic'
+import { emailDomainAutoConfigureLogic } from './emailDomainAutoConfigureLogic'
 import { emailDomainManualSetupLogic } from './emailDomainManualSetupLogic'
 import { EmailDomainScene } from './EmailDomainScene'
 import { emailDomainStatusLogic } from './emailDomainStatusLogic'
@@ -78,6 +79,7 @@ const seededBackend = (
     const backend = new FakeEmailDomainBackend()
     backend.hostDnsAt('acme.com', host)
     backend.addSender({ email })
+    backend.importProviders = [fakeImportProvider('resend', 'Resend')]
     seed?.(backend)
     return backend
 }
@@ -132,7 +134,6 @@ const meta: Meta<DomainPageArgs> = {
     title: 'Scenes-App/Workflows/Email domain setup',
     parameters: {
         layout: 'fullscreen',
-        featureFlags: [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOMAIN_WIZARD],
         testOptions: { waitForLoadersToDisappear: true },
     },
     render: (args) => <DomainPage {...args} />,
@@ -161,6 +162,14 @@ export const SettingsCloudflareRecordsRevealed: Story = {
         host: 'cloudflare',
         stage: (_, id) => emailDomainManualSetupLogic.findMounted({ id })?.actions.revealRecords(),
     },
+}
+
+export const SettingsCloudflareWaiting: Story = {
+    args: {
+        host: 'cloudflare',
+        stage: (_, id) => emailDomainAutoConfigureLogic.findMounted({ id })?.actions.autoConfigureTabOpened(),
+    },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
 }
 
 export const SettingsRoute53: Story = { args: { host: 'route53' } }
@@ -219,6 +228,15 @@ export const VerifyingFailed: Story = {
 
 export const Ready: Story = { args: { host: 'cloudflare', seed: (backend) => backend.verifyDomain(DOMAIN) } }
 
+export const ReadyPreviousProviderPicked: Story = {
+    args: { host: 'cloudflare', seed: (backend) => backend.verifyDomain(DOMAIN) },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        fireEvent.click(await canvas.findByRole('button', { name: 'Resend' }))
+        await canvas.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+    },
+}
+
 export const ReadyLongDomain: Story = {
     args: {
         host: 'cloudflare',
@@ -244,8 +262,5 @@ export const AgentHandoff: Story = {
     args: {
         host: 'route53',
         stage: (_, id) => emailDomainAgentLogic.findMounted({ id })?.actions.openAgentModal(),
-    },
-    parameters: {
-        featureFlags: [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOMAIN_WIZARD, FEATURE_FLAGS.WORKFLOWS_EMAIL_DOMAIN_AGENT_SETUP],
     },
 }

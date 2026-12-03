@@ -1,3 +1,5 @@
+import time
+from copy import deepcopy
 from typing import Any
 
 from unittest.mock import MagicMock, patch
@@ -5,35 +7,127 @@ from unittest.mock import MagicMock, patch
 from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 
+import responses
 import posthoganalytics
 from parameterized import parameterized
 
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.ph_client import (
+    PH_US_API_KEY,
+    PH_US_HOST,
+    SYNC_SEND_MAX_RETRIES,
+    SYNC_SEND_TIMEOUT_SECONDS,
     ScopedCapture,
     default_before_send,
+    feature_enabled_or_false,
     get_client,
+    get_feature_flag_or_none,
     ph_scoped_capture,
+    redact_sensitive_url_segments,
     self_hosted_capture_reaches_posthog,
 )
+from posthog.tasks.ai_observability_usage_report import get_ph_client as get_ai_observability_usage_report_client
 
 
-class TestAILaneOptIn(SimpleTestCase):
-    def test_get_client_opts_into_ai_lane(self):
+class TestFullAICaptureOptIn(SimpleTestCase):
+    def test_get_client_opts_into_full_ai_capture(self):
         for region in ("US", "EU"):
             client = get_client(region, send=False, enable_local_evaluation=False)
-            self.assertTrue(client._use_ai_lane)
-            self.assertTrue(client._enable_multimodal_capture)
+            self.assertTrue(client.enable_full_ai_capture)
 
-    def test_module_attribute_opts_default_client_into_ai_lane(self):
-        self.assertTrue(posthoganalytics._use_ai_lane)
-        self.assertTrue(posthoganalytics._enable_multimodal_capture)
+    def test_module_attribute_opts_default_client_into_full_ai_capture(self):
+        self.assertTrue(posthoganalytics.enable_full_ai_capture)
         client = posthoganalytics.setup()
-        self.assertTrue(client._use_ai_lane)
-        self.assertTrue(client._enable_multimodal_capture)
+        self.assertTrue(client.enable_full_ai_capture)
+
+
+class TestSyncSendAttempts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "client_built_with_the_shared_setting",
+                lambda: posthoganalytics.Posthog(
+                    PH_US_API_KEY,
+                    sync_mode=True,
+                    max_retries=SYNC_SEND_MAX_RETRIES,
+                    timeout=SYNC_SEND_TIMEOUT_SECONDS,
+                ),
+            ),
+            ("ai_observability_usage_report_client", get_ai_observability_usage_report_client),
+        ]
+    )
+    @responses.activate
+    def test_a_failed_sync_send_is_retried_once_on_the_short_timeout(self, _name: str, build_client: Any) -> None:
+        responses.post(f"{PH_US_HOST}/i/v1/analytics/events", status=503, json={"error": "unavailable"})
+
+        with patch("posthoganalytics.capture_send.time.sleep"):
+            event_uuid = build_client().capture("usage report sent", distinct_id="org-1")
+
+        self.assertIsNone(event_uuid)
+        self.assertEqual(
+            [call.request.req_kwargs["timeout"] for call in responses.calls],
+            [SYNC_SEND_TIMEOUT_SECONDS, SYNC_SEND_TIMEOUT_SECONDS],
+        )
 
 
 class TestPrivateScoutCapture(SimpleTestCase):
+    @parameterized.expand([("default", None), ("US", "US"), ("EU", "EU")])
+    def test_sql_query_filters_are_not_captured(self, _name: str, region: str | None) -> None:
+        query: dict[str, Any] = {
+            "kind": "DataVisualizationNode",
+            "source": {
+                "kind": "HogQLQuery",
+                "query": "SELECT count() FROM events WHERE {filters}",
+                "filters": {"properties": [{"key": "email", "value": ["private@example.com"]}]},
+            },
+        }
+        original = deepcopy(query)
+        client = (
+            get_client(region, send=False, disabled=False, enable_local_evaluation=False)
+            if region
+            else posthoganalytics.Client(
+                "test-key",
+                send=False,
+                enable_local_evaluation=False,
+                before_send=default_before_send(private_scout_capture=False, self_hosted=False),
+            )
+        )
+        assert client is not None
+        messages = []
+        before_send = client.before_send
+
+        def record(message):
+            result = before_send(message)
+            if result is not None:
+                messages.append(result)
+            return result
+
+        client.before_send = record
+        try:
+            for event, query_key, event_query in (
+                ("query executed", "query", query),
+                ("query execution failed", "query", query),
+                ("query duplicate found", "query_json", query["source"]),
+                ("$exception", "query", query),
+                ("$exception", "query_json", query["source"]),
+            ):
+                captured = client.capture(event, distinct_id="synthetic", properties={query_key: event_query})
+                if event == "$exception":
+                    self.assertIsNone(captured)
+                    continue
+                assert captured is not None
+                captured_query = messages[-1]["properties"][query_key]
+                captured_source = captured_query.get("source", captured_query)
+                self.assertNotIn("filters", captured_source)
+                self.assertEqual(captured_source["query"], query["source"]["query"])
+            self.assertEqual(query, original)
+            with tags_context(query=query):
+                self.assertIsNone(client.capture("$exception", distinct_id="synthetic"))
+            with tags_context(query=None):
+                self.assertIsNotNone(client.capture("$exception", distinct_id="synthetic"))
+        finally:
+            client.shutdown()
+
     def test_module_filter_matches_deployment_setting(self) -> None:
         with patch.multiple(
             posthoganalytics,
@@ -289,3 +383,146 @@ class TestGetClientTestGuard(SimpleTestCase):
 
     def test_unknown_region_returns_nothing(self) -> None:
         self.assertIsNone(get_client(region="MARS"))
+
+
+class TestPersistedFeatureFlags(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (f"{helper.__name__}_{name}", helper, cloud_deployment, persisted, expected)
+            for helper in (feature_enabled_or_false, get_feature_flag_or_none)
+            for name, cloud_deployment, persisted, expected in [
+                ("persisted_on_self_hosted", None, ["today-rail-nav"], True),
+                ("persisted_on_cloud", "US", ["today-rail-nav"], False),
+                ("not_persisted_on_self_hosted", None, ["other-flag"], False),
+            ]
+        ]
+    )
+    def test_persisted_flags_are_on_only_for_self_hosted(
+        self, _name: str, helper: Any, cloud_deployment: str | None, persisted: list[str], expected: bool
+    ) -> None:
+        with (
+            override_settings(CLOUD_DEPLOYMENT=cloud_deployment, PERSISTED_FEATURE_FLAGS=persisted),
+            patch("posthoganalytics.feature_enabled", return_value=False),
+            patch("posthoganalytics.get_feature_flag", return_value=False),
+        ):
+            self.assertEqual(helper("today-rail-nav", "user-1"), expected)
+
+
+USER_UUID = "0190f1a2-3b4c-7d5e-8f60-718293a4b5c6"
+INVITE_ID = "0190f1a2-9c8b-7a69-8584-736251403f2e"
+RESET_TOKEN = "cxmplq-0123456789abcdef0123456789abcdef"
+
+
+class TestSensitiveUrlRedaction(SimpleTestCase):
+    @parameterized.expand([("cloud", False), ("self_hosted", True)])
+    def test_default_before_send_redacts_sensitive_url_segments(self, _name: str, self_hosted: bool) -> None:
+        before_send = default_before_send(private_scout_capture=False, self_hosted=self_hosted)
+        message = {
+            "event": "user signed up",
+            "distinct_id": "synthetic",
+            "properties": {
+                "$current_url": f"https://us.posthog.com/api/signup/{INVITE_ID}/",
+                "$request_path": f"/api/signup/{INVITE_ID}/",
+                "http_referer": f"https://us.posthog.com/reset/{USER_UUID}/{RESET_TOKEN}",
+                "nested": {"urls": [f"/api/reset_2fa/{USER_UUID}/?token={RESET_TOKEN}"]},
+                "social_login": f"/login/google-oauth2/?invite_id={INVITE_ID}",
+                "long_query": f"/api/reset/{USER_UUID}/?x={'a' * 300}&token={RESET_TOKEN}",
+                "kept": 1,
+            },
+        }
+
+        result = before_send(message)
+
+        assert result is not None
+        self.assertEqual(
+            result["properties"],
+            {
+                "$current_url": "https://us.posthog.com/api/signup/:id/",
+                "$request_path": "/api/signup/:id/",
+                "http_referer": f"https://us.posthog.com/reset/{USER_UUID}/:token",
+                "nested": {"urls": [f"/api/reset_2fa/{USER_UUID}/?token=:token"]},
+                "social_login": "/login/google-oauth2/?invite_id=:id",
+                "long_query": f"/api/reset/{USER_UUID}/?x={'a' * 300}&token=:token",
+                "kept": 1,
+            },
+        )
+
+    def test_default_before_send_keeps_other_urls(self) -> None:
+        before_send = default_before_send(private_scout_capture=False, self_hosted=False)
+        properties = {
+            "$current_url": "https://us.posthog.com/api/signup/precheck",
+            "$request_path": f"/verify_email/{USER_UUID}",
+        }
+
+        result = before_send({"event": "query executed", "properties": dict(properties)})
+
+        assert result is not None
+        self.assertEqual(result["properties"], properties)
+
+    def test_message_without_sensitive_urls_is_not_copied(self) -> None:
+        message = {
+            "event": "query executed",
+            "properties": {"$current_url": "https://us.posthog.com/project/1", "nested": {"urls": ["/signup"]}},
+        }
+
+        self.assertIs(redact_sensitive_url_segments(message), message)
+
+    def test_long_text_without_a_token_is_scanned_in_linear_time(self) -> None:
+        text = f"/reset/{USER_UUID}/?next=" * 20_000
+        message = {"event": "$exception", "properties": {"token": text}}
+
+        start = time.monotonic()
+        result = redact_sensitive_url_segments(message)
+
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertIs(result, message)
+
+    def test_request_context_is_redacted(self) -> None:
+        client = posthoganalytics.Client(
+            "test-key",
+            send=False,
+            enable_local_evaluation=False,
+            before_send=default_before_send(private_scout_capture=False, self_hosted=False),
+        )
+        messages = []
+        before_send = client.before_send
+
+        def record(message):
+            result = before_send(message)
+            if result is not None:
+                messages.append(result)
+            return result
+
+        client.before_send = record
+        try:
+            with posthoganalytics.new_context(capture_exceptions=False):
+                posthoganalytics.tag("$current_url", f"https://us.posthog.com/api/signup/{INVITE_ID}/")
+                client.capture("user joined organization", distinct_id="synthetic")
+        finally:
+            client.shutdown()
+
+        self.assertEqual(messages[0]["properties"]["$current_url"], "https://us.posthog.com/api/signup/:id/")
+
+    @override_settings(CLOUD_DEPLOYMENT="US", SCOUT_LIVE_TRIALS_PRIVATE_CAPTURE=False)
+    def test_scoped_capture_is_redacted(self) -> None:
+        client = get_client("US", send=False, disabled=False, enable_local_evaluation=False)
+        assert client is not None
+        capture_filter = client.before_send
+        messages: list[dict[str, Any]] = []
+
+        def record(message: dict[str, Any]) -> dict[str, Any] | None:
+            result = capture_filter(message)
+            if result is not None:
+                messages.append(result)
+            return result
+
+        client.before_send = record
+        with patch("posthog.ph_client.get_client", return_value=client):
+            with ph_scoped_capture() as capture:
+                capture(
+                    distinct_id="synthetic",
+                    event="heatmap prewarm wasted",
+                    properties={"url": f"https://us.posthog.com/reset/{USER_UUID}/{RESET_TOKEN}"},
+                )
+
+        self.assertEqual(messages[0]["properties"]["url"], f"https://us.posthog.com/reset/{USER_UUID}/:token")

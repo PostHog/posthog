@@ -8,6 +8,7 @@ import { Scene } from 'scenes/sceneTypes'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import { DashboardMode } from '~/types'
 
@@ -83,6 +84,7 @@ export function DashboardHeader({
 
             <SceneTitleSection
                 name={dashboard?.name}
+                nameAction={<TodayFileScenePinButton pane="analytics" dataAttrKey="dashboard" />}
                 description={dashboard?.description}
                 resourceType={{
                     type: sceneConfigurations[Scene.Dashboard].iconType || 'default_icon_type',

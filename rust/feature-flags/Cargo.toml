@@ -19,6 +19,7 @@ chrono = { workspace = true, features = ["serde"] }
 chrono-tz = { workspace = true }
 clap = { workspace = true, optional = true }
 common-cookieless = { path = "../common/cookieless" }
+common-log-redaction = { path = "../common/log-redaction" }
 common-database = { path = "../common/database" }
 common-kafka = { path = "../common/kafka", optional = true }
 common-redis = { path = "../common/redis" }
@@ -122,6 +123,7 @@ assert-json-diff = { workspace = true }
 common-s3 = { path = "../common/s3", features = ["mock-client"] }
 reqwest = { workspace = true }
 tempfile = "3"
+testcontainers = { workspace = true }
 test-case = "3.3.1"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-util = { workspace = true }

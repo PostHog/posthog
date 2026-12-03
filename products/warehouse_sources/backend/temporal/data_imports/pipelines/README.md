@@ -76,7 +76,7 @@ Gated by the `warehouse-multi-destination` flag, evaluated once in `create_exter
 - **Billing** multiplies the run's rows by the number of destinations it snapshotted (`billable_destination_multiplier`). Runs that predate destinations carry an empty list and bill as one.
 - **Falling behind** is bounded by queue retention, not by patience: past that the staged parquet is gone and the run must be re-extracted. Alert on `oldest_eligible_age_seconds`.
 
-Writers live in `destinations_load/writers/` and are resolved by type from a registry, so the consumer never names a destination type. Only Postgres ships today; it runs on batch exports' `PostgreSQLClient`.
+Writers live in `destinations_load/writers/` and are resolved by type from a registry, so the consumer never names a destination type. Postgres, Redshift, Snowflake, Databricks, S3, BigQuery, Azure Blob and MotherDuck ship today (`destinations_load/builtin_writers.py`). Most run on batch exports' destination clients. MotherDuck has no batch export, so its writer uses the `duckdb` connection helpers of the MotherDuck source.
 
 CDC is excluded for now: the source setup flow does not offer destinations for CDC tables.
 
@@ -91,6 +91,39 @@ CDC is excluded for now: the source setup flow does not offer destinations for C
 | Chunk sinks (CDP, person properties) | `core/sinks.py`, `core/cdp_producer.py`, `core/person_property_row_sink.py`                                    | Gated taps on the write loop, one `stage_chunk` call per chunk (see `ChunkSink`). Downstream: `dwh-cdp-producer-job` produces staged chunks to Kafka for HogFunctions/HogFlows; `sync-warehouse-person-properties` plus `run_person_property_update_consumer` upsert person properties.                                                                             |
 | Post-import steps                    | `../post_import_job.py`, children under `../workflow_activities/`                                              | Step 7. Started by whoever finalizes the run (step 6); gates are resolved once in its resolve activity, then the workflow is a loop over recorded step keys.                                                                                                                                                                                                        |
 | Repartition                          | `core/repartition.py`, `core/repartition_controller.py`, `../workflow_activities/repartition_table.py`         | Detection is a `POST_LOAD_STEPS` entry (flags oversized partitions); execution is `maybe_repartition_table_activity`, pre-extraction on the next run while the lock is held.                                                                                                                                                                                        |
+
+## How the loader writes a batch
+
+`pipeline_v3/load/processor.py` only sets the order of the steps of one write.
+Each step is a call to the module in `pipeline_v3/load/` that owns that concern.
+
+```mermaid
+flowchart TD
+    entry["process_message / process_messages<br/>processor.py"] --> set["BatchSet: one batch, or a coalesced set<br/>batch_set.py"]
+    set --> route{"Route"}
+    route -- "external destinations only" --> deliverOnly["Deliver, then complete the job"]
+    route -- "attempt that a later attempt replaced" --> skip["Skip the batch, or decline the set"]
+    route --> idem["Idempotency check<br/>idempotency.py"]
+    idem --> deliver["Deliver to every destination<br/>destinations_load/delivery.py"]
+    deliver -- "already in the table" --> postOnly["Post-load only, then complete the run<br/>run_completion.py"]
+    deliver --> prepare["Prepare the table: append restore, replace scope<br/>append_rollback.py, replace_rows.py"]
+    prepare --> read["Read the rows, open the table<br/>batch_set.py"]
+    read --> transforms
+    subgraph transforms ["ROW_TRANSFORMS, in order (row_transforms.py)"]
+        direction LR
+        partition["Partition"] --> enrich["CdcEnrich<br/>cdc_rows.py"] --> resolve["CdcResolve<br/>cdc_rows.py"] --> evolve["SchemaEvolve"]
+    end
+    transforms --> write["Plan, dedupe and write<br/>batch_write.py"]
+    write --> mark["Mark the batch processed<br/>idempotency.py"]
+    mark --> partial["Partial data loading<br/>partial_loading.py"]
+    partial --> complete["Rebuild compaction, loaded-prefix watermark, complete each finished run<br/>rebuild_compaction.py, cursor_promotion.py, run_completion.py"]
+    complete --> retain["Keep the table handle for the next batch<br/>table_handles.py"]
+```
+
+- Every step reads one `BatchContext` (`batch_steps.py`): the batches, the job, the schema, the table ref, the step timer and the lease. `BatchContext.step()` checks the lease before a step with a lasting side effect, reports the phase, and times the step.
+- The context holds no Arrow rows. The orchestrator keeps the rows in one local variable and rebinds it after each transform and after the dedupe. So the rows that a step replaced are freed at once, and the upsert holds one copy of the batch.
+- A row transform implements `RowTransform`: `applies()` and `apply()`. It reads the rows and a read-only view of the table, and it does not write to the app database. It returns what the schema must record (the partitioning used), and the orchestrator records it. The comment on `ROW_TRANSFORMS` says which order each transform needs.
+- A run completes in `run_completion.py`: post-load, the job status, the lock release and the webhook file cleanup. `cursor_promotion.py` moves the watermark, and `completion_triggers.py` starts the DuckLake registration and post-import workflows.
 
 ## The shared kernel
 

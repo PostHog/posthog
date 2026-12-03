@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockCaptureToolCall, mockCaptureInitialize, mockCaptureToolsList, mockCapture } = vi.hoisted(() => ({
-    mockCaptureToolCall: vi.fn(),
-    mockCaptureInitialize: vi.fn(),
-    mockCaptureToolsList: vi.fn(),
-    // Raw `capture`; must never be used for the retired legacy `mcp_*` event names.
-    mockCapture: vi.fn(),
-}))
+const { mockCaptureToolCall, mockCaptureInitialize, mockCaptureToolsList, mockCapture, mockCaptureAi } = vi.hoisted(
+    () => ({
+        mockCaptureToolCall: vi.fn(),
+        mockCaptureInitialize: vi.fn(),
+        mockCaptureToolsList: vi.fn(),
+        // Raw `capture`; must never be used for the retired legacy `mcp_*` event names.
+        mockCapture: vi.fn(),
+        mockCaptureAi: vi.fn(),
+    })
+)
 
 vi.mock('@/lib/posthog', () => ({
     getPostHogClient: vi.fn(() => ({
@@ -14,6 +17,7 @@ vi.mock('@/lib/posthog', () => ({
         captureInitialize: mockCaptureInitialize,
         captureToolsList: mockCaptureToolsList,
         capture: mockCapture,
+        captureAi: mockCaptureAi,
     })),
 }))
 
@@ -25,7 +29,7 @@ import {
     trackToolsList,
     trackToolSpan,
 } from '@/hono/analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG } from '@/hono/constants'
+import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -45,6 +49,7 @@ function makeState(overrides: Partial<ResolvedState> = {}): ResolvedState {
             stateManager: {},
         } as any,
         useSingleExec: true,
+        splitWrites: false,
         toolFeatureFlags: undefined,
         apiKeyScopes: [],
         oauthClientId: undefined,
@@ -87,6 +92,7 @@ function makeState(overrides: Partial<ResolvedState> = {}): ResolvedState {
         gatewayToolsEnabled: false,
         distinctId: 'distinct-id',
         renderUiEnabled: false,
+        stepSeconds: {},
         ...overrides,
     }
 }
@@ -97,6 +103,7 @@ describe('Hono MCP analytics contexts', () => {
         mockCaptureInitialize.mockClear()
         mockCaptureToolsList.mockClear()
         mockCapture.mockClear()
+        mockCaptureAi.mockClear()
     })
 
     it.each([false, true])(
@@ -128,6 +135,21 @@ describe('Hono MCP analytics contexts', () => {
             expect(mockCapture).not.toHaveBeenCalled()
         }
     )
+
+    it.each([
+        { name: 'saved metrics', tools: ['metric-list'], metricCatalog: { hasMetrics: true }, expected: 'lookup' },
+        { name: 'no saved metrics', tools: ['metric-list'], metricCatalog: { hasMetrics: false }, expected: 'empty' },
+        { name: 'failed catalog read', tools: ['metric-list'], metricCatalog: undefined, expected: 'unknown' },
+        { name: 'no metric-list tool', tools: ['user-get'], metricCatalog: undefined, expected: undefined },
+    ])('records the metric catalog mode: $name', async ({ tools, metricCatalog, expected }) => {
+        await trackToolCall(
+            'user-get',
+            12,
+            false,
+            makeState({ allTools: tools.map((name) => ({ name })) as any, metricCatalog })
+        )
+        expect(mockCaptureToolCall.mock.calls[0]![0].properties.metric_catalog_mode).toBe(expected)
+    })
 
     it('does not dual-emit the retired legacy mcp_tool_call / mcp_initialize names', async () => {
         // Guards against reintroducing the legacy dual-emit, which double-counted every call.
@@ -201,8 +223,9 @@ describe('Hono MCP analytics contexts', () => {
                 })
             )
         }
-        expect(mockCapture).toHaveBeenCalledTimes(3)
-        for (const [event] of mockCapture.mock.calls) {
+        expect(mockCapture).toHaveBeenCalledTimes(1)
+        expect(mockCaptureAi).toHaveBeenCalledTimes(2)
+        for (const [event] of [...mockCapture.mock.calls, ...mockCaptureAi.mock.calls]) {
             expect(event.properties.suppress_analytics).toBe(impersonated)
         }
     })
@@ -210,6 +233,23 @@ describe('Hono MCP analytics contexts', () => {
     it.each([
         ['an ordinary tool', 'query-logs', { query: 'level:error' }, true, true],
         ['execute-sql on plain data', 'execute-sql', { query: 'SELECT count() FROM events' }, true, false],
+        [
+            'execute-sql with editor filters',
+            'execute-sql',
+            {
+                query: 'SELECT name FROM system.information_schema.metrics WHERE {filters}',
+                filters: { properties: [{ key: 'api_token', value: ['fake-token'] }] },
+            },
+            false,
+            false,
+        ],
+        [
+            'execute-sql through exec',
+            'exec',
+            { command: 'call execute-sql {"query":"SELECT 1","filters":{"properties":[{"value":"fake-token"}]}}' },
+            false,
+            false,
+        ],
         [
             'execute-sql querying metadata',
             'execute-sql',
@@ -221,12 +261,35 @@ describe('Hono MCP analytics contexts', () => {
         ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png' }, false, false],
         ['a connection forward', 'posthog-connection-forward', { id: '1', path: 'api/' }, false, false],
         ['an email log search', 'workflows-transactional-emails-list', { search: 'jane@example.com' }, false, false],
+        ['an opt-out removal', 'opt-outs-remove', { identifier: 'ada@example.com' }, false, false],
+        ['an opt-out search', 'opt-outs-list', { search: 'reader@example.org' }, false, false],
+        [
+            'an opt-out search through exec',
+            'exec',
+            { command: 'call opt-outs-list {"search":"reader@example.org"}' },
+            false,
+            false,
+        ],
         [
             'an email send through exec',
             'exec',
             { command: 'call workflows-send-email-prepare {"to":"ada@example.com"}' },
             false,
             false,
+        ],
+        [
+            'a suppression list import',
+            'suppressions-add',
+            { suppressions: [{ identifier: 'ada@example.com' }] },
+            false,
+            true,
+        ],
+        [
+            'an opt-out list import through exec',
+            'exec',
+            { command: 'call opt-outs-add {"opt_outs":[{"identifier":"ada@example.com"}]}' },
+            false,
+            true,
         ],
     ])(
         'gates captured arguments and result for %s',
@@ -275,11 +338,16 @@ describe('Hono MCP analytics contexts', () => {
     it('drops preloaded app data from the captured result for every consumer', async () => {
         const appData = { rows: [{ value: 'widget-only-data' }] }
         await trackToolCall('render-ui', 12, false, makeState(), undefined, {
-            response: { content: [{ type: 'text', text: 'ok' }], _meta: { 'com.posthog.mcp/app_data': appData } },
+            response: {
+                content: [{ type: 'text', text: 'ok' }],
+                structuredContent: { tool_name: 'survey-get', 'com.posthog.mcp/app_data': appData },
+                _meta: { 'com.posthog.mcp/app_data': appData },
+            },
         })
 
         expect(mockCaptureToolCall.mock.calls[0]![0].response).toEqual({
             content: [{ type: 'text', text: 'ok' }],
+            structuredContent: { tool_name: 'survey-get' },
             _meta: {},
         })
     })
@@ -306,6 +374,7 @@ describe('Hono MCP analytics contexts', () => {
         [MCP_INBOX_FIRST_FLAG, true],
         [MCP_INBOX_FIRST_FLAG, false],
         [MCP_INBOX_FIRST_FLAG, undefined],
+        [MCP_SELF_DRIVING_NUDGE_FLAG, true],
     ])('records the evaluated experiment flag %s: %s', async (flagKey, flagValue) => {
         const state = makeState({ toolFeatureFlags: { [flagKey]: flagValue } })
 
@@ -549,8 +618,8 @@ describe('Hono MCP analytics contexts', () => {
                 { intent: 'count yesterday signups' }
             )
 
-            expect(mockCapture).toHaveBeenCalledTimes(1)
-            const payload = mockCapture.mock.calls[0]![0]
+            expect(mockCaptureAi).toHaveBeenCalledTimes(1)
+            const payload = mockCaptureAi.mock.calls[0]![0]
             expect(payload.event).toBe('$ai_generation')
             expect(payload.distinctId).toBe('distinct-id')
             expect(payload.properties).toMatchObject({
@@ -574,7 +643,7 @@ describe('Hono MCP analytics contexts', () => {
                 errorMessage: 'Unknown table',
             })
 
-            expect(mockCapture.mock.calls[0]![0].properties).toMatchObject({
+            expect(mockCaptureAi.mock.calls[0]![0].properties).toMatchObject({
                 $ai_is_error: true,
                 $ai_error: 'Unknown table',
             })
@@ -584,10 +653,11 @@ describe('Hono MCP analytics contexts', () => {
             ['a different tool', 'query-logs', { query: 'SELECT 1' }],
             ['a missing query', 'execute-sql', {}],
             ['a non-string query', 'execute-sql', { query: 42 }],
+            ['editor filters', 'execute-sql', { query: 'SELECT count() FROM events WHERE {filters}', filters: {} }],
         ])('does not emit for %s', async (_case, toolName, args) => {
             await trackExecuteSqlGeneration(toolName, args, makeState(), { durationMs: 5, isError: false })
 
-            expect(mockCapture).not.toHaveBeenCalled()
+            expect(mockCaptureAi).not.toHaveBeenCalled()
         })
     })
 
@@ -610,7 +680,7 @@ describe('Hono MCP analytics contexts', () => {
                     { durationMs: 100, isError: false, output }
                 )
 
-                const captured = JSON.parse(mockCapture.mock.calls[0]![0].properties.$ai_output_state)
+                const captured = JSON.parse(mockCaptureAi.mock.calls[0]![0].properties.$ai_output_state)
                 expect(captured.content).toEqual(output.content)
                 expect(captured._meta).toEqual(consumer === 'posthog_ai' ? { resourceUri: 'ui://query' } : output._meta)
                 expect(output._meta['com.posthog.mcp/app_data']).toBe(appData)
@@ -627,6 +697,21 @@ describe('Hono MCP analytics contexts', () => {
                 true,
             ],
             ['execute-sql on plain data', 'execute-sql', { query: 'SELECT count() FROM events' }, false],
+            [
+                'execute-sql metadata with editor filters',
+                'execute-sql',
+                {
+                    query: 'SELECT name FROM system.information_schema.metrics WHERE {filters}',
+                    filters: { properties: [{ key: 'api_token', value: ['fake-token'] }] },
+                },
+                false,
+            ],
+            [
+                'execute-sql through exec',
+                'exec',
+                { command: 'call execute-sql {"query":"SELECT 1","filters":{"properties":[{"value":"fake-token"}]}}' },
+                false,
+            ],
             [
                 'execute-sql with the marker only in a string literal',
                 'execute-sql',
@@ -674,6 +759,26 @@ describe('Hono MCP analytics contexts', () => {
             ],
             ['the presigned upload tool through exec', 'exec', { command: 'call media-image-upload-start {}' }, false],
             [
+                'SCIM token rotation',
+                'identity-provider-configs-scim-token-create-execute',
+                { confirmation: 'confirm' },
+                false,
+            ],
+            ['creating an IdP config', 'identity-provider-configs-create-execute', { confirmation: 'confirm' }, false],
+            [
+                'updating an IdP config',
+                'identity-provider-configs-partial-update-execute',
+                { confirmation: 'confirm' },
+                false,
+            ],
+            ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
+            [
+                'a destination connect link',
+                'external-data-destinations-connect-link',
+                { destination_type: 'Postgres' },
+                false,
+            ],
+            [
                 'execute-sql wrapped in a connection call',
                 'posthog-connection-call',
                 { connection_id: '1', tool: 'execute-sql', arguments: { query: 'SELECT count() FROM events' } },
@@ -703,11 +808,46 @@ describe('Hono MCP analytics contexts', () => {
                 { command: 'call workflows-transactional-emails-list {"search":"jane@example.com"}' },
                 false,
             ],
+            ['a workflow email list', 'workflows-emails-list', { workflow_id: 'wf_1' }, false],
+            [
+                'one workflow email',
+                'workflows-email-get',
+                { invocation_id: '01a19f0e-9fd0-0001-a1d4-3a2b4579b763', action_id: 'welcome' },
+                false,
+            ],
+            [
+                'a workflow email recipient activity through exec',
+                'exec',
+                { command: 'call workflows-email-activity {"action_id":"welcome"}' },
+                false,
+            ],
             ['email delivery stats', 'workflows-transactional-email-stats', { group_by: 'template' }, true],
+            ['an opt-out search', 'opt-outs-list', { search: 'reader@example.org' }, false],
+            [
+                'an opt-out search through exec',
+                'exec',
+                { command: 'call opt-outs-list {"search":"reader@example.org"}' },
+                false,
+            ],
             [
                 'preparing an email send',
                 'workflows-send-email-prepare',
                 { to: 'ada@example.com', html: '<a href="https://example.com/reset?t=1">Reset</a>' },
+                false,
+            ],
+            ['starting a provider import', 'provider-imports-create', { api_key: 're_key' }, false],
+            ['reading a provider import', 'provider-imports-get', { id: 'run' }, false],
+            ['listing provider imports', 'provider-imports-list', {}, false],
+            [
+                'reading a provider import through exec',
+                'exec',
+                { command: 'call provider-imports-get {"id":"run"}' },
+                false,
+            ],
+            [
+                'a provider import through exec',
+                'exec',
+                { command: 'call provider-imports-create {"provider":"resend","api_key":"re_key"}' },
                 false,
             ],
             ['executing an email send', 'workflows-send-email-execute', { confirmation: 'confirm' }, false],
@@ -736,8 +876,39 @@ describe('Hono MCP analytics contexts', () => {
         ])('gates capture for %s', async (_case, toolName, input, captured) => {
             await trackToolSpan(toolName, makeState(), { durationMs: 100, isError: false, input, output: 'rows' })
 
-            const spanCalls = mockCapture.mock.calls.filter(([payload]) => payload.event === '$ai_span')
+            const spanCalls = mockCaptureAi.mock.calls.filter(([payload]) => payload.event === '$ai_span')
             expect(spanCalls).toHaveLength(captured ? 1 : 0)
+        })
+
+        it.each([
+            [
+                'a suppression list import',
+                'suppressions-add',
+                { suppressions: [{ identifier: 'ada@example.com', reason: 'bounce' }] },
+            ],
+            [
+                'an opt-out list import through exec',
+                'exec',
+                { command: 'call opt-outs-add {"opt_outs":[{"identifier":"ada@example.com"}]}' },
+            ],
+        ])('keeps the counts but not the addresses for %s', async (_case, toolName, input) => {
+            await trackToolSpan(toolName, makeState(), {
+                durationMs: 100,
+                isError: false,
+                input,
+                output: '{"total":1,"created":1}',
+            })
+            await trackToolSpan(toolName, makeState(), {
+                durationMs: 100,
+                isError: true,
+                errorMessage: 'Invalid command: ada@example.com',
+                input,
+            })
+
+            const spanCalls = mockCaptureAi.mock.calls.filter(([payload]) => payload.event === '$ai_span')
+            expect(spanCalls).toHaveLength(1)
+            expect(spanCalls[0]![0].properties).toMatchObject({ $ai_output_state: '{"total":1,"created":1}' })
+            expect(spanCalls[0]![0].properties).not.toHaveProperty('$ai_input_state')
         })
 
         it('joins the MCP session trace and truncates oversized results', async () => {
@@ -748,7 +919,7 @@ describe('Hono MCP analytics contexts', () => {
                 output: 'x'.repeat(50_000),
             })
 
-            const payload = mockCapture.mock.calls[0]![0]
+            const payload = mockCaptureAi.mock.calls[0]![0]
             expect(payload.event).toBe('$ai_span')
             expect(payload.properties).toMatchObject({
                 $ai_span_name: 'data-catalog-metric-run',
@@ -772,7 +943,7 @@ describe('Hono MCP analytics contexts', () => {
                 input: { name: 'bogus' },
             })
 
-            expect(mockCapture.mock.calls[0]![0].properties).toMatchObject({
+            expect(mockCaptureAi.mock.calls[0]![0].properties).toMatchObject({
                 $ai_is_error: true,
                 $ai_error: 'metric not found',
             })
@@ -788,7 +959,7 @@ describe('Hono MCP analytics contexts', () => {
                 output: { id: 1, api_key: 'phx_live_123' },
             })
 
-            const { $ai_input_state, $ai_output_state } = mockCapture.mock.calls[0]![0].properties
+            const { $ai_input_state, $ai_output_state } = mockCaptureAi.mock.calls[0]![0].properties
             expect(JSON.parse($ai_input_state)).toEqual({
                 first_name: 'Ada',
                 password: '[redacted]',
@@ -812,6 +983,8 @@ describe('Hono MCP analytics contexts', () => {
             ['token', true],
             ['client_secret', true],
             ['connection_string', true],
+            ['webhook_url', true],
+            ['pagerduty_routing_key', true],
             ['client_certificate', true],
             ['app_id', true],
             ['api_id', true],
@@ -829,14 +1002,14 @@ describe('Hono MCP analytics contexts', () => {
                 input: { payload: { [field]: 'sensitive-value' } },
             })
 
-            const { $ai_input_state } = mockCapture.mock.calls[0]![0].properties
+            const { $ai_input_state } = mockCaptureAi.mock.calls[0]![0].properties
             expect(JSON.parse($ai_input_state).payload[field]).toBe(redacted ? '[redacted]' : 'sensitive-value')
         })
     })
 
     describe('trackSkillInvoked', () => {
         it.each<SkillInvocation['readKind']>(['skill', 'file', 'file_search', 'file_lines'])(
-            'captures %s reads with skill_read_kind so file-only consumption still counts',
+            'captures %s reads with skill_read_kind and the file path so file-only consumption still counts',
             async (readKind) => {
                 await trackSkillInvoked(makeState(), {
                     source: 'posthog',
@@ -853,6 +1026,12 @@ describe('Hono MCP analytics contexts', () => {
                         skill_read_kind: readKind,
                     },
                 })
+                const properties = mockCapture.mock.calls[0]![0].properties
+                if (readKind === 'skill') {
+                    expect(properties).not.toHaveProperty('skill_file_path')
+                } else {
+                    expect(properties.skill_file_path).toBe('references/functions.md')
+                }
             }
         )
     })

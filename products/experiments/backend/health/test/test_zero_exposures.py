@@ -17,6 +17,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingSeverity,
 )
+from products.experiments.backend.health.checks.exposure_criteria import EXPOSURE_EVENT_NOT_INGESTED
 from products.experiments.backend.health.checks.zero_exposures import (
     CALLS_NOT_COUNTED,
     CUSTOM_EXPOSURE_NOT_MATCHED,
@@ -31,7 +32,7 @@ from products.experiments.backend.health.context import (
     HealthContext,
     load_health_context,
 )
-from products.experiments.backend.health.test.factories import ENDED, RUNNING_CONTEXT
+from products.experiments.backend.health.test.factories import ENDED, EVENTS_LIMITED, RUNNING_CONTEXT
 from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.facade.edits import FlagVariant
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -80,7 +81,13 @@ NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 class TestZeroExposures(TestCase):
     @parameterized.expand(
         [
-            ("flag_not_called", {"flag_called_during_run": False}, FLAG_NOT_CALLED, (), WARNING),
+            (
+                "flag_not_called",
+                {"flag_called_during_run": False},
+                FLAG_NOT_CALLED,
+                (Action.SHOW_SETUP_CODE,),
+                WARNING,
+            ),
             (
                 "flag_called",
                 {"flag_called_during_run": True},
@@ -92,7 +99,7 @@ class TestZeroExposures(TestCase):
                 "flag_called_by_test_accounts_only",
                 {"flag_called_during_run": True, "exposures": TEST_ACCOUNTS_ONLY},
                 CALLS_NOT_COUNTED,
-                (Action.OPEN_FEATURE_FLAG, Action.EDIT_EXPOSURE_CRITERIA),
+                (Action.EDIT_EXPOSURE_CRITERIA, Action.OPEN_FEATURE_FLAG),
                 WARNING,
             ),
             ("calls_unknown", {"flag_called_during_run": None}, None, (Action.EDIT_EXPOSURE_CRITERIA,), WARNING),
@@ -101,7 +108,7 @@ class TestZeroExposures(TestCase):
                 "paused_flag_not_called",
                 {"is_paused": True, "flag_called_during_run": False},
                 FLAG_NOT_CALLED,
-                (),
+                (Action.SHOW_SETUP_CODE,),
                 WARNING,
             ),
             (
@@ -139,6 +146,13 @@ class TestZeroExposures(TestCase):
                 (Action.EDIT_EXPOSURE_CRITERIA,),
                 WARNING,
             ),
+            (
+                "billing_limit_after_calls_during_the_run",
+                {"billing_limits": EVENTS_LIMITED, "flag_called_during_run": True},
+                CALLS_NOT_COUNTED,
+                (Action.OPEN_FEATURE_FLAG, Action.EDIT_EXPOSURE_CRITERIA),
+                WARNING,
+            ),
             ("ended_flag_not_called", {**ENDED, "flag_called_during_run": False}, FLAG_NOT_CALLED, (), INFO),
             (
                 "ended_flag_called",
@@ -165,6 +179,13 @@ class TestZeroExposures(TestCase):
                 "ended_custom_event",
                 {**ENDED, "exposure_events": CUSTOM_EVENT, "flag_called_during_run": False},
                 CUSTOM_EXPOSURE_NOT_MATCHED,
+                (Action.EDIT_EXPOSURE_CRITERIA,),
+                WARNING,
+            ),
+            (
+                "ended_custom_event_never_received",
+                {**ENDED, "exposure_events": CUSTOM_EVENT, "events_received": {"checkout_viewed": False}},
+                EXPOSURE_EVENT_NOT_INGESTED,
                 (Action.EDIT_EXPOSURE_CRITERIA,),
                 WARNING,
             ),
@@ -456,6 +477,6 @@ class TestFlagCalledDuringRun(BaseTest):
         )
 
         with override_settings(FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE="events"), time_machine.travel(NOW, tick=False):
-            ctx = load_health_context(experiment)
+            ctx = load_health_context(experiment, can_read_flag_calls=True)
 
         self.assertEqual((ctx.flag_called_during_run, ctx.flag_called_after_end), (during_run, after_end))

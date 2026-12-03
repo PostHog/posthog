@@ -22,9 +22,18 @@ class DevToken:
     created_at: datetime
     expires_at: datetime | None
     revoked_at: datetime | None
+    spent_usd: Decimal | None
     status: DevTokenStatus
     # None when the token is not live or the gateway did not answer.
     remaining_usd: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class DevTokenRequest:
+    """The cap and lifetime a staff member picked. None takes the instance default."""
+
+    cap_usd: Decimal | None = None
+    ttl_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -42,7 +51,11 @@ class DevTokenUsage:
     daily_cap_usd: Decimal
     used_usd: Decimal
     token_cap_usd: Decimal
+    token_cap_min_usd: Decimal
+    default_cap_usd: Decimal
     ttl_seconds: int
+    ttl_min_seconds: int
+    ttl_max_seconds: int
     tokens: list[DevToken]
 
 
@@ -143,6 +156,40 @@ class TeamWallet:
 
 class TeamWalletUnavailable(Exception):
     """The wallet could not be read: the gateway's internal API is not set up in this region, or the call failed."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class OrganizationAccess:
+    teams: int
+    # Teams that are enrolled and not revoked.
+    enrolled: int
+
+
+@dataclass(frozen=True)
+class OrganizationProductSpend:
+    product: str
+    charged_usd: Decimal
+    # List cost the organization was not charged, because a free allocation covered it.
+    free_usd: Decimal
+
+
+@dataclass(frozen=True)
+class OrganizationWallet:
+    # The balance now, whatever the period. Below zero after overage.
+    balance_usd: Decimal
+    charged_usd: Decimal
+    free_usd: Decimal
+    products: list[OrganizationProductSpend]
+    # True when the organization has more products than the gateway lists. The totals still cover all of them.
+    truncated: bool
+
+
+class OrganizationWalletUnavailable(Exception):
+    """The wallet could not be read: the gateway's internal API is not set up in this region, or a call failed."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)

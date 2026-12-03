@@ -176,18 +176,6 @@ export function reportDashboardInsightMetaUpdated(
     })
 }
 
-/** Empty-state AI prompt chips (ai-first empty dashboard only). */
-export function reportDashboardEmptyAiPromptSubmitted(
-    dashboardId: number | undefined,
-    promptType: 'custom_prompt' | 'starter_question'
-): void {
-    posthog.capture('dashboard empty ai prompt submitted', {
-        dashboard_id: dashboardId,
-        prompt_type: promptType,
-        source: 'web',
-    })
-}
-
 export function reportDashboardEmptyAddChartClicked(dashboardId: number | undefined): void {
     posthog.capture('dashboard empty add chart clicked', {
         dashboard_id: dashboardId,
@@ -195,8 +183,8 @@ export function reportDashboardEmptyAddChartClicked(dashboardId: number | undefi
     })
 }
 
-export function reportDashboardEmptyWebAnalyticsClicked(dashboardId: number | undefined): void {
-    posthog.capture('dashboard empty web analytics clicked', {
+export function reportDashboardEmptyStartWithAiClicked(dashboardId: number | undefined): void {
+    posthog.capture('dashboard empty start with ai clicked', {
         dashboard_id: dashboardId,
         source: 'web',
     })
