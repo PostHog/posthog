@@ -167,8 +167,8 @@ function AnimatedCount({
 const useStyles = createStyles(({ colors }) => ({
     summary: { alignItems: 'center' },
     dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
-    onlineDot: { backgroundColor: colors.onlineGreen },
-    onlineValue: { color: colors.onlineGreen, fontSize: 48, lineHeight: 54 },
+    onlineDot: { backgroundColor: colors.diffGreen },
+    onlineValue: { color: colors.diffGreen, fontSize: 48, lineHeight: 54 },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
         flexDirection: 'row',
