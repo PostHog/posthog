@@ -1941,6 +1941,12 @@ filters:
         - 'products/session_replay/backend/temporal/**'
         - products/session_replay/backend/facade/api.py
         - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/logic/**'
+        - 'products/session_replay/backend/models/**'
+        - products/session_replay/backend/export_access.py
+        - 'products/authorization/backend/**'
+        - '!products/authorization/backend/tests/**'
+        - 'products/access_control/backend/facade/**'
         - '!products/session_replay/backend/temporal/**/tests/**'
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
@@ -2006,6 +2012,12 @@ filters:
         - '!products/replay_vision/backend/tests/**'
         - products/session_replay/backend/facade/api.py
         - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/logic/**'
+        - 'products/session_replay/backend/models/**'
+        - products/session_replay/backend/export_access.py
+        - 'products/authorization/backend/**'
+        - '!products/authorization/backend/tests/**'
+        - 'products/access_control/backend/facade/**'
         - 'products/session_replay/backend/temporal/rasterize_recording/**'
         - '!products/session_replay/backend/temporal/rasterize_recording/tests/**'
         - 'products/session_replay/backend/temporal/delete_recordings/**'
