@@ -2883,7 +2883,7 @@ Note: CQC publishes no reachable OpenAPI of its own (api.cqc.org.uk/public/v1/sw
 
 ## CAST AI — **thin**
 
-Today (11): `cluster_cost_reports`, `cluster_nodes`, `cluster_resource_usage`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `platform_usage_details`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`, `workload_event_metrics`
+Today (12): `audit_events`, `cluster_cost_reports`, `cluster_nodes`, `cluster_resource_usage`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `platform_usage_details`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`, `workload_event_metrics`
 
 Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 
@@ -2894,7 +2894,7 @@ Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 - [x] `Cluster resource usage (GET /v1/cost-reports/clusters/{clusterId}/resource-usage)` — compare resource consumption with cluster costs over time (medium)
 - [x] `Cluster nodes (GET /v1/kubernetes/external-clusters/{clusterId}/nodes)` — analyze node inventory, instance types, and capacity within each imported cluster (medium)
 - [x] `Workload event metrics (GET /v1/cost-reports/clusters/{clusterId}/workload-event-metrics)` — connect memory failures and workload events with optimization and cost changes (medium)
-- [ ] `Audit events (GET /v2/audit/events)` — explain infrastructure changes and correlate optimization actions with cost movements (medium)
+- [x] `Audit events (GET /v2/audit/events)` — explain infrastructure changes and correlate optimization actions with cost movements (medium)
 - [x] `Platform usage detail (GET /v1/billing/platform-usage-detail)` — attribute CAST AI feature usage to clusters for billing analysis (medium)
 
 Note: Fetched the official OpenAPI specification and checked collection GET operations, nested reports, and response fields. Existing cost rows contain cluster totals; estimated savings history does not contain the realized savings breakdown. Most additions require requests for each cluster, with time ranges and endpoint-specific pagination. Authentication, deployment scripts, configuration writes, and deprecated alternatives are excluded.
@@ -3991,8 +3991,8 @@ Diffed against: <https://api.doc.concordnow.com/concord-openapi-bundled.yaml>
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/summary` — clause instances per agreement - the junction to the clauses lookup table already synced (high). The listed `/summary/clauses` and `/summary/endclauses` paths are POST-only; the clause and end-clause arrays are only readable from `GET /summary`, which is what the `agreement_clauses` and `agreement_endclauses` tables sync.
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/versions` — contract version history for redline/negotiation-cycle analysis (medium)
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/metadata` — structured metadata fields beyond the agreement record (medium)
-- [ ] `GET /organizations/{organizationId}/agreements/{agreementUid}/comments` — negotiation comment thread per agreement (medium)
-- [ ] `GET /organizations/{organizationId}/folders/{folderId}/agreements` — folder->agreement membership; resolves the folders table already synced to its contents (low)
+- [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/comments` — negotiation comment thread per agreement (medium). Synced as `agreement_comments`; the response is an object keyed by comment uuid, one row per comment.
+- [x] `GET /organizations/{organizationId}/folders/{folderId}/agreements` — folder->agreement membership; resolves the folders table already synced to its contents (low). Skipped: the `agreements` table already carries `folderId` on every row (same `AgreementListItemDto`), and an agreement sits in exactly one folder, so a per-folder walk would only re-read the agreements list.
 
 Note: Bundled OpenAPI 3.1 spec (redoc spec-url from api.doc.concordnow.com). Top-level collections are well covered; every gap is a per-agreement sub-resource, so implementing them means fanning out over the agreements table.
 
@@ -5881,7 +5881,7 @@ Diffed against: <https://docs.firstpromoter.com/llms.txt>
 - [x] `Get reports for overview (GET /api/v2/company/reports/overview)` — measure affiliate clicks, conversion rates, earnings per click, and churn over time (high)
 - [x] `Get reports for campaigns (GET /api/v2/company/reports/campaigns)` — compare campaign clicks, conversions, and revenue by period, beyond current promoter campaign snapshots (high)
 - [x] `Get reports for traffic sources (GET /api/v2/company/reports/traffic_sources)` — compare referral channels by traffic, conversion rates, and attributed revenue (medium)
-- [ ] `Get reports for URLs (GET /api/v2/company/reports/urls)` — find landing pages that generate affiliate traffic and paying customers (medium)
+- [x] `Get reports for URLs (GET /api/v2/company/reports/urls)` — find landing pages that generate affiliate traffic and paying customers (medium)
 - [x] `Get promoter referral links (GET /api/v2/company/promoters/{id}/referral_links)` — identify custom referral links and sub-IDs beyond the default campaign link (medium)
 
 Note: Parsed the official documentation index and the embedded OpenAPI definitions on the V2 report and referral-link pages. Reports need date windows and metric selection; referral links need promoter fan-out. Campaign metadata already appears inside promoter_campaigns, so a separate campaign lookup is not a gap. Excluded tracking writes, batch progress, and payout summaries that repeat synced data.
@@ -8120,7 +8120,7 @@ Note: Jellyfish publishes no public OpenAPI; the export API at https://app.jelly
 
 ## Jenkins — gaps
 
-Today (6): `build_changes`, `builds`, `jobs`, `nodes`, `queue_items`, `test_reports`
+Today (9): `build_artifacts`, `build_changes`, `build_stages`, `builds`, `jobs`, `nodes`, `queue_items`, `test_reports`, `views`
 
 Diffed against: <https://www.jenkins.io/doc/book/using/remote-access-api/>
 
@@ -8128,10 +8128,10 @@ Diffed against: <https://www.jenkins.io/doc/book/using/remote-access-api/>
 - [x] `/queue/api/json (build queue items)` — queued items with blocked/waiting reasons - the only way to measure build wait time vs run time (high)
 - [x] `/job/{job}/{n}/testReport/api/json (JUnit test report)` — per-build suite and case pass/fail/skip and durations, the headline CI quality metric (high)
 - [x] `build changeSet / culprits (on /job/{job}/{n}/api/json)` — SCM commits and authors attached to each build, needed to join builds to code changes (high)
-- [ ] `/view/{name}/api/json (views)` — lookup grouping jobs into views, referenced from the root API's views array (medium)
-- [ ] `/job/{job}/{n}/wfapi/describe (pipeline stage descriptions)` — per-stage status and duration for Pipeline jobs, the breakdown dimension for build-time analysis (medium)
-- [ ] `build artifacts array (on /job/{job}/{n}/api/json)` — artifacts produced per build; the connector's tree selection does not pull them (low)
-- [ ] `/overallLoad/api/json` — executor and queue-length load statistics over time (low)
+- [x] `/view/{name}/api/json (views)` — lookup grouping jobs into views, referenced from the root API's views array (medium)
+- [x] `/job/{job}/{n}/wfapi/describe (pipeline stage descriptions)` — per-stage status and duration for Pipeline jobs, the breakdown dimension for build-time analysis (medium)
+- [x] `build artifacts array (on /job/{job}/{n}/api/json)` — artifacts produced per build; the connector's tree selection does not pull them (low)
+- [ ] `/overallLoad/api/json` — executor and queue-length load statistics over time (low) Skipped: only rolling moving averages with no sample timestamps, so no time series to store.
 
 Note: Jenkins has no vendor OpenAPI spec and no hosted instance; the jenkins.io page describes the /api/json convention but lists no resources. I enumerated the real object list against the publicly readable instance https://jenkins.debian.net (root /api/json, /queue/api/json, /computer/api/json, /overallLoad/api/json, and a build's /api/json showing changeSet, culprits, artifacts). testReport and wfapi are plugin-provided sub-resources I could NOT confirm live (the public instances I reached had no JUnit/Pipeline builds or blocked those paths), so treat those two as lower confidence than the rest. The connector fans builds out per job, so it does scale with the job catalog, but it is genuinely only jobs + builds.
 

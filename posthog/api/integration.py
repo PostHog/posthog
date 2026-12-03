@@ -389,14 +389,22 @@ def _integration_in_use_error(usages: list[IntegrationUsage]) -> ValidationError
     )
 
 
+# Internal pipeline tasks carry a step marker, such as "[sandbox_prompt:signals_scout:<skill>] ...", in their title.
+_SANDBOX_PROMPT_TASK_TITLE_PREFIX = "[sandbox_prompt:"
+_SIGNALS_SCOUT_TASK_TITLE_PREFIX = "[sandbox_prompt:signals_scout:"
+
+
 def _github_disconnect_blocked_message(live_runs: InProgressGithubRunsDTO, team_id: int) -> str:
     # Link one task so that the user can find what blocks the disconnect, and count the rest.
     if live_runs.oldest_task_id is None:
         runs = f"{live_runs.count} in-progress background agent run{'s' if live_runs.count != 1 else ''}"
     else:
         task_url = absolute_uri(f"/project/{team_id}/ai?task={live_runs.oldest_task_id}")
-        if live_runs.oldest_task_title:
-            runs = f'the in-progress background agent task "{live_runs.oldest_task_title}" ({task_url})'
+        title = live_runs.oldest_task_title or ""
+        if title.startswith(_SIGNALS_SCOUT_TASK_TITLE_PREFIX):
+            runs = f"an in-progress signals scout run ({task_url})"
+        elif title and not title.startswith(_SANDBOX_PROMPT_TASK_TITLE_PREFIX):
+            runs = f'the in-progress background agent task "{title}" ({task_url})'
         else:
             runs = f"an in-progress background agent task ({task_url})"
         others = live_runs.count - 1
