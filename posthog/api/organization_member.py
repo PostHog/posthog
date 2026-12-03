@@ -1,6 +1,6 @@
 from typing import Any, cast
 
-from django.db.models import F, Model, Prefetch, QuerySet, TextChoices
+from django.db.models import Exists, F, Model, OuterRef, Prefetch, QuerySet, TextChoices
 from django.shortcuts import get_object_or_404
 
 from django_otp.plugins.otp_totp.models import TOTPDevice
@@ -39,7 +39,7 @@ from posthog.models import OrganizationMembership
 from posthog.models.user import User, UserType
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
-from posthog.permissions import TimeSensitiveActionPermission, extract_organization
+from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission, extract_organization
 from posthog.utils import posthoganalytics
 
 from products.access_control.backend.facade.subject_access_control import get_project_scoped_visible_membership_ids
@@ -396,6 +396,34 @@ class OrganizationMemberViewSet(
         )
 
         instance.user.leave(organization=instance.organization)
+
+    @extend_schema(
+        operation_id="members_in_other_organizations_list",
+        description="Members of this organization who also belong to at least one other organization. Admins and owners only.",
+        responses=UserBasicSerializer(many=True),
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="in_other_organizations",
+        required_scopes=["organization_member:read"],
+        pagination_class=None,
+        permission_classes=[OrganizationAdminReadPermissions],
+    )
+    def in_other_organizations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        organization_id = self.organization.id
+        users = (
+            User.objects.filter(organization_membership__organization_id=organization_id)
+            .filter(
+                Exists(
+                    OrganizationMembership.objects.filter(user_id=OuterRef("id")).exclude(
+                        organization_id=organization_id
+                    )
+                )
+            )
+            .order_by("email")
+        )
+        return Response(UserBasicSerializer(users, many=True).data)
 
     @extend_schema(
         operation_id="members_offboarding_preview_retrieve", responses=MemberOffboardingResourceSerializer(many=True)
