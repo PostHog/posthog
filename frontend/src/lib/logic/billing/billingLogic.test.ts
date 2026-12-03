@@ -14,6 +14,7 @@ import {
     GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
     billingLogic,
 } from 'lib/logic/billing/billingLogic'
+import { LENNY_FREE_SCALE_PLAN_KEY } from 'lib/logic/billing/lennyScaleExpiry'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -1165,6 +1166,112 @@ describe('billingLogic', () => {
 
             expect(billingLogic.values.billingAlert).toBeNull()
             expect(invoiceRequests).toBe(requests)
+        })
+    })
+
+    describe('Lenny Scale expiry alert', () => {
+        let couponRequests: number
+
+        const scaleBilling = (planKey: string): Partial<BillingType> => ({
+            products: [
+                {
+                    ...billingJson.products[0],
+                    type: ProductKey.PLATFORM_AND_SUPPORT,
+                    usage_key: null,
+                    percentage_usage: 0,
+                    addons: [
+                        {
+                            ...billingJson.products[0].addons[0],
+                            type: 'scale',
+                            plans: [{ ...billingJson.products[0].plans[0], plan_key: planKey, current_plan: true }],
+                        },
+                    ],
+                },
+            ],
+        })
+
+        const loadAlert = async ({
+            daysToExpiry,
+            planKey = LENNY_FREE_SCALE_PLAN_KEY,
+            membershipLevel = OrganizationMembershipLevel.Admin,
+        }: {
+            daysToExpiry: number
+            planKey?: string
+            membershipLevel?: OrganizationMembershipLevel
+        }): Promise<void> => {
+            billingState = { ...billingState, ...scaleBilling(planKey) }
+            couponRequests = 0
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/coupons/overview/': () => {
+                        couponRequests += 1
+                        return [
+                            200,
+                            {
+                                claimed_coupons: [
+                                    {
+                                        code: 'TEST-CODE',
+                                        campaign_name: 'Test campaign',
+                                        campaign_slug: 'lenny',
+                                        claimed_at: '2025-12-01T12:00:00Z',
+                                        expires_at: dayjs.utc().add(daysToExpiry, 'day').format('YYYY-MM-DD'),
+                                        status: 'claimed',
+                                    },
+                                ],
+                            },
+                        ]
+                    },
+                },
+            })
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            billingLogic.mount()
+            organizationLogic.actions.loadCurrentOrganizationSuccess({
+                ...MOCK_DEFAULT_ORGANIZATION,
+                membership_level: membershipLevel,
+            })
+            await expectLogic(preflightLogic).toFinishAllListeners()
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+            // The coupons load lazily on a timer once the alert logic first reads them.
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            await expectLogic(billingLogic).toFinishAllListeners()
+        }
+
+        beforeEach(() => {
+            localStorage.clear()
+        })
+
+        it.each([
+            { name: '30-day', daysToExpiry: 10, status: 'info', buttonCTA: 'Review your add-ons' },
+            { name: 'final', daysToExpiry: 1, status: 'warning', buttonCTA: 'Manage Scale' },
+        ])('shows the $name notice to an admin on free Lenny Scale', async ({ daysToExpiry, status, buttonCTA }) => {
+            await loadAlert({ daysToExpiry })
+
+            expect(billingLogic.values.billingAlert).toMatchObject({
+                kind: 'lenny_scale_expiry',
+                status,
+                buttonCTA,
+                productKey: ProductKey.PLATFORM_AND_SUPPORT,
+            })
+        })
+
+        it.each([
+            { name: 'an organization on paid Scale', planKey: 'scale-addon-20250429' },
+            { name: 'a member', membershipLevel: OrganizationMembershipLevel.Member },
+        ])('reads no coupons and shows no notice for $name', async ({ planKey, membershipLevel }) => {
+            await loadAlert({ daysToExpiry: 10, planKey, membershipLevel })
+
+            expect(couponRequests).toBe(0)
+            expect(billingLogic.values.billingAlert).toBeNull()
+        })
+
+        it('keeps a closed notice closed when billing reloads', async () => {
+            await loadAlert({ daysToExpiry: 10 })
+            billingLogic.values.billingAlert?.onClose?.()
+
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+
+            expect(billingLogic.values.billingAlert).toBeNull()
         })
     })
 })

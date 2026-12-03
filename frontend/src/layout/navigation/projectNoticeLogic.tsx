@@ -162,7 +162,7 @@ function buildBillingAlertAction(
 
     return {
         to: getBillingAlertBillingUrl(billingAlert),
-        children: 'Manage billing',
+        children: billingAlert.buttonCTA || 'Manage billing',
         onClick: () => billingLogic.actions.reportBillingAlertActionClicked(billingAlert),
     }
 }
