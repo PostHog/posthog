@@ -1,0 +1,129 @@
+@layer components {
+    /*
+     * The front callout stays in the flow and sets the stack's height. The ones
+     * behind it sit under it at the same size, scaled down and shifted so their
+     * bottom edges peek out, like a deck of cards. The stack reserves room for
+     * the peeking edges with block-end padding.
+     */
+    .quill-callout-stack {
+        --quill-callout-stack-peek: 0.375rem;
+        --quill-callout-stack-scale-step: 0.03;
+        --quill-callout-stack-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+        position: relative;
+        display: grid;
+        isolation: isolate;
+    }
+
+    .quill-callout-stack[data-peek='1'] {
+        padding-block-end: var(--quill-callout-stack-peek);
+    }
+
+    .quill-callout-stack[data-peek='2'] {
+        padding-block-end: calc(var(--quill-callout-stack-peek) * 2);
+    }
+
+    .quill-callout-stack__item {
+        transition:
+            transform 250ms var(--quill-callout-stack-ease),
+            opacity 250ms var(--quill-callout-stack-ease);
+        transform-origin: bottom center;
+    }
+
+    .quill-callout-stack__item[data-depth='0'] {
+        position: relative;
+        z-index: 3;
+    }
+
+    .quill-callout-stack__item:not([data-depth='0']) {
+        position: absolute;
+        inset-block-start: 0;
+        inset-inline: 0;
+
+        /* Match the front callout's height, so only the bottom edge shows below it */
+        block-size: calc(100% - var(--quill-callout-stack-reserved, 0px));
+        pointer-events: none;
+    }
+
+    .quill-callout-stack[data-peek='1'] > .quill-callout-stack__item:not([data-depth='0']) {
+        --quill-callout-stack-reserved: var(--quill-callout-stack-peek);
+    }
+
+    .quill-callout-stack[data-peek='2'] > .quill-callout-stack__item:not([data-depth='0']) {
+        --quill-callout-stack-reserved: calc(var(--quill-callout-stack-peek) * 2);
+    }
+
+    .quill-callout-stack__item[data-depth='1'] {
+        z-index: 2;
+        transform: translateY(var(--quill-callout-stack-peek)) scale(calc(1 - var(--quill-callout-stack-scale-step)));
+    }
+
+    .quill-callout-stack__item[data-depth='2'] {
+        z-index: 1;
+        transform: translateY(calc(var(--quill-callout-stack-peek) * 2))
+            scale(calc(1 - var(--quill-callout-stack-scale-step) * 2));
+    }
+
+    .quill-callout-stack__item[data-depth='rest'] {
+        z-index: 0;
+        opacity: 0;
+        transform: translateY(calc(var(--quill-callout-stack-peek) * 2))
+            scale(calc(1 - var(--quill-callout-stack-scale-step) * 2));
+    }
+
+    /* A callout behind the front shows only its surface and border: its text would clash with the edge above it */
+    .quill-callout-stack__item:not([data-depth='0']) > .quill-callout {
+        block-size: 100%;
+        overflow: hidden;
+    }
+
+    .quill-callout-stack__item:not([data-depth='0']) > .quill-callout > * {
+        opacity: 0;
+    }
+
+    .quill-callout-stack__item > .quill-callout > * {
+        transition: opacity 150ms ease-out;
+    }
+
+    /*
+     * `animateIn`: the callouts fall into place one after another, back to
+     * front, so the front callout lands last, on top of the others. It animates
+     * `translate`, separate from the depth `transform`, so each one lands at
+     * its own depth.
+     */
+    .quill-callout-stack[data-animate-in] > .quill-callout-stack__item:not([data-depth='rest']) {
+        animation: quill-callout-stack__fall-in 450ms var(--quill-callout-stack-ease) backwards;
+    }
+
+    .quill-callout-stack[data-animate-in][data-peek='1'] > .quill-callout-stack__item[data-depth='0'],
+    .quill-callout-stack[data-animate-in][data-peek='2'] > .quill-callout-stack__item[data-depth='1'] {
+        animation-delay: 80ms;
+    }
+
+    .quill-callout-stack[data-animate-in][data-peek='2'] > .quill-callout-stack__item[data-depth='0'] {
+        animation-delay: 160ms;
+    }
+
+    @keyframes quill-callout-stack__fall-in {
+        from {
+            opacity: 0;
+            translate: 0 -1rem;
+        }
+
+        to {
+            opacity: 1;
+            translate: 0 0;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .quill-callout-stack__item,
+        .quill-callout-stack__item > .quill-callout > * {
+            transition: none;
+        }
+
+        .quill-callout-stack[data-animate-in] > .quill-callout-stack__item {
+            animation: none;
+        }
+    }
+}

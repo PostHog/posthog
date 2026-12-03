@@ -104,13 +104,14 @@ Toast vs Callout: a toast reports an outcome and goes away; a Callout stays in t
 
 ### Status and labels
 
-| Component | Use when                                                                                                     |
-| --------- | ------------------------------------------------------------------------------------------------------------ |
-| Badge     | Semantic status text — variants info/warning/success/completed/destructive                                   |
-| Callout   | Static inline message on the page (warning above a form, error after a failed load) — replaces `LemonBanner` |
-| Chip      | Removable token (selected tags, active filters) — pair with ChipClose                                        |
-| Dot       | Tiny presence/status indicator next to text; `pulse` for live state                                          |
-| Kbd       | Keyboard shortcut display, with KbdGroup for combos                                                          |
+| Component    | Use when                                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Badge        | Semantic status text — variants info/warning/success/completed/destructive                                       |
+| Callout      | Static inline message on the page (warning above a form, error after a failed load) — replaces `LemonBanner`     |
+| CalloutStack | Several Callouts competing for the same spot — one in front, the rest peeking behind, with previous/next buttons |
+| Chip         | Removable token (selected tags, active filters) — pair with ChipClose                                            |
+| Dot          | Tiny presence/status indicator next to text; `pulse` for live state                                              |
+| Kbd          | Keyboard shortcut display, with KbdGroup for combos                                                              |
 
 ### Form controls
 
@@ -937,6 +938,31 @@ Accessibility:
 - Keep the DOM order `CalloutIcon`, `CalloutContent`, `CalloutActions`, `CalloutClose`. It is the reading and tab order, and the layout depends on it.
 
 `LemonBanner` map: `type` info/warning/success → same `tone`, error → `destructive`, ai → `info` with a sparkles icon in `CalloutIcon`; children → `CalloutDescription`; `action` → `Button variant="outline"` in `CalloutActions`; `onClose` / `dismissKey` → `CalloutClose` + caller state; `icon` → `CalloutIcon` children; `hideIcon` → leave out `CalloutIcon`.
+
+### Callout stack
+
+When a page can show several callouts in the same spot, wrap them in `CalloutStack` instead of stacking them down the page. The front callout shows in full; the next two peek out under it like a deck of cards, and the front callout gets previous and next buttons and its position (`2/5`) beside its close button.
+
+```tsx
+<CalloutStack animateIn>
+  {notices.map((notice) => (
+    <Callout key={notice.id} tone={notice.tone}>
+      <CalloutIcon />
+      <CalloutContent>
+        <CalloutDescription>{notice.text}</CalloutDescription>
+      </CalloutContent>
+      <CalloutClose onClick={() => dismiss(notice.id)} />
+    </Callout>
+  ))}
+</CalloutStack>
+```
+
+- Children are `Callout` elements with stable `key`s. The caller owns dismissal, as with a lone Callout: remove the child and the one behind it moves to the front.
+- Navigation wraps around, so a button never disables itself while it has focus, and focus follows the button to the new front callout.
+- `animateIn` drops the callouts into place one after another, back to front, when the stack mounts. Reduced motion skips it.
+- The index is uncontrolled by default (`defaultIndex`); pass `index` and `onIndexChange` to control it.
+- The callouts behind the front are `inert` and `aria-hidden`, so screen readers and the tab order reach only the front one. Override the button and group names with `previousLabel`, `nextLabel` and `positionLabel`.
+- With one child the stack renders a plain Callout, with no navigation and no peeking edges. With none it renders nothing.
 
 ### Avatar
 
