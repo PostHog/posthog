@@ -11,7 +11,11 @@ from posthog.exceptions_capture import capture_exception
 
 from products.experiments.backend.health.context import PreExposure, PreExposureVariant, PrimaryMetric
 from products.experiments.backend.health.metric_windows import window_seconds_of
-from products.experiments.backend.hogql_queries.utils import metric_variant_to_cuped_data, metric_variant_to_statistic
+from products.experiments.backend.hogql_queries.cuped_config import CupedQueryConfig
+from products.experiments.backend.hogql_queries.utils import (
+    apply_cuped_adjustment_if_enabled,
+    metric_variant_to_statistic,
+)
 from products.experiments.backend.logic.result_stats import MetricResultStats
 from products.experiments.backend.metric_calculation.config import (
     MetricCalculationConfig,
@@ -23,8 +27,7 @@ from products.experiments.backend.metric_resolution import ExperimentMetric, bui
 from products.experiments.backend.models.experiment import Experiment
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.running_time_target import as_stats_base, running_time_target
-from products.experiments.stats.shared.cuped import cuped_adjust
-from products.experiments.stats.shared.statistics import ProportionStatistic, SampleMeanStatistic, StatisticError
+from products.experiments.stats.shared.statistics import SampleMeanStatistic, StatisticError
 
 
 def load_primary_metric(experiment: Experiment, *, team_config: TeamExperimentsConfig) -> PrimaryMetric | None:
@@ -108,22 +111,27 @@ def _pre_exposure_variant(stats: ExperimentStatsBaseValidated, *, cuped_shift: f
 def _cuped_shift(
     metric: ExperimentMetric, baseline: ExperimentStatsBaseValidated, variant: ExperimentStatsBaseValidated
 ) -> float | None:
-    """The percentage points that CUPED adds to the variant's relative difference from the control. The results page
-    divides both the raw and the adjusted difference by the control's raw mean."""
+    """The percentage points that CUPED adds to the variant's relative difference from the control, from the same
+    adjustment that the results run. The results page divides both differences by the control's raw mean."""
     if not isinstance(metric, ExperimentMeanMetric | ExperimentFunnelMetric) or variant.covariate_sum is None:
         return None
     try:
-        control = metric_variant_to_statistic(metric, baseline)
-        treatment = metric_variant_to_statistic(metric, variant)
-        if not isinstance(control, SampleMeanStatistic | ProportionStatistic) or not isinstance(
-            treatment, SampleMeanStatistic | ProportionStatistic
-        ):
-            return None
-        adjusted = cuped_adjust(
-            treatment, control, metric_variant_to_cuped_data(variant), metric_variant_to_cuped_data(baseline)
+        adjustment = apply_cuped_adjustment_if_enabled(
+            metric,
+            CupedQueryConfig(enabled=True),
+            metric_variant_to_statistic(metric, variant),
+            metric_variant_to_statistic(metric, baseline),
+            variant,
+            baseline,
         )
+        relative_base = adjustment.relative_effect_baseline
+        # Without a relative baseline, the adjustment returned the statistics unchanged.
+        if relative_base is None:
+            return 0.0
+        treatment, control = adjustment.test_stat, adjustment.control_stat
+        if not isinstance(treatment, SampleMeanStatistic) or not isinstance(control, SampleMeanStatistic):
+            return None
         raw_difference = variant.sum / variant.number_of_samples - baseline.sum / baseline.number_of_samples
-        adjusted_difference = adjusted.treatment_adjusted.mean - adjusted.control_adjusted.mean
-        return (adjusted_difference - raw_difference) / adjusted.relative_effect_baseline.mean * 100
+        return (treatment.mean - control.mean - raw_difference) / relative_base.mean * 100
     except (StatisticError, ArithmeticError):
         return None
