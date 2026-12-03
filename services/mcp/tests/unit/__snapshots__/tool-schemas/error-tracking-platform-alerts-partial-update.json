@@ -1,0 +1,77 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "cooldown_minutes": {
+            "description": "Minimum minutes between notifications for the same issue. 0 means no cooldown.",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+        },
+        "enabled": {
+            "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+            "type": "boolean"
+        },
+        "id": {
+            "description": "Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+        },
+        "name": {
+            "description": "A descriptive name for this Error tracking alert.",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+        },
+        "source_config": {
+            "additionalProperties": false,
+            "description": "Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need.",
+            "properties": {
+                "condition": {
+                    "additionalProperties": false,
+                    "properties": {
+                        "triggers": {
+                            "description": "Issue changes to notify about. Spiking and resolution notifications are not supported.",
+                            "items": {
+                                "enum": ["issue_created", "issue_reopened", "issue_assigned"],
+                                "type": "string"
+                            },
+                            "maxItems": 3,
+                            "minItems": 1,
+                            "type": "array"
+                        }
+                    },
+                    "required": ["triggers"],
+                    "type": "object"
+                },
+                "filters": {
+                    "additionalProperties": false,
+                    "properties": {
+                        "properties": {
+                            "default": [],
+                            "description": "Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.",
+                            "items": {
+                                "additionalProperties": {},
+                                "propertyNames": {
+                                    "type": "string"
+                                },
+                                "type": "object"
+                            },
+                            "type": "array"
+                        }
+                    },
+                    "type": "object"
+                }
+            },
+            "required": ["condition"],
+            "type": "object"
+        },
+        "source_kind": {
+            "const": "error_tracking",
+            "default": "error_tracking",
+            "type": "string"
+        }
+    },
+    "required": ["id"],
+    "type": "object"
+}

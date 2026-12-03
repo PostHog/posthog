@@ -17,6 +17,148 @@ import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/ap
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
 import { HogQLFilters } from './query'
 
+export const ErrorTrackingPlatformAlertSourceKindSchema = z.literal('error_tracking').default('error_tracking')
+const ErrorTrackingPlatformAlertSourceConfigSchema = z
+    .strictObject({
+        condition: z.strictObject({
+            triggers: z
+                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                .min(1)
+                .max(3)
+                .describe('Issue changes to notify about. Spiking and resolution notifications are not supported.'),
+        }),
+        filters: z
+            .strictObject({
+                properties: z
+                    .array(z.record(z.string(), z.unknown()))
+                    .default([])
+                    .describe(
+                        'Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.'
+                    ),
+            })
+            .optional(),
+    })
+    .describe(
+        'Issue changes and filters to watch. On update this replaces the whole source_config, so retain every setting you need.'
+    )
+const ErrorTrackingPlatformAlertSettings = {
+    source_kind: ErrorTrackingPlatformAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name for this Error tracking alert.'),
+    enabled: z
+        .boolean()
+        .optional()
+        .describe('Set true to enable the alert, or false to pause it. New alerts default to enabled.'),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema,
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between notifications for the same issue. 0 means no cooldown.'),
+}
+const ErrorTrackingPlatformAlertIdSchema = z
+    .string()
+    .uuid()
+    .describe(
+        'Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.'
+    )
+
+export const ErrorTrackingPlatformAlertCreateInputSchema = z.object({
+    ...ErrorTrackingPlatformAlertSettings,
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('issue_id')).length(1),
+        })
+        .default({ mode: 'by_result_labels', keys: ['issue_id'] })
+        .describe('Always group by issue_id so each issue has its own notification state.'),
+})
+
+export const ErrorTrackingPlatformAlertUpdateInputSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    ...ErrorTrackingPlatformAlertSettings,
+    name: ErrorTrackingPlatformAlertSettings.name.optional(),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema.optional(),
+})
+
+export const ErrorTrackingPlatformAlertIdInputSchema = z.object({ id: ErrorTrackingPlatformAlertIdSchema })
+
+export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
+    .object({
+        id: ErrorTrackingPlatformAlertIdSchema,
+        type: z
+            .enum(['slack', 'teams', 'discord', 'webhook'])
+            .describe(
+                'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
+            ),
+        slack_workspace_id: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe('For Slack: the integration ID from integrations-list.'),
+        slack_channel_id: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
+        slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
+        webhook_url: z
+            .url()
+            .refine((value) => {
+                try {
+                    const url = new URL(value)
+                    return url.protocol === 'https:' && !url.username && !url.password
+                } catch {
+                    return false
+                }
+            }, 'Use an https URL without a username or password.')
+            .optional()
+            .describe(
+                'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
+            ),
+    })
+    .superRefine((data, ctx) => {
+        if (data.type === 'slack') {
+            if (!data.slack_workspace_id || !data.slack_channel_id) {
+                ctx.addIssue({
+                    code: 'custom',
+                    message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
+                })
+            }
+            if (data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'Slack uses a workspace and channel, not a webhook URL.',
+                })
+            }
+        } else {
+            if (!data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'This destination needs a webhook URL.',
+                })
+            }
+            if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
+                ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
+            }
+        }
+    })
+
+export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    destination_ids: z
+        .array(z.string().uuid())
+        .min(1)
+        .max(100)
+        .describe(
+            'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
+        ),
+})
+
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
 export const CanvasStateKeysOnlySchema = z.boolean().default(true)
 export const WikiPageReadLimitSchema = z.number().int().min(1).max(12000).default(12000)
