@@ -43,6 +43,7 @@ LAUNCH_TIMEOUT = timedelta(minutes=5)
 IN_FLIGHT_CHECK_TIMEOUT = timedelta(minutes=1)
 IN_FLIGHT_CHECK_ATTEMPTS = 3
 START_TIMEOUT_SECONDS = 2
+MAX_BATCH_REQUESTS = 20
 
 
 @frozen
@@ -196,7 +197,8 @@ class DocsQueueWorkflow:
     def next_batch(self) -> list[QueuedRequest]:
         if self.waiting[0].dedupe_id in self.launching_alone_dedupe_ids:
             return self.waiting[:1]
-        return [queued for queued in self.waiting if queued.dedupe_id not in self.launching_alone_dedupe_ids]
+        batchable = [queued for queued in self.waiting if queued.dedupe_id not in self.launching_alone_dedupe_ids]
+        return batchable[:MAX_BATCH_REQUESTS]
 
     async def launch(self, inputs: LaunchQueuedInputs) -> LaunchedBatch | None:
         try:

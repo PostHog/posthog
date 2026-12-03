@@ -53,7 +53,7 @@ def _queued(dedupe_id: str) -> QueuedRequest:
     return QueuedRequest(dedupe_id=request.dedupe_id, request_json=request_json.dump_json(request).decode())
 
 
-async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_recheck_frees_only_an_ended_run(
+async def test_the_docs_queue_batches_up_to_max_batch_requests_into_one_run_and_a_recheck_frees_only_an_ended_run(
     monkeypatch,
 ) -> None:
     launched_batches: list[list[str]] = []
@@ -88,6 +88,7 @@ async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_rechec
     monkeypatch.setattr(docs_queue_workflow, "writer_task_of_run", lambda task_run_id, *, team_id: ended)
     monkeypatch.setattr(docs_queue_workflow, "is_run_in_flight", is_run_in_flight)
     monkeypatch.setattr(docs_queue_workflow, "LAUNCH_RETRY_INTERVAL", timedelta(milliseconds=1))
+    monkeypatch.setattr(docs_queue_workflow, "MAX_BATCH_REQUESTS", 2)
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
             env.client,
@@ -100,7 +101,7 @@ async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_rechec
                 _queued("first"), team_id=1, docs_repository="PostHog/posthog.com", client=env.client
             )
             assert await asyncio.to_thread(first_launched.wait, 10)
-            for dedupe_id in ("second", "second", "third"):
+            for dedupe_id in ("second", "second", "third", "fourth"):
                 await start_docs_queue(
                     _queued(dedupe_id), team_id=1, docs_repository="PostHog/posthog.com", client=env.client
                 )
@@ -113,10 +114,9 @@ async def test_the_docs_queue_batches_waiting_requests_into_one_run_and_a_rechec
             launched_after_a_recheck_in_flight = list(launched_batches)
             await signal_run_ended(uuid.uuid4(), team_id=1, client=env.client)
             await env.sleep(timedelta(hours=1))
-            for dedupe_id in ("unlaunchable", "fourth"):
-                await start_docs_queue(
-                    _queued(dedupe_id), team_id=1, docs_repository="PostHog/posthog.com", client=env.client
-                )
+            await start_docs_queue(
+                _queued("unlaunchable"), team_id=1, docs_repository="PostHog/posthog.com", client=env.client
+            )
             for _ in range(2):
                 await recheck_docs_queue(env.client)
                 await env.sleep(timedelta(hours=1))
