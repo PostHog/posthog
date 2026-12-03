@@ -4,7 +4,6 @@
 # DO NOT EDIT BY HAND. Mechanical output of `hogli lint:frontend-css-coupling --update-baseline`.
 # Fixed one? Run `hogli lint:frontend-css-coupling --prune-baseline` to drop it.
 frontend/src/layout/navigation-3000/components/SimpleLayoutFrame.tsx -> .Navigation3000
-frontend/src/layout/navigation-3000/layout-modes/TodayFramedLayout.tsx -> .TodayAppLayout
 frontend/src/layout/navigation-3000/layout-modes/TodayPhoneLayout.tsx -> .TodayAppLayout
 frontend/src/layout/today/TodayContextPanelContent.tsx -> .TodayContextPanelContent
 frontend/src/layout/today/TodayContextPanelLauncher.tsx -> .TodayContextPanelButton

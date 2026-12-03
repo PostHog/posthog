@@ -7,7 +7,11 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { initKeaTests } from '~/test/init'
 import { HogFunctionType } from '~/types'
 
-import { logsAlertsDestinationsSendsList, logsAlertsRetrieve } from 'products/logs/frontend/generated/api'
+import {
+    logsAlertsDestinationsDeleteCreate,
+    logsAlertsDestinationsSendsList,
+    logsAlertsRetrieve,
+} from 'products/logs/frontend/generated/api'
 
 import { logsAlertNotificationDetailSceneLogic } from '../logsAlertNotificationDetailSceneLogic'
 
@@ -73,22 +77,50 @@ describe('logsAlertNotificationDetailSceneLogic', () => {
         expect(mockSends.mock.calls.map(([, , params]) => params.hog_function_ids)).toEqual(expected)
     })
 
-    it('keeps to the functions the alert lists as this destination', async () => {
-        ;(logsAlertsRetrieve as jest.Mock).mockResolvedValue({
-            destinations: [
-                { id: null, hog_function_ids: ['fn-firing'] },
-                { id: null, hog_function_ids: ['fn-resolved'] },
-            ],
-        })
-        const logic = logsAlertNotificationDetailSceneLogic({ alertId: 'alert-1', hogFunctionId: 'fn-resolved' })
-        logic.mount()
+    it.each([
+        [
+            'a shared URL',
+            { value: 'https://example.com/hook' },
+            [['fn-firing'], ['fn-resolved']],
+            ['fn-resolved'],
+            'Webhook https://example.com/hook',
+        ],
+        [
+            'a URL the API returns without its value',
+            { value: { secret: true } },
+            [['fn-firing', 'fn-resolved']],
+            ['fn-firing', 'fn-resolved'],
+            'Webhook',
+        ],
+    ])(
+        'shows and removes the functions the alert lists as this destination, with %s',
+        async (_name, url, listedIds, expectedIds, expectedLabel) => {
+            mockList.mockResolvedValue({
+                results: [
+                    { ...webhookFunction('fn-firing', '$logs_alert_firing'), inputs: { url } },
+                    { ...webhookFunction('fn-resolved', '$logs_alert_resolved'), inputs: { url } },
+                ],
+            })
+            ;(logsAlertsRetrieve as jest.Mock).mockResolvedValue({
+                destinations: listedIds.map((ids) => ({ id: null, hog_function_ids: ids })),
+            })
+            const logic = logsAlertNotificationDetailSceneLogic({ alertId: 'alert-1', hogFunctionId: 'fn-resolved' })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
 
-        await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.destinationGroup?.hogFunctions.map((hogFunction) => hogFunction.id)).toEqual(
+                expectedIds
+            )
+            expect(logic.values.destinationGroup?.label).toBe(expectedLabel)
 
-        expect(logic.values.destinationGroup?.hogFunctions.map((hogFunction) => hogFunction.id)).toEqual([
-            'fn-resolved',
-        ])
-    })
+            logic.actions.deleteDestination('Webhook')
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logsAlertsDestinationsDeleteCreate).toHaveBeenCalledWith(expect.anything(), 'alert-1', {
+                hog_function_ids: expectedIds,
+            })
+        }
+    )
 
     it('loads the sends when the flag turns on after the functions loaded', async () => {
         featureFlagLogic.mount()

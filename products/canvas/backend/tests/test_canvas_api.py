@@ -2835,15 +2835,9 @@ class TestCanvasErrorReports(CanvasAPIBaseTest):
         CanvasBuild.objects.unscoped().filter(id=build_id).update(status=CanvasBuild.STATUS_FAILED)
         Task.objects.filter(id=task.id).update(profile="user", status=Task.Status.DONE)
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = (
-                self._request_agent(canvas_id, "Make it blue.")
-                if agent_request
-                else self._request_fix(canvas_id, build_id)
-            )
+        response = (
+            self._request_agent(canvas_id, "Make it blue.") if agent_request else self._request_fix(canvas_id, build_id)
+        )
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
         assert "done" in response.json()["detail"].lower()

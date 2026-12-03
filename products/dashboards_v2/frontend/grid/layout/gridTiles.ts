@@ -1,12 +1,13 @@
 import {
     type SectionTile,
     type SectionPanel,
-    type SizeOf,
     type Tile,
     GRID,
     isSection,
     panelSize,
+    sectionDescriptionRows,
 } from '../../dashboard/document/dashboardTypes'
+import { type SizeOf } from '../../panels/core/panelSpec'
 import { type PlacedItem, bottomOf, placeTiles } from './placeTiles'
 
 function minWidthOf(tile: Tile, sizeOf: SizeOf): number {
@@ -55,7 +56,7 @@ function withPlaces(tiles: Tile[], placed: PlacedItem[]): Tile[] {
     const byId = new Map(placed.map((item) => [item.i, item]))
     return tiles.map((tile) => {
         const item = byId.get(tile.id)
-        return item ? { ...tile, place: { x: item.x, y: item.y, w: item.w, h: item.h } } : tile
+        return item ? { ...tile, place: { ...tile.place, x: item.x, y: item.y, w: item.w, h: item.h } } : tile
     })
 }
 
@@ -69,14 +70,18 @@ export function withSectionRows(tiles: Tile[], cols: number, rows: Record<string
 
 function sectionRows(section: SectionPanel): number {
     if (section.collapsed) {
-        return GRID.collapsedSectionRows
+        return GRID.collapsedSectionRows + sectionDescriptionRows(section)
     }
     return Math.max(contentRows(section), section.minRows ?? 0)
 }
 
 /** The rows an open section needs for its header, its padding and its tiles. It is never shorter than this. */
 export function contentRows(section: SectionPanel): number {
-    return GRID.sectionChromeRows + Math.max(GRID.emptySectionRows, bottomOf(section.tiles.map((tile) => tile.place)))
+    return (
+        GRID.sectionChromeRows +
+        sectionDescriptionRows(section) +
+        Math.max(GRID.emptySectionRows, bottomOf(section.tiles.map((tile) => tile.place)))
+    )
 }
 
 /** Brings one grid into shape, innermost first because a section's height comes from what is inside it. */
@@ -147,8 +152,12 @@ function stackSection(tile: SectionTile, cols: number, y: number, sizeOf: SizeOf
 /**
  * Puts `tile` into a grid at a cell, by the same rules a drag inside that grid follows. The grid shows this
  * result as its preview while a tile from elsewhere hovers over it, so the preview and the drop cannot differ.
+ * A grid narrower than the tile's minimum width does not take it, and comes back unchanged.
  */
 export function dropIntoGrid(tiles: Tile[], cols: number, tile: Tile, x: number, y: number, sizeOf: SizeOf): Tile[] {
+    if (minWidthOf(tile, sizeOf) > cols) {
+        return tiles
+    }
     const w = Math.min(tile.place.w, cols)
     // A section that lands narrower reflows its own tiles, which changes its height, so the preview uses the result.
     const [sized] = settleGrid([{ ...tile, place: { ...tile.place, w } }], w, sizeOf)

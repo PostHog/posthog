@@ -20,8 +20,7 @@ def definition_read_db_alias(model: type[Model]) -> str:
     # The page fetch is an ORM RawQuerySet, so it follows the read router (see ReplicaRouter's
     # opt-in list). The count query and the statement timeout have to land on that same connection
     # or they describe a different session than the one doing the work. ReplicaRouter matches on
-    # the model's class name, so pass the model the page query itself runs through — the
-    # enterprise child, wherever EE is available — not its parent.
+    # the model's class name, so pass the model the page query itself runs through.
     return router.db_for_read(model)
 
 

@@ -17,16 +17,8 @@ function randomHex(bytes: number): string {
 
 /** A W3C `traceparent` with the sampled flag set. A proxy that keeps it lets the server's spans join this trace. */
 export function newTraceContext(): TraceContext {
-    let traceId = randomHex(16)
-    // An all-zero id is invalid, and the server would then start a trace of its own.
-    while (/^0+$/.test(traceId)) {
-        traceId = randomHex(16)
-    }
-    let spanId = randomHex(8)
-    while (/^0+$/.test(spanId)) {
-        spanId = randomHex(8)
-    }
-    return { traceId, traceparent: `00-${traceId}-${spanId}-01` }
+    const traceId = randomHex(16)
+    return { traceId, traceparent: `00-${traceId}-${randomHex(8)}-01` }
 }
 
 // https://www.w3.org/TR/trace-context-2/#traceresponse-header, in the traceparent format.
@@ -76,6 +68,8 @@ export class QueryBatchTimer {
     private errorLines = 0
     private cacheHits = 0
     private staleLines = 0
+    private engineMs = 0
+    private derivedLines = 0
     private busyLines = 0
     private failure: string | null = null
     private aborted = false
@@ -129,6 +123,15 @@ export class QueryBatchTimer {
         if (line.result?.cache?.stale) {
             this.staleLines++
         }
+        const provenance = line.result?.provenance
+        if (provenance?.mode === 'derived') {
+            this.derivedLines++
+        }
+        for (const step of provenance?.timeline ?? []) {
+            if (step.source === 'engine') {
+                this.engineMs += step.ms
+            }
+        }
         this.board.firstResultAt ??= now
         this.board.lastResultAt = now
     }
@@ -178,6 +181,9 @@ export class QueryBatchTimer {
             error_lines: this.errorLines,
             cache_hits: this.cacheHits,
             stale_lines: this.staleLines,
+            derived_lines: this.derivedLines,
+            // Summed over the queries, which run in parallel on the server, so it can exceed `total_ms`.
+            engine_ms: round(this.engineMs),
             busy_lines: this.busyLines,
             since_mount_request_ms: round(this.startedAt - this.board.mountedAt),
             since_mount_first_result_ms: round(fromMount(this.board.firstResultAt)),

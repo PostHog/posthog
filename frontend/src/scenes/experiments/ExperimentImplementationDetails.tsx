@@ -10,6 +10,7 @@ import { IconAndroidOS, IconAppleIOS, IconNodeJS } from 'lib/lemon-ui/icons'
 import { Experiment, MultivariateFlagVariant, SDKKey } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import {
     AndroidSnippet,
@@ -28,7 +29,6 @@ import {
     ReactSnippet,
     RubySnippet,
 } from './ExperimentCodeSnippets'
-import { getExperimentVariants } from './utils'
 
 /** Where the snippet is shown: above the tabs while the experiment is a draft, or in the Code tab. */
 export type ImplementationSnippetPlacement = 'draft_header' | 'code_tab'

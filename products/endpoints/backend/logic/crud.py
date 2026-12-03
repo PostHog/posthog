@@ -17,13 +17,14 @@ from rest_framework.request import Request
 
 from posthog.schema import EndpointRequest, HogQLQuery
 
-from posthog.api.tagged_item import replace_tags_on_object
+from posthog.api.tagged_item import current_tag_names, replace_tags_on_object
 from posthog.clickhouse.query_tagging import Product
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
+from posthog.models.activity_logging.model_activity import owner_logs_tag_changes
 from posthog.types import InsightQueryNode
 
 from products.data_modeling.backend.facade.api import (
@@ -43,13 +44,28 @@ from products.endpoints.backend.rate_limit import clear_endpoint_materialization
 logger = structlog.get_logger(__name__)
 
 
-def apply_tags(endpoint: Endpoint, tags: list[str] | None) -> None:
-    """Replace the endpoint's tags. No-op when tags is None (field omitted)."""
+def apply_tags(endpoint: Endpoint, tags: list[str] | None) -> Change | None:
+    """Replace the endpoint's tags and return the change, or None when the tags did not change.
+
+    No-op when tags is None (field omitted).
+    """
     if tags is None:
-        return
+        return None
+    before = sorted(current_tag_names(endpoint))
     # `prefetched_tags` is a dynamic attribute populated by the TaggedItem prefetch / replace_tags_on_object;
     # it's not declared on the Endpoint model.
-    endpoint.prefetched_tags = replace_tags_on_object(tags, endpoint)  # type: ignore[attr-defined]
+    with owner_logs_tag_changes():
+        endpoint.prefetched_tags = replace_tags_on_object(tags, endpoint)  # type: ignore[attr-defined]
+    after = sorted(tagged_item.tag.name for tagged_item in endpoint.prefetched_tags)  # type: ignore[attr-defined]
+    if before == after:
+        return None
+    return Change(
+        type="Endpoint",
+        action="created" if not before else "changed",
+        field="tags",
+        before=before or None,
+        after=after,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,13 +156,13 @@ class EndpointCrudService:
                         bucket_overrides=data.bucket_overrides,
                     )
 
-            apply_tags(endpoint, data.tags)
+            tags_change = apply_tags(endpoint, data.tags)
 
             self._log_activity(
                 item_id=str(endpoint.id),
                 scope="Endpoint",
                 activity="created",
-                detail=Detail(name=endpoint.name),
+                detail=Detail(name=endpoint.name, changes=[tags_change] if tags_change else None),
             )
 
             report_user_action(
@@ -252,7 +268,7 @@ class EndpointCrudService:
                 )
 
             step = "tags_and_activity"
-            apply_tags(endpoint, data.tags)
+            tags_change = apply_tags(endpoint, data.tags)
             self._log_update_activity(
                 endpoint,
                 endpoint_before_update,
@@ -260,6 +276,7 @@ class EndpointCrudService:
                 version_before_update,
                 version_was_created,
                 previous_data_freshness_seconds,
+                tags_change,
             )
 
             return EndpointUpdateResult(
@@ -499,8 +516,11 @@ class EndpointCrudService:
         version_before_update: EndpointVersion,
         version_was_created: bool,
         previous_data_freshness_seconds: int,
+        tags_change: Change | None,
     ) -> None:
         endpoint_changes = changes_between("Endpoint", previous=endpoint_before_update, current=endpoint)
+        if tags_change:
+            endpoint_changes.append(tags_change)
         if endpoint_changes:
             self._log_activity(
                 item_id=str(endpoint.id),

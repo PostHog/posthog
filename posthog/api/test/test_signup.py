@@ -25,6 +25,7 @@ from rest_framework import status
 from social_core.exceptions import AuthFailed
 from social_django.models import Partial
 
+from posthog.api.email_verification import EmailVerificationCodeUndeliverable
 from posthog.api.signup import _save_session_with_recovery, lookup_invite_for_saml, process_social_invite_signup
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.constants import AvailableFeature
@@ -37,7 +38,6 @@ from posthog.helpers.oauth_pending_connection import (
 from posthog.inbox_providers import InboxProvider
 from posthog.models import Organization, Team, User
 from posthog.models.identity_provider_config import IdentityProviderConfig
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
@@ -108,6 +108,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -177,10 +178,12 @@ class TestSignupAPI(APIBaseTest):
         self.assertEqual(event_props["$set"]["referral_source_ai_prompt"], "What is the best product analytics tool?")
         self.assertEqual(event_props["$set"]["referral_source_influencer"], "The Hedgehog Dev channel")
 
+    @parameterized.expand([("code_sent", None), ("address_refused", EmailVerificationCodeUndeliverable())])
     @patch("posthog.api.signup.is_email_available", return_value=True)
     @patch("posthog.api.signup.email_verification_code_verifier.send_code")
     @patch.dict("posthog.inbox_providers._INBOX_PROVIDERS_BY_DOMAIN", {"posthog.com": InboxProvider.GMAIL})
-    def test_api_sign_up_requires_verification(self, mock_email_verifier, mock_is_email_available):
+    def test_api_sign_up_requires_verification(self, _name, send_error, mock_email_verifier, mock_is_email_available):
+        mock_email_verifier.side_effect = send_error
         # Ensure the internal system metrics org doesn't prevent org-creation
         Organization.objects.create(name="PostHog Internal Metrics", for_internal_metrics=True)
 
@@ -211,6 +214,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": f"/verify_email/{user.uuid}",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": "gmail",
             },
@@ -263,6 +267,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -607,6 +612,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -870,6 +876,7 @@ class TestSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
                 "inbox_provider": None,
             },
@@ -2864,6 +2871,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": False,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "Engineering",
             },
         )
@@ -3058,7 +3066,7 @@ class TestInviteSignupAPI(APIBaseTest):
             target_email="test+100@posthog.com", organization=self.organization
         )
 
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             with self.settings(
                 EMAIL_ENABLED=True,
                 SITE_URL="http://test.posthog.com",
@@ -3080,7 +3088,7 @@ class TestInviteSignupAPI(APIBaseTest):
         self.assertListEqual(mail.outbox[0].to, ['"Alice" <test+100@posthog.com>'])
 
     def test_api_invite_sign_up_member_joined_email_is_sent_for_next_members(self):
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             initial_user = User.objects.create_and_join(self.organization, "test+420@posthog.com", None)
 
             invite: OrganizationInvite = OrganizationInvite.objects.create(
@@ -3115,7 +3123,7 @@ class TestInviteSignupAPI(APIBaseTest):
             target_email="test+100@posthog.com", organization=self.organization
         )
 
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             with self.settings(
                 EMAIL_ENABLED=True,
                 SITE_URL="http://test.posthog.com",
@@ -3174,6 +3182,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": None,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": "product",
             },
         )
@@ -3253,6 +3262,7 @@ class TestInviteSignupAPI(APIBaseTest):
                 "redirect_url": "/",
                 "is_email_verified": None,
                 "hedgehog_config": None,
+                "type": "human",
                 "role_at_organization": None,
             },  # note the unchanged attributes
         )

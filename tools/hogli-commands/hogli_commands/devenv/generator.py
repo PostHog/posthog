@@ -26,6 +26,8 @@ if TYPE_CHECKING:
     from .registry import ProcessRegistry
     from .resolver import ResolvedEnvironment
 
+PERSONHOG_LEADER_PATH_UNITS = frozenset({"personhog-router-leader", "personhog-leader", "personhog-identity"})
+
 
 def _dev_sandbox_enabled() -> bool:
     """Dev filesystem sandbox is on by default; opt out with POSTHOG_DEV_SANDBOX=0 (strict)."""
@@ -300,6 +302,8 @@ class MprocsGenerator(ConfigGenerator):
                 proc_config = self._add_personhog_env(proc_config, resolved)
             if name == "nodejs":
                 proc_config = self._add_personhog_env(proc_config, resolved)
+            if name in ("backend", "celery-worker", "temporal-worker", "dagster"):
+                proc_config = self._add_personhog_leader_write_env(proc_config, resolved)
 
             # Special handling for temporal-worker - install uv groups when capabilities require them
             if name == "temporal-worker":
@@ -309,6 +313,11 @@ class MprocsGenerator(ConfigGenerator):
                 proc_config["shell"] = (
                     'export POSTHOG_DESKTOP_SKILLS="${POSTHOG_DESKTOP_SKILLS:-local}"; ' + proc_config["shell"]
                 )
+
+            # bin/wait-for-docker times out, and an image pull inside `docker compose up`
+            # can outlast that timeout. phrocs holds the proc until compose is up instead.
+            if self._WAIT_FOR_DOCKER in proc_config.get("shell", ""):
+                proc_config["depends_on"] = list(dict.fromkeys([*proc_config.get("depends_on", []), "docker-compose"]))
 
             # Wrap Python/Node service commands in the dev sandbox when opted in
             proc_config = self._add_sandbox_wrapper(proc_config, name)
@@ -476,6 +485,24 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
 
         return proc_config
 
+    def _add_personhog_leader_write_env(
+        self, proc_config: dict[str, Any], resolved: ResolvedEnvironment
+    ) -> dict[str, Any]:
+        """Send Django's person deletes through the leader when the processes that serve that path run.
+
+        Ingestion writes persons through the leader then, and a delete that skips the leader is undone by the
+        leader's next write. With one of them excluded the path cannot answer, so Django keeps its default.
+        """
+        if not PERSONHOG_LEADER_PATH_UNITS <= resolved.units:
+            return proc_config
+
+        original_shell = proc_config.get("shell", "")
+        if original_shell:
+            env_exports = "export PERSONHOG_WRITE_PATH='leader' PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'"
+            proc_config["shell"] = f"{env_exports} && {original_shell}"
+
+        return proc_config
+
     def _add_uv_groups(self, proc_config: dict[str, Any], resolved: ResolvedEnvironment) -> dict[str, Any]:
         """Prepend uv sync --group and model download commands when uv_groups are resolved.
 
@@ -503,7 +530,8 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
     # OUTSIDE the sandbox (the socket is denied inside it — reaching the daemon is
     # a full escape via `docker run -v $HOME:/host`). They contain no dependency
     # code, so running them unsandboxed doesn't widen the untrusted attack surface.
-    _SANDBOX_DOCKER_GATES = ("bin/wait-for-docker", "bin/wait-for-postgres-tables")
+    _WAIT_FOR_DOCKER = "bin/wait-for-docker"
+    _SANDBOX_DOCKER_GATES = (_WAIT_FOR_DOCKER, "bin/wait-for-postgres-tables")
 
     # Trusted helpers peeled out to run OUTSIDE the sandbox for a reason other than
     # the docker socket. bin/dev-open-when-ready backgrounds a poller and opens the

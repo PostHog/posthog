@@ -907,6 +907,54 @@ def test_validate_dict_with_nested_dict():
     assert len(errors) == 1
 
 
+@config.config(prefix="group")
+class _SwitchGroupConfig(config.Config):
+    client_id: str
+    retries: int = config.value(converter=config.str_to_int, default=3)
+    enabled: bool = config.value(converter=config.str_to_bool, default=False)
+
+
+@config.config
+class _SourceWithSwitchGroupConfig(config.Config):
+    account_id: str
+    group: _SwitchGroupConfig | None = None
+
+
+_MISSING_CLIENT_ID = ["Required field 'client_id' is missing"]
+_INVALID_RETRIES = ["Field 'retries' has an invalid value"]
+
+
+@pytest.mark.parametrize(
+    "group_inputs, expected_errors",
+    [
+        ({"group": {"enabled": False}}, []),
+        ({"group": {"enabled": "false"}}, []),
+        ({"group": {"enabled": "False"}}, []),
+        ({"group": {"enabled": "no"}}, []),
+        ({"group": False}, []),
+        ({"group": "false"}, []),
+        ({"group": {"enabled": False, "client_id": ""}}, []),
+        ({"group": {"enabled": False, "retries": "abc"}}, _INVALID_RETRIES),
+        ({"group": False, "group_retries": "abc"}, _INVALID_RETRIES),
+        ({"group": {"enabled": True, "client_id": "abc"}}, []),
+        ({"group": {"enabled": True}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "true"}}, _MISSING_CLIENT_ID),
+        ({"group": {}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "on"}}, _MISSING_CLIENT_ID),
+        ({"group": "on"}, _MISSING_CLIENT_ID),
+    ],
+)
+def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group_inputs, expected_errors):
+    inputs = {"account_id": "1", **group_inputs}
+
+    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict(inputs)
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+    if not expected_errors:
+        assert _SourceWithSwitchGroupConfig.from_dict(inputs).account_id == "1"
+
+
 def test_to_config_absent_nested_config_keeps_its_default():
     """An absent nested config must not be built from the enclosing config's own keys."""
 

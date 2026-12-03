@@ -4,7 +4,7 @@ use common_continuous_profiling::ContinuousProfilingConfig;
 use common_kafka::config::KafkaConfig;
 use envconfig::Envconfig;
 
-use crate::core::config::ResolverConfig;
+use crate::{core::config::ResolverConfig, error::UnhandledError};
 
 pub static BATCH_APPLY_CONCURRENCY: AtomicUsize = AtomicUsize::new(64);
 
@@ -212,6 +212,9 @@ pub struct ProcessingConfig {
     #[envconfig(from = "ADAPTIVE_INGESTION_PROJECT_DAY_MULTIPLE", default = "3")]
     pub adaptive_ingestion_project_day_multiple: f64,
 
+    #[envconfig(from = "ADAPTIVE_INGESTION_SHADOW_TEAM_PERCENT", default = "0")]
+    pub adaptive_ingestion_shadow_team_percent: u8,
+
     #[envconfig(from = "ADAPTIVE_INGESTION_MIN_HISTORY_DAYS", default = "7")]
     pub adaptive_ingestion_min_history_days: usize,
 
@@ -224,7 +227,6 @@ pub struct ProcessingConfig {
     #[envconfig(from = "ERROR_TRACKING_DROP_CODE_VARIABLES_TEAM_IDS", default = "")]
     pub drop_code_variables_team_ids: String,
 
-    // `off` or `log`. See `team_db_slots`.
     #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_MODE", default = "off")]
     pub team_db_slots_mode: String,
 
@@ -236,9 +238,19 @@ pub struct ProcessingConfig {
     #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_OVERRIDES", default = "")]
     pub team_db_slots_overrides: String,
 
-    // How long a team stays hot after its calls go over its limit.
     #[envconfig(from = "CYMBAL_TEAM_HOT_WINDOW_SECS", default = "10")]
     pub team_hot_window_secs: u64,
+
+    // How long after its batch starts an overflow-lane call can wait for a team slot. Keep it below
+    // the consumer's Cymbal timeout, or a timed-out request comes back as one request per event.
+    #[envconfig(from = "CYMBAL_TEAM_DB_SLOTS_OVERFLOW_WAIT_MS", default = "10000")]
+    pub team_db_slots_overflow_wait_ms: u64,
+
+    #[envconfig(from = "CYMBAL_MAIN_LANE_BUDGET_MODE", default = "off")]
+    pub main_lane_budget_mode: String,
+
+    #[envconfig(from = "CYMBAL_MAIN_LANE_BUDGET_MS", default = "5000")]
+    pub main_lane_budget_ms: u64,
 
     // ----------------------------------------------------------------------
     // Remote resolution (cymbal.resolution.v1).
@@ -355,4 +367,23 @@ impl ProcessingConfig {
 
 pub fn init_global_state(config: &ProcessingConfig) {
     BATCH_APPLY_CONCURRENCY.store(config.batch_apply_concurrency.max(1), Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheddingMode {
+    Shadow,
+    Enforce,
+}
+
+/// Reads an `off | shadow | enforce` mode variable, with `off` as `None`. Any other value stops
+/// startup.
+pub fn parse_shedding_mode(var: &str, value: &str) -> Result<Option<SheddingMode>, UnhandledError> {
+    match value {
+        "off" => Ok(None),
+        "shadow" => Ok(Some(SheddingMode::Shadow)),
+        "enforce" => Ok(Some(SheddingMode::Enforce)),
+        other => Err(UnhandledError::Other(format!(
+            "invalid {var}: {other} (expected off, shadow or enforce)"
+        ))),
+    }
 }

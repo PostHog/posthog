@@ -1,5 +1,7 @@
 ---
 name: investigate-metric
+metadata:
+  audience: customer
 description: >
   Diagnose why a product metric changed (dropped, spiked, or plateaued) by
   orchestrating breakdowns, actors, paths, lifecycle, retention, and annotations
@@ -116,6 +118,8 @@ stands out first with [what-stands-out.md](./references/what-stands-out.md). Eac
 finds becomes its own anomaly to run through the rest of the steps, most striking first.
 For funnels, retention, paths and other kinds, use that kind's playbook to choose what to look into.
 
+When the insight has anomaly scores, such as a series from the Anomalies tab or an anomaly alert, read them with [scored-anomalies.md](./references/scored-anomalies.md) first.
+
 ### 2.2 Variance check
 
 Widen to 3–4× the user's interval (or use `compareFilter: {"compare": true}` on
@@ -132,7 +136,8 @@ In rough order of signal:
 - `posthog:feature-flag-get-all` → flags with `updated_at` near the anomaly start.
 - `posthog:experiment-list` → `start_date` / `end_date` near the start.
 - `posthog:annotations-list` → `date_marker` near the start.
-- `git log` for the window if the repo is reachable (highest signal when available).
+- Code changes: deploys, merged pull requests and repository history, with [code-changes.md](./references/code-changes.md) (highest signal when available).
+  Check what code you can reach first, and read a candidate pull request before you name it as the cause.
 
 Any match is a hypothesis to confirm in the playbook (usually via breakdown on
 `$feature/<flag_key>`, `app_version`, or `utm_source`).
@@ -237,6 +242,9 @@ See [common-causes.md](./references/common-causes.md) for the cause taxonomy.
 - **low** — pattern matches a known cause but no corroboration, or the data only
   rules things _out_.
 
+A pull request or commit matched by title and timing only, without reading its diff, is
+a pattern match, not a corroborating signal. Say which it was.
+
 Link insights and dashboards inline: `[Name](/insights/short_id)`.
 
 ## Reference files
@@ -250,3 +258,5 @@ Link insights and dashboards inline: `[Name](/insights/short_id)`.
   [paths](./references/paths-playbook.md)
 - [shared-patterns.md](./references/shared-patterns.md) — recipes used across playbooks
 - [common-causes.md](./references/common-causes.md) — cause taxonomy with confirming queries
+- [scored-anomalies.md](./references/scored-anomalies.md) — anomaly scores, scope and scoring artifacts
+- [code-changes.md](./references/code-changes.md) — deploys, pull requests and repository history

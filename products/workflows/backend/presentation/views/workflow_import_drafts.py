@@ -63,6 +63,7 @@ from products.workflows.backend.facade.workflow_imports import (
 from products.workflows.backend.facade.writes import create_workflow, defer_hog_flow_reloads, update_workflow
 from products.workflows.backend.presentation.views.data_suggestion_drafts import checked_draft
 from products.workflows.backend.presentation.views.hog_flow import cohort_conditions_rolled_out
+from products.workflows.backend.presentation.views.storable import storable
 
 logger = structlog.get_logger(__name__)
 
@@ -278,7 +279,7 @@ class _CohortCreation:
             return _not_converted(
                 label,
                 "No cohort condition matches these rules exactly: " + "; ".join(translated.untranslated) + ". "
-                "Create a realtime cohort for it by hand, then use that cohort in the workflow.",
+                "Create a real-time cohort for it by hand, then use that cohort in the workflow.",
             )
 
         if self.blocked:
@@ -294,7 +295,7 @@ class _CohortCreation:
                 status=SegmentCohortStatus.WOULD_CREATE,
                 note=ImportNote(
                     level=WorkflowImportNoteLevel.APPROXIMATED,
-                    message=f'Importing for real creates the realtime cohort "{_cohort_name(segment_id, segment)}" '
+                    message=f'Importing for real creates the real-time cohort "{_cohort_name(segment_id, segment)}" '
                     f"from the rules of Customer.io segment {label}, and uses it wherever this automation checks "
                     "the segment.",
                 ),
@@ -324,7 +325,7 @@ class _CohortCreation:
             cohort_id=created.id,
             note=ImportNote(
                 level=WorkflowImportNoteLevel.APPROXIMATED,
-                message=f'Created the realtime cohort "{created.name}" ({created.id}) from the rules of Customer.io '
+                message=f'Created the real-time cohort "{created.name}" ({created.id}) from the rules of Customer.io '
                 f"segment {label}. Check its conditions before enabling.",
             ),
         )
@@ -346,7 +347,7 @@ def _cohort_triggers_unavailable(team: Team, user: User) -> str:
     """Why workflows here can't use realtime cohorts, or an empty string when they can."""
     # The draft's checks refuse a cohort trigger without both, so a cohort used anyway would only fail the draft.
     if not realtime_cohorts_available(team_id=team.id):
-        return "Realtime cohorts aren't available in this project yet."
+        return "Real-time cohorts aren't available in this project yet."
     if not cohort_conditions_rolled_out(user, str(team.organization_id)):
         return "Cohort triggers aren't available in this organization yet."
     return ""
@@ -388,6 +389,19 @@ def _campaign_source(payload: dict[str, Any]) -> CampaignSource:
     )
 
 
+def _storable_workflow(translated: TranslatedWorkflow) -> TranslatedWorkflow:
+    return dataclasses.replace(
+        translated,
+        source_id=storable(translated.source_id),
+        name=storable(translated.name),
+        workflow=storable(translated.workflow),
+        notes=tuple(
+            dataclasses.replace(note, message=storable(note.message), step_name=storable(note.step_name))
+            for note in translated.notes
+        ),
+    )
+
+
 def import_campaign(
     team: Team,
     user: User,
@@ -400,7 +414,8 @@ def import_campaign(
 ) -> dict[str, Any]:
     """Imports one Customer.io automation, or previews it, and returns its result in the response shape."""
     try:
-        translated = translate_campaign(source, options, context.snippet_room)
+        # Again after translating, which decodes JSON inside message bodies and may read content from Customer.io.
+        translated = _storable_workflow(translate_campaign(source, options, context.snippet_room))
     except _UNREADABLE as error:
         logger.info("workflows.import.unreadable_campaign", team_id=team.id, error=type(error).__name__)
         return {

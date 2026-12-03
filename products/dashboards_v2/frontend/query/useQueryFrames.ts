@@ -1,8 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 
+import { withoutUnusedVariables } from '../filters/variable/variableFilterSpec'
 import { PanelHostContext } from '../panels/core/panelHostContext'
 import { cachedResult, runCachedQuery } from './queryCache'
-import type { QueryRequest, QueryResult, RunQuery } from './queryTypes'
+import type { DataFrame, QueryRequest, QueryResult, RunQuery } from './queryTypes'
 
 export type QueryFrames =
     | { status: 'loading' }
@@ -21,6 +22,21 @@ function unchanged(previous: QueryFrames, next: QueryFrames): boolean {
         return previous.frames === next.frames && previous.refreshing === next.refreshing
     }
     return previous.status === 'loading' && next.status === 'loading'
+}
+
+function sameFrames(previous: DataFrame[], next: DataFrame[]): boolean {
+    return (
+        previous.length === next.length &&
+        previous.every((frame, index) => frame.hash !== undefined && frame.hash === next[index].hash)
+    )
+}
+
+/** A refresh that returns the frames already shown keeps their array, so the chart skips its rebuild. */
+export function withShownFrames(previous: QueryFrames | undefined, next: QueryFrames): QueryFrames {
+    if (previous?.status === 'ready' && next.status === 'ready' && sameFrames(previous.frames, next.frames)) {
+        return { ...next, frames: previous.frames }
+    }
+    return next
 }
 
 // Keeping the last result while a new request runs stops a time range change from blanking every tile.
@@ -44,31 +60,42 @@ export function carryOverResults(
 ): QueryFrames[] {
     return keys.map((key, index) => {
         const at = previousKeys.indexOf(key)
-        const match = at >= 0 ? previous[at] : keys.length === previousKeys.length ? previous[index] : undefined
+        const atSamePosition = keys.length === previousKeys.length ? previous[index] : undefined
+        const match = at >= 0 ? previous[at] : atSamePosition
         return match ? afterRequestChange(match, fresh(key)) : fresh(key)
     })
+}
+
+function withUsedFilters(request: QueryRequest): QueryRequest {
+    if (!request.filters) {
+        return request
+    }
+    const { query } = request
+    const text = query.language === 'query' ? JSON.stringify(query.query) : query.query
+    return { ...request, filters: withoutUnusedVariables(request.filters, text) }
 }
 
 /** Runs a chart's queries through the host's runner, and again when a query, its time range or the dashboard refresh changes. */
 export function useQueryFrames(requests: QueryRequest[], runQuery: RunQuery): QueryFrames[] {
     // An edit rebuilds the request objects, so the queries run again only when their content changes.
-    const queryKeys = requests.map((request) => JSON.stringify(request))
+    const queryKeys = requests.map((request) => JSON.stringify(withUsedFilters(request)))
     const keysKey = JSON.stringify(queryKeys)
     const { refresh, timing } = useContext(PanelHostContext)
     const [results, setResults] = useState<QueryFrames[]>(() => queryKeys.map((key) => initial(runQuery, key, refresh)))
     const resultKeys = useRef(queryKeys)
     useEffect(() => {
-        let cancelled = false
+        const controller = new AbortController()
         const keys = JSON.parse(keysKey) as string[]
         const previousKeys = resultKeys.current
         resultKeys.current = keys
         const show = (index: number, next: QueryFrames): void =>
             setResults((previous) => {
-                if (previous[index] && unchanged(previous[index], next)) {
+                const shown = withShownFrames(previous[index], next)
+                if (previous[index] && unchanged(previous[index], shown)) {
                     return previous
                 }
                 const updated = [...previous]
-                updated[index] = next
+                updated[index] = shown
                 return updated
             })
         setResults((previous) => {
@@ -80,16 +107,16 @@ export function useQueryFrames(requests: QueryRequest[], runQuery: RunQuery): Qu
         keys.forEach((key, index) => {
             const cached = cachedResult(runQuery, key, refresh)
             const ended = timing?.started(!!cached && !cached.stale)
-            runCachedQuery(runQuery, key, refresh).then(
+            runCachedQuery(runQuery, key, refresh, controller.signal).then(
                 (result) => {
                     ended?.('success')
-                    if (!cancelled) {
+                    if (!controller.signal.aborted) {
                         show(index, { status: 'ready', refreshing: false, ...result })
                     }
                 },
                 (error: unknown) => {
-                    ended?.('error')
-                    if (!cancelled) {
+                    ended?.(controller.signal.aborted ? 'aborted' : 'error')
+                    if (!controller.signal.aborted) {
                         show(index, {
                             status: 'error',
                             message: error instanceof Error ? error.message : String(error),
@@ -98,9 +125,7 @@ export function useQueryFrames(requests: QueryRequest[], runQuery: RunQuery): Qu
                 }
             )
         })
-        return () => {
-            cancelled = true
-        }
+        return () => controller.abort()
     }, [keysKey, runQuery, refresh, timing])
     return results
 }

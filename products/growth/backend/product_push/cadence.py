@@ -17,6 +17,11 @@ CAMPAIGN_DURATION_DAYS = 10
 # Quiet period between one campaign ending (for any reason) and the next starting.
 COOLDOWN_DAYS = 5
 
+# The push is an in-app card, and members of an active org log in at least once per
+# session cookie lifetime. An org where nobody logged in for this long never sees the
+# card, so it gets no campaign.
+LOGIN_RECENCY_DAYS = 90
+
 # A skipped (or cancelled) product becomes eligible to push again after this long.
 # Deliberately short enough that blessed products keep cycling — an org that skips
 # everything retries the blessed order rather than draining the fallback pool.
