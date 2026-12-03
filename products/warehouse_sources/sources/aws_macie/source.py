@@ -126,12 +126,15 @@ class AwsMacieSource(ResumableSource[AwsMacieSourceConfig, AwsMacieResumeConfig]
             label="AWS Macie",
             caption=(
                 "Sync Amazon Macie findings, S3 bucket inventory, bucket sensitivity profiles, discovery jobs, "
-                "member accounts, and usage. Enable Macie in the region you select.\n\n"
+                "member accounts, usage, data identifiers, and automated discovery settings. "
+                "Enable Macie in the region you select.\n\n"
                 "Grant these IAM permissions for the tables you select: "
                 "`macie2:ListFindings`, `macie2:GetFindings`, `macie2:DescribeBuckets`, "
                 "`macie2:ListClassificationJobs`, `macie2:ListMembers`, `macie2:GetResourceProfile`, "
-                "`macie2:ListResourceProfileDetections`, `macie2:ListResourceProfileArtifacts`, and "
-                "`macie2:GetUsageStatistics`. "
+                "`macie2:ListResourceProfileDetections`, `macie2:ListResourceProfileArtifacts`, "
+                "`macie2:GetUsageStatistics`, `macie2:ListCustomDataIdentifiers`, `macie2:GetCustomDataIdentifier`, "
+                "`macie2:ListManagedDataIdentifiers`, `macie2:ListAutomatedDiscoveryAccounts`, "
+                "`macie2:ListClassificationScopes`, and `macie2:GetClassificationScope`. "
                 "The resource profile tables need automated sensitive data discovery turned on. "
                 "Use credentials from the Macie administrator account to sync members."
             ),

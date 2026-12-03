@@ -16,7 +16,7 @@ import {
 
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-import { AiVisibilityTag } from './AiVisibilityTag'
+import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import {
@@ -86,12 +86,16 @@ const SearchDetail = ({
     return (
         <div className="flex flex-col gap-2 px-3 py-2" data-attr="content-autopilot-search-detail">
             <div className="flex flex-wrap items-center gap-1">
-                <LabelledChip label="Answers">{humanFriendlyNumber(detail.answers)}</LabelledChip>
-                <LabelledChip label="Prompts">{humanFriendlyNumber(detail.prompts)}</LabelledChip>
+                <AiVisibilityLabelledChip label="Answers">
+                    {humanFriendlyNumber(detail.answers)}
+                </AiVisibilityLabelledChip>
+                <AiVisibilityLabelledChip label="Prompts">
+                    {humanFriendlyNumber(detail.prompts)}
+                </AiVisibilityLabelledChip>
                 {detail.keywords.map((keyword) => (
-                    <LabelledChip key={keyword} label="Keyword">
+                    <AiVisibilityLabelledChip key={keyword} label="Keyword">
                         {keyword}
-                    </LabelledChip>
+                    </AiVisibilityLabelledChip>
                 ))}
             </div>
             <Tabs value={tab} onValueChange={(value: SearchDetailTab) => setTab(value)}>
@@ -185,12 +189,6 @@ const ShareHeader = ({ label, tooltip }: { label: string; tooltip: string }): JS
             </Tooltip>
         </span>
     </li>
-)
-
-const LabelledChip = ({ label, children }: { label: string; children: React.ReactNode }): JSX.Element => (
-    <AiVisibilityTag>
-        <span className="text-muted-foreground">{label}</span> {children}
-    </AiVisibilityTag>
 )
 
 const ShareRow = ({ share, children }: { share: number; children: React.ReactNode }): JSX.Element => (

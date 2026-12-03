@@ -16,6 +16,7 @@ import {
 import { GridLayout } from 'react-grid-layout'
 import type { Layout, LayoutItem } from 'react-grid-layout'
 
+import { MAX_TILE_ROWS } from '../dashboard/document/dashboardSchema'
 import {
     GRID,
     type Tile,
@@ -40,9 +41,9 @@ const ALL_HANDLES: LayoutItem['resizeHandles'] = ['n', 'nw', 'ne', 'w', 'e', 's'
 const MARGIN: [number, number] = [GRID.gapPx, GRID.gapPx]
 const NO_PADDING: [number, number] = [0, 0]
 // A press inside a section's own grid belongs to the tile there, so the section must not start moving too. Text marked
-// `TileGrid__text` selects instead, and the space around it still drags.
+// `TileGrid__text` selects instead, and the space around it still drags. A drag on a zoomable chart zooms it.
 const DRAG_CANCEL =
-    '.SectionTile__body, .dash-ContentTile__footer, .TileGrid__text, button, a, input, textarea, [role="menuitem"]'
+    '.SectionTile__body, .dash-ContentTile__footer, .TileGrid__text, .TileGrid__zoomable, button, a, input, textarea, [role="menuitem"]'
 
 /**
  * A resize handle sits over the tile's edge, so a right-click there would miss the tile's menu. Sends the event on to
@@ -105,12 +106,13 @@ function toLayout(tiles: Tile[], sizeOf: SizeOf, isMovable?: (tile: Tile) => boo
             if (tile.panel.collapsed) {
                 return { ...item, minH: item.h, maxH: item.h, resizeHandles: ALL_HANDLES }
             }
-            return { ...item, minH: contentRows(tile.panel), maxH: undefined, resizeHandles: ALL_HANDLES }
+            const minH = contentRows(tile.panel)
+            return { ...item, minH, maxH: Math.max(minH, MAX_TILE_ROWS), resizeHandles: ALL_HANDLES }
         }
         const content = {
             ...item,
             minH: panelSize(tile.panel, sizeOf).minH,
-            maxH: undefined,
+            maxH: MAX_TILE_ROWS,
             resizeHandles: ALL_HANDLES,
         }
         return isMovable && !isMovable(tile)

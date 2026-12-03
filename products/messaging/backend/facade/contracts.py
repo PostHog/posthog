@@ -100,11 +100,6 @@ class IdempotencyKeyReused(TransactionalEmailError):
     code = "idempotency_key_reused"
 
 
-class CategoryNotFound(TransactionalEmailError):
-    code = "category_not_found"
-    attr = "category"
-
-
 class SendingSuspended(TransactionalEmailError):
     code = "sending_suspended"
 
@@ -256,13 +251,6 @@ class EmailTracking:
 
 
 @frozen
-class EmailCategory:
-    id: UUID
-    type: str
-    archived: bool = False
-
-
-@frozen
 class CodeEmail:
     key: str
     subject: str
@@ -276,7 +264,8 @@ class CodeEmail:
     bcc: tuple[str, ...] = ()
     attachments: tuple[EmailAttachment, ...] = ()
     reply_headers: ReplyHeaders | None = None
-    category: EmailCategory | None = None
+    headers: tuple[tuple[str, str], ...] = ()
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 class DeliveryUnavailable(Exception):
@@ -418,6 +407,13 @@ class EmailStatus:
     status_at: datetime
     # Why a send failed, or the bounce type of a bounced email.
     reason: str | None = None
+
+
+@frozen
+class SentMessageMatch:
+    # The Message-ID as the reply named it, which SES set on the wire in place of ours.
+    wire_message_id: str
+    send_id: str
 
 
 class EmailLogEventKind(LabeledStrEnum):
@@ -662,6 +658,19 @@ class TransactionalEmailActivity:
     has_more_before: bool
     has_more_after: bool
     sessions: list[TransactionalEmailActivitySession]
+
+
+@frozen
+class TransactionalEmailClick:
+    at: datetime
+    link_url: str | None
+
+
+@frozen
+class TransactionalEmailSendActivity:
+    recipient: TransactionalEmailActivity
+    clicks: list[TransactionalEmailClick]
+    has_more_clicks: bool
 
 
 @frozen

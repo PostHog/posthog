@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from pydantic import JsonValue
 from redis.asyncio.client import PubSub
 
 from posthog.paging import Page, PageRequest
@@ -166,6 +167,20 @@ def list_runs(params: ListWizardRunsInput, page: PageRequest) -> Page[WizardRunD
 
 def update_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> WizardRunDTO:
     return run_service.update_run_stage(team_id, run_id, stage)
+
+
+def record_app_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
+    """Stores the app selection from the wizard's `--discovery-only` result. Raises ValueError for a bad result."""
+    return run_service.record_app_discovery_result(team_id, run_id, result)
+
+
+def answer_app_selection(team_id: int, run_id: UUID, app: str) -> WizardRunDTO:
+    return run_service.answer_app_selection(team_id, run_id, app)
+
+
+def settle_app_selection(team_id: int, run_id: UUID) -> WizardRunDTO:
+    """Ends a run's wait for a pick: it takes its default app, or keeps having nothing to set up."""
+    return run_service.settle_app_selection(team_id, run_id)
 
 
 def cancel_run(team_id: int, run_id: UUID) -> WizardRunDTO:

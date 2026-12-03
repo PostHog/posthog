@@ -5,6 +5,7 @@ on:
         branches:
             - master
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
     schedule:
         # Where master's coverage for these checks comes from. The merge queue's
         # trunk-merge/** run gates every commit before it lands, so the push lane does
@@ -36,7 +37,9 @@ jobs:
             github.repository == 'PostHog/posthog' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
-            !startsWith(github.head_ref, 'trunk-merge/')
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true ||
+            !contains(github.event.pull_request.labels.*.name, 'no-ci'))
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
@@ -51,7 +54,13 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
-        if: github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')
+        if: >-
+            (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || !contains(github.event.pull_request.labels.*.name, 'no-ci')
+            )
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         name: Determine need to run python checks
@@ -249,6 +258,8 @@ jobs:
                       stamphog:
                         - 'tools/pr-approval-agent/**'
                         - 'products/stamphog/packages/pr-approval-agent/**'
+                        # Its pytest_configure adds --ignore entries that apply to the engine's tests.
+                        - 'products/conftest.py'
                         - '.stamphog/**'
                         - '**/AGENT_APPROVALS.md'
                         # The ownership gate runs the real resolver
@@ -289,6 +300,8 @@ jobs:
                         - 'uv.lock'
                         - 'pytest.ini'
                         - 'conftest.py'
+                        # Its pytest_configure adds --ignore entries that apply to the vendor tests.
+                        - 'products/conftest.py'
                         - hoglint.toml
                         - hoglint.ledger
                         - hoglint.exceptions.toml
@@ -365,7 +378,7 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
@@ -686,7 +699,7 @@ jobs:
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
@@ -817,7 +830,7 @@ jobs:
             - name: Set up Python
               uses: ./.github/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
 
             - name: Install uv
               id: setup-uv
@@ -948,7 +961,7 @@ jobs:
                       targets=("${vendors[@]/#/$plugin_dir/}")
                   fi
                   status=0
-                  pytest -p no:cacheprovider "${targets[@]}" -m 'not async_migrations' --reruns=2 --reruns-delay=1 --tb=short || status=$?
+                  pytest -p no:cacheprovider "${targets[@]}" --reruns=2 --reruns-delay=1 --tb=short || status=$?
                   # Exit code 5 means pytest collected no tests. A scaffolded vendor stub has none yet,
                   # so a vendors run that selects only stubs passes. A full run must still find tests.
                   if [ "$status" -eq 5 ] && [ "$MODE" = "vendors" ]; then
@@ -963,7 +976,7 @@ jobs:
     python_tests:
         needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources]
         name: Python code quality checks
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

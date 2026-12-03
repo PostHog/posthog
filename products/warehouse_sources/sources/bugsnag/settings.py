@@ -37,6 +37,9 @@ class BugsnagScope(Enum):
     # Fan out over every (project, span group) pair, where the span groups are the ones the
     # `span_groups` endpoint lists for that project.
     PER_PROJECT_SPAN_GROUP = "per_project_span_group"
+    # Fan out over every (project, saved search) pair, where the saved searches are the ones the
+    # `saved_searches` endpoint lists for that project.
+    PER_PROJECT_SAVED_SEARCH = "per_project_saved_search"
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,8 @@ class BugsnagEndpointConfig:
     # When set, the endpoint returns a single JSON object instead of a list, and each item of the
     # named nested array becomes a row carrying the object's own scalar fields.
     object_row_field: Optional[str] = None
+    # When set, the endpoint returns a single JSON object that is itself the row.
+    object_is_row: bool = False
     # Statuses meaning "this parent has no data here" rather than "the sync is broken". Fanning out
     # over every project reaches projects the endpoint has nothing for, so those are skipped.
     missing_data_statuses: tuple[int, ...] = ()
@@ -308,6 +313,21 @@ BUGSNAG_ENDPOINTS: dict[str, BugsnagEndpointConfig] = {
         missing_data_statuses=(404,),
         paginate_by_offset=True,
         max_pages=100,
+    ),
+    # How many notifications and performance monitors use each saved search. The endpoint returns
+    # one object per saved search, so it costs a request per saved search and is off by default.
+    "saved_search_usage_summaries": BugsnagEndpointConfig(
+        name="saved_search_usage_summaries",
+        scope=BugsnagScope.PER_PROJECT_SAVED_SEARCH,
+        path="/saved_searches/{saved_search_id}/usage_summary",
+        primary_keys=["project_id", "saved_search_id"],
+        page_size=None,
+        object_is_row=True,
+        # A saved search deleted between listing and fan-out answers 404. The API documents 403 for
+        # an organization without the performance-comparisons feature.
+        missing_data_statuses=(403, 404),
+        max_parents_per_project=100,
+        should_sync_default=False,
     ),
 }
 

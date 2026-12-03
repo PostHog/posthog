@@ -4,6 +4,42 @@ MACIE_API_VERSION = "2020-01-01"
 API_DOCS_URL = "https://docs.aws.amazon.com/macie/latest/APIReference/"
 
 
+BUCKET_PAGE_SIZE = 50
+
+
+@frozen
+class MacieParent:
+    operation: str
+    result_key: str
+    id_key: str
+    child_param: str
+    page_size: int | None = 25
+    sort_by: str | None = None
+    # Column that carries the parent id on each child row, when the child response does not hold it.
+    parent_column: str | None = None
+
+
+BUCKETS_PARENT = MacieParent(
+    operation="DescribeBuckets",
+    result_key="buckets",
+    id_key="bucketArn",
+    child_param="resourceArn",
+    page_size=BUCKET_PAGE_SIZE,
+    sort_by="bucketName",
+    parent_column="bucket_arn",
+)
+CUSTOM_DATA_IDENTIFIERS_PARENT = MacieParent(
+    operation="ListCustomDataIdentifiers", result_key="items", id_key="id", child_param="id"
+)
+CLASSIFICATION_SCOPES_PARENT = MacieParent(
+    operation="ListClassificationScopes",
+    result_key="classificationScopes",
+    id_key="id",
+    child_param="id",
+    page_size=None,
+)
+
+
 @frozen
 class MacieEndpoint:
     operation: str
@@ -11,8 +47,8 @@ class MacieEndpoint:
     primary_keys: tuple[str, ...]
     page_size: int | None = 50
     timestamp_columns: tuple[str, ...] = ()
-    # Called once per bucket from DescribeBuckets, with the bucket ARN as resourceArn.
-    per_bucket: bool = False
+    # Called once per item of the parent list, with the item id as child_param.
+    parent: MacieParent | None = None
 
 
 MACIE_ENDPOINTS = {
@@ -47,21 +83,21 @@ MACIE_ENDPOINTS = {
         primary_keys=("bucket_arn",),
         page_size=None,
         timestamp_columns=("profile_updated_at",),
-        per_bucket=True,
+        parent=BUCKETS_PARENT,
     ),
     "resource_profile_detections": MacieEndpoint(
         operation="ListResourceProfileDetections",
         result_key="detections",
         primary_keys=("bucket_arn", "id"),
         page_size=25,
-        per_bucket=True,
+        parent=BUCKETS_PARENT,
     ),
     "resource_profile_artifacts": MacieEndpoint(
         operation="ListResourceProfileArtifacts",
         result_key="artifacts",
         primary_keys=("bucket_arn", "arn"),
         page_size=None,
-        per_bucket=True,
+        parent=BUCKETS_PARENT,
     ),
     "usage_statistics": MacieEndpoint(
         operation="GetUsageStatistics",
@@ -70,8 +106,34 @@ MACIE_ENDPOINTS = {
         page_size=25,
         timestamp_columns=("free_trial_start_date", "automated_discovery_free_trial_start_date"),
     ),
+    "custom_data_identifiers": MacieEndpoint(
+        operation="GetCustomDataIdentifier",
+        result_key="",
+        primary_keys=("region", "id"),
+        page_size=None,
+        timestamp_columns=("created_at",),
+        parent=CUSTOM_DATA_IDENTIFIERS_PARENT,
+    ),
+    "managed_data_identifiers": MacieEndpoint(
+        operation="ListManagedDataIdentifiers",
+        result_key="items",
+        primary_keys=("region", "id"),
+        page_size=None,
+    ),
+    "automated_discovery_accounts": MacieEndpoint(
+        operation="ListAutomatedDiscoveryAccounts",
+        result_key="items",
+        primary_keys=("region", "account_id"),
+        page_size=25,
+    ),
+    "classification_scopes": MacieEndpoint(
+        operation="GetClassificationScope",
+        result_key="",
+        primary_keys=("region", "id"),
+        page_size=None,
+        parent=CLASSIFICATION_SCOPES_PARENT,
+    ),
 }
-BUCKET_PAGE_SIZE = 50
 USAGE_TIME_RANGE = "MONTH_TO_DATE"
 ENDPOINTS = tuple(MACIE_ENDPOINTS)
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {"findings": [incremental_field("updated_at")]}
@@ -84,12 +146,18 @@ ENDPOINT_DESCRIPTIONS = {
     "resource_profile_detections": "Types of sensitive data that automated discovery found in each S3 bucket, with occurrence counts.",
     "resource_profile_artifacts": "S3 objects that automated discovery selected in each bucket, with the analysis result.",
     "usage_statistics": "Month-to-date Macie usage, quotas, and estimated costs for each account.",
+    "custom_data_identifiers": "Custom data identifiers, with their regex, keywords, and severity settings.",
+    "managed_data_identifiers": "Managed data identifiers that Macie provides, with the category of sensitive data each detects.",
+    "automated_discovery_accounts": "Status of automated sensitive data discovery for each account.",
+    "classification_scopes": "Classification scope for automated sensitive data discovery, with the excluded S3 buckets.",
 }
 
 PERMISSION_MESSAGE = (
     "Grant the required Macie read permissions: macie2:ListFindings, macie2:GetFindings, "
     "macie2:DescribeBuckets, macie2:ListClassificationJobs, macie2:ListMembers, macie2:GetResourceProfile, "
-    "macie2:ListResourceProfileDetections, macie2:ListResourceProfileArtifacts, and macie2:GetUsageStatistics. "
+    "macie2:ListResourceProfileDetections, macie2:ListResourceProfileArtifacts, macie2:GetUsageStatistics, "
+    "macie2:ListCustomDataIdentifiers, macie2:GetCustomDataIdentifier, macie2:ListManagedDataIdentifiers, "
+    "macie2:ListAutomatedDiscoveryAccounts, macie2:ListClassificationScopes, and macie2:GetClassificationScope. "
     "Enable Macie in the selected region."
 )
 ERROR_MESSAGES = {
@@ -108,11 +176,17 @@ ERROR_MESSAGES = {
 # The IAM actions this source calls. A role session can use only these.
 AWS_SESSION_ACTIONS = (
     "macie2:DescribeBuckets",
+    "macie2:GetClassificationScope",
+    "macie2:GetCustomDataIdentifier",
     "macie2:GetFindings",
     "macie2:GetResourceProfile",
     "macie2:GetUsageStatistics",
+    "macie2:ListAutomatedDiscoveryAccounts",
     "macie2:ListClassificationJobs",
+    "macie2:ListClassificationScopes",
+    "macie2:ListCustomDataIdentifiers",
     "macie2:ListFindings",
+    "macie2:ListManagedDataIdentifiers",
     "macie2:ListMembers",
     "macie2:ListResourceProfileArtifacts",
     "macie2:ListResourceProfileDetections",

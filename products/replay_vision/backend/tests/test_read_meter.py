@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities.meter_scanner_reads import meter_scanner_read_bytes_activity
 from products.replay_vision.backend.temporal.constants import (
     DEEP_SPEND_WINDOW_DAYS,
@@ -131,12 +131,12 @@ class TestMeterScannerReadsActivity:
 
         assert result.scanners_updated == 1
         scanner.refresh_from_db()
-        assert scanner.sweep_read_bytes_by_hour == {hour.isoformat(): 22}
+        assert scanner.sweep_state.sweep_read_bytes_by_hour == {hour.isoformat(): 22}
         # Deep spend is metered separately so it can stretch the deep interval without
         # dragging the frequent sweep's cadence down with it.
-        assert scanner.deep_read_bytes_by_hour == {hour.isoformat(): 7}
+        assert scanner.sweep_state.deep_read_bytes_by_hour == {hour.isoformat(): 7}
         # Metered, not derived: the 22 total includes backfill reads that must not reach this bucket.
-        assert scanner.fast_read_bytes_by_hour == {hour.isoformat(): 15}
+        assert scanner.sweep_state.fast_read_bytes_by_hour == {hour.isoformat(): 15}
 
     def test_folds_query_log_rows_into_hour_buckets_and_prunes(self) -> None:
         from products.replay_vision.backend.tests.test_sweep import _make_scanner
@@ -144,8 +144,8 @@ class TestMeterScannerReadsActivity:
         scanner = _make_scanner()
         stale_hour = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=30)).isoformat()
         fresh_hour = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
-        scanner.sweep_read_bytes_by_hour = {stale_hour: 999, fresh_hour.isoformat(): 50}
-        scanner.save(update_fields=["sweep_read_bytes_by_hour"])
+        scanner.sweep_state.sweep_read_bytes_by_hour = {stale_hour: 999, fresh_hour.isoformat(): 50}
+        scanner.sweep_state.save(update_fields=["sweep_read_bytes_by_hour"])
 
         current_hour = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0)
         with patch(
@@ -163,8 +163,8 @@ class TestMeterScannerReadsActivity:
         scanner.refresh_from_db()
         # Every mocked row here has zero deep spend, and zeros are not stored: keeping them would
         # double this table's hourly write volume for the scanners that never run a deep pass.
-        assert scanner.deep_read_bytes_by_hour == {}
-        assert scanner.sweep_read_bytes_by_hour == {
+        assert scanner.sweep_state.deep_read_bytes_by_hour == {}
+        assert scanner.sweep_state.sweep_read_bytes_by_hour == {
             fresh_hour.isoformat(): 70,
             current_hour.isoformat(): 40,
         }
@@ -174,7 +174,7 @@ class TestMeterScannerReadsActivity:
 
         metered = _make_scanner()
         idle = _make_scanner(name="idle-scanner", team=metered.team)
-        ReplayScanner.objects.filter(pk=idle.pk).update(sweep_throttle_factor=5)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=idle.pk).update(sweep_throttle_factor=5)
         hour = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0)
         with patch(
             "products.replay_vision.backend.temporal.activities.meter_scanner_reads.sync_execute",
@@ -182,5 +182,7 @@ class TestMeterScannerReadsActivity:
         ):
             meter_scanner_read_bytes_activity()
 
-        assert ReplayScanner.objects.get(pk=metered.pk).sweep_throttle_factor == 3
-        assert ReplayScanner.objects.get(pk=idle.pk).sweep_throttle_factor == 1
+        # Read where the reconciler reads it, so a meter that stopped reaching the sweep-state row would fail here.
+        states = ReplayScannerSweepState.objects.for_team(metered.team_id)
+        assert states.get(pk=metered.pk).sweep_throttle_factor == 3
+        assert states.get(pk=idle.pk).sweep_throttle_factor == 1

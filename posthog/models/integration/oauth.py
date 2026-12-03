@@ -32,7 +32,7 @@ from posthog.plugins.plugin_server_api import reload_integrations_on_workers
 from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
 from posthog.scopes.oauth import OAUTH_SCOPES_SUPPORTED
 
-from . import apple_ads, common, model, refresh_tracking, row_writes
+from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
@@ -480,6 +480,11 @@ OAUTH_CLIENT_CREDENTIAL_KEYS: dict[str, _ClientCredentialKeys] = {
         client_secret="HUBSPOT_APP_CLIENT_SECRET",
         not_configured="Hubspot app not configured",
     ),
+    "google-admob": _ClientCredentialKeys(
+        client_id="GOOGLE_ADMOB_APP_CLIENT_ID",
+        client_secret="GOOGLE_ADMOB_APP_CLIENT_SECRET",
+        not_configured="Google AdMob app not configured",
+    ),
     "google-ads": _ClientCredentialKeys(
         client_id="GOOGLE_ADS_APP_CLIENT_ID",
         client_secret="GOOGLE_ADS_APP_CLIENT_SECRET",
@@ -605,6 +610,7 @@ class OauthIntegration:
         "salesforce",
         "hubspot",
         "apple-ads",
+        "google-admob",
         "google-ads",
         "google-analytics",
         "google-calendar",
@@ -785,6 +791,18 @@ class OauthIntegration:
                 },
                 id_path="hub_id",
                 name_path="hub_domain",
+            )
+        elif kind == "google-admob":
+            return OauthConfig(
+                authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+                # forces the consent screen, otherwise we won't receive a refresh token
+                additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
+                token_info_config_fields=["sub", "email"],
+                token_url="https://oauth2.googleapis.com/token",
+                scope="https://www.googleapis.com/auth/admob.readonly https://www.googleapis.com/auth/userinfo.email",
+                id_path="sub",
+                name_path="email",
             )
         elif kind == "google-ads":
             return OauthConfig(
@@ -1496,8 +1514,8 @@ class OauthIntegration:
             config["region"] = region
             integration_id = f"{region}:{integration_id}"
             # Persist the resource scopes the target actually granted (obj:action only, dropping the
-            # openid/email identity scopes). The connection proxy uses this to require a caller's own
-            # token to cover these scopes before it will wield the connection's grant.
+            # openid/email identity scopes). The connection proxy sends the target only the scopes that
+            # both this grant and the caller's own token hold.
             config["granted_scopes"] = sorted({s for s in (config.get("scope") or "").split() if ":" in s})
 
         # TikTok can complete OAuth without the user granting any advertiser account, leaving
@@ -1522,6 +1540,7 @@ class OauthIntegration:
             data = config.pop("data", {})
             # Move other data fields to main config for TikTok
             config.update(data)
+            config = tiktok_ads.config_with_string_ids(config)
             # Best-effort: fetch who authorized this, so it isn't listed as a row of advertiser ids.
             try:
                 user_res = requests.get(

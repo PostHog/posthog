@@ -14,7 +14,10 @@ from products.replay_vision.backend.temporal.activities.cleanup_gemini_file impo
 from products.replay_vision.backend.temporal.activities.embed_observation import embed_observation
 from products.replay_vision.backend.temporal.activities.emit_classifier_tags import emit_classifier_tags
 from products.replay_vision.backend.temporal.activities.emit_observation_event import emit_observation_event
-from products.replay_vision.backend.temporal.activities.emit_observation_signal import emit_observation_signal_summaries
+from products.replay_vision.backend.temporal.activities.emit_observation_signal import (
+    SIGNAL_EMISSION_TIMEOUT_SECONDS,
+    emit_observation_signal_summaries,
+)
 from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset
 from products.replay_vision.backend.temporal.activities.fetch_session_events import fetch_session_events
 from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network
@@ -50,7 +53,8 @@ from products.replay_vision.backend.temporal.types import (
 # repeat the steps that already succeeded.
 _DELIVERY_ATTEMPTS = 3
 _DELIVERY_ATTEMPT_TIMEOUT_SECONDS = 30
-_SIGNAL_EMISSION_TIMEOUT_SECONDS = 120
+# The emitter stops itself at its deadline; this margin only catches a call that hangs in blocking code.
+_SIGNAL_EMISSION_GRACE_SECONDS = 10
 # Under prepare's own start_to_close timeout, so a stalled network capture is dropped instead of failing the scan.
 _NETWORK_FETCH_TIMEOUT_SECONDS = 90
 
@@ -161,7 +165,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
                         signals=call_output.signals,
                     )
                 ),
-                _SIGNAL_EMISSION_TIMEOUT_SECONDS,
+                SIGNAL_EMISSION_TIMEOUT_SECONDS + _SIGNAL_EMISSION_GRACE_SECONDS,
             )
         except TimeoutError:
             record_side_effect_failure("signal")

@@ -57,10 +57,24 @@ impl Container {
         folder: Option<&Path>,
         content_hash: String,
     ) -> Result<Self> {
+        let number = NEXT_CONTAINER_FILE.fetch_add(1, Ordering::Relaxed);
+        Self::write_as(
+            bytes,
+            folder,
+            &format!("{number}.{CONTAINER_EXTENSION}"),
+            content_hash,
+        )
+    }
+
+    pub fn write_as(
+        bytes: &[u8],
+        folder: Option<&Path>,
+        file_name: &str,
+        content_hash: String,
+    ) -> Result<Self> {
         let path = match folder {
             Some(folder) => {
-                let number = NEXT_CONTAINER_FILE.fetch_add(1, Ordering::Relaxed);
-                let path = folder.join(format!("{number}.{CONTAINER_EXTENSION}"));
+                let path = folder.join(file_name);
                 fs::write(&path, bytes)
                     .map_err(|error| anyhow!(node::message(&error, "open", &path)))?;
                 Some(path.to_string_lossy().into_owned())

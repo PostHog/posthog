@@ -58,6 +58,8 @@ teams:
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
+    - match: Dockerfile.aeo
+      owners: team-analytics
     - match:
           - Dockerfile
           - 'docker-compose*.yml'
@@ -85,6 +87,8 @@ rules:
           - '/nodejs/bin/'
           - '/rust/bin/'
       owners: team-devex
+    - match: '/frontend/plugins/'
+      owners: team-devex
     - match: '/bin/inject_mcp_intents.py'
       owners: mcp-analytics
     - match: '/.agents/skills/manage-dashboard-widgets/'
@@ -93,6 +97,10 @@ rules:
       owners: team-devex
     - match: '/.claude/agents/ingestion/'
       owners: team-ingestion
+    - match:
+          - '/.github/scripts/check-posthog-cli-frozen.py'
+          - '/.github/scripts/test_check_posthog_cli_frozen.py'
+      owners: team-growth
     - match: '/cli/'
       owners: team-growth
     - match: '/docs/onboarding/ai-observability/'
@@ -181,7 +189,6 @@ rules:
           - '/posthog/test/repo_invariants/test_startup_import_budget.py'
           - '/products/README.md'
           - '/products/architecture.md'
-          - '/products/isolation_baseline.txt'
           - '/tools/hoglint/'
           - '/tools/openapi-codegen/'
       owners: team-devex
@@ -253,6 +260,7 @@ rules:
           - '/frontend/src/taxonomy/*.test.*'
       owners: platform-ux
     - match:
+          - '/frontend/src/lib/utils/aiObservabilityUrlRedaction.*'
           - '/packages/llm-normalizer/src/*.test.*'
           - '/packages/llm-normalizer/src/normalizer/recipe/*.test.*'
           - '/packages/llm-normalizer/src/normalizer/recipe/ast/expr/*.test.*'
@@ -319,6 +327,8 @@ rules:
       owners: team-self-driving
     - match:
           - '/frontend/src/lib/integrations/AdsAccountIdPickers.test.tsx'
+          - '/frontend/src/lib/utils/pushSendRedaction.ts'
+          - '/frontend/src/lib/utils/pushSendRedaction.test.ts'
       owners: team-workflows
     - match:
           - '/services/credentials-service/tests/integration/*.test.*'
@@ -328,3 +338,8 @@ rules:
     - match:
           - '/frontend/src/layout/navigation-3000/sidepanel/panels/max/*.test.*'
       owners: team-surfaces
+    - match:
+          - '/frontend/src/lib/utils/sensitiveUrlRedaction.*'
+          - '/posthog/invite_analytics.py'
+          - '/posthog/test/test_invite_analytics.py'
+      owners: team-security

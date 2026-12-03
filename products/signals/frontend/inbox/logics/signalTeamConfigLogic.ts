@@ -28,6 +28,7 @@ export interface signalTeamConfigLogicValues {
     addImplementationRepositoryDisabledReason: string | null
     anomalyScoringAvailable: boolean
     anomalyScoringEnabled: boolean
+    autoCloseInactiveReports: boolean
     autostartEnabled: boolean
     baseBranchOverrides: BaseBranchOverride[]
     baseBranchPickerOpen: boolean
@@ -180,6 +181,7 @@ export interface signalTeamConfigLogicMeta {
         githubIssueWritebackEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         pullRequestLabelEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         pullRequestLabel: (teamConfig: SignalTeamConfig | null) => string
+        autoCloseInactiveReports: (teamConfig: SignalTeamConfig | null) => boolean
         anomalyScoringEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         anomalyScoringAvailable: (teamConfig: SignalTeamConfig | null) => boolean
         issueTrackerIntegrationId: (teamConfig: SignalTeamConfig | null) => number | null
@@ -451,6 +453,11 @@ export const signalTeamConfigLogic = kea<signalTeamConfigLogicType>([
         pullRequestLabel: [
             (s) => [s.teamConfig],
             (teamConfig: SignalTeamConfig | null): string => teamConfig?.pull_request_label ?? '',
+        ],
+        autoCloseInactiveReports: [
+            (s) => [s.teamConfig],
+            (teamConfig: SignalTeamConfig | null): boolean =>
+                (teamConfig?.auto_close_inactive_reports_after_days ?? 0) > 0,
         ],
         anomalyScoringEnabled: [
             (s) => [s.teamConfig],

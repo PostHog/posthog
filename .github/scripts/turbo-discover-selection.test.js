@@ -11,7 +11,6 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const {
-    closeWatchedSets,
     productsReachedByFiles,
     decideJsonTargets,
     decideProductChange,
@@ -90,6 +89,17 @@ test('each distrusted input has its own reason, so telemetry can tell them apart
                 dagsterOnlyLegacyEdit: true,
                 selection: selectionFixture({
                     snob: { status: 'error' },
+                    combined: { count: 0, products: [], segments: segments() },
+                }),
+            },
+            'empty_selection',
+        ],
+        // Django renders this template, and the selector has no rule for it, so it selects no test.
+        [
+            {
+                dagsterOnlyLegacyEdit: isDagsterOnlyLegacyEdit(['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], () => true),
+                selection: selectionFixture({
+                    snob: { status: 'ok' },
                     combined: { count: 0, products: [], segments: segments() },
                 }),
             },
@@ -214,6 +224,7 @@ test('only Dagster Python that still exists counts as a Dagster-only legacy edit
         [['posthog/dags/backfill.py'], true],
         [['posthog/dags/backfill.py', 'posthog/dags/README.md', 'products/foo/backend/bar.py'], true],
         [['posthog/dags/backfill.py', 'posthog/models/team.py'], false],
+        [['posthog/dags/backfill.py', 'posthog/templates/llms_txt.md'], false],
         [['posthog/dags/schedule.yaml'], false],
         [['posthog/dags/deleted_job.py'], false],
         [undefined, false],
@@ -245,6 +256,10 @@ test('a product cascade gets the lowest phase that covers every file it changed'
             3,
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/prompts/plan.md'], 3],
+        // Only product code reads skills, so a skills file other than Python cannot reach core.
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/building-loops/SKILL.md'], 1],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/skills/x/scripts/run.py'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
         ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
@@ -253,7 +268,7 @@ test('a product cascade gets the lowest phase that covers every file it changed'
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/migrations/0042_x.py'], null],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'tach.toml'], null],
         ['contract_cascade', ['products/logs/backend/facade/api.py', 'packages/owners-yaml/owners_yaml/resolve.py'], null],
-        ['non_isolated_product', ['products/isolation_baseline.txt'], null],
+        ['non_isolated_product', ['products/db_routing.yaml'], null],
         ['non_isolated_product', ['products/tasks/frontend/Tasks.tsx'], 3],
         ['schema', ['products/tasks/backend/tests/test_api.py'], null],
         ['legacy_changed', ['products/tasks/backend/tests/test_api.py'], null],
@@ -331,12 +346,22 @@ test('only phase 1 product cascades select today, and the rest report a shadow s
     }
 })
 
-test('a changed non-Python test input selects its own product', () => {
-    const allProducts = new Set(['access-control', 'signals'])
+test('a changed non-Python test input selects its own product, and a skills file every product that reads it', () => {
+    const allProducts = new Set(['access-control', 'context-layer', 'replay-vision', 'signals', 'skills', 'tasks', 'workflows'])
     const cases = [
         [['products/access_control/backend/tests/__snapshots__/test_access_control.ambr'], ['access-control']],
-        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals']],
+        [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals', 'skills', 'tasks']],
+        [['products/context_layer/skills/context-layer-dreaming/SKILL.md'], ['context-layer', 'skills', 'tasks']],
+        [
+            ['products/replay_vision/skills/exploring-replay-vision-observations/SKILL.md'],
+            ['replay-vision', 'signals', 'skills', 'tasks'],
+        ],
+        [['products/replay_vision/skills/creating-replay-vision-scanners/SKILL.md'], ['replay-vision', 'skills', 'tasks']],
+        [['products/workflows/skills/building-workflows/SKILL.md'], ['skills', 'tasks', 'workflows']],
         [['products/signals/backend/AGENTS.md'], []],
+        [['products/signals/backend/reviewer/prompts/core.md'], ['signals']],
+        [['products/signals/mcp/prompts/query-signals.md'], ['signals']],
+        [['products/signals/frontend/prompts/hint.md'], []],
         [['products/signals/frontend/Scouts.tsx'], []],
         [['products/signals/backend/__pycache__/models.cpython-312.pyc'], []],
         [['products/unregistered/backend/fixtures/rows.json'], []],
@@ -474,17 +499,19 @@ test('the events_json leg runs the whole list, a narrowed list, or nothing', () 
 
 // --- Isolation from Hoglint's watched answer ---
 
-// One answer in `hoglint watched`'s format 1: canvas claims the level and passes, tasks claims it
-// and fails, and data_warehouse passes without a claim.
+// One answer in `hoglint watched`'s format 2: canvas passes the level, and its closure adds a
+// logic file its models import to its watched files. tasks fails the level, and error_tracking
+// imports canvas.
 const watchedAnswer = (extra) =>
     JSON.stringify({
-        format: 1,
-        hoglint: '0.2.0',
+        format: 2,
+        hoglint: '0.3.0',
         engine: 'native-0',
         policy: '0',
         level: 'isolated',
         complete: true,
         problems: [],
+        limits: [],
         groups: {
             canvas: {
                 claimed: null,
@@ -492,40 +519,71 @@ const watchedAnswer = (extra) =>
                 reasons: [],
                 watched: {
                     'products/canvas/backend/facade/api.py': 'structural: zone facade',
-                    'products/canvas/backend/apps.py': 'wiring-watched: ...',
+                    'products/canvas/backend/models.py': 'wiring-watched: ...',
                 },
+                closure: [
+                    'products/canvas/backend/facade/api.py',
+                    'products/canvas/backend/logic/sizing.py',
+                    'products/canvas/backend/models.py',
+                ],
             },
-            tasks: { claimed: null, passes: false, reasons: ['has-facade: ...'], watched: {} },
+            tasks: { claimed: null, passes: false, reasons: ['has-facade: ...'], watched: {}, closure: [] },
         },
+        graph: { canvas: [], error_tracking: ['canvas'], tasks: [] },
         ...extra,
     })
 
+const readWatched = (text) => parseWatchedAnswer(text).watched
+
+// The answer of a canvas that passes the level with this closure.
+const canvasWithClosure = (closure) =>
+    readWatched(watchedAnswer({ groups: { canvas: { claimed: null, passes: true, reasons: [], watched: {}, closure } } }))
+
 // No product claims the level: Hoglint judges every one, and only a product that passes isolates.
-test('only a product that passes the Isolated level is isolated', () => {
-    const read = parseWatchedAnswer(watchedAnswer())
-    assert.equal(read.status, 'ok')
-    assert.deepEqual([...read.isolated], ['canvas'])
-    assert.deepEqual([...read.watched.get('canvas')].sort(), [
-        'products/canvas/backend/apps.py',
+// A product's set is Hoglint's closure, wider than its watched files.
+test('only a product that passes the Isolated level is isolated, with its closure as its set', () => {
+    const { graph, watched } = parseWatchedAnswer(watchedAnswer())
+    assert.equal(watched.status, 'ok')
+    assert.deepEqual([...watched.isolated], ['canvas'])
+    assert.deepEqual([...watched.watched.get('canvas')].sort(), [
         'products/canvas/backend/facade/api.py',
+        'products/canvas/backend/logic/sizing.py',
+        'products/canvas/backend/models.py',
     ])
-    assert.match(read.digest, /^[0-9a-f]{16}$/)
+    assert.match(watched.digest, /^[0-9a-f]{16}$/)
+    assert.deepEqual(graph, new Map([['canvas', []], ['error_tracking', ['canvas']], ['tasks', []]]))
 })
 
 // Each of these would otherwise read as "no watched file changed" and skip Django.
 test('an answer hoglint could not complete, or one this script cannot read, isolates nothing', () => {
     const cases = [
         ['not json', 'unavailable'],
-        [watchedAnswer({ format: 2 }), 'unavailable'],
-        [JSON.stringify({ format: 1 }), 'unavailable'],
-        [watchedAnswer({ groups: { canvas: { passes: true, watched: ['products/canvas/backend/facade/api.py'] } } }), 'unavailable'],
-        [watchedAnswer({ groups: { canvas: { passes: true, watched: 'products/canvas/backend/facade/api.py' } } }), 'unavailable'],
+        [watchedAnswer({ format: 1 }), 'unavailable'],
+        [JSON.stringify({ format: 2 }), 'unavailable'],
+        [watchedAnswer({ groups: { canvas: { passes: true, closure: 'products/canvas/backend/facade/api.py' } } }), 'unavailable'],
+        [watchedAnswer({ groups: { canvas: { passes: true, closure: [null] } } }), 'unavailable'],
+        [watchedAnswer({ groups: { canvas: { passes: true, watched: { 'products/canvas/backend/facade/api.py': 'x' } } } }), 'unavailable'],
         [watchedAnswer({ complete: false, problems: ['wiring-watched: cannot read every item of ...'] }), 'incomplete'],
     ]
     for (const [text, status] of cases) {
-        const read = parseWatchedAnswer(text)
+        const read = readWatched(text)
         assert.equal(read.status, status, text.slice(0, 60))
         assert.equal(read.isolated.size, 0, text.slice(0, 60))
+    }
+})
+
+// The graph answers who depends on a product whether or not the watched sets are complete; one
+// this script cannot read is null, which callers widen on.
+test('the product graph is read on its own, and an unreadable one is null', () => {
+    const cases = [
+        [watchedAnswer({ complete: false }), new Map([['canvas', []], ['error_tracking', ['canvas']], ['tasks', []]])],
+        [watchedAnswer({ graph: undefined }), null],
+        [watchedAnswer({ graph: { canvas: 'error_tracking' } }), null],
+        [watchedAnswer({ format: 1 }), null],
+        ['not json', null],
+    ]
+    for (const [text, graph] of cases) {
+        assert.deepEqual(parseWatchedAnswer(text).graph, graph, text.slice(0, 60))
     }
 })
 
@@ -536,7 +594,7 @@ const decideCanvas = (overrides) =>
     decideProductChange({
         affectedProducts: ['canvas'],
         allProducts: ALL_PRODUCTS,
-        watched: parseWatchedAnswer(watchedAnswer()),
+        watched: readWatched(watchedAnswer()),
         changedFiles: ['products/canvas/backend/logic/layout.py'],
         deletedFiles: new Set(),
         direct: false,
@@ -612,74 +670,25 @@ test('an isolated product skips Django only when the diff leaves its watched set
     }
 })
 
-// Core imports canvas's facade and its models; each goes on to import a logic file. A core test
-// runs those logic files too, so a change to one must run Django.
-test('a product file that outside code reaches through the product runs Django, and a missing map isolates nothing', () => {
-    const fileMap = {
-        'products/canvas/backend/facade/api.py': ['posthog/api/canvas.py'],
-        'products/canvas/backend/models.py': ['posthog/models/test/test_canvas.py'],
-        'products/canvas/backend/logic/layout.py': ['products/canvas/backend/facade/api.py'],
-        'products/canvas/backend/logic/sizing.py': ['products/canvas/backend/models.py'],
-        'products/canvas/backend/logic/unused.py': ['products/canvas/backend/tests/test_unused.py'],
-    }
-    const closed = closeWatchedSets(parseWatchedAnswer(watchedAnswer()), fileMap)
+// Core imports canvas's models, and the models import a logic file. A core test runs that logic
+// file too, so Hoglint puts it in the closure, and a change to it must run Django.
+test('a product file in the closure runs Django, and a missing answer isolates nothing', () => {
     const cases = [
-        ['products/canvas/backend/logic/layout.py', true],
         ['products/canvas/backend/logic/sizing.py', true],
-        ['products/canvas/backend/logic/unused.py', false],
+        ['products/canvas/backend/logic/layout.py', false],
     ]
     for (const [file, runLegacy] of cases) {
-        assert.equal(decideCanvas({ watched: closed, changedFiles: [file] }).runLegacy, runLegacy, file)
+        assert.equal(decideCanvas({ changedFiles: [file] }).runLegacy, runLegacy, file)
     }
-    const unread = closeWatchedSets(parseWatchedAnswer(watchedAnswer()), null)
+    const unread = readWatched('not json')
     assert.equal(unread.status, 'unavailable')
     assert.equal(decideCanvas({ watched: unread }).runLegacyReason, 'watched_unavailable')
-})
-
-// Writes empty files at the given repo paths under a new temporary root, and returns the root.
-const treeWith = (prefix, files) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
-    for (const file of files) {
-        fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true })
-        fs.writeFileSync(path.join(root, file), '')
-    }
-    return root
-}
-
-// Python runs every package __init__.py above a module it imports, and what each one imports.
-test('the package __init__.py files above a reached product file run Django, and what they import', () => {
-    const root = treeWith('package-inits-', [
-        'products/canvas/__init__.py',
-        'products/canvas/backend/__init__.py',
-        'products/canvas/backend/signals.py',
-        'products/canvas/backend/logic/__init__.py',
-        'products/canvas/backend/logic/queries.py',
-        'products/canvas/backend/logic/unused.py',
-    ])
-    const fileMap = {
-        'products/canvas/backend/logic/queries.py': ['posthog/models/organization.py'],
-        'products/canvas/backend/signals.py': ['products/canvas/backend/__init__.py'],
-    }
-    const closed = closeWatchedSets(parseWatchedAnswer(watchedAnswer()), fileMap, root)
-    const cases = [
-        ['products/canvas/backend/logic/__init__.py', true],
-        ['products/canvas/backend/__init__.py', true],
-        ['products/canvas/__init__.py', true],
-        ['products/canvas/backend/signals.py', true],
-        ['products/canvas/backend/logic/unused.py', false],
-    ]
-    for (const [file, runLegacy] of cases) {
-        assert.equal(decideCanvas({ watched: closed, changedFiles: [file] }).runLegacy, runLegacy, file)
-    }
-    fs.rmSync(root, { recursive: true, force: true })
 })
 
 // Turbo's affected query sees only a product's declared backend:test inputs, and a product's own
 // turbo.json can narrow those, so a product file it reports no product for still reaches its product.
 test('a changed product file reaches its product whatever Turbo reports, and frontend or test files skip Django', () => {
-    const root = treeWith('product-root-', ['products/canvas/__init__.py', 'products/canvas/backend/facade/api.py'])
-    const closed = closeWatchedSets(parseWatchedAnswer(watchedAnswer()), {}, root)
-    fs.rmSync(root, { recursive: true, force: true })
+    const closed = canvasWithClosure(['products/canvas/__init__.py', 'products/canvas/backend/facade/api.py'])
     const cases = [
         // The product's root package runs before any of its modules.
         [
@@ -693,6 +702,15 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
         ],
         [{ changedFiles: ['products/canvas/frontend/Canvas.tsx'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
         [{ changedFiles: ['products/canvas/backend/AGENTS.md'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
+        // Markdown in a prompts/ directory is read at runtime, so it counts like any other product data file.
+        [
+            { changedFiles: ['products/canvas/backend/reviewer/prompts/core.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
+        [
+            { changedFiles: ['products/canvas/mcp/prompts/query-canvas.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
         [
             { changedFiles: ['products/canvas/backend/tests/test_layout.py'] },
             { products: ['canvas'], runLegacy: false, runLegacyReason: '' },
@@ -708,6 +726,28 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
     }
 })
 
+// The script adds productsWithUndeclaredInputChanges to the products decideProductChange picks,
+// without setting runLegacy, so together they are the matrix.
+test('a skills file other than Python runs the suites of the products that read it, and no Django', () => {
+    const allProducts = new Set([...ALL_PRODUCTS, 'skills'])
+    const cases = [
+        [
+            'products/tasks/skills/building-loops/SKILL.md',
+            { products: [], runLegacy: false, runLegacyReason: '', readers: ['skills', 'tasks'] },
+        ],
+        // A skills script is Python that Turbo sees, and tasks is not isolated.
+        [
+            'products/tasks/skills/analyzing-task-runs/scripts/summarize.py',
+            { products: ALL_PRODUCTS, runLegacy: true, runLegacyReason: 'non_isolated_product', readers: ['tasks'] },
+        ],
+    ]
+    for (const [file, expected] of cases) {
+        const { products, runLegacy, runLegacyReason } = decideCanvas({ affectedProducts: [], changedFiles: [file] })
+        const readers = productsWithUndeclaredInputChanges([file], allProducts)
+        assert.deepEqual({ products, runLegacy, runLegacyReason, readers }, expected, file)
+    }
+})
+
 // Files directly under products/ run for every product, and settings read db_routing.yaml.
 test('a change to a shared file directly under products/ runs every product and Django', () => {
     for (const file of ['products/__init__.py', 'products/conftest.py', 'products/db_routing.yaml']) {
@@ -720,18 +760,31 @@ test('a change to a shared file directly under products/ runs every product and 
     }
 })
 
-// A watched module runs every path it resolves through, wherever that lives. The paths sit
-// outside products/, where no other rule reaches the product.
-// Each case: the files and symlinks the tree holds, the watched module, the changed path, and
-// whether the diff deletes it.
+// A watched module runs every path it resolves through, wherever that lives, and Hoglint's closure
+// names each one. The paths sit outside products/, where no other rule reaches the product, so the
+// diff reaches canvas only through the symlink listing here.
+// Each case: the files and symlinks the tree holds, the closure Hoglint gives the watched module,
+// the changed path, and whether the diff deletes it.
 const LINKED = 'products/canvas/backend/linked.py'
-for (const { label, files = ['shared/impl.py'], links, watchedFile = LINKED, changed, deleted = false } of [
-    { label: 'a changed target', links: [[LINKED, '../../../shared/impl.py']], changed: 'shared/impl.py' },
+for (const { label, files = ['shared/impl.py'], links, closure, changed, deleted = false } of [
+    {
+        label: 'a changed target',
+        links: [[LINKED, '../../../shared/impl.py']],
+        closure: [LINKED, 'shared/impl.py'],
+        changed: 'shared/impl.py',
+    },
     // A deleted target leaves the link dangling, so the link must still name it.
-    { label: 'a deleted target', links: [[LINKED, '../../../shared/impl.py']], changed: 'shared/impl.py', deleted: true },
+    {
+        label: 'a deleted target',
+        links: [[LINKED, '../../../shared/impl.py']],
+        closure: [LINKED, 'shared/impl.py'],
+        changed: 'shared/impl.py',
+        deleted: true,
+    },
     {
         label: 'the deleted end of a two-hop chain',
         links: [[LINKED, '../../../shared/alias.py'], ['shared/alias.py', 'impl.py']],
+        closure: [LINKED, 'shared/alias.py', 'shared/impl.py'],
         changed: 'shared/impl.py',
         deleted: true,
     },
@@ -739,24 +792,27 @@ for (const { label, files = ['shared/impl.py'], links, watchedFile = LINKED, cha
     {
         label: 'a changed middle link',
         links: [[LINKED, '../../../shared/alias.py'], ['shared/alias.py', 'impl.py']],
+        closure: [LINKED, 'shared/alias.py', 'shared/impl.py'],
         changed: 'shared/alias.py',
     },
     // The changed path is the directory symlink above the hop, not the hop itself.
     {
         label: 'a retargeted directory link on the way',
         links: [[LINKED, '../../../alias_dir/impl.py'], ['alias_dir', 'shared']],
+        closure: [LINKED, 'alias_dir/impl.py', 'shared/impl.py'],
         changed: 'alias_dir',
     },
     {
         label: 'a changed file behind a directory link on the way',
         links: [[LINKED, '../../../alias_dir/impl.py'], ['alias_dir', 'shared']],
+        closure: [LINKED, 'alias_dir/impl.py', 'shared/impl.py'],
         changed: 'shared/impl.py',
     },
     // The watched module is a regular file; only a directory on its path is a symlink.
     {
         label: 'a changed file under a symlinked product directory',
         links: [['products/canvas/backend/sub', '../../../shared']],
-        watchedFile: 'products/canvas/backend/sub/impl.py',
+        closure: ['products/canvas/backend/sub/impl.py', 'shared/impl.py'],
         changed: 'shared/impl.py',
     },
 ]) {
@@ -775,8 +831,7 @@ for (const { label, files = ['shared/impl.py'], links, watchedFile = LINKED, cha
         if (deleted) {
             fs.rmSync(path.join(root, changed))
         }
-        const fileMap = { [watchedFile]: ['posthog/api/canvas.py'] }
-        const closed = closeWatchedSets(parseWatchedAnswer(watchedAnswer()), fileMap, root)
+        const closed = canvasWithClosure(closure)
         // The selector loads Hoglint's answer only for a diff that reaches a product, so the change must reach it.
         assert.deepEqual(productsReachedByFiles([changed], ALL_PRODUCTS, root), ['canvas'])
         const previous = process.cwd()
@@ -823,8 +878,8 @@ test('a failed listing of symlinks reaches every product', () => {
 // Each case is an answer the diff cannot be judged by, so every product and Django run.
 test('a missing answer, a failed level or a change to hoglint itself widens to every product', () => {
     const cases = [
-        [{ watched: parseWatchedAnswer('not json') }, 'watched_unavailable'],
-        [{ watched: parseWatchedAnswer(watchedAnswer({ complete: false })) }, 'watched_unavailable'],
+        [{ watched: readWatched('not json') }, 'watched_unavailable'],
+        [{ watched: readWatched(watchedAnswer({ complete: false })) }, 'watched_unavailable'],
         [{ affectedProducts: ['canvas', 'tasks'] }, 'non_isolated_product'],
         [{ changedFiles: ['products/canvas/backend/logic/layout.py', 'tools/hoglint/presets/posthog.toml'] }, 'watched_policy'],
         [{ changedFiles: ['products/canvas/backend/logic/layout.py', 'hoglint.toml'] }, 'watched_policy'],

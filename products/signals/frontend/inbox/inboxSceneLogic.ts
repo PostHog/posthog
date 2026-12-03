@@ -64,7 +64,7 @@ import {
     SignalScoutRunSummary,
 } from './types'
 import { mergeReportRows, selectedFlatListSections } from './utils/flatReportList'
-import { inboxBackPath, inboxTabRedirectPath } from './utils/inboxReportUrls'
+import { inboxBackPath, inboxRedirectHashParams, inboxTabRedirectPath } from './utils/inboxReportUrls'
 import { keepFieldsWrittenDuringFetch } from './utils/reportFreshness'
 import { isReportMetricsEnabled, mergeReportMetricSnapshots, reportNeedsMetricRefresh } from './utils/reportMetrics'
 import { scoutDisplayName } from './utils/scoutRunsWindow'
@@ -159,7 +159,7 @@ export function mergeSignalRuns(scoutRuns: SignalScoutRunSummary[], signalTasks:
  *
  * `null` means nobody has chosen: the page picks Reports when the scout has any, else Runs.
  */
-export const SCOUT_DETAIL_TABS = ['reports', 'runs', 'trials', 'signals', 'told', 'learned'] as const
+export const SCOUT_DETAIL_TABS = ['reports', 'runs', 'trials', 'signals', 'instructions', 'told', 'learned'] as const
 export type ScoutDetailTab = (typeof SCOUT_DETAIL_TABS)[number]
 
 function asScoutDetailTab(value: string | undefined): ScoutDetailTab | null {
@@ -185,8 +185,16 @@ function scoutUrlPane(tab: ScoutDetailTab | null, findingId: string | null): Sco
  * named in the URL so it survives a reload.
  */
 function scoutTabSearchParams(pane: ScoutDetailTab | null, findingId: string | null): Record<string, any> {
-    const { tab: _ignored, ...rest } = router.values.searchParams
-    return pane && pane !== panePathImplies(findingId) ? { ...rest, tab: pane } : rest
+    // `file` names a file in the Instructions pane, so it means nothing on any other pane.
+    const { tab: _ignored, file, ...rest } = router.values.searchParams
+    const kept = pane === 'instructions' && file !== undefined ? { ...rest, file } : rest
+    return pane && pane !== panePathImplies(findingId) ? { ...kept, tab: pane } : kept
+}
+
+/** The bundled file a scout URL opens in the Instructions pane. kea-router JSON-decodes values, so a numeric name arrives as a number. */
+function scoutUrlInstructionsFile(searchParams: Record<string, any>): string | null {
+    const file = searchParams.file
+    return file === undefined || file === null || file === '' ? null : String(file)
 }
 
 /** Whether a URL segment is one of the inbox's page tabs. */
@@ -563,6 +571,7 @@ export interface inboxSceneLogicValues {
     activeTab: InboxTabKey
     activeTabState: InboxTabKey | null
     breadcrumbs: Breadcrumb[]
+    homePaneHidesTabs: boolean
     isFindingsOpen: boolean
     isRunsOpen: boolean
     isScratchpadOpen: boolean
@@ -570,6 +579,8 @@ export interface inboxSceneLogicValues {
     isTriageOpen: boolean
     linkImplementReportId: string | null
     scoutDetailTab: ScoutDetailTab | null
+    scoutInstructionsFile: string | null
+    scoutInstructionsVersion: number | null
     scoutTemplateDraft: ScoutCreateInitialValues | null
     scoutsInAutomate: boolean
     selectedReport: SignalReport | null
@@ -586,7 +597,6 @@ export interface inboxSceneLogicValues {
     signalRunsResponse: SignalRun[] | null
     signalRunsResponseLoading: boolean
     titleName: string
-    todayHomePane: boolean
     todayRecent: TodayAutomateRecent | null
 }
 
@@ -654,7 +664,13 @@ export interface inboxSceneLogicActions {
         open: boolean
     }
     setScoutDetailTab: (tab: ScoutDetailTab | null) => {
-        tab: 'learned' | 'reports' | 'runs' | 'signals' | 'told' | 'trials' | null
+        tab: 'instructions' | 'learned' | 'reports' | 'runs' | 'signals' | 'told' | 'trials' | null
+    }
+    setScoutInstructionsFile: (filePath: string | null) => {
+        filePath: string | null
+    }
+    setScoutInstructionsVersion: (version: number | null) => {
+        version: number | null
     }
     setScoutTemplateDraft: (draft: ScoutCreateInitialValues | null) => {
         draft: ScoutCreateInitialValues | null
@@ -678,7 +694,7 @@ export interface inboxSceneLogicActions {
     ) => {
         findingId: string | null
         skillName: string | null
-        tab: 'learned' | 'reports' | 'runs' | 'signals' | 'told' | 'trials' | null
+        tab: 'instructions' | 'learned' | 'reports' | 'runs' | 'signals' | 'told' | 'trials' | null
     }
     setTriageOpen: (open: boolean) => {
         open: boolean
@@ -699,8 +715,12 @@ export interface inboxSceneLogicMeta {
             selectedScoutSkillName: string | null,
             scoutConfigs: SignalScoutConfig[] | null
         ) => SignalScoutConfig | null
-        todayHomePane: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
-        settingsInInbox: (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null) => boolean
+        homePaneHidesTabs: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
+        settingsInInbox: (
+            homePaneHidesTabs: boolean,
+            activeTab: InboxTabKey,
+            selectedReportId: string | null
+        ) => boolean
         titleName: (scoutsInAutomate: boolean, settingsInInbox: boolean) => string
         breadcrumbs: (
             selectedReport: SignalReport | null,
@@ -795,6 +815,10 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
         // Which pane of the open scout's page is showing. Carried in the URL so a link to a scout's
         // runs survives a reload.
         setScoutDetailTab: (tab: ScoutDetailTab | null) => ({ tab }),
+        // The Instructions pane's file, `null` for SKILL.md. Carried in the URL so a link can point at one file.
+        setScoutInstructionsFile: (filePath: string | null) => ({ filePath }),
+        // The skill version the Instructions pane reads, `null` for the latest.
+        setScoutInstructionsVersion: (version: number | null) => ({ version }),
         // Scout fleet-memory (scratchpad) surface: a full-width browse/search view over the list,
         // mutually exclusive with the report and scout-detail views. Reached from the fleet-memory callout.
         setScratchpadOpen: (open: boolean) => ({ open }),
@@ -987,6 +1011,23 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 setSelectedScoutSkillName: (_, { findingId, tab }) => scoutUrlPane(tab, findingId),
             },
         ],
+        // Leaving the pane drops `file` from the URL, so it drops the file here too. Coming back
+        // then opens SKILL.md, as a reload of that URL would.
+        scoutInstructionsFile: [
+            null as string | null,
+            {
+                setScoutInstructionsFile: (_, { filePath }) => filePath,
+                setScoutDetailTab: (state, { tab }) => (tab === 'instructions' ? state : null),
+                setSelectedScoutSkillName: () => null,
+            },
+        ],
+        scoutInstructionsVersion: [
+            null as number | null,
+            {
+                setScoutInstructionsVersion: (_, { version }) => version,
+                setSelectedScoutSkillName: () => null,
+            },
+        ],
     }),
 
     selectors({
@@ -1018,17 +1059,19 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 scoutConfigs?.find((candidate) => candidate.skill_name === selectedScoutSkillName) ?? null,
         ],
         // Only while the inbox is open from the Home pane, which links each inbox page itself. Opened from the
-        // Products pane, the tabs stay so the rest of Self-driving stays reachable.
-        todayHomePane: [
+        // Products pane, or with TODAY_HOME_INBOX_TABS on, the tabs stay so the rest of Self-driving stays reachable.
+        homePaneHidesTabs: [
             (s) => [s.featureFlags, s.activePane],
             (featureFlags: FeatureFlagsSet, activePane: TodayRailPane): boolean =>
-                isTodayHomePaneEnabled(featureFlags) && activePane === 'home',
+                isTodayHomePaneEnabled(featureFlags) &&
+                activePane === 'home' &&
+                !featureFlags[FEATURE_FLAGS.TODAY_HOME_INBOX_TABS],
         ],
         /** The Home pane has no Settings row or tab, so settings reads as a page inside the inbox. */
         settingsInInbox: [
-            (s) => [s.todayHomePane, s.activeTab, s.selectedReportId],
-            (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
-                todayHomePane && activeTab === 'settings' && !selectedReportId,
+            (s) => [s.homePaneHidesTabs, s.activeTab, s.selectedReportId],
+            (homePaneHidesTabs: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
+                homePaneHidesTabs && activeTab === 'settings' && !selectedReportId,
         ],
         /** The list view's scene title. The trail takes its parent from the breadcrumbs below. */
         titleName: [
@@ -1464,6 +1507,16 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
             // A tab switch is not a navigation step — Back should leave the scout, not walk its tabs.
             { replace: true },
         ],
+        setScoutInstructionsFile: ({ filePath }) => {
+            const { file: _ignored, ...rest } = router.values.searchParams
+            return [
+                inboxSurfaceUrl(values),
+                filePath ? { ...rest, file: filePath } : rest,
+                router.values.hashParams,
+                // Like a tab switch, opening a file is not a navigation step.
+                { replace: true },
+            ]
+        },
         setScratchpadOpen: () => [
             inboxSurfaceUrl(values),
             router.values.searchParams,
@@ -1534,9 +1587,13 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 }
             },
             [urls.inbox()]: (_, searchParams, hashParams) => {
-                const redirectPath = inboxTabRedirectPath(undefined, searchParams)
+                const redirectPath = inboxTabRedirectPath(undefined, searchParams, hashParams)
                 if (redirectPath) {
-                    router.actions.replace(redirectPath, searchParams, hashParams)
+                    router.actions.replace(
+                        redirectPath,
+                        searchParams,
+                        inboxRedirectHashParams(redirectPath, hashParams)
+                    )
                     return
                 }
                 // The Scouts page of the Automate pane is not an inbox tab, so the inbox's own entry opens Reports
@@ -1555,9 +1612,13 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 }
                 // Tab segments from the old inbox layout still arrive from Slack messages and
                 // bookmarks: send them to the surface that replaced them.
-                const redirectPath = inboxTabRedirectPath(tab, searchParams)
+                const redirectPath = inboxTabRedirectPath(tab, searchParams, hashParams)
                 if (redirectPath) {
-                    router.actions.replace(redirectPath, searchParams, hashParams)
+                    router.actions.replace(
+                        redirectPath,
+                        searchParams,
+                        inboxRedirectHashParams(redirectPath, hashParams)
+                    )
                     return
                 }
                 if (tab === 'monitoring' && !values.featureFlags[FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]) {
@@ -1599,6 +1660,10 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 if (values.scoutDetailTab !== tab) {
                     actions.setScoutDetailTab(tab)
                 }
+                const file = tab === 'instructions' ? scoutUrlInstructionsFile(searchParams) : null
+                if (values.scoutInstructionsFile !== file) {
+                    actions.setScoutInstructionsFile(file)
+                }
             },
             [urls.inboxScout(':skillName', ':findingId')]: (
                 { skillName, findingId }: { skillName?: string; findingId?: string },
@@ -1616,6 +1681,10 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 const pane = scoutUrlPane(tab, finding)
                 if (values.scoutDetailTab !== pane) {
                     actions.setScoutDetailTab(pane)
+                }
+                const file = pane === 'instructions' ? scoutUrlInstructionsFile(searchParams) : null
+                if (values.scoutInstructionsFile !== file) {
+                    actions.setScoutInstructionsFile(file)
                 }
             },
             [urls.inboxReport(':tab', ':reportId')]: (

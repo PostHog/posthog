@@ -2,7 +2,9 @@ import io
 import re
 import csv
 import json
+import hashlib
 from collections.abc import Iterator
+from itertools import batched
 from typing import Any
 
 import requests
@@ -15,6 +17,7 @@ from products.warehouse_sources.sources.alpha_vantage.settings import (
 )
 from products.warehouse_sources.sources.sdk import (
     SourceResponse,
+    frozen,
     make_tracked_session,
     parse_datetime_value,
     retry_with_deadline,
@@ -37,9 +40,7 @@ LISTING_STATES = ("active", "delisted")
 
 # The CSV functions return tens of thousands of rows in one body, so yield in chunks.
 CSV_CHUNK_SIZE = 5000
-
-# The widest horizon the function offers, for the same single request as the 3-month default.
-EARNINGS_CALENDAR_HORIZON = "12month"
+OPTIONS_CHUNK_SIZE = 5000
 
 # NEWS_SENTIMENT has no cursor pagination; `limit` caps one response at 1000 articles. The page cap
 # bounds the time-window walk in `_news_rows` over a symbol with a very deep archive.
@@ -58,6 +59,10 @@ _NULL_PLACEHOLDERS = frozenset({"none", "null", ""})
 
 # The economic series come from FRED, which writes a missing observation (e.g. a market holiday) as ".".
 _ECONOMIC_MISSING_VALUE = "."
+
+TRANSCRIPT_QUARTER_ERROR = "Enter an earnings call quarter in YYYYQn format, such as 2024Q1. Use 2010Q1 or later."
+
+INDEX_SYMBOLS_ERROR = "Enter at least one index symbol, such as SPX, to sync index data. The index catalog table lists the supported symbols."
 
 
 class AlphaVantageRetryableError(Exception):
@@ -324,6 +329,76 @@ def _parse_economic(body: dict[str, Any], maturity: str | None) -> Iterator[dict
         yield row
 
 
+def _parse_options(body: dict[str, Any], symbol: str) -> Iterator[dict[str, Any]]:
+    contracts = body.get("data")
+    if not isinstance(contracts, list):
+        return
+    for contract in contracts:
+        if not isinstance(contract, dict) or not contract.get("contractID") or not contract.get("date"):
+            continue
+        yield {
+            **{"contract_id" if key == "contractID" else key: _nullable(value) for key, value in contract.items()},
+            "symbol": symbol,
+        }
+
+
+def _parse_transcript(body: dict[str, Any], symbol: str) -> Iterator[dict[str, Any]]:
+    turns = body.get("transcript")
+    quarter = body.get("quarter")
+    if not isinstance(turns, list) or not quarter:
+        return
+    for turn_index, turn in enumerate(turns):
+        if isinstance(turn, dict):
+            yield {**turn, "symbol": symbol, "quarter": quarter, "turn_index": turn_index}
+
+
+def _parse_congress(body: dict[str, Any], symbol: str) -> Iterator[dict[str, Any]]:
+    trades = body.get("trades")
+    if not isinstance(trades, list):
+        return
+    occurrences: dict[str, int] = {}
+    for trade in trades:
+        if not isinstance(trade, dict):
+            continue
+        payload = json.dumps(trade, sort_keys=True, default=str)
+        occurrence = occurrences.get(payload, 0)
+        occurrences[payload] = occurrence + 1
+        yield {
+            **{key: _nullable(value) for key, value in trade.items()},
+            "symbol": symbol,
+            "trade_key": hashlib.sha256(f"{occurrence}:{payload}".encode()).hexdigest(),
+        }
+
+
+def _parse_index(body: dict[str, Any], symbol: str) -> Iterator[dict[str, Any]]:
+    data = body.get("data")
+    if not isinstance(data, list):
+        return
+    name = _nullable(body.get("name"))
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        yield {
+            **{key: _nullable(value) for key, value in entry.items()},
+            "date": entry["date"],
+            "symbol": symbol,
+            "name": name,
+        }
+
+
+def _index_catalog_rows(
+    session: requests.Session, api_key: str, config: AlphaVantageEndpointConfig, logger: FilteringBoundLogger
+) -> Iterator[list[dict[str, Any]]]:
+    body = _fetch(session, {"function": config.function, "apikey": api_key}, logger)
+    if "Error Message" in body:
+        raise AlphaVantageAPIError(f"Alpha Vantage API error [{config.function}]: {body['Error Message']}")
+
+    # The catalog is one object that maps each index symbol to its name.
+    rows = [{"symbol": symbol, "name": name} for symbol, name in body.items() if isinstance(name, str)]
+    if rows:
+        yield rows
+
+
 def _economic_rows(
     session: requests.Session, api_key: str, config: AlphaVantageEndpointConfig, logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
@@ -407,13 +482,13 @@ def _listing_status_rows(
         yield from _csv_row_chunks(listing)
 
 
-def _earnings_calendar_rows(
-    session: requests.Session, api_key: str, logger: FilteringBoundLogger
+def _calendar_rows(
+    session: requests.Session, api_key: str, config: AlphaVantageEndpointConfig, logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
-    params = {"function": "EARNINGS_CALENDAR", "horizon": EARNINGS_CALENDAR_HORIZON, "apikey": api_key}
+    params = {"function": config.function, **config.extra_params, "apikey": api_key}
     calendar = _fetch_csv(session, params)
     if calendar is None:
-        logger.warning("Alpha Vantage: no earnings calendar returned")
+        logger.warning(f"Alpha Vantage: no {config.name.replace('_', ' ')} returned")
         return
 
     yield from _csv_row_chunks(calendar)
@@ -480,6 +555,10 @@ _PARSERS = {
     "etf_profile": _parse_etf_profile,
     "insider": _parse_insider,
     "institutional": _parse_institutional,
+    "options": _parse_options,
+    "transcript": _parse_transcript,
+    "congress": _parse_congress,
+    "index": _parse_index,
 }
 
 
@@ -510,13 +589,40 @@ def validate_symbols(symbols: str) -> tuple[list[str], str | None]:
     return parsed, None
 
 
+def validate_index_symbols(index_symbols: str | None, *, required: bool) -> tuple[list[str], str | None]:
+    parsed = parse_symbols(index_symbols or "")
+    if not parsed:
+        return parsed, INDEX_SYMBOLS_ERROR if required else None
+    if len(parsed) > MAX_SYMBOLS:
+        return (
+            parsed,
+            f"Too many index symbols ({len(parsed)}); enter at most {MAX_SYMBOLS} distinct index symbols.",
+        )
+    return parsed, None
+
+
+@frozen
+class TranscriptQuarterValidation:
+    quarter: str
+    error: str | None = None
+
+
+def validate_transcript_quarter(value: str | None, *, required: bool) -> TranscriptQuarterValidation:
+    quarter = (value or "").strip().upper()
+    if not quarter and not required:
+        return TranscriptQuarterValidation(quarter=quarter)
+    if not re.fullmatch(r"[0-9]{4}Q[1-4]", quarter) or quarter < "2010Q1":
+        return TranscriptQuarterValidation(quarter=quarter, error=TRANSCRIPT_QUARTER_ERROR)
+    return TranscriptQuarterValidation(quarter=quarter)
+
+
 def _request_params(
     config: AlphaVantageEndpointConfig,
     symbol: str,
     api_key: str,
     db_incremental_field_last_value: Any = None,
 ) -> dict[str, Any]:
-    params: dict[str, Any] = {"function": config.function, "symbol": symbol, "apikey": api_key}
+    params: dict[str, Any] = {"function": config.function, "symbol": symbol, **config.extra_params, "apikey": api_key}
     # Time-series functions default to the latest 100 points; ask for the full history for a warehouse.
     if config.kind == "time_series":
         params["outputsize"] = "full"
@@ -545,8 +651,23 @@ def get_rows(
     endpoint: str,
     logger: FilteringBoundLogger,
     db_incremental_field_last_value: Any = None,
+    transcript_quarter: str | None = None,
+    index_symbols: str | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = ALPHA_VANTAGE_ENDPOINTS[endpoint]
+    if config.kind == "index":
+        # Index symbols are a separate namespace from the stock symbols, so they have their own setting.
+        symbols, index_symbols_error = validate_index_symbols(index_symbols, required=True)
+        if index_symbols_error:
+            raise ValueError(index_symbols_error)
+
+    quarter = ""
+    if config.kind == "transcript":
+        validation = validate_transcript_quarter(transcript_quarter, required=True)
+        if validation.error:
+            raise ValueError(validation.error)
+        quarter = validation.quarter
+
     # apikey rides as a query param on every request, so mask its value from logged URLs and samples.
     session = make_tracked_session(redact_values=(api_key,))
 
@@ -557,12 +678,16 @@ def get_rows(
 
     if config.kind == "calendar":
         # The whole market's schedule arrives in one call, so the configured symbols don't apply either.
-        yield from _earnings_calendar_rows(session, api_key, logger)
+        yield from _calendar_rows(session, api_key, config, logger)
         return
 
     if config.kind == "economic":
         # US macro series, so the configured symbols don't apply.
         yield from _economic_rows(session, api_key, config, logger)
+        return
+
+    if config.kind == "index_catalog":
+        yield from _index_catalog_rows(session, api_key, config, logger)
         return
 
     if config.kind == "news":
@@ -573,13 +698,14 @@ def get_rows(
 
     parser = _PARSERS[config.kind]
 
-    # One request per symbol (no pagination); yield each symbol's rows as a list and let the pipeline
-    # batch. A symbol's full time series is bounded (~20 years), so it comfortably fits in memory.
     for symbol in symbols:
         # A permanent quota/premium error (AlphaVantageAPIError) or transport failure (HTTPError)
         # affects every symbol equally, so let it propagate and fail the whole sync rather than
         # syncing a partial set of symbols.
-        body = _fetch(session, _request_params(config, symbol, api_key, db_incremental_field_last_value), logger)
+        params = _request_params(config, symbol, api_key, db_incremental_field_last_value)
+        if quarter:
+            params["quarter"] = quarter
+        body = _fetch(session, params, logger)
 
         if "Error Message" in body:
             # Scoped to one symbol (unknown ticker / unsupported for this function). Skip it so one bad
@@ -587,7 +713,13 @@ def get_rows(
             logger.warning(f"Alpha Vantage: skipping symbol {symbol} for {endpoint}: {body['Error Message']}")
             continue
 
-        rows = list(parser(body, symbol))
+        parsed_rows = parser(body, symbol)
+        if config.kind == "options":
+            for batch in batched(parsed_rows, OPTIONS_CHUNK_SIZE, strict=False):
+                yield list(batch)
+            continue
+
+        rows = list(parsed_rows)
         if rows:
             yield rows
 
@@ -598,6 +730,8 @@ def alpha_vantage_source(
     endpoint: str,
     logger: FilteringBoundLogger,
     db_incremental_field_last_value: Any = None,
+    transcript_quarter: str | None = None,
+    index_symbols: str | None = None,
 ) -> SourceResponse:
     config = ALPHA_VANTAGE_ENDPOINTS[endpoint]
 
@@ -609,6 +743,8 @@ def alpha_vantage_source(
             endpoint=endpoint,
             logger=logger,
             db_incremental_field_last_value=db_incremental_field_last_value,
+            transcript_quarter=transcript_quarter,
+            index_symbols=index_symbols,
         ),
         primary_keys=config.primary_keys,
         partition_count=1,

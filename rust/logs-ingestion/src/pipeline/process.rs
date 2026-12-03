@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use ingestion_framework::{ok, OutputMessage, ProcessingStep};
+use ingestion_framework_node_port::{ok, OutputMessage, ProcessingStep};
 use metrics::{counter, histogram};
 
 use crate::internal_logs::{INTERNAL_LOGS_HEADER, INTERNAL_SOURCE_HEADER};
