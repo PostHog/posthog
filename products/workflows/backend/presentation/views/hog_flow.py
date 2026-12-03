@@ -2571,6 +2571,13 @@ class HogFlowActionSerializer(serializers.Serializer):
                 return self.context["_ab_tests_enabled"]
 
             stored_config = (self.context.get("stored_ab_test_configs") or {}).get(data.get("id"))
+            # Only publishing sets the hash, so a resent config keeps the stored one whatever it carries.
+            if (
+                isinstance(stored_config, dict)
+                and "metrics_hash" in stored_config
+                and isinstance(data.get("config"), dict)
+            ):
+                data["config"] = {**data["config"], "metrics_hash": stored_config["metrics_hash"]}
             validate_ab_test_step(
                 data,
                 # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps

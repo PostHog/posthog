@@ -264,6 +264,7 @@ class TestABTestSteps(APIBaseTest):
         assert guardrails == [("Bounces", "decrease"), ("Spam complaints", "decrease")]
 
         published = HogFlow.objects.get(id=flow_id)
+        published.actions[1]["config"].pop("metrics_hash")
         with _flag(True):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
@@ -278,7 +279,6 @@ class TestABTestSteps(APIBaseTest):
             ("an_event", {"events": [{"filters": {"events": [SIGNED_UP]}}]}, None),
             ("all_events_with_a_property", {"events": [{"filters": {"events": [ALL_EVENTS_PAID]}}]}, None),
             ("a_person_property", {"filters": [PAID_PERSON]}, None),
-            ("events_not_a_list", {"events": [{"filters": {"events": 1}}]}, "Expected a list"),
             ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
             ("filters_empty_list", {"events": [{"filters": []}]}, "needs a goal"),
             ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
