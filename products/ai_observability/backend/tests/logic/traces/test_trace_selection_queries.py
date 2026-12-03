@@ -16,7 +16,7 @@ from posthog.test.base import (
 from parameterized import parameterized
 from pydantic import TypeAdapter
 
-from posthog.schema import AnyPropertyFilterDiscriminated
+from posthog.schema import AnyPropertyFilterDiscriminated, PersonsOnEventsMode
 
 from posthog.hogql.parser import parse_select
 
@@ -457,22 +457,35 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
             (
                 "a group key",
                 {"type": "group", "key": "$group_key", "value": "org-a", "operator": "is_not", "group_type_index": 0},
-                ["cohort-member", "no-group", "other-group", "unknown-group"],
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                ["cohort-member", "merged-into-member", "no-group", "other-group", "unknown-group"],
             ),
             (
                 "the key of a group the groups table lacks",
                 {"type": "group", "key": "$group_key", "value": "org-c", "operator": "exact", "group_type_index": 0},
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
                 [],
             ),
             (
-                "a cohort",
+                "a cohort, through person overrides",
                 {"type": "cohort", "key": "id", "operator": "not_in"},
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
                 ["known-group", "no-group", "other-group", "unknown-group"],
+            ),
+            (
+                "a cohort, by the person each event stored",
+                {"type": "cohort", "key": "id", "operator": "not_in"},
+                PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS,
+                ["known-group", "merged-into-member", "no-group", "other-group", "unknown-group"],
             ),
         ]
     )
     def test_a_test_account_filter_on_a_group_key_or_a_cohort_keeps_the_traces_its_join_keeps(
-        self, _name: str, test_account_filter: dict[str, Any], expected_trace_ids: list[str]
+        self,
+        _name: str,
+        test_account_filter: dict[str, Any],
+        mode: PersonsOnEventsMode,
+        expected_trace_ids: list[str],
     ) -> None:
         create_group(team_id=self.team.pk, group_type_index=0, group_key="org-a", properties={})
         create_group(team_id=self.team.pk, group_type_index=0, group_key="org-b", properties={})
@@ -510,8 +523,17 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
                     "distinct_id": "member",
                     "person_id": str(member.uuid),
                 },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "merged-into-member",
+                    "minutes": 5,
+                    "distinct_id": "before-merge",
+                    "person_id": OTHER_PERSON,
+                },
             ],
         )
+        create_person_id_override_by_distinct_id("before-merge", "member", self.team.pk)
+        self.team.modifiers = {"personsOnEventsMode": mode}
         self.team.test_account_filters = [
             {**test_account_filter, "value": cohort.id}
             if test_account_filter["type"] == "cohort"

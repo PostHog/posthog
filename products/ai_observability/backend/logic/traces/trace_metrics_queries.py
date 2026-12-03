@@ -2,8 +2,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from posthog.schema import PersonsOnEventsMode
-
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -43,7 +41,7 @@ from .trace_expression_queries import (
 )
 from .trace_metrics import NO_TRACES, BucketSize, MetricKey, PeriodTotals, bucket_starts, previous_window
 from .trace_selection import TraceSelection, TraceWindow, shift
-from .trace_selection_queries import period_traces, selection_database, trace_hash
+from .trace_selection_queries import period_traces, reads_person_overrides, selection_database, trace_hash
 
 METRICS_QUERY_NAME = "ai_trace_metrics"
 _METRICS_QUERY_SECONDS = 30
@@ -88,26 +86,16 @@ class TraceMetricsTooHeavyError(Exception):
     pass
 
 
-_OVERRIDDEN_PERSON_MODES = frozenset(
-    {
-        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
-        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED,
-    }
-)
 _RAW_PERSON_ID = "identified_event_person_id"
 _RAW_DISTINCT_ID_HASH = "identified_distinct_id_hash"
 
 
-def _overrides_persons_after_grouping(team: Team) -> bool:
-    # In these modes HogQL reads an event's person through a join on the overrides of its distinct id, and a join under
-    # the per-trace grouping makes ClickHouse gather every shard's events on one node, which runs out of memory on long
-    # ranges. A trace needs only one person, so the read keeps the person its earliest identified event stored, and the
-    # hash of that event's distinct id, and applies the override once per trace.
-    return team.person_on_events_mode in _OVERRIDDEN_PERSON_MODES
-
-
 def _trace_user_values(team: Team, aggregate: Aggregate) -> dict[str, ast.Expr]:
-    if not _overrides_persons_after_grouping(team):
+    # HogQL reads an override through a join on every event, and a join under the per-trace grouping makes ClickHouse
+    # gather every shard's events on one node, which runs out of memory on long ranges. A trace needs only one person,
+    # so the read keeps the person its earliest identified event stored, and the hash of that event's distinct id, and
+    # applies the override once per trace.
+    if not reads_person_overrides(team):
         return {"trace_user_id": trace_identified_person_id(EVENTS_COLUMNS, aggregate)}
     stored_person = replace(EVENTS_COLUMNS, person=ast.Field(chain=["event_person_id"]))
     distinct_id_hash = replace(EVENTS_COLUMNS, person=ast.Call(name="cityHash64", args=[EVENTS_COLUMNS.distinct_id]))
@@ -136,18 +124,22 @@ def _per_trace_values(team: Team, aggregate: Aggregate) -> dict[str, ast.Expr]:
 
 def _with_trace_users(team: Team, traces: ast.SelectQuery) -> ast.SelectQuery:
     """`traces` with `trace_user_id` in place of the identified event's stored person and distinct id hash."""
-    if not _overrides_persons_after_grouping(team):
+    if not reads_person_overrides(team):
         return traces
     # Under `join_use_nulls = 0` a trace with no override joins an empty distinct id, the same test HogQL's own
     # `person_id` makes.
     query = parse_select(
-        f"""
-        SELECT if(notEmpty(overrides.distinct_id), overrides.person_id, traces.{_RAW_PERSON_ID}) AS trace_user_id
-        FROM {{traces}} AS traces
+        """
+        SELECT if(notEmpty(overrides.distinct_id), overrides.person_id, {stored_person}) AS trace_user_id
+        FROM {traces} AS traces
         LEFT JOIN (SELECT distinct_id, person_id FROM person_distinct_id_overrides) AS overrides
-            ON traces.{_RAW_DISTINCT_ID_HASH} = cityHash64(overrides.distinct_id)
+            ON {distinct_id_hash} = cityHash64(overrides.distinct_id)
         """,
-        placeholders={"traces": traces},
+        placeholders={
+            "traces": traces,
+            "stored_person": ast.Field(chain=["traces", _RAW_PERSON_ID]),
+            "distinct_id_hash": ast.Field(chain=["traces", _RAW_DISTINCT_ID_HASH]),
+        },
     )
     assert isinstance(query, ast.SelectQuery)
     query.select.extend(

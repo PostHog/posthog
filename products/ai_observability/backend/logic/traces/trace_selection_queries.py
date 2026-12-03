@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from posthog.schema import AnyPropertyFilterDiscriminated, EventPropertyFilter
+from posthog.schema import AnyPropertyFilterDiscriminated, EventPropertyFilter, PersonsOnEventsMode
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
@@ -148,9 +148,29 @@ def _events_in(names: Sequence[str]) -> ast.Tuple:
     return ast.Tuple(exprs=[ast.Constant(value=name) for name in names])
 
 
-class _GroupKeysFromEvents(CloningVisitor):
-    """Reads a group's key from the event's own `$group_N` column, and the groups table only for whether it holds that
-    group. A missing group reads as an empty key, as through the `group_N` join."""
+_OVERRIDDEN_PERSON_MODES = frozenset(
+    {
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED,
+    }
+)
+
+
+def reads_person_overrides(team: Team) -> bool:
+    """Whether HogQL reads an event's person as the override of its distinct id when there is one, else as the person
+    the event stored, through a join on `person_distinct_id_overrides`."""
+    return team.person_on_events_mode in _OVERRIDDEN_PERSON_MODES
+
+
+class _JoinFreeFilters(CloningVisitor):
+    """Rewrites the filter reads that join a table onto every event into reads of the event's own columns and a set,
+    with the same answers. A group's key is the event's `$group_N` when the groups table holds that group, else empty,
+    as through the `group_N` join. A cohort holds the event's person when it holds the override of the event's distinct
+    id, or, with no override, the person the event stored."""
+
+    def __init__(self, reads_person_overrides: bool) -> None:
+        super().__init__()
+        self._reads_person_overrides = reads_person_overrides
 
     def visit_field(self, node: ast.Field) -> ast.Expr:
         match node.chain:
@@ -162,19 +182,48 @@ class _GroupKeysFromEvents(CloningVisitor):
                 )
         return super().visit_field(node)
 
+    def visit_compare_operation(self, node: ast.CompareOperation) -> ast.Expr:
+        cohort_ops = (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort)
+        if not (
+            self._reads_person_overrides
+            and node.op in cohort_ops
+            and isinstance(node.left, ast.Field)
+            and node.left.chain == ["person_id"]
+        ):
+            return super().visit_compare_operation(node)
+
+        def in_cohort(person: str) -> ast.CompareOperation:
+            return ast.CompareOperation(
+                op=ast.CompareOperationOp.InCohort, left=ast.Field(chain=[person]), right=self.visit(node.right)
+            )
+
+        member = parse_expr(
+            """
+            if(
+                distinct_id IN (SELECT distinct_id FROM person_distinct_id_overrides),
+                distinct_id IN (SELECT distinct_id FROM person_distinct_id_overrides WHERE {overridden_in_cohort}),
+                {stored_in_cohort}
+            )
+            """,
+            placeholders={
+                "overridden_in_cohort": in_cohort("person_id"),
+                "stored_in_cohort": in_cohort("event_person_id"),
+            },
+        )
+        return member if node.op == ast.CompareOperationOp.InCohort else ast.Not(expr=member)
+
 
 def _filter_expr(team: Team, prop: AnyPropertyFilterDiscriminated) -> ast.Expr:
     # A join under the per-trace grouping makes ClickHouse gather every shard's events on one node before it groups
-    # them, so a long range runs out of memory. Cohorts and group keys have join-free forms that give the same answer.
-    # Group properties other than the key, and person properties a project joins rather than reads from the event,
-    # still join.
+    # them, so a long range runs out of memory. Group properties other than the key, and person properties a project
+    # joins rather than reads from the event, still join.
     try:
-        expr = property_to_expr(prop, team, cohort_via_distinct_id=True)
+        expr = property_to_expr(prop, team)
     except HogQLNotImplementedError as error:
         raise InvalidTraceSelectionError(
             "One of the property filters can't be applied to traces. Change its operator or remove it."
         ) from error
-    return _GroupKeysFromEvents().visit(expr)
+    return _JoinFreeFilters(reads_person_overrides(team)).visit(expr)
 
 
 def _property_filters(team: Team, selection: TraceSelection) -> list[ast.Expr]:
