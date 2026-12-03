@@ -3930,6 +3930,7 @@ class TestHogFlowAPI(APIBaseTest):
             "conversion": {
                 "events": [
                     {"filters": {"events": []}},
+                    {"filters": []},
                     {"filters": {"actions": [{"id": str(action.id), "type": "actions", "order": 0}], "events": []}},
                 ],
             },

@@ -111,6 +111,7 @@ class TestABTestSteps(APIBaseTest):
                 "needs a goal",
             ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
+            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "add index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
     )

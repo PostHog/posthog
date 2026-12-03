@@ -3100,7 +3100,8 @@ class HogFlowConversionEventFiltersField(serializers.JSONField):
     # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
     # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
     def to_internal_value(self, data: Any) -> Any:
-        if not isinstance(data, dict):
+        # An empty value targets nothing, and the conversion compile drops its entry.
+        if data and not isinstance(data, dict):
             raise serializers.ValidationError("Expected an object of filters.")
         return super().to_internal_value(data)
 

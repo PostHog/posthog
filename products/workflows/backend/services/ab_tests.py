@@ -95,7 +95,12 @@ def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, A
     steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
     if not steps:
         return
-    wired = {(edge.get("from"), edge.get("index")) for edge in edges if edge.get("type") == "branch"}
+    step_ids = {action.get("id") for action in actions}
+    wired = {
+        (edge.get("from"), edge.get("index"))
+        for edge in edges
+        if edge.get("type") == "branch" and edge.get("to") in step_ids
+    }
     for step in steps:
         missing = [str(index) for index in range(AB_TEST_ARM_COUNT) if (step.get("id"), index) not in wired]
         if missing:
