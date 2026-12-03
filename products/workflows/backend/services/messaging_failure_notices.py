@@ -1,11 +1,9 @@
-import hashlib
 from dataclasses import fields
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
 
 from django.db import transaction
 from django.utils import timezone
-from django.utils.text import Truncator
 
 import posthoganalytics
 
@@ -43,12 +41,9 @@ DIGEST_CUTOFF = time(15, 0)
 
 _BELL_TYPES = {
     MessagingFailureKind.WORKFLOW_FAILING: NotificationType.MESSAGING_WORKFLOW_FAILING,
-    MessagingFailureKind.BROADCAST_FAILED: NotificationType.MESSAGING_BROADCAST_FAILED,
-    MessagingFailureKind.TRANSACTIONAL_REJECTIONS: NotificationType.MESSAGING_TRANSACTIONAL_REJECTED,
 }
 # Keeps every title inside the bell's 255-character column.
 _NAME_LIMIT = 200
-_HOG_FLOW_KINDS = frozenset({MessagingFailureKind.WORKFLOW_FAILING, MessagingFailureKind.BROADCAST_FAILED})
 
 
 @frozen
@@ -59,13 +54,9 @@ class NoticeText:
 
 _TITLES = {
     MessagingFailureKind.WORKFLOW_FAILING: "Workflow '{name}' is failing",
-    MessagingFailureKind.BROADCAST_FAILED: "Broadcast '{name}' failed",
-    MessagingFailureKind.TRANSACTIONAL_REJECTIONS: "Emails from '{name}' are being rejected",
 }
 _COUNTS = {
     MessagingFailureKind.WORKFLOW_FAILING: "{failed} of {total} runs failed in the last {hours} hours.",
-    MessagingFailureKind.BROADCAST_FAILED: "{failed} of {total} recipients were not sent.",
-    MessagingFailureKind.TRANSACTIONAL_REJECTIONS: "{failed} of {total} send requests were rejected in the last {hours} hours.",
 }
 
 
@@ -74,9 +65,14 @@ def notice_text(
 ) -> NoticeText:
     counted = failed is not None and total is not None
     return NoticeText(
-        title=_TITLES[kind].format(name=Truncator(resource_name or "Untitled").chars(_NAME_LIMIT)),
+        title=_TITLES[kind].format(name=_shorten(resource_name or "Untitled")),
         summary=_COUNTS[kind].format(failed=failed, total=total, hours=window_hours) if counted else "",
     )
+
+
+def _shorten(name: str) -> str:
+    # Counts code points like Postgres does; `Truncator.chars` skips combining marks.
+    return name if len(name) <= _NAME_LIMIT else f"{name[: _NAME_LIMIT - 1]}…"
 
 
 def notices_enabled(team: Team) -> bool:
@@ -109,28 +105,29 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
     scope_id = resolve_effective_team_id(team.id)
-    episode_key = _episode_key(team.id, failure.kind, failure.resource_id)
     # A cheap read first, so an hourly repeat of a known failure skips the recipient checks.
-    if _recently_notified(scope_id, failure, episode_key, timezone.now()):
+    if _recently_notified(scope_id, failure, timezone.now()):
         return _skipped(NoticeSkipReason.DEDUPED)
-    workflow_id = failure.resource_id if failure.kind in _HOG_FLOW_KINDS else None
-    recipients = _audience(team, workflow_id, failure.creator_user_id)
+    recipients = _audience(team, failure.resource_id, failure.creator_user_id)
     if not recipients:
         return _skipped(NoticeSkipReason.NO_RECIPIENTS)
     # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
     email_recipients = sorted((user for user in recipients if not is_muted(user, scope_id)), key=lambda user: user.id)
     # The claim commits with the bell and the digest entries, so a failed delivery leaves the notice due.
     with transaction.atomic():
-        episode = _claim_notice(scope_id, failure, episode_key, timezone.now())
+        episode = _claim_notice(scope_id, failure, timezone.now())
         if episode is None:
             return _skipped(NoticeSkipReason.DEDUPED)
         bell_recipient_ids = _ring_bell(team, failure, episode, recipients)
+        if not bell_recipient_ids and not email_recipients:
+            # Nothing went out, so the claim must not start the reminder interval.
+            transaction.set_rollback(True)
+            return _skipped(NoticeSkipReason.NO_RECIPIENTS)
         for user in email_recipients:
             _queue_digest_entry(scope_id, user, failure, episode)
-    delivered = bool(bell_recipient_ids or email_recipients)
     return ReportOutcome(
-        notified=delivered,
-        reason=None if delivered else NoticeSkipReason.NO_RECIPIENTS,
+        notified=True,
+        reason=None,
         bell_recipient_ids=bell_recipient_ids,
         email_recipient_ids=tuple(user.id for user in email_recipients),
     )
@@ -138,20 +135,13 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
 
 def report_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
     MessagingNoticeEpisode.objects.for_team(team_id).filter(
-        kind=kind, resource_id=_episode_key(team_id, kind, resource_id), closed_at__isnull=True
+        kind=kind, resource_id=resource_id, closed_at__isnull=True
     ).update(closed_at=timezone.now())
 
 
-def _episode_key(team_id: int, kind: MessagingFailureKind, resource_id: str) -> str:
-    """A workflow id is unique across a project's environments; a template key is unique only inside one."""
-    return resource_id if kind in _HOG_FLOW_KINDS else f"{team_id}:{_resource_digest(resource_id)}"
-
-
-def _resource_digest(resource_id: str) -> str:
-    return hashlib.sha256(resource_id.encode()).hexdigest()
-
-
 def send_sender_notice(notice: SenderNotice) -> ReportOutcome:
+    if not notice.campaign_key.strip():
+        raise ValueError("A sender notice needs a campaign key, which deduplicates its bell and email.")
     team = Team.objects.select_related("organization").get(id=notice.team_id)
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
@@ -199,10 +189,10 @@ def _skipped(reason: NoticeSkipReason) -> ReportOutcome:
     return ReportOutcome(notified=False, reason=reason, bell_recipient_ids=(), email_recipient_ids=())
 
 
-def _recently_notified(scope_id: int, failure: MessagingFailure, episode_key: str, now: datetime) -> bool:
+def _recently_notified(scope_id: int, failure: MessagingFailure, now: datetime) -> bool:
     episode = (
         MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
-        .filter(kind=failure.kind, resource_id=episode_key, closed_at=None)
+        .filter(kind=failure.kind, resource_id=failure.resource_id, closed_at=None)
         .first()
     )
     return episode is not None and not _is_due(episode, failure.signature, now)
@@ -216,12 +206,15 @@ def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> b
     )
 
 
-def _claim_notice(
-    scope_id: int, failure: MessagingFailure, episode_key: str, now: datetime
-) -> MessagingNoticeEpisode | None:
+def _claim_notice(scope_id: int, failure: MessagingFailure, now: datetime) -> MessagingNoticeEpisode | None:
     episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
-    opened, _ = episodes.get_or_create(team_id=scope_id, kind=failure.kind, resource_id=episode_key, closed_at=None)
-    episode = episodes.select_for_update().get(pk=opened.pk)
+    episode = None
+    while episode is None:
+        opened, _ = episodes.get_or_create(
+            team_id=scope_id, kind=failure.kind, resource_id=failure.resource_id, closed_at=None
+        )
+        # A recovery can close the episode before the lock; then a new one opens.
+        episode = episodes.select_for_update().filter(pk=opened.pk, closed_at=None).first()
     if not _is_due(episode, failure.signature, now):
         return None
     episode.signature = failure.signature
@@ -326,7 +319,6 @@ def _ring_bell(
         total=failure.total,
         window_hours=failure.window_hours,
     )
-    hog_flow = failure.kind in _HOG_FLOW_KINDS
     event = create_notification(
         NotificationData(
             team_id=team.id,
@@ -336,9 +328,8 @@ def _ring_bell(
             target_type=TargetType.TEAM,
             target_id=str(team.id),
             resolver=_Recipients([user.id for user in recipients]),
-            resource_type="hog_flow" if hog_flow else None,
-            # Template keys can outgrow the bell's 64-character column, so a hash keeps one bell group per template.
-            resource_id=failure.resource_id if hog_flow else _resource_digest(failure.resource_id),
+            resource_type="hog_flow",
+            resource_id=failure.resource_id,
             source_url=_path(failure.fix_url),
             idempotency_key=f"messaging_failure:{episode.id}:{episode.notices_sent}",
         )

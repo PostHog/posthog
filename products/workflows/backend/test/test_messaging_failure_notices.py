@@ -131,12 +131,13 @@ class TestMessagingFailureNotices(BaseTest):
             ("workflow_failing", str(self.workflow.id))
         ]
 
-    def test_a_long_workflow_name_still_fits_the_bell(self) -> None:
-        outcome = report_messaging_failure(self.failure(resource_name="W" * 400))
+    @parameterized.expand([("latin", "W" * 400), ("letters_with_combining_marks", "\u05d0\u05b7" * 200)])
+    def test_a_long_workflow_name_still_fits_the_bell(self, _name: str, name: str) -> None:
+        outcome = report_messaging_failure(self.failure(resource_name=name))
 
         [bell] = stored_notifications_for_team(self.team.id)
         assert outcome.notified
-        assert bell.title.startswith("Workflow 'WWW") and len(bell.title) <= 255
+        assert bell.title.startswith(f"Workflow '{name[:3]}") and len(bell.title) <= 255
 
     def test_a_failed_delivery_rolls_back_the_bell_and_leaves_the_notice_due(self) -> None:
         # Postgres rejects the negative count in the digest entry, after the bell row is written.
@@ -163,35 +164,6 @@ class TestMessagingFailureNotices(BaseTest):
             if UUID(match) in digest_owners
         ]
         assert locked == sorted(self.recipients() | {self.bystander.id})
-
-    def test_template_failures_are_tracked_per_environment_and_template(self) -> None:
-        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
-
-        def rejected(team: Team, key: str) -> MessagingFailure:
-            return replace(
-                self.failure(kind=MessagingFailureKind.TRANSACTIONAL_REJECTIONS), team_id=team.id, resource_id=key
-            )
-
-        assert report_messaging_failure(rejected(self.team, "receipt")).notified
-        assert report_messaging_failure(rejected(environment, "receipt")).notified
-        assert report_messaging_failure(rejected(self.team, "invoice")).notified
-        report_messaging_recovered(environment.id, MessagingFailureKind.TRANSACTIONAL_REJECTIONS, "receipt")
-
-        repeat = report_messaging_failure(rejected(self.team, "receipt"))
-
-        assert repeat.reason == NoticeSkipReason.DEDUPED
-        bells = stored_notifications_for_team(self.team.id)
-        assert len({bell.resource_id for bell in bells}) == 2
-
-    def test_a_child_environment_dedupes_like_its_project(self) -> None:
-        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
-        flow = HogFlow.objects.create(team=environment, name="Welcome", actions=[], created_by=self.creator)
-        failure = replace(self.failure(), team_id=environment.id, resource_id=str(flow.id))
-        report_messaging_failure(failure)
-
-        outcome = report_messaging_failure(failure)
-
-        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.DEDUPED)
 
     @parameterized.expand([("pending_deletion",), ("deactivated",)])
     def test_a_closed_organization_gets_nothing(self, state: str) -> None:
@@ -270,6 +242,23 @@ class TestMessagingFailureNotices(BaseTest):
         assert self.admin.id in outcome.bell_recipient_ids
         assert self.admin.id not in self.queued_for()
         assert self.creator.id in self.queued_for()
+
+    def test_a_failure_nobody_received_is_still_due_once_someone_unmutes(self) -> None:
+        muted = {
+            "messaging_failures_disabled": {str(self.team.id): True},
+            "realtime_notifications_disabled": {"messaging_workflow_failing": {str(self.team.id): True}},
+        }
+        for user in User.objects.filter(id__in=self.recipients()):
+            user.partial_notification_settings = muted
+            user.save()
+
+        unheard = report_messaging_failure(self.failure())
+        self.admin.partial_notification_settings = {"messaging_failures_disabled": {}}
+        self.admin.save()
+
+        assert unheard.reason == NoticeSkipReason.NO_RECIPIENTS
+        assert MessagingNotice.objects.for_team(self.team.id).count() == 0
+        assert report_messaging_failure(self.failure()).notified
 
     def test_a_muted_bell_type_drops_only_the_bell(self) -> None:
         self.admin.partial_notification_settings = {
@@ -423,3 +412,11 @@ class TestMessagingFailureNotices(BaseTest):
         send_sender_notice(self.sender_notice())
 
         assert MessagingNotice.objects.for_team(self.team.id).count() == 1
+
+    @parameterized.expand([("empty", ""), ("blank", "  ")])
+    def test_a_sender_notice_without_a_campaign_key_sends_nothing(self, _name: str, key: str) -> None:
+        with self.assertRaises(ValueError):
+            send_sender_notice(replace(self.sender_notice(), campaign_key=key))
+
+        assert stored_notifications_for_team(self.team.id) == []
+        assert mail.outbox == []

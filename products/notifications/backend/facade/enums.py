@@ -29,8 +29,6 @@ class NotificationType(str, Enum):
     REPORT_CLAIM_TAKEN_OVER = "report_claim_taken_over"
     ALERT_DESTINATION_REFUSED = "alert_destination_refused"
     MESSAGING_WORKFLOW_FAILING = "messaging_workflow_failing"
-    MESSAGING_BROADCAST_FAILED = "messaging_broadcast_failed"
-    MESSAGING_TRANSACTIONAL_REJECTED = "messaging_transactional_rejected"
 
 
 class DeliveryPolicy(str, Enum):

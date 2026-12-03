@@ -269,8 +269,6 @@ class TeamMemberSlackDmOutcome(LabeledStrEnum):
 
 class MessagingFailureKind(StrEnum):
     WORKFLOW_FAILING = "workflow_failing"
-    BROADCAST_FAILED = "broadcast_failed"
-    TRANSACTIONAL_REJECTIONS = "transactional_rejections"
 
 
 class SenderNoticeKind(StrEnum):

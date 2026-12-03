@@ -701,8 +701,8 @@ def plan_flow_utm_update(
 
 
 def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:
-    """Tell a resource's owners that it fails. Call it on every check while it fails: it notifies only when an
-    episode opens, its signature changes, or 7 days pass since the last notice."""
+    """Tell a failing workflow's project admins and creator; `resource_id` is the workflow id. Call it on every check
+    while it fails: it notifies only when an episode opens, its signature changes, or 7 days pass since the last notice."""
     return messaging_failure_notices.report_failure(failure)
 
 
