@@ -8936,7 +8936,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         assert response.status_code == status.HTTP_200_OK
         task.refresh_from_db()
-        assert task.options["fast_mode"] is True
+        assert (task.options or {})["fast_mode"] is True
 
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
