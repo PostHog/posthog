@@ -302,7 +302,7 @@ class TestGenerateCommand(SimpleTestCase):
             ("property_without_equals", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"property": ["nokey"]}, "--property"),
             ("property_given_twice", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"property": ["a=1", "a=2"]}, "--property a is given more than once"),
             ("bad_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "ftp://example.com"}, "--host"),
-            ("malformed_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "https://[::1"}, "--host"),
+            ("malformed_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "https://user:hunter2@[::1"}, "--host"),
             ("cleartext_host", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"host": "http://example.com"}, "--host must be https"),
             ("non_positive_limit", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"limit": 0}, "--limit"),
             ("out_is_a_directory", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"out": Path(tempfile.gettempdir())}, "--out"),
@@ -318,6 +318,7 @@ class TestGenerateCommand(SimpleTestCase):
 
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
+        assert "hunter2" not in str(raised.exception)
 
     @parameterized.expand(
         [

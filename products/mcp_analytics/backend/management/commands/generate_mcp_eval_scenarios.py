@@ -138,7 +138,7 @@ def _host(raw: str) -> str:
     try:
         parts = urlsplit(raw)
     except ValueError:
-        raise CommandError(f"--host is not a URL: {raw}") from None
+        raise CommandError("--host is not a URL") from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise CommandError("--host must be an http or https URL")
     if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
