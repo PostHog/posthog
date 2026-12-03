@@ -56,7 +56,7 @@ TRACKED_KEYS = (
 )
 FUNNEL_KEYS = ("SANDBOX_API_URL", "SANDBOX_MCP_URL")
 LEGACY_GATEWAY_HOST = "gateway.us.posthog.com"
-NGROK_MARKER = "ngrok"
+TUNNEL_MARKER = "ngrok"
 
 SETUP_FIX = "hogli tasks:setup"
 REFRESH_FIX = "hogli tasks:setup --refresh-token"
@@ -346,7 +346,7 @@ def _env_checks(env: Env, funnel_fix: str, restart_fix: str) -> list[NamedCheck]
         ("funnel_api", lambda: check_funnel(env, "funnel_api", funnel_fix, restart_fix)),
         ("funnel_mcp", lambda: check_funnel(env, "funnel_mcp", funnel_fix, restart_fix)),
         ("legacy_keys", lambda: check_legacy_keys(env)),
-        ("ngrok", lambda: check_ngrok(env)),
+        ("stale_urls", lambda: check_stale_urls(env)),
     ]
 
 
@@ -688,17 +688,17 @@ def check_legacy_keys(env: Env) -> CheckResult:
     return CheckResult("legacy_keys", CheckStatus.WARNING, f"{', '.join(found)}", SETUP_FIX)
 
 
-def check_ngrok(env: Env) -> CheckResult:
+def check_stale_urls(env: Env) -> CheckResult:
     found = [
         (key, name)
         for name in (ENV, ENV_LOCAL)
         for key, values in env.files[name].items()
-        if any(NGROK_MARKER in value for value in values)
+        if any(TUNNEL_MARKER in value for value in values)
     ]
     if not found:
-        return CheckResult("ngrok", CheckStatus.OK, "none")
-    listed = ", ".join(f"{key} in {name}" for key, name in found)
-    return CheckResult("ngrok", CheckStatus.WARNING, f"{listed}", SETUP_FIX)
+        return CheckResult("stale_urls", CheckStatus.OK, "none")
+    listed = ", ".join(f"{key} ({name})" for key, name in found)
+    return CheckResult("stale_urls", CheckStatus.WARNING, f"{listed}: dead tunnel URL", SETUP_FIX)
 
 
 def _run(
@@ -723,8 +723,8 @@ def _public_url_problem(key: str, url: str | None) -> str | None:
         return f"{key} is unset"
     parts = urlsplit(url)
     host = parts.hostname or ""
-    if NGROK_MARKER in host:
-        return f"{key} is an ngrok URL ({_display_url(url)}); local runs use Tailscale Funnel now"
+    if TUNNEL_MARKER in host:
+        return f"{key} is a dead tunnel URL ({_display_url(url)})"
     if _unreachable_host(host):
         return f"{key} is {_display_url(url)}, which Modal cannot reach"
     if parts.query or parts.fragment:
