@@ -279,12 +279,12 @@ def list_prompts(
         if engine is not None:
             answered = answered.filter(engine=engine)
         prompts = prompts.filter(Exists(answered), ~Exists(answered.filter(cited=True)))
+    # Resolving the competitors aggregates the window's citations, so it runs only when a read compares them.
+    reads_competitors = include_brand_coverage or (coverage is not None and coverage != PromptCoverage.OWN_NAMED)
     tracked = (
-        prompt_coverage.tracked_brands(team_id, window, scope)
-        if window is not None and (coverage is not None or include_brand_coverage)
-        else None
+        prompt_coverage.tracked_brands(team_id, window, scope) if window is not None and reads_competitors else None
     )
-    if coverage is not None and tracked is not None and window is not None:
+    if coverage is not None and window is not None:
         prompts = prompts.filter(
             prompt_coverage.coverage_filter(team_id, window, scope=scope, tracked=tracked, coverage=coverage)
         )

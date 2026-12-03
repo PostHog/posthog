@@ -56,7 +56,6 @@ _COVERAGE_HAVING = {
     PromptCoverage.SHARED: "bool_or(own_named) AND bool_or(competitor_named)",
     PromptCoverage.OWN_ONLY: "bool_or(own_named) AND NOT bool_or(competitor_named)",
     PromptCoverage.NEITHER: "NOT bool_or(own_named) AND NOT bool_or(competitor_named)",
-    PromptCoverage.OWN_NAMED: "bool_or(own_named)",
 }
 
 _PER_CHECK_SQL = f"""
@@ -72,6 +71,12 @@ _PER_CHECK_SQL = f"""
 _MATCHING_PROMPTS_SQL = f"""
     WITH {_ANSWERED_SQL}, {_PER_CHECK_SQL}
     SELECT prompt_id FROM per_check GROUP BY prompt_id HAVING {{having}}
+"""
+
+# The own brand is a column of the check, so a filter on it alone reads no brand rows.
+_OWN_NAMED_PROMPTS_SQL = f"""
+    WITH {_ANSWERED_SQL}
+    SELECT prompt_id FROM answered GROUP BY prompt_id HAVING bool_or(own_named)
 """
 
 _PROMPT_TOTALS_SQL = f"""
@@ -135,10 +140,15 @@ def _params(
 
 
 def coverage_filter(
-    team_id: int, window: CheckWindow, *, scope: CheckScope, tracked: TrackedBrands, coverage: PromptCoverage
+    team_id: int, window: CheckWindow, *, scope: CheckScope, tracked: TrackedBrands | None, coverage: PromptCoverage
 ) -> Q:
     """`AEOPrompt` rows whose answers in the window fall in `coverage`. A prompt with no answer there is left out.
-    `tracked` comes from `tracked_brands` for the same window and scope; only the scope's engine narrows the answers."""
+    `tracked` comes from `tracked_brands` for the same window and scope; only the scope's engine narrows the answers.
+    `OWN_NAMED` reads the own brand only, so it takes no `tracked`; every other coverage needs it."""
+    if coverage == PromptCoverage.OWN_NAMED:
+        return _matching(_OWN_NAMED_PROMPTS_SQL, _params(team_id, window, engine=scope.engine, brand_ids=[]))
+    if tracked is None:
+        raise ValueError(f"coverage {coverage} compares the tracked competitors, so it needs tracked")
     return _matching(
         _MATCHING_PROMPTS_SQL.format(having=_COVERAGE_HAVING[coverage]),
         _params(team_id, window, engine=scope.engine, brand_ids=list(tracked.competitors)),

@@ -727,16 +727,28 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert [row["prompt"] for row in response["results"]] == ["forum?"]
 
-    def test_a_competitors_only_page_with_its_brands_resolves_the_tracked_competitors_once(self) -> None:
+    @parameterized.expand(
+        [
+            ("competitors_only_with_brands", "competitors_only", True, ["competitors only?"], 1),
+            ("own_named", "own_named", False, ["own?", "shared?"], 0),
+            ("own_named_with_brands", "own_named", True, ["own?", "shared?"], 1),
+        ]
+    )
+    def test_a_coverage_page_resolves_the_tracked_competitors_at_most_once(
+        self, _name: str, coverage: str, with_brands: bool, expected: list[str], resolves: int
+    ) -> None:
         self._record_coverage_set()
 
         with patch.object(
             prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
         ) as ranked_competitors:
-            response = self.client.get(self.url, {"coverage": "competitors_only", "include_brand_coverage": "true"})
+            response = self.client.get(
+                self.url, {"coverage": coverage, **({"include_brand_coverage": "true"} if with_brands else {})}
+            )
 
-        assert [row["prompt"] for row in response.json()["results"]] == ["competitors only?"]
-        assert ranked_competitors.call_count == 1
+        assert sorted(row["prompt"] for row in response.json()["results"]) == expected
+        # The own brand alone needs no competitors, so only a page that shows the brands resolves them.
+        assert ranked_competitors.call_count == resolves
 
     @parameterized.expand(
         [
