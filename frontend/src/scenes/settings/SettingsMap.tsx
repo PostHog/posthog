@@ -2830,7 +2830,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'PostHog support staff may need to log in as a member to help debug issues. Turn this off to block that for every member, whatever their own setting.',
                 component: <OrganizationSupportAccess />,
-                flag: 'CONTROL_SUPPORT_LOGIN',
+                flag: 'CONTROL_ORGANIZATION_SUPPORT_LOGIN',
                 keywords: ['impersonation', 'support login', 'debug'],
             },
             {

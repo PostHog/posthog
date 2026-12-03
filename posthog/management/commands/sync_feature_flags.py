@@ -23,6 +23,7 @@ INACTIVE_FLAGS = [
     "support-message-override",
     "halloween-override",
     "christmas-override",
+    "control_organization_support_login",
     "control_support_login",
     "person-property-incident-annotation-jan-2026",
     "replay-exclude-from-hide-recordings-menu",
