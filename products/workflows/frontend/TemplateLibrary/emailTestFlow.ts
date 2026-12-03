@@ -1,8 +1,11 @@
-import api, { ApiConfig } from 'lib/api'
+import { ApiConfig } from 'lib/api'
+import { apiMutator } from 'lib/api-orval-mutator'
 import { LemonBannerProps } from 'lib/lemon-ui/LemonBanner'
 import type { EmailTemplate } from 'scenes/hog-functions/email-templater/types'
 
 import { readySandboxSender } from '../Channels/sandboxSender'
+import { getHogFlowsInvocationsCreateUrl } from '../generated/api'
+import type { HogFlowInvocationApi } from '../generated/api.schemas'
 import { OwnEmailAction, toSandboxAction, withSandboxEmail } from '../Workflows/hogflows/steps/email/emailStepVariants'
 import { EmailTestContext, reportEmailTest } from '../Workflows/hogflows/steps/email/emailTestReport'
 import { sandboxTestBanner, sandboxTestOutcome } from '../Workflows/hogflows/steps/email/sandboxTestResult'
@@ -73,8 +76,7 @@ export async function sendFromTestSender({
     } as OwnEmailAction
     const sandboxAction = withSandboxEmail(toSandboxAction(ownAction), { to: { email: recipient } })
     const configuration = emailTestFlow(name, teamId, sandboxAction)
-    // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
-    const result = await api.hogFlows.createTestInvocation('new', {
+    const invocation: Omit<HogFlowInvocationApi, 'configuration'> & { configuration: HogFlow } = {
         configuration,
         globals: {
             ...createExampleEvent(teamId, configuration.name, '$pageview', recipient),
@@ -82,6 +84,11 @@ export async function sendFromTestSender({
         },
         mock_async_functions: false,
         current_action_id: TEST_EMAIL_ACTION_ID,
+    }
+    // The generated hogFlowsInvocationsCreate returns void because the endpoint has no response schema.
+    const result = await apiMutator<HogflowTestResult>(getHogFlowsInvocationsCreateUrl(String(teamId), 'new'), {
+        method: 'POST',
+        body: JSON.stringify(invocation),
     })
     reportEmailTest(configuration, TEST_EMAIL_ACTION_ID, result, { surface })
     return result
