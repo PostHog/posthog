@@ -1,6 +1,7 @@
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 
+import { maxResponseBytes } from '@/lib/response-budget'
 import type { ProjectSkillCatalog } from '@/skills/project-skill-catalog'
 import {
     formatLearnFile,
@@ -11,7 +12,7 @@ import {
     searchLearnFile,
     SkillCatalog,
 } from '@/skills/skill-catalog'
-import { ExecLearnCatalog } from '@/tools/exec-learn'
+import { ExecLearnCatalog, LEARN_GUIDE_TOKEN_BUDGET } from '@/tools/exec-learn'
 
 function makeArchive(files: Record<string, string>): Uint8Array {
     return zipSync(Object.fromEntries(Object.entries(files).map(([path, content]) => [path, strToU8(content)])))
@@ -112,11 +113,14 @@ describe('SkillCatalog and exec learn', () => {
                 makeArchive({
                     'funnels/SKILL.md': makeSkill('funnels', 'Product funnels.', '# Funnels'),
                     'retention-analysis/SKILL.md': makeSkill('retention-analysis', 'Retention.', '# Retention'),
-                }),
-                makeArchive({
-                    'funnels/SKILL.md': makeSkill('funnels', 'Overlay funnels.', '# Overlay funnels'),
-                    'instrument-logs/SKILL.md': makeSkill('instrument-logs', 'Add logs.', '# Add logs'),
                 })
+            ).withOverlay(
+                SkillCatalog.fromZip(
+                    makeArchive({
+                        'funnels/SKILL.md': makeSkill('funnels', 'Overlay funnels.', '# Overlay funnels'),
+                        'instrument-logs/SKILL.md': makeSkill('instrument-logs', 'Add logs.', '# Add logs'),
+                    })
+                )
             )
 
             expect(catalog.listNames()).toEqual(['funnels', 'instrument-logs', 'retention-analysis'])
@@ -133,6 +137,64 @@ describe('SkillCatalog and exec learn', () => {
         } finally {
             warn.mockRestore()
         }
+    })
+
+    it('serves a skill under its aliases in learn, names it by its own name, and never lists or searches an alias', async () => {
+        const aliased = (name: string, aliases: string, body: string): string =>
+            `---\nname: ${name}\ndescription: ${body}.\nmetadata:\n  aliases: ${aliases}\n---\n\n# ${body}`
+        const catalog = SkillCatalog.fromZip(
+            makeArchive({
+                'creating-experiments/SKILL.md': aliased(
+                    'creating-experiments',
+                    'instrument-experiments, Bad Name',
+                    'Experiments'
+                ),
+                'retention-analysis/SKILL.md': aliased(
+                    'retention-analysis',
+                    'instrument-experiments, funnels',
+                    'Retention'
+                ),
+                'funnels/SKILL.md': makeSkill('funnels', 'Funnels.', '# Funnels'),
+            })
+        ).withOverlay(
+            SkillCatalog.fromZip(
+                makeArchive({
+                    'instrument-logs/SKILL.md': aliased('instrument-logs', 'retention-analysis, logs', 'Logs'),
+                })
+            )
+        )
+        const invocations: unknown[] = []
+        const learn = new ExecLearnCatalog([], { posthog: catalog }, (inv) => invocations.push(inv))
+
+        expect(
+            ['instrument-experiments', 'funnels', 'retention-analysis', 'logs', 'bad name'].map((name) =>
+                catalog.resolve(name)
+            )
+        ).toEqual(['creating-experiments', 'funnels', 'retention-analysis', 'instrument-logs', undefined])
+        expect(await learn.execute('posthog:instrument-experiments')).toBe(
+            await learn.execute('posthog:creating-experiments')
+        )
+        expect(await learn.execute('-d posthog:logs')).toBe('posthog:instrument-logs: Logs.')
+        expect(invocations).toEqual([
+            {
+                source: 'posthog',
+                skill: 'creating-experiments',
+                path: undefined,
+                readKind: 'skill',
+                requestedAlias: 'instrument-experiments',
+            },
+            { source: 'posthog', skill: 'creating-experiments', path: undefined, readKind: 'skill' },
+        ])
+        expect(catalog.listNames()).toEqual([
+            'creating-experiments',
+            'funnels',
+            'instrument-logs',
+            'retention-analysis',
+        ])
+        expect(catalog.searchResults('instrument experiments').map((result) => result.identifier)).not.toContain(
+            'instrument-experiments'
+        )
+        expect(catalog.filter((name) => name !== 'instrument-logs').has('logs')).toBe(false)
     })
 
     it('scores an omnibus instrument skill by its entry point only, never its references', () => {
@@ -589,12 +651,69 @@ describe('SkillCatalog and exec learn', () => {
             expect(invocations).toEqual([])
         })
 
+        const deferralBody = (fill: string): string =>
+            fill.repeat(Math.floor(maxResponseBytes(LEARN_GUIDE_TOKEN_BUDGET) * 0.6))
+
+        it.each<{ batch: string; files: Record<string, string>; command: string; retry: string; returned: string[] }>([
+            {
+                batch: 'skills',
+                files: {
+                    'big-a/SKILL.md': makeSkill('big-a', 'First large skill.', deferralBody('a')),
+                    'big-b/SKILL.md': makeSkill('big-b', 'Second large skill.', deferralBody('b')),
+                },
+                command: 'posthog:big-a posthog:big-b',
+                retry: 'learn posthog:big-b',
+                returned: ['big-a'],
+            },
+            {
+                batch: 'files',
+                files: {
+                    'big/SKILL.md': makeSkill('big', 'Large skill.', 'See the references.'),
+                    'big/references/a.md': deferralBody('a'),
+                    'big/references/b.md': deferralBody('b'),
+                },
+                command: 'posthog:big references/a.md references/b.md',
+                retry: 'learn posthog:big references/b.md',
+                returned: ['references/a.md'],
+            },
+        ])('defers whole $batch past the response budget and reports only what it returned', async (testCase) => {
+            const catalog = SkillCatalog.fromZip(makeArchive(testCase.files))
+            const invocations: { skill: string; path?: string }[] = []
+            const learn = new ExecLearnCatalog([], { posthog: catalog }, (inv) => invocations.push(inv))
+
+            const output = await learn.execute(testCase.command)
+
+            expect([
+                output.includes('bbbb'),
+                output.endsWith(`Run \`${testCase.retry}\` in a separate command.]`),
+            ]).toEqual([false, true])
+            expect(invocations.map((inv) => inv.path ?? inv.skill)).toEqual(testCase.returned)
+        })
+
         it('keeps learn working when the listener throws', async () => {
             const learn = new ExecLearnCatalog([], { posthog: makeCatalog() }, () => {
                 throw new Error('capture failed')
             })
 
             await expect(learn.execute('posthog:funnels')).resolves.toContain('Build a conversion funnel.')
+        })
+
+        it('reports a posthog skill the catalog lacks, but not a found skill, a missing file, or a project skill', async () => {
+            const misses: string[] = []
+            const learn = new ExecLearnCatalog(
+                [],
+                { posthog: makeCatalog(), project: makeProjectSkills() },
+                undefined,
+                (miss) => misses.push(miss)
+            )
+
+            await expect(learn.execute('posthog:hidden-skill')).rejects.toThrow('Unknown skill: "hidden-skill"')
+            await expect(learn.execute('posthog:hidden-skill SKILL.md --lines 1:2')).rejects.toThrow('Unknown skill')
+            await expect(learn.execute('project:not-in-store')).resolves.toBe('project skill')
+            await learn.execute('posthog:funnels')
+            await expect(learn.execute('posthog:funnels missing.md')).rejects.toThrow('missing.md')
+
+            expect(misses).toEqual(['hidden-skill', 'hidden-skill'])
         })
     })
 })

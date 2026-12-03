@@ -34,7 +34,7 @@ export const HARNESS_BY_LABEL: Record<string, HarnessDescriptor> = {
     'Claude Agent SDK': { mark: 'Claude', brand: 'Anthropic', shade: 4 },
     'Claude Code': { mark: 'Claude', brand: 'Anthropic', shade: 0 },
     'Claude.ai': { mark: 'Claude', brand: 'Anthropic', shade: 8 },
-    'Anthropic API': { mark: 'Anthropic', brand: 'Anthropic', shade: -12 },
+    'Anthropic API': { mark: 'Claude', brand: 'Anthropic', shade: -12 },
     Cowork: { mark: 'Claude', brand: 'Anthropic', shade: 12 },
     'Claude Design': { mark: 'Claude', brand: 'Anthropic', shade: 16 },
     'Claude Artifacts': { mark: 'Claude', brand: 'Anthropic', shade: 20 },
@@ -92,6 +92,13 @@ export function harnessMark(label: string): BrandMarkName {
         return 'Unidentified client'
     }
     return HARNESS_BY_LABEL[label]?.mark ?? 'Other harnesses'
+}
+
+// Harnesses that share a brand also share its colour. Monochrome harnesses all take the neutral gray but
+// belong to unrelated brands, so they get no group.
+export function harnessBrand(label: string): string | undefined {
+    const brand = HARNESS_BY_LABEL[label]?.brand
+    return brand === 'monochrome' ? undefined : brand
 }
 
 export function harnessColor(theme: ChartTheme, label: string): string | undefined {

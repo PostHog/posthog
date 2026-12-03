@@ -9,17 +9,21 @@ import {
 } from '~/common/personhog/persons'
 import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
 import { NoRowsUpdatedError } from '~/common/utils/utils'
-import { InternalPerson } from '~/types'
+import { PluginEvent } from '~/plugin-scaffold'
+import { InternalPerson, Team } from '~/types'
 
+import { PersonContext } from './person-context'
+import { PersonEventProcessor } from './person-event-processor'
+import { PersonMergeService } from './person-merge-service'
 import {
     PersonMergeCallFailedError,
     PersonMergeNotAppliedError,
     createDefaultSyncMergeMode,
 } from './person-merge-types'
+import { PersonPropertyService } from './person-property-service'
 import { EventOps, extractEventOps } from './person-update'
 import { mergeOpIdFromRequest } from './person-uuid'
 import {
-    HELD_LANES_LIMIT,
     PersonhogPersonsStore,
     PersonhogUnsupportedFieldError,
     personhogStoreCachePurgeCounter,
@@ -27,8 +31,10 @@ import {
     personhogStoreFlushErrorCounter,
     personhogStoreMergeDrainCounter,
     personhogStorePrefetchAnswerCounter,
-    personhogStoreShadowShedCounter,
+    personhogStoreSamePersonMergeCounter,
 } from './personhog-persons-store'
+
+const FLUSH_ROUND_MS = 1_000
 
 const counterTotal = async (counter: { get: () => Promise<{ values: { value: number }[] }> }): Promise<number> =>
     (await counter.get()).values.reduce((sum, entry) => sum + entry.value, 0)
@@ -123,7 +129,7 @@ describe('PersonhogPersonsStore', () => {
         // pLimit throws on these, and it is built after lanes are claimed for
         // a write: the throw leaves them marked in flight with nothing left
         // to clear the mark, so every later pass defers them and the flush
-        // exhausts its rounds. In shadow the whole thing is swallowed.
+        // exhausts its rounds.
         expect(() => new PersonhogPersonsStore(repository, { maxConcurrentUpdates })).toThrow(
             'PERSONHOG_STORE_MAX_CONCURRENT_UPDATES must be an integer >= 1'
         )
@@ -144,6 +150,15 @@ describe('PersonhogPersonsStore', () => {
             'PERSONHOG_TIMEOUT_MS must be an integer >= 1'
         )
     })
+
+    it.each([-1, 1.5, NaN])(
+        'refuses a flush transient retry budget of %p at construction',
+        (flushTransientRetryBudgetMs) => {
+            expect(() => new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs })).toThrow(
+                'PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS must be an integer >= 0'
+            )
+        }
+    )
 
     it('keeps an entry writable when the redirect resolve fails transiently', async () => {
         const bound = store.forBatch(0)
@@ -886,6 +901,526 @@ describe('PersonhogPersonsStore', () => {
         })
     })
 
+    describe('an alias that merges nothing keeps the person properties on its events', () => {
+        const leaderDocument = (): InternalPerson => ({
+            ...person,
+            is_identified: true,
+            properties: { email: 'a@example.com' },
+            version: 5,
+        })
+        const queueMessages = jest.fn().mockResolvedValue(undefined)
+
+        // Identity holds no properties, so the person it answers with has none.
+        const identityAnswers = (outcome: string): void => {
+            const { properties: _properties, ...identityRecord } = leaderDocument()
+            repository.mergePersons = jest.fn().mockResolvedValue({
+                survivor: identityRecord,
+                results: [{ sourceDistinctId: 'alias-1', outcome, sourcePersonId: null, settled: true }],
+            })
+        }
+
+        const processAlias = async (bound: ReturnType<PersonhogPersonsStore['forBatch']>): Promise<unknown> => {
+            const context = new PersonContext(
+                {
+                    event: '$create_alias',
+                    uuid: 'event-uuid',
+                    distinct_id: 'd1',
+                    team_id: 1,
+                    properties: { alias: 'alias-1' },
+                } as unknown as PluginEvent,
+                { id: 1 } as Team,
+                'd1',
+                DateTime.fromMillis(3_600_000, { zone: 'utc' }),
+                true,
+                { queueMessages } as never,
+                bound,
+                0,
+                createDefaultSyncMergeMode()
+            )
+            const result = await new PersonEventProcessor(
+                context,
+                new PersonPropertyService(context),
+                new PersonMergeService(context)
+            ).processEvent()
+            return (result as unknown as { value: InternalPerson }).value.properties
+        }
+
+        beforeEach(() => {
+            queueMessages.mockClear()
+            repository.resolvePersonsByDistinctIds.mockImplementation(((keys: { distinctId: string }[]) =>
+                Promise.resolve(
+                    keys.map(({ distinctId }) => ({
+                        teamId: 1,
+                        distinctId,
+                        person: distinctId === 'd1' ? { ...leaderDocument(), properties: undefined } : null,
+                    }))
+                )) as never)
+            repository.fetchPersonById.mockImplementation((() => Promise.resolve(leaderDocument())) as never)
+        })
+
+        it.each(['attached', 'noop_same_person'])(
+            'when identity answers %s, on the alias and on the next capture',
+            async (outcome) => {
+                identityAnswers(outcome)
+                const bound = store.forBatch(0)
+
+                expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
+                expect((await bound.fetchForUpdate(1, 'd1'))?.properties).toEqual({ email: 'a@example.com' })
+            }
+        )
+
+        it.each([
+            ['fails', () => Promise.reject(new ConnectError('leader unavailable', Code.Unavailable))],
+            ['finds no person', () => Promise.resolve(null)],
+        ])('through the normal lookup and without a warning, when the survivor read %s', async (_case, leaderRead) => {
+            identityAnswers('attached')
+            repository.fetchPersonById.mockImplementationOnce(leaderRead as never)
+            const bound = store.forBatch(0)
+
+            expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
+            expect(queueMessages).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('mergePersons settles a merge of ids that already share one person', () => {
+        const leaderDocument = (id = '7'): InternalPerson => ({
+            ...person,
+            id,
+            properties: { plan: 'leader' },
+            version: 5,
+        })
+
+        const request = (sources: string[] = ['anon-1']) => ({
+            teamId: 1,
+            targetDistinctId: 'd1',
+            sources: sources.map((distinctId) => ({ distinctId, eventUuid: 'event-uuid' })),
+            eventOps: ops({ $set: { plan: 'pro' } }, '$identify'),
+            eventUuid: 'event-uuid',
+            allowIdentifiedSources: false,
+            mergeMode: createDefaultSyncMergeMode(),
+            createdAtMs: 3_600_000,
+        })
+
+        const identityResolves = (owners: Record<string, string>): void => {
+            repository.resolvePersonsByDistinctIds.mockImplementation(((keys: { distinctId: string }[]) =>
+                Promise.resolve(
+                    keys.map(({ distinctId }) => ({
+                        teamId: 1,
+                        distinctId,
+                        person: distinctId in owners ? { ...person, id: owners[distinctId] } : null,
+                    }))
+                )) as never)
+        }
+
+        const actions = async (): Promise<Record<string, number>> =>
+            Object.fromEntries(
+                (await personhogStoreSamePersonMergeCounter.get()).values.map((entry) => [
+                    entry.labels.action,
+                    entry.value,
+                ])
+            )
+
+        // A creation purges the extra distinct id it names.
+        const purgeDistinctId = (
+            bound: ReturnType<PersonhogPersonsStore['forBatch']>,
+            distinctId: string
+        ): Promise<unknown> =>
+            bound.createPerson(
+                DateTime.fromMillis(3_600_000, { zone: 'utc' }),
+                {},
+                1,
+                null,
+                false,
+                'advisory-uuid',
+                { distinctId: 'new' },
+                [{ distinctId }]
+            )
+
+        const holdNextLeaderRead = (): { started: Promise<void>; answer: (document: InternalPerson) => void } => {
+            let markStarted: () => void = () => {}
+            const started = new Promise<void>((resolve) => {
+                markStarted = resolve
+            })
+            let resolveRead: (document: InternalPerson) => void = () => {}
+            repository.fetchPersonById.mockImplementationOnce((() => {
+                markStarted()
+                return new Promise<InternalPerson>((resolve) => {
+                    resolveRead = resolve
+                })
+            }) as never)
+            return { started, answer: (document) => resolveRead(document) }
+        }
+
+        beforeEach(() => {
+            personhogStoreSamePersonMergeCounter.reset()
+            store = new PersonhogPersonsStore(repository, { settleSamePersonMergesTeamAllowlist: '1' })
+            repository.mergePersons = jest.fn().mockResolvedValue({
+                survivor: leaderDocument(),
+                results: [{ sourceDistinctId: 'anon-1', outcome: 'merged', sourcePersonId: '9' }],
+            })
+            repository.fetchPersonById.mockImplementation(((_teamId: number, personId: string) =>
+                Promise.resolve(leaderDocument(personId))) as never)
+        })
+
+        it.each([
+            ['a single source for a listed team', ['anon-1'], '1'],
+            ['every source of a fold when every team is allowed', ['anon-1', 'anon-2'], '*'],
+        ])('answers %s from the leader document without the identity call', async (_shape, sources, allowlist) => {
+            store = new PersonhogPersonsStore(repository, { settleSamePersonMergesTeamAllowlist: allowlist })
+            identityResolves({ d1: '7', 'anon-1': '7', 'anon-2': '7' })
+
+            const result = await store.forBatch(0).mergePersons(request(sources))
+
+            expect(repository.mergePersons).not.toHaveBeenCalled()
+            expect(result.survivor).toMatchObject({ id: '7', properties: { plan: 'leader' } })
+            expect(result.results).toEqual(
+                sources.map((sourceDistinctId) => ({ sourceDistinctId, outcome: 'noop_same_person', settled: true }))
+            )
+            expect(await actions()).toEqual({ settled: 1 })
+            expect(edgeOf('1:d1')).toBeUndefined()
+            expect(edgeOf('1:anon-1')).toBeUndefined()
+            expect(hasProjection('1:7')).toBe(false)
+        })
+
+        const samePerson = { d1: '7', 'anon-1': '7' }
+        const sentCases: { reason: string; allowlist: string; owners: Record<string, string>; sources: string[] }[] = [
+            { reason: 'the allowlist is empty', allowlist: '', owners: samePerson, sources: ['anon-1'] },
+            { reason: 'the team is not on the allowlist', allowlist: '2,3', owners: samePerson, sources: ['anon-1'] },
+            { reason: 'neither id resolves to a person', allowlist: '1', owners: {}, sources: ['anon-1'] },
+            { reason: 'the target resolves to nobody', allowlist: '1', owners: { 'anon-1': '7' }, sources: ['anon-1'] },
+            { reason: 'a source resolves to nobody', allowlist: '1', owners: { d1: '7' }, sources: ['anon-1'] },
+            {
+                reason: 'a source is on another person',
+                allowlist: '1',
+                owners: { d1: '7', 'anon-1': '9' },
+                sources: ['anon-1'],
+            },
+            {
+                reason: 'one source of a fold is on another person',
+                allowlist: '1',
+                owners: { d1: '7', 'anon-1': '7', 'anon-2': '9' },
+                sources: ['anon-1', 'anon-2'],
+            },
+        ]
+
+        it.each(sentCases)('sends identity the whole request when $reason', async ({ allowlist, owners, sources }) => {
+            store = new PersonhogPersonsStore(repository, { settleSamePersonMergesTeamAllowlist: allowlist })
+            identityResolves(owners)
+
+            await store.forBatch(0).mergePersons(request(sources))
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect((repository.mergePersons as jest.Mock).mock.calls[0][0].sources).toEqual(request(sources).sources)
+            expect(await actions()).toEqual({})
+        })
+
+        it('serves the projection with the ops its lane holds, without a leader read', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const bound = store.forBatch(0)
+            const cached = await bound.fetchForUpdate(1, 'd1')
+            await bound.applyEventOps(cached!, ops({ $set: { folded: 'yes' } }), 'd1')
+            repository.fetchPersonById.mockClear()
+
+            const result = await bound.mergePersons(request())
+
+            expect(result.survivor?.properties).toEqual({ plan: 'leader', folded: 'yes' })
+            expect(repository.fetchPersonById).not.toHaveBeenCalled()
+            expect(repository.mergePersons).not.toHaveBeenCalled()
+        })
+
+        it.each(['$identify', '$create_alias', '$merge_dangerously'])(
+            'a %s for ids on one person reaches the leader as one forced update with the identified flip',
+            async (eventName) => {
+                identityResolves({ d1: '7', 'anon-1': '7' })
+                const bound = store.forBatch(0)
+                const event = {
+                    event: eventName,
+                    uuid: 'event-uuid',
+                    distinct_id: 'd1',
+                    team_id: 1,
+                    properties: {
+                        $anon_distinct_id: 'anon-1',
+                        alias: 'anon-1',
+                        $set: { plan: 'pro' },
+                        $set_once: { first: 'x' },
+                        $unset: ['gone'],
+                    },
+                } as unknown as PluginEvent
+                const context = new PersonContext(
+                    event,
+                    { id: 1 } as Team,
+                    'd1',
+                    DateTime.fromMillis(3_600_000, { zone: 'utc' }),
+                    true,
+                    { queueMessages: jest.fn().mockResolvedValue(undefined) } as never,
+                    bound,
+                    0,
+                    createDefaultSyncMergeMode()
+                )
+                const processor = new PersonEventProcessor(
+                    context,
+                    new PersonPropertyService(context),
+                    new PersonMergeService(context)
+                )
+
+                await processor.processEvent()
+                await bound.flush()
+
+                expect(repository.mergePersons).not.toHaveBeenCalled()
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(1)
+                expect(repository.updatePersonProperties.mock.calls[0][0]).toMatchObject({
+                    personId: '7',
+                    eventName,
+                    setProperties: { plan: 'pro' },
+                    setOnceProperties: { first: 'x' },
+                    unsetProperties: ['gone'],
+                    isIdentified: true,
+                    forceUpdate: true,
+                })
+            }
+        )
+
+        it('the event update after a settle builds on the leader document, not on a checking read', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const bound = store.forBatch(0)
+            await bound.fetchForChecking(1, 'd1')
+
+            const result = await bound.mergePersons(request())
+            const [updated] = await bound.applyEventOps(result.survivor!, ops({ $set: { added: 'yes' } }), 'd1')
+
+            expect(updated.properties).toEqual({ plan: 'leader', added: 'yes' })
+        })
+
+        it.each([
+            ['has no document for the person', () => Promise.resolve(null)],
+            ['read fails', () => Promise.reject(new ConnectError('leader unavailable', Code.Unavailable))],
+        ])('sends the merge to identity when the leader %s', async (_reason, leaderRead) => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            repository.fetchPersonById.mockImplementation(leaderRead as never)
+
+            const result = await store.forBatch(0).mergePersons(request())
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect(result.results[0]?.outcome).toBe('merged')
+            expect(await actions()).toEqual({ sent_survivor_unavailable: 1 })
+        })
+
+        it('a retry after a call with no verdict reaches identity although the ids now share one person', async () => {
+            identityResolves({ d1: '7', 'anon-1': '9' })
+            repository.mergePersons = jest
+                .fn()
+                .mockRejectedValueOnce(
+                    new ConnectError(
+                        'refused after the flip',
+                        Code.FailedPrecondition,
+                        new Headers({ 'x-semantic-refusal': 'release-unverified' })
+                    )
+                )
+                .mockResolvedValue({
+                    survivor: leaderDocument(),
+                    results: [{ sourceDistinctId: 'anon-1', outcome: 'merged', sourcePersonId: '9' }],
+                })
+            const bound = store.forBatch(0)
+            await expect(bound.mergePersons(request())).rejects.toBeInstanceOf(PersonMergeCallFailedError)
+            identityResolves({ d1: '7', 'anon-1': '7' })
+
+            const retried = await bound.mergePersons(request())
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(2)
+            expect(retried.results[0]?.outcome).toBe('merged')
+
+            await bound.mergePersons(request())
+            expect(repository.mergePersons).toHaveBeenCalledTimes(2)
+            expect(await actions()).toEqual({ sent_no_verdict_op: 1, settled: 1 })
+        })
+
+        it('a second delivery reaches identity while the first call is still there', async () => {
+            identityResolves({ d1: '7', 'anon-1': '9' })
+            const verdict = {
+                survivor: leaderDocument(),
+                results: [{ sourceDistinctId: 'anon-1', outcome: 'merged', sourcePersonId: '9' }],
+            }
+            let callStarted: () => void = () => {}
+            const atIdentity = new Promise<void>((resolve) => {
+                callStarted = resolve
+            })
+            let answer: () => void = () => {}
+            repository.mergePersons = jest
+                .fn()
+                .mockImplementationOnce(() => {
+                    callStarted()
+                    return new Promise((resolve) => {
+                        answer = () => resolve(verdict)
+                    })
+                })
+                .mockResolvedValue(verdict)
+            const bound = store.forBatch(0)
+            const first = bound.mergePersons(request())
+            await atIdentity
+            identityResolves({ d1: '7', 'anon-1': '7' })
+
+            await bound.mergePersons(request())
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(2)
+            expect(await actions()).toEqual({ sent_no_verdict_op: 1 })
+            answer()
+            await first
+        })
+
+        it('leaves an answer that is in flight for the team cacheable', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7', other: '8' })
+            let releaseRead: (document: InternalPerson) => void = () => {}
+            const otherRead = new Promise<InternalPerson>((resolve) => {
+                releaseRead = resolve
+            })
+            repository.fetchPersonById.mockImplementation(((_teamId: number, personId: string) =>
+                personId === '8' ? otherRead : Promise.resolve(leaderDocument(personId))) as never)
+            const bound = store.forBatch(0)
+            const fetching = bound.fetchForUpdate(1, 'other')
+
+            await bound.mergePersons(request())
+            releaseRead(leaderDocument('8'))
+            await fetching
+
+            repository.resolvePersonsByDistinctIds.mockClear()
+            repository.fetchPersonById.mockClear()
+            expect((await bound.fetchForUpdate(1, 'other'))?.id).toBe('8')
+            expect(repository.resolvePersonsByDistinctIds).not.toHaveBeenCalled()
+            expect(repository.fetchPersonById).not.toHaveBeenCalled()
+        })
+
+        it.each([
+            ['names another person for a source', { d1: '7', 'anon-1': '9' }],
+            ['holds an absence for a source', { d1: '7' }],
+        ])('sends the merge to identity when the cache %s', async (_state, owners) => {
+            identityResolves(owners)
+            const bound = store.forBatch(0)
+            await bound.fetchForChecking(1, 'anon-1')
+            identityResolves({ d1: '7', 'anon-1': '7' })
+
+            await bound.mergePersons(request())
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect(await actions()).toEqual({ sent_stale_edge: 1 })
+        })
+
+        it('sends the merge to identity when a read records another person for a source during its leader read', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const leaderRead = holdNextLeaderRead()
+            const bound = store.forBatch(0)
+            const merging = bound.mergePersons(request())
+            await leaderRead.started
+            identityResolves({ 'anon-1': '9' })
+            await bound.fetchForChecking(1, 'anon-1')
+            leaderRead.answer(leaderDocument())
+
+            await merging
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect(await actions()).toEqual({ sent_stale_edge: 1 })
+        })
+
+        it('sends the merge to identity when the edge to another person is released during its leader read', async () => {
+            identityResolves({ d1: '5' })
+            await store.forBatch(0).fetchForChecking(1, 'd1')
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const leaderRead = holdNextLeaderRead()
+            const merging = store.forBatch(1).mergePersons(request())
+            await leaderRead.started
+            store.releaseBatch(0)
+            leaderRead.answer(leaderDocument())
+
+            await merging
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect(await actions()).toEqual({ sent_stale_edge: 1 })
+        })
+
+        it('sends the merge to identity when the survivor lane holds ops that no projection carries', async () => {
+            // The purge of the other merge drops person 7's projection and keeps its lane.
+            identityResolves({ d1: '7', other: '9' })
+            const bound = store.forBatch(0)
+            ;(repository.mergePersons as jest.Mock).mockImplementationOnce(async () => {
+                await bound.applyEventOps(leaderDocument(), ops({ $set: { lane: 'yes' } }), 'd1')
+                return {
+                    survivor: leaderDocument(),
+                    results: [{ sourceDistinctId: 'other', outcome: 'merged', sourcePersonId: '9' }],
+                }
+            })
+            await bound.mergePersons(request(['other']))
+            identityResolves({ d1: '7', 'anon-1': '7' })
+
+            await bound.mergePersons(request())
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(2)
+            expect(await actions()).toEqual({ sent_unwritten_lane: 1 })
+        })
+
+        it.each([
+            ['one of its ids sends the merge to identity', 'anon-1', 1, { sent_stale_generation: 1 }],
+            ['another id of the team leaves the merge settled', 'unrelated', 0, { settled: 1 }],
+        ])('a purge of %s when it ran during the leader read', async (_effect, purged, identityCalls, counted) => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const leaderRead = holdNextLeaderRead()
+            const bound = store.forBatch(0)
+            const merging = bound.mergePersons(request())
+            await leaderRead.started
+            await purgeDistinctId(bound, purged)
+            leaderRead.answer(leaderDocument())
+
+            await merging
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(identityCalls)
+            expect(await actions()).toEqual(counted)
+        })
+
+        it('sends the merge to identity when a purge ran while its resolve was in flight', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const bound = store.forBatch(0)
+            // With a projection cached the settle makes no leader read, so the resolve is the only window.
+            const cached = await bound.fetchForUpdate(1, 'd1')
+            await bound.applyEventOps(cached!, ops({ $set: { folded: 'yes' } }), 'd1')
+            let resolveStarted: () => void = () => {}
+            const resolving = new Promise<void>((resolve) => {
+                resolveStarted = resolve
+            })
+            let releaseResolve: () => void = () => {}
+            repository.resolvePersonsByDistinctIds.mockImplementationOnce(((keys: { distinctId: string }[]) => {
+                resolveStarted()
+                return new Promise((resolve) => {
+                    releaseResolve = () =>
+                        resolve(
+                            keys.map(({ distinctId }) => ({ teamId: 1, distinctId, person: { ...person, id: '7' } }))
+                        )
+                })
+            }) as never)
+            const merging = bound.mergePersons(request())
+            await resolving
+            await purgeDistinctId(bound, 'anon-1')
+            releaseResolve()
+
+            await merging
+
+            expect(repository.mergePersons).toHaveBeenCalledTimes(1)
+            expect(await actions()).toEqual({ sent_stale_generation: 1 })
+        })
+
+        it('keeps the projection an event installed while the leader read was in flight', async () => {
+            identityResolves({ d1: '7', 'anon-1': '7' })
+            const leaderRead = holdNextLeaderRead()
+            const bound = store.forBatch(0)
+            const merging = bound.mergePersons(request())
+            await leaderRead.started
+            const cached = await bound.fetchForUpdate(1, 'd1')
+            await bound.applyEventOps(cached!, ops({ $set: { folded: 'yes' } }), 'd1')
+            leaderRead.answer({ ...leaderDocument(), version: 6 })
+
+            const result = await merging
+
+            expect(result.survivor?.properties).toMatchObject({ folded: 'yes' })
+        })
+    })
+
     it('creation memoizes the primary id and leaves the extras to resolve', async () => {
         const bound = store.forBatch(0)
         const result = await bound.createPerson(
@@ -1203,242 +1738,6 @@ describe('PersonhogPersonsStore', () => {
         await expect(bound.flush()).rejects.toThrow()
 
         expect((store as any).projections.get('1:9')).toBeUndefined()
-    })
-
-    describe('held lanes', () => {
-        it('writes held ops, folded, to whoever owns the distinct id at flush and drops a cached absence', async () => {
-            const bound = store.forBatch(0)
-            ;(store as any).resolutions.set('1:d1', null)
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            store.holdEventOps(1, 'd1', ops({ $set: { b: '2' } }), 0)
-            repository.resolvePersonsByDistinctIds.mockResolvedValue([
-                { teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } },
-            ] as never)
-
-            await bound.flush()
-
-            expect(repository.updatePersonProperties).toHaveBeenCalledTimes(1)
-            expect(repository.updatePersonProperties).toHaveBeenCalledWith(
-                expect.objectContaining({ personId: '9', setProperties: { a: '1', b: '2' } }),
-                expect.any(String)
-            )
-            expect(edgeOf('1:d1')).toBeUndefined()
-        })
-
-        it('keeps held ops nobody owns yet across the shadow release and writes them once the id resolves', async () => {
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            repository.resolvePersonsByDistinctIds
-                .mockResolvedValueOnce([] as never)
-                .mockResolvedValue([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } }] as never)
-            personhogStoreFlushCounter.reset()
-
-            await store.forBatch(0).flush()
-            expect(repository.updatePersonProperties).not.toHaveBeenCalled()
-            const outcomes = (await personhogStoreFlushCounter.get()).values
-                .filter((entry) => entry.value > 0)
-                .map((entry) => entry.labels.outcome)
-            expect(outcomes).toEqual(['held_deferred'])
-            store.abandonBatch(0)
-            // A flush inside the re-check interval asks identity nothing.
-            await store.forBatch(1).flush()
-            expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(1)
-            expect(repository.updatePersonProperties).not.toHaveBeenCalled()
-            const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 6_000)
-            try {
-                await store.forBatch(2).flush()
-            } finally {
-                later.mockRestore()
-            }
-
-            expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(2)
-            expect(repository.updatePersonProperties).toHaveBeenCalledWith(
-                expect.objectContaining({ personId: '9', setProperties: { a: '1' } }),
-                expect.any(String)
-            )
-        })
-
-        it('resolves every held lane due in one identity call per flush', async () => {
-            for (const distinctId of ['d1', 'd2', 'd3']) {
-                store.holdEventOps(1, distinctId, ops({ $set: { a: distinctId } }), 0)
-            }
-            repository.resolvePersonsByDistinctIds.mockResolvedValue([
-                { teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } },
-                { teamId: 1, distinctId: 'd2', person: null },
-                { teamId: 1, distinctId: 'd3', person: { ...person, id: '11' } },
-            ] as never)
-
-            await store.forBatch(0).flush()
-
-            expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(1)
-            expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledWith(
-                [
-                    { teamId: 1, distinctId: 'd1' },
-                    { teamId: 1, distinctId: 'd2' },
-                    { teamId: 1, distinctId: 'd3' },
-                ],
-                expect.any(String)
-            )
-            const written = repository.updatePersonProperties.mock.calls.map(([request]) => [
-                (request as { personId: string }).personId,
-                (request as { setProperties: unknown }).setProperties,
-            ])
-            expect(written).toHaveLength(2)
-            expect(written).toEqual(
-                expect.arrayContaining([
-                    ['9', { a: 'd1' }],
-                    ['11', { a: 'd3' }],
-                ])
-            )
-        })
-
-        it('a failed held resolve still writes the lanes with an owner and leaves the held lane for the next flush', async () => {
-            const bound = store.forBatch(0)
-            await bound.applyEventOps(person, ops({ $set: { b: '2' } }), 'd2')
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            repository.resolvePersonsByDistinctIds
-                .mockRejectedValueOnce(new Error('identity unavailable') as never)
-                .mockResolvedValue([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } }] as never)
-
-            await bound.flush()
-            const writtenTo = () =>
-                repository.updatePersonProperties.mock.calls.map(
-                    ([request]) => (request as { personId: string }).personId
-                )
-            expect(writtenTo()).toEqual(['7'])
-
-            await bound.flush()
-            expect(writtenTo()).toEqual(['7', '9'])
-            expect(repository.updatePersonProperties).toHaveBeenLastCalledWith(
-                expect.objectContaining({ personId: '9', setProperties: { a: '1' } }),
-                expect.any(String)
-            )
-        })
-
-        it('sheds the earliest-held lane, counted, once held lanes pass the cap', async () => {
-            personhogStoreFlushCounter.reset()
-            for (let i = 0; i <= HELD_LANES_LIMIT; i++) {
-                store.holdEventOps(1, `held-${i}`, ops({ $set: { a: '1' } }), 0)
-            }
-
-            expect(store.hasHeldOps(1, 'held-0')).toBe(false)
-            expect(store.hasHeldOps(1, 'held-1')).toBe(true)
-            expect(store.hasHeldOps(1, `held-${HELD_LANES_LIMIT}`)).toBe(true)
-            const shed = (await personhogStoreFlushCounter.get()).values.find(
-                (entry) => entry.labels.outcome === 'held_dropped_limit'
-            )
-            expect(shed?.value).toBe(1)
-        })
-
-        it('a lane that found its owner no longer counts toward the cap', async () => {
-            // 'waiting' is held before 'owned', so only the owned lane leaving the count keeps 'waiting' under the cap.
-            store.holdEventOps(1, 'waiting', ops({ $set: { a: '1' } }), 0)
-            store.holdEventOps(1, 'owned', ops({ $set: { a: '1' } }), 0)
-            repository.resolvePersonsByDistinctIds.mockImplementation(((keys: { distinctId: string }[]) =>
-                Promise.resolve(
-                    keys.map(({ distinctId }) => ({
-                        teamId: 1,
-                        distinctId,
-                        person: distinctId === 'owned' ? { ...person, id: '9' } : null,
-                    }))
-                )) as never)
-            await store.forBatch(0).flush()
-            personhogStoreFlushCounter.reset()
-
-            for (let i = 0; i < HELD_LANES_LIMIT - 1; i++) {
-                store.holdEventOps(1, `held-${i}`, ops({ $set: { a: '1' } }), 0)
-            }
-
-            expect(store.hasHeldOps(1, 'waiting')).toBe(true)
-            const shed = (await personhogStoreFlushCounter.get()).values.find(
-                (entry) => entry.labels.outcome === 'held_dropped_limit'
-            )
-            expect(shed).toBeUndefined()
-        })
-
-        it('drops held ops, counted, once nobody has owned the distinct id for the whole window', async () => {
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            personhogStoreFlushCounter.reset()
-            const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
-            try {
-                await store.forBatch(0).flush()
-            } finally {
-                now.mockRestore()
-            }
-
-            expect(repository.updatePersonProperties).not.toHaveBeenCalled()
-            const outcomes = (await personhogStoreFlushCounter.get()).values
-                .filter((entry) => entry.value > 0)
-                .map((entry) => entry.labels.outcome)
-            expect(outcomes).toEqual(['held_unowned'])
-            store.abandonBatch(0)
-            expect((store as any).entries.size).toBe(0)
-        })
-
-        it('a held write whose owner was merged away in between follows the redirect', async () => {
-            const bound = store.forBatch(0)
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            repository.resolvePersonsByDistinctIds
-                .mockResolvedValueOnce([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } }] as never)
-                .mockResolvedValueOnce([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '11' } }] as never)
-            repository.updatePersonProperties
-                .mockRejectedValueOnce(new NoRowsUpdatedError('merged away'))
-                .mockResolvedValue({ person: { ...person, id: '11', version: 3 }, updated: true } as never)
-
-            await bound.flush()
-
-            expect(repository.updatePersonProperties).toHaveBeenLastCalledWith(
-                expect.objectContaining({ personId: '11', setProperties: { a: '1' } }),
-                expect.any(String)
-            )
-        })
-
-        it('does not hold an op the denylist keeps off persons', () => {
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }, '$exception'), 0)
-            expect((store as any).entries.size).toBe(0)
-        })
-
-        const creation = (properties: Record<string, unknown>) => ({
-            set: {},
-            setOnce: properties,
-            unset: [],
-            denied: false,
-            shouldForceUpdate: true,
-            eventName: '$create_person',
-        })
-
-        it('reports held ops until the flush writes them', async () => {
-            const bound = store.forBatch(0)
-            expect(store.hasHeldOps(1, 'd1')).toBe(false)
-            store.holdEventOps(1, 'd1', creation({ k: 'initial' }), 0)
-            expect(store.hasHeldOps(1, 'd1')).toBe(true)
-            expect(store.hasHeldOps(1, 'd2')).toBe(false)
-            repository.resolvePersonsByDistinctIds.mockResolvedValue([
-                { teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } },
-            ] as never)
-
-            await bound.flush()
-
-            expect(store.hasHeldOps(1, 'd1')).toBe(false)
-        })
-
-        it('ops held into a lane a flush already resolved and wrote resolve the owner afresh', async () => {
-            const bound = store.forBatch(0)
-            store.holdEventOps(1, 'd1', ops({ $set: { a: '1' } }), 0)
-            repository.resolvePersonsByDistinctIds
-                .mockResolvedValueOnce([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '9' } }] as never)
-                .mockResolvedValueOnce([{ teamId: 1, distinctId: 'd1', person: { ...person, id: '11' } }] as never)
-            await bound.flush()
-            // The batch still references the emptied lane, so it is the same entry the next hold lands in.
-            store.holdEventOps(1, 'd1', creation({ k: 'initial' }), 0)
-
-            await bound.flush()
-
-            expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(2)
-            expect(repository.updatePersonProperties).toHaveBeenLastCalledWith(
-                expect.objectContaining({ personId: '11', setOnceProperties: { k: 'initial' } }),
-                expect.any(String)
-            )
-        })
     })
 
     describe('round-6 closures', () => {
@@ -2486,6 +2785,27 @@ describe('PersonhogPersonsStore', () => {
             await expect(bound.mergePersons(mergeReq())).rejects.toThrow(PersonMergeCallFailedError)
             expect((store as any).entries.get('1:9')?.segments).toHaveLength(1)
         })
+
+        it('counts a transport failure in the pre-merge write as an error, because the drain does not retry it', async () => {
+            personhogStoreFlushCounter.reset()
+            const bound = store.forBatch(0)
+            repository.resolvePersonsByDistinctIds.mockResolvedValue([
+                { teamId: 1, distinctId: 'anon-1', person: { ...person, id: '9' } },
+            ] as never)
+            repository.fetchPersonById.mockResolvedValue({ ...person, id: '9' } as never)
+            await bound.fetchForUpdate(1, 'anon-1')
+            await bound.applyEventOps({ ...person, id: '9' }, ops({ $set: { plan: 'stale' } }), 'anon-1')
+            repository.updatePersonProperties.mockRejectedValueOnce(
+                Object.assign(new ConnectError('leader unavailable', Code.Unavailable), { isRetriable: true as const })
+            )
+            repository.mergePersons = jest.fn()
+
+            await expect(bound.mergePersons(mergeReq())).rejects.toThrow(PersonMergeCallFailedError)
+            expect(repository.mergePersons).not.toHaveBeenCalled()
+            const outcomes = (await personhogStoreFlushCounter.get()).values
+            expect(outcomes.find((entry) => entry.labels.outcome === 'error')?.value).toBe(1)
+            expect(outcomes.find((entry) => entry.labels.outcome === 'transient')?.value ?? 0).toBe(0)
+        })
     })
 
     describe('round-3 closures', () => {
@@ -3117,125 +3437,6 @@ describe('PersonhogPersonsStore', () => {
             expect(edgeOf('1:d2')).toBeUndefined()
         })
 
-        it('an abandoned batch sheds the unwritten lane it alone was keeping', async () => {
-            // The shadow valve: a failed shadow flush cannot fail the batch,
-            // so the release must not retain the lanes it left behind. The
-            // counter is the instrument the ledger names for reading a
-            // shed-correlated divergence spike.
-            const shedBefore = await counterTotal(personhogStoreShadowShedCounter)
-            const bound = store.forBatch(0)
-            await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
-
-            store.abandonBatch(0)
-
-            expect((store as any).entries.has('1:7')).toBe(false)
-            expect(projectionCount()).toBe(0)
-            expect(await counterTotal(personhogStoreShadowShedCounter)).toBe(shedBefore + 1)
-        })
-
-        it('an abandoned in-flight lane is left to its write, then shed when the write fails', async () => {
-            const bound0 = store.forBatch(0)
-            await bound0.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
-            // Batch 1's merge fences the person; its pre-merge lane write
-            // hangs holding the claim across batch 0's release.
-            repository.resolvePersonsByDistinctIds.mockResolvedValue([{ teamId: 1, distinctId: 'd1', person }] as never)
-            let failWrite: (e: Error) => void = () => {}
-            repository.updatePersonProperties.mockImplementation(
-                (() =>
-                    new Promise((_, reject) => {
-                        failWrite = reject
-                    })) as never
-            )
-            repository.mergePersons = jest.fn().mockImplementation(() => new Promise(() => {}))
-            const merging = store
-                .forBatch(1)
-                .mergePersons({
-                    teamId: 1,
-                    targetDistinctId: 'd1',
-                    sources: [{ distinctId: 'anon-1', eventUuid: 'event-uuid' }],
-                    eventOps: ops({}, '$identify'),
-                    eventUuid: 'event-uuid',
-                    allowIdentifiedSources: false,
-                    mergeMode: createDefaultSyncMergeMode(),
-                    createdAtMs: 3_600_000,
-                })
-                .catch((error) => error)
-            while (!(store as any).entries.get('1:7')?.inFlight) {
-                await new Promise((resolve) => setImmediate(resolve))
-            }
-
-            store.abandonBatch(0)
-
-            // The write owns the lane; abandon must not zero segments under
-            // its pass.
-            expect((store as any).entries.get('1:7').segments).toHaveLength(1)
-
-            failWrite(new Error('identity down'))
-            await merging
-
-            // The failed settle sheds what nothing references, so the entry
-            // does not persist as ownerless retry work no abandon revisits.
-            expect((store as any).entries.has('1:7')).toBe(false)
-        })
-
-        it('a live batch folding onto an abandoned lane cancels the pending shed', async () => {
-            // The settle-shed exists for ownerless entries; a live batch
-            // referencing the entry again owns it, and the settle's own
-            // reference check must skip the shed rather than discard the
-            // ops that batch is folding.
-            const bound0 = store.forBatch(0)
-            await bound0.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
-            repository.resolvePersonsByDistinctIds.mockResolvedValue([{ teamId: 1, distinctId: 'd1', person }] as never)
-            let failWrite: (e: Error) => void = () => {}
-            repository.updatePersonProperties.mockImplementation(
-                (() =>
-                    new Promise((_, reject) => {
-                        failWrite = reject
-                    })) as never
-            )
-            repository.mergePersons = jest.fn().mockImplementation(() => new Promise(() => {}))
-            const merging = store
-                .forBatch(1)
-                .mergePersons({
-                    teamId: 1,
-                    targetDistinctId: 'd1',
-                    sources: [{ distinctId: 'anon-1', eventUuid: 'event-uuid' }],
-                    eventOps: ops({}, '$identify'),
-                    eventUuid: 'event-uuid',
-                    allowIdentifiedSources: false,
-                    mergeMode: createDefaultSyncMergeMode(),
-                    createdAtMs: 3_600_000,
-                })
-                .catch((error) => error)
-            while (!(store as any).entries.get('1:7')?.inFlight) {
-                await new Promise((resolve) => setImmediate(resolve))
-            }
-            store.abandonBatch(0)
-
-            // The reference a fold records synchronously; the fold itself
-            // would wait out the merge's fence first, which is beside the
-            // point here — the claim being pinned is that a live reference
-            // cancels the pending shed.
-            ;(store as any).referenceEntry(2, '1:7')
-
-            failWrite(new Error('identity down'))
-            await merging
-
-            const entry = (store as any).entries.get('1:7')
-            expect(entry.segments.length).toBeGreaterThan(0)
-        })
-
-        it('an abandoned batch keeps segments a still-open batch references', async () => {
-            const bound0 = store.forBatch(0)
-            await bound0.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
-            const bound1 = store.forBatch(1)
-            await bound1.applyEventOps(person, ops({ $set: { b: '2' } }), 'd1')
-
-            store.abandonBatch(0)
-
-            expect((store as any).entries.get('1:7').segments.length).toBeGreaterThan(0)
-        })
-
         it('shutdown accepts a drained lane a batch has not released yet', async () => {
             const bound = store.forBatch(0)
             await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
@@ -3386,6 +3587,347 @@ describe('PersonhogPersonsStore', () => {
         const bound = store.forBatch(0)
         await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
         await expect(bound.flush()).rejects.toThrow('leader unreachable')
+    })
+
+    describe('a write that fails on the transport after the gRPC retries', () => {
+        const transportFailure = (code: Code = Code.Canceled) =>
+            Object.assign(new ConnectError('http/2 stream closed with error code CANCEL', code), {
+                isRetriable: true as const,
+            })
+
+        const personWithId = (id: number): InternalPerson => ({ ...person, id: String(id), uuid: `person-uuid-${id}` })
+
+        const flushOutcome = async (outcome: string): Promise<number> =>
+            (await personhogStoreFlushCounter.get()).values.find((entry) => entry.labels.outcome === outcome)?.value ??
+            0
+
+        it('is written again on the next round and the flush acks', async () => {
+            personhogStoreFlushCounter.reset()
+            personhogStoreFlushErrorCounter.reset()
+            jest.useFakeTimers()
+            try {
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure())
+                const bound = store.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync(FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(2)
+                expect((store as any).entries.get('1:7').segments).toHaveLength(0)
+                expect(await flushOutcome('transient')).toBe(1)
+                expect(await flushOutcome('error')).toBe(0)
+                expect(await counterTotal(personhogStoreFlushErrorCounter)).toBe(0)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('sends only the unwritten segments when a lane fails partway', async () => {
+            jest.useFakeTimers()
+            try {
+                const bound = store.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1', k: 'x' }, $unset: ['k'] }), 'd1')
+                await bound.applyEventOps(person, ops({ $set: { b: '2' }, $set_once: { k: 'y' } }), 'd1')
+                expect((store as any).entries.get('1:7').segments).toHaveLength(2)
+                repository.updatePersonProperties
+                    .mockResolvedValueOnce({ person, updated: true } as never)
+                    .mockRejectedValueOnce(transportFailure())
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync(FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                const sent = repository.updatePersonProperties.mock.calls.map(([request]) => request.setProperties)
+                expect(sent).toHaveLength(3)
+                expect(sent.slice(1)).toEqual([{ b: '2' }, { b: '2' }])
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('keeps retrying for the whole budget, then fails the flush with the transport error', async () => {
+            personhogStoreFlushCounter.reset()
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 15_000 })
+                repository.updatePersonProperties.mockRejectedValue(transportFailure())
+                const bound = budgetStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const settled = bound.flush().then(
+                    () => 'acked' as const,
+                    (error: unknown) => error
+                )
+                let done = false
+                void settled.then(() => {
+                    done = true
+                })
+                await jest.advanceTimersByTimeAsync(14_000)
+                expect(done).toBe(false)
+
+                await jest.advanceTimersByTimeAsync(2_000)
+                expect(await settled).toBeInstanceOf(ConnectError)
+                expect((budgetStore as any).entries.get('1:7').segments).toHaveLength(1)
+                expect(await flushOutcome('transient_exhausted')).toBe(1)
+                expect(await flushOutcome('error')).toBe(0)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('fails the flush on the first transport error when the budget is zero', async () => {
+            const noRetryStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 0 })
+            repository.updatePersonProperties.mockRejectedValueOnce(transportFailure())
+            const bound = noRetryStore.forBatch(0)
+            await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+            await expect(bound.flush()).rejects.toBeInstanceOf(ConnectError)
+            expect(repository.updatePersonProperties).toHaveBeenCalledTimes(1)
+        })
+
+        it.each([
+            { name: 'resource exhausted', code: Code.ResourceExhausted },
+            { name: 'internal', code: Code.Internal },
+            { name: 'unknown', code: Code.Unknown },
+        ])('fails the flush on the first $name error, which the flush does not retry', async ({ code }) => {
+            repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(code))
+            const bound = store.forBatch(0)
+            await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+            await expect(bound.flush()).rejects.toBeInstanceOf(ConnectError)
+            expect(repository.updatePersonProperties).toHaveBeenCalledTimes(1)
+        })
+
+        it('fails every flush after a spent budget on its first transport error', async () => {
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 15_000 })
+                repository.updatePersonProperties.mockRejectedValue(transportFailure())
+                const first = budgetStore.forBatch(0)
+                const queued = budgetStore.forBatch(1)
+                await first.applyEventOps(personWithId(11), ops({ $set: { a: '1' } }), 'd11')
+                await queued.applyEventOps(personWithId(12), ops({ $set: { a: '1' } }), 'd12')
+                const settle = (flushing: Promise<unknown>): Promise<unknown> =>
+                    flushing.then(
+                        () => 'acked' as const,
+                        (error: unknown) => error
+                    )
+                const firstSettled = settle(first.flush())
+                const queuedSettled = settle(queued.flush())
+                let queuedDone = false
+                void queuedSettled.then(() => {
+                    queuedDone = true
+                })
+                await jest.advanceTimersByTimeAsync(16_000)
+                expect(await firstSettled).toBeInstanceOf(ConnectError)
+                expect(queuedDone).toBe(true)
+                expect(await queuedSettled).toBeInstanceOf(ConnectError)
+
+                const callsBefore = repository.updatePersonProperties.mock.calls.length
+                await expect(queued.flush()).rejects.toBeInstanceOf(ConnectError)
+                expect(repository.updatePersonProperties.mock.calls.length).toBe(callsBefore + 2)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('starts no queued write once the budget is spent, and keeps those lanes for redelivery', async () => {
+            jest.useFakeTimers()
+            try {
+                const narrowStore = new PersonhogPersonsStore(repository, {
+                    maxConcurrentUpdates: 1,
+                    flushTransientRetryBudgetMs: 15_000,
+                })
+                repository.updatePersonProperties.mockImplementation(
+                    () => new Promise((_, reject) => setTimeout(() => reject(transportFailure()), 10_000))
+                )
+                const bound = narrowStore.forBatch(0)
+                const ids = [11, 12, 13, 14, 15]
+                for (const id of ids) {
+                    await bound.applyEventOps(personWithId(id), ops({ $set: { a: '1' } }), `d${id}`)
+                }
+                const settled = bound.flush().then(
+                    () => 'acked' as const,
+                    (error: unknown) => error
+                )
+                await jest.advanceTimersByTimeAsync(60_000)
+                expect(await settled).toBeInstanceOf(ConnectError)
+                // The first failing write starts at 0 s, so the budget ends at 15 s. The second
+                // write starts at 10 s. The third is due at 20 s and does not start.
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(2)
+                for (const id of ids) {
+                    const entry = (narrowStore as any).entries.get(`1:${id}`)
+                    expect(entry.segments).toHaveLength(1)
+                    expect(entry.inFlight).toBe(false)
+                }
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('stops a lane between segments once the budget is spent', async () => {
+            jest.useFakeTimers()
+            try {
+                const bound = store.forBatch(0)
+                await bound.applyEventOps(personWithId(11), ops({ $set: { a: '1' } }), 'd11')
+                await bound.applyEventOps(personWithId(12), ops({ $set: { a: '1', k: 'x' }, $unset: ['k'] }), 'd12')
+                await bound.applyEventOps(personWithId(12), ops({ $set: { b: '2' }, $set_once: { k: 'y' } }), 'd12')
+                const deep = (store as any).entries.get('1:12')
+                expect(deep.segments).toHaveLength(2)
+                // Lane 11 spends the budget while lane 12 is still on its first segment.
+                repository.updatePersonProperties.mockImplementation((request: any) =>
+                    request.personId === '11'
+                        ? Promise.reject(transportFailure())
+                        : new Promise((resolve) =>
+                              setTimeout(() => resolve({ person: personWithId(12), updated: true } as any), 20_000)
+                          )
+                )
+                const settled = bound.flush().then(
+                    () => 'acked' as const,
+                    (error: unknown) => error
+                )
+                await jest.advanceTimersByTimeAsync(20_000)
+                expect(await settled).toBeInstanceOf(ConnectError)
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(2)
+                expect(deep.segments).toHaveLength(1)
+                expect(deep.segments[0].set).toEqual({ b: '2' })
+                expect(deep.inFlight).toBe(false)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it.each([
+            {
+                healthyWork: 'an earlier lane',
+                apply: async (bound: ReturnType<PersonhogPersonsStore['forBatch']>) => {
+                    await bound.applyEventOps(personWithId(11), ops({ $set: { a: '1' } }), 'd11')
+                    await bound.applyEventOps(personWithId(12), ops({ $set: { a: '1' } }), 'd12')
+                },
+            },
+            {
+                healthyWork: 'an earlier segment of the same lane',
+                apply: async (bound: ReturnType<PersonhogPersonsStore['forBatch']>) => {
+                    await bound.applyEventOps(personWithId(12), ops({ $set: { a: '1', k: 'x' }, $unset: ['k'] }), 'd12')
+                    await bound.applyEventOps(personWithId(12), ops({ $set: { b: '2' }, $set_once: { k: 'y' } }), 'd12')
+                },
+            },
+        ])(
+            'measures the budget from the first failing write, so $healthyWork that ran long still leaves a retry',
+            async ({ apply }) => {
+                jest.useFakeTimers()
+                try {
+                    const narrowStore = new PersonhogPersonsStore(repository, { maxConcurrentUpdates: 1 })
+                    repository.updatePersonProperties
+                        .mockImplementationOnce(
+                            () => new Promise((resolve) => setTimeout(() => resolve({ updated: true } as any), 40_000))
+                        )
+                        .mockRejectedValueOnce(transportFailure())
+                    const bound = narrowStore.forBatch(0)
+                    await apply(bound)
+                    const flushing = bound.flush()
+                    await jest.advanceTimersByTimeAsync(40_000 + FLUSH_ROUND_MS)
+                    await expect(flushing).resolves.toEqual([])
+                    expect(repository.updatePersonProperties).toHaveBeenCalledTimes(3)
+                } finally {
+                    jest.useRealTimers()
+                }
+            }
+        )
+
+        it('retries a transport failure and a fence bounced in the same pass', async () => {
+            jest.useFakeTimers()
+            try {
+                repository.updatePersonProperties
+                    .mockRejectedValueOnce(new PersonhogFencedError('held by a lifecycle op', '11', 'op-1'))
+                    .mockRejectedValueOnce(transportFailure())
+                const bound = store.forBatch(0)
+                await bound.applyEventOps(personWithId(11), ops({ $set: { a: '1' } }), 'd11')
+                await bound.applyEventOps(personWithId(12), ops({ $set: { a: '1' } }), 'd12')
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync(FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(4)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('keeps transport retry rounds out of the wait budget of a fenced lane', async () => {
+            jest.useFakeTimers()
+            try {
+                const tightStore = new PersonhogPersonsStore(repository, {
+                    requestTimeoutMs: 1_000,
+                    mergeTimeoutMs: 1_000,
+                })
+                // More transport rounds than the fence wait budget holds, so a fence that
+                // follows them fails the flush if those rounds were counted against it.
+                const transportRounds = Math.ceil((tightStore as any).fenceWaitBudgetMs / FLUSH_ROUND_MS) + 1
+                for (let round = 0; round < transportRounds; round++) {
+                    repository.updatePersonProperties.mockRejectedValueOnce(transportFailure())
+                }
+                repository.updatePersonProperties.mockRejectedValueOnce(
+                    new PersonhogFencedError('held by a lifecycle op', '7', 'op-1')
+                )
+                const bound = tightStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync((transportRounds + 1) * FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(transportRounds + 2)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('keeps waiting out a fenced lane past the transient budget once the transport recovers', async () => {
+            personhogStoreFlushCounter.reset()
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 3_000 })
+                const fencedRounds = 5
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                for (let round = 0; round < fencedRounds; round++) {
+                    repository.updatePersonProperties.mockRejectedValueOnce(
+                        new PersonhogFencedError('held by a lifecycle op', '7', 'op-1')
+                    )
+                }
+                const bound = budgetStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync((fencedRounds + 2) * FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(fencedRounds + 2)
+                expect((budgetStore as any).entries.get('1:7').segments).toHaveLength(0)
+                expect(await flushOutcome('transient_exhausted')).toBe(0)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('fails the flush on a transport failure after a recovery once the transient budget has run out', async () => {
+            personhogStoreFlushCounter.reset()
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 3_000 })
+                const fencedRounds = 4
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                for (let round = 0; round < fencedRounds; round++) {
+                    repository.updatePersonProperties.mockRejectedValueOnce(
+                        new PersonhogFencedError('held by a lifecycle op', '7', 'op-1')
+                    )
+                }
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                const bound = budgetStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const settled = bound.flush().then(
+                    () => 'acked' as const,
+                    (error: unknown) => error
+                )
+                await jest.advanceTimersByTimeAsync((fencedRounds + 3) * FLUSH_ROUND_MS)
+                expect(await settled).toBeInstanceOf(ConnectError)
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(fencedRounds + 2)
+                expect((budgetStore as any).entries.get('1:7').segments).toHaveLength(1)
+                expect(await flushOutcome('transient_exhausted')).toBe(1)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
     })
 
     describe('concurrent batches share one flush', () => {

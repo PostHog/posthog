@@ -1,6 +1,8 @@
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 
-import { matchesFlagDefinition } from './flagGating'
+import { isSettingVisible, matchesFlagDefinition, visibleSettingsSections } from './flagGating'
 import { SETTINGS_MAP } from './SettingsMap'
 import { buildSettingsSearchIndex, createSettingsSearchFuse, searchSettingsIndex } from './settingsSearch'
 import { Setting, SettingSection } from './types'
@@ -157,5 +159,32 @@ describe('settingsSearch', () => {
         const fuse = createSettingsSearchFuse(buildSettingsSearchIndex(SETTINGS_MAP.filter(visible), visible))
 
         expect(searchSettingsIndex(fuse, term).map((entry) => entry.settingId)).toContain(expectedSettingId)
+    })
+    test.each([
+        [true, true, true],
+        [false, true, false],
+        [true, false, false],
+    ])('service accounts flag=%s admin=%s is visible in navigation and search: %s', (enabled, admin, visible) => {
+        const gates = {
+            featureFlags: { [FEATURE_FLAGS.SERVICE_ACCOUNTS]: enabled },
+            isCloudOrDev: true,
+            realm: null,
+            currentOrganization: MOCK_DEFAULT_ORGANIZATION,
+            currentTeam: MOCK_DEFAULT_TEAM,
+            hasOrganizationIntegrations: false,
+            billingEntryUrl: null,
+            isAdminOrOwner: admin,
+            isStaff: false,
+        }
+        const sections = visibleSettingsSections(SETTINGS_MAP, gates)
+        const fuse = createSettingsSearchFuse(
+            buildSettingsSearchIndex(sections, (setting) => isSettingVisible(setting, gates))
+        )
+
+        expect(sections.some((section) => section.id === 'organization-service-accounts')).toBe(visible)
+        const results = searchSettingsIndex(fuse, 'service accounts').filter(
+            (result) => result.settingId === 'service-accounts'
+        )
+        expect(results.map((result) => result.sectionId)).toEqual(visible ? ['organization-service-accounts'] : [])
     })
 })

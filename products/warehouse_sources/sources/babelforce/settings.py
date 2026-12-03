@@ -20,6 +20,9 @@ class BabelforceEndpointConfig:
     # Whether the endpoint accepts the `dateCreated.start` / `dateCreated.end` unix-timestamp
     # filters documented on the Manager API's call reporting endpoint.
     supports_date_created_filter: bool = False
+    # Default overlap window that incremental merge syncs read again, so rows that changed after
+    # an earlier run read them are merged again. The pipeline applies it, and users can change it.
+    default_incremental_lookback_seconds: Optional[int] = None
     # Whether the endpoint's documented response carries a `pagination` object. The outbound
     # and event endpoints return the whole collection as `{"items": [...], "success": true}`
     # and take no `page`/`max` params, so they are read as a single page.
@@ -32,24 +35,47 @@ class BabelforceEndpointConfig:
     default_incremental_field: Optional[str] = None
 
 
+CALL_REPORT_LOOKBACK_SECONDS = 2 * 60 * 60
+
+DATE_CREATED_INCREMENTAL_FIELDS: list[IncrementalField] = [
+    {
+        "label": "dateCreated",
+        "type": IncrementalFieldType.DateTime,
+        "field": "dateCreated",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+]
+
+
+def _call_report_endpoint(report_type: str) -> BabelforceEndpointConfig:
+    # One table per report type: the rows carry no field that tells a dialer call from another
+    # outbound call, so the report types cannot share a table without their keys colliding.
+    return BabelforceEndpointConfig(
+        name=f"{report_type}_call_reports",
+        path=f"/calls/reporting/simple/{report_type}",
+        partition_key="dateCreated",
+        # The spec documents the same `dateCreated.start`/`dateCreated.end` filter here as on
+        # `/calls/reporting`. It is not yet confirmed against the live simple endpoints.
+        supports_date_created_filter=True,
+        incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
+        # The timing figures are final only after the call and its wrap-up end, so rows created
+        # while a call was in progress are read again on the next runs.
+        default_incremental_lookback_seconds=CALL_REPORT_LOOKBACK_SECONDS,
+    )
+
+
 # babelforce's Manager API (https://apps.babelforce.com/developer-hub/manager) paginates its
 # `page` + `max` list endpoints and wraps rows as {"items": [...], "pagination": {...}}.
-# Only call reporting documents a server-side timestamp filter (`dateCreated.start`/`dateCreated.end`,
-# unix seconds), so incremental sync is enabled there and everything else is full refresh.
+# Only call reporting (raw and simple) documents a server-side timestamp filter
+# (`dateCreated.start`/`dateCreated.end`, unix seconds), so incremental sync is enabled there and
+# everything else is full refresh.
 BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
     "calls": BabelforceEndpointConfig(
         name="calls",
         path="/calls/reporting",
         partition_key="dateCreated",
         supports_date_created_filter=True,
-        incremental_fields=[
-            {
-                "label": "dateCreated",
-                "type": IncrementalFieldType.DateTime,
-                "field": "dateCreated",
-                "field_type": IncrementalFieldType.DateTime,
-            },
-        ],
+        incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
     ),
     "agents": BabelforceEndpointConfig(
         name="agents",
@@ -142,10 +168,28 @@ BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
             parent_field_renames={"id": "listId"},
         ),
     ),
+    "inbound_call_reports": _call_report_endpoint("inbound"),
+    "outbound_call_reports": _call_report_endpoint("outbound"),
+    "dialer_call_reports": _call_report_endpoint("dialer"),
+    "phonebook": BabelforceEndpointConfig(
+        name="phonebook",
+        path="/phonebook",
+    ),
+    "conferences": BabelforceEndpointConfig(
+        name="conferences",
+        path="/conferences",
+        partition_key="dateCreated",
+    ),
 }
 
 ENDPOINTS = tuple(BABELFORCE_ENDPOINTS.keys())
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in BABELFORCE_ENDPOINTS.items() if config.incremental_fields
+}
+
+DEFAULT_INCREMENTAL_LOOKBACK_SECONDS: dict[str, int] = {
+    name: config.default_incremental_lookback_seconds
+    for name, config in BABELFORCE_ENDPOINTS.items()
+    if config.default_incremental_lookback_seconds is not None
 }

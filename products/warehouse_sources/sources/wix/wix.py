@@ -1,3 +1,4 @@
+import re
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -16,6 +17,53 @@ REQUEST_TIMEOUT_SECONDS = 60
 @dataclasses.dataclass(frozen=True)
 class WixResumeConfig:
     cursor: str
+
+
+MAX_ERROR_CODES = 5
+# Wix sends this when it cannot tie the request to a site.
+WIX_NO_SITE_ERROR_CODE = "NO_METASITE_IN_CALL_CONTEXT"
+
+
+class WixRequestRejectedError(requests.HTTPError):
+    """Wix answered 400. The message names Wix's error codes, so the sync error shows the cause."""
+
+
+def _wix_error_codes(response: requests.Response) -> str:
+    """Name the structured error codes in a Wix error body, but never its free-text messages."""
+    try:
+        body = response.json()
+    except ValueError:
+        return "unknown"
+    details = body.get("details") if isinstance(body, dict) else None
+    if not isinstance(details, dict):
+        return "unknown"
+    codes: dict[str, None] = {}
+    application_error = details.get("applicationError")
+    if isinstance(application_error, dict) and application_error.get("code"):
+        codes[str(application_error["code"])] = None
+    validation_error = details.get("validationError")
+    violations = validation_error.get("fieldViolations") if isinstance(validation_error, dict) else None
+    for violation in violations if isinstance(violations, list) else []:
+        if isinstance(violation, dict):
+            # A lookup by IDs gets one violation per ID, so drop the array indexes to keep one code per field.
+            field_path = re.sub(r"\[\d+\]", "[]", str(violation.get("field")))
+            codes[f"{field_path}:{violation.get('violatedRule') or violation.get('ruleName')}"] = None
+    if not codes:
+        return "unknown"
+    kept = list(codes)[:MAX_ERROR_CODES]
+    extra = len(codes) - len(kept)
+    return ", ".join(kept) + (f", +{extra} more" if extra else "")
+
+
+def _raise_for_status(response: requests.Response, endpoint: str, logger: FilteringBoundLogger) -> None:
+    if response.ok:
+        return
+    if response.status_code != 400:
+        logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
+        response.raise_for_status()
+    codes = _wix_error_codes(response)
+    logger.error(f"Wix API request failed for {endpoint}: status=400 codes={codes}")
+    raise WixRequestRejectedError(f"Wix rejected the request for {endpoint} (codes: {codes})", response=response)
 
 
 def _get_session(api_key: str, site_id: str) -> requests.Session:
@@ -144,8 +192,12 @@ def check_endpoint_permissions(api_key: str, site_id: str, endpoints: list[str])
 
         if response.status_code == 403:
             results[name] = f"This API key is missing the '{config.permission}' permission in Wix."
-        elif response.status_code == 404:
+        # Wix answers 404 or 428 when the app behind an endpoint is not installed on the site.
+        elif response.status_code in (404, 428):
             results[name] = "This app is not installed on the site."
+        # A 401 on one table, after the key passed validation, is Wix refusing that app on this site.
+        elif response.status_code == 401:
+            results[name] = "Wix refused this API key for this table. Check that the app is installed on the site."
         else:
             results[name] = None
     return results
@@ -170,9 +222,7 @@ def _get_offset_rows(
             response = session.post(
                 url, json={config.body_key: criteria, **config.extra_body}, timeout=REQUEST_TIMEOUT_SECONDS
             )
-        if not response.ok:
-            logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-            response.raise_for_status()
+        _raise_for_status(response, endpoint, logger)
         items = response.json().get(config.data_key) or []
         if items:
             yield [_to_row(config, item) for item in items]
@@ -207,9 +257,7 @@ def _get_cursor_rows(
         response = session.post(
             url, json={config.body_key: criteria, **config.extra_body}, timeout=REQUEST_TIMEOUT_SECONDS
         )
-        if not response.ok:
-            logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-            response.raise_for_status()
+        _raise_for_status(response, endpoint, logger)
         return response.json()
 
     seen_cursors = {cursor} if cursor is not None else set()
@@ -262,9 +310,7 @@ def _get_order_child_rows(
         rows: list[dict[str, Any]] = []
         if created_dates:
             response = session.post(url, json={config.body_key: list(created_dates)}, timeout=REQUEST_TIMEOUT_SECONDS)
-            if not response.ok:
-                logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-                response.raise_for_status()
+            _raise_for_status(response, endpoint, logger)
             rows = [
                 {**order_rows, "orderCreatedDate": created_dates.get(order_rows.get("orderId"))}
                 for order_rows in response.json().get(config.data_key) or []

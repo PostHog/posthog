@@ -30,6 +30,7 @@ from products.signals.backend.models import (
     SignalSpend,
 )
 from products.signals.backend.report_merge import MERGE_DISMISSAL_REASON
+from products.signals.backend.source_issues import open_report_for_source_issue, source_issues_by_report
 from products.signals.backend.spend import complete_signal_pipeline, finish_report_spend, record_llm_spend
 from products.signals.backend.temporal.agentic.select_repository import (
     SelectRepositoryInput,
@@ -708,7 +709,7 @@ async def test_failed_match_spawns_one_fork_that_later_signals_join(
 
 
 # ---------------------------------------------------------------------------
-# Recurrence after a dismissal that claimed the issue was fixed
+# Recurrence after a dismissal that claimed the issue was fixed or left it open
 # ---------------------------------------------------------------------------
 
 
@@ -743,15 +744,24 @@ async def _suppressed_report(team, reason: str) -> SignalReport:
         ("fixed_outside_posthog", True),
         ("pr_merged", True),
         ("wrong_repo", True),
+        # These reject the report's wording, analysis or routing, or record no verdict, so the issue
+        # can still come back as a fresh report.
+        ("analysis_wrong", True),
+        ("report_unclear", True),
+        ("wrong_assignee", True),
+        ("no_action_needed", True),
+        ("verified_manually", True),
+        ("other", True),
+        ("inactive", True),
+        # Only these say the issue is unwanted.
         ("wontfix_intentional", False),
         ("wontfix_irrelevant", False),
-        ("analysis_wrong", False),
-        ("report_unclear", False),
-        ("other", False),
+        # A server-written or unknown code keeps the report absorbing rather than guessing.
+        ("refunded", False),
     ],
 )
 @pytest.mark.parametrize("unsafe_parent", [False, True])
-async def test_suppressed_report_forks_for_fixed_or_wrong_repo_dismissals(ateam, reason, forks, unsafe_parent):
+async def test_suppressed_report_forks_unless_dismissed_as_unwanted(ateam, reason, forks, unsafe_parent):
     parent = await _suppressed_report(ateam, reason)
     if unsafe_parent:
         await database_sync_to_async(SignalReportArtefact.objects.create)(
@@ -871,7 +881,7 @@ async def test_latest_dismissal_decides_whether_a_suppressed_report_forks(ateam,
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo"])
+@pytest.mark.parametrize("reason", ["already_fixed", "wrong_repo", "other"])
 @pytest.mark.parametrize("repeat_feedback", [False, True])
 @pytest.mark.parametrize("restore_parent", [False, True])
 async def test_second_recurrence_signal_joins_the_open_fork(ateam, reason, repeat_feedback, restore_parent):
@@ -1166,6 +1176,45 @@ async def test_github_issue_signal_attaches_to_the_open_report_naming_it_as_sour
         semantic_match.assert_not_awaited()
     else:
         assert match is semantic
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "joins_existing,source_product,source_type,recorded",
+    [
+        (False, "github", "issue", True),
+        (True, "github", "issue", True),
+        (False, "conversations", "ticket", False),
+    ],
+)
+async def test_github_issue_signal_records_its_issue_on_the_report_it_lands_on(
+    ateam, joins_existing, source_product, source_type, recorded
+):
+    url = "https://github.com/Acme/Widgets/issues/42"
+    if joins_existing:
+        existing = await database_sync_to_async(SignalReport.objects.create)(
+            team=ateam, status=SignalReport.Status.POTENTIAL, title="Exports time out"
+        )
+        match: ExistingReportMatch | NewReportMatch = _existing_match(str(existing.id))
+    else:
+        match = _new_match()
+    input_ = replace(
+        _build_input(ateam.id, match, weight=WEIGHT_THRESHOLD * 0.5, source_product=source_product),
+        source_type=source_type,
+        extra={"html_url": url, "number": 42, "state": "open", "locked": False},
+    )
+
+    result = await assign_and_emit_signal_activity(input_)
+
+    held = await database_sync_to_async(source_issues_by_report)(team_id=ateam.id, report_ids=[result.report_id])
+    found = await database_sync_to_async(open_report_for_source_issue)(team_id=ateam.id, url=url)
+    if recorded:
+        assert held == {result.report_id: [SourceIssue.github("acme/widgets", 42)]}
+        assert found is not None and str(found.id) == result.report_id
+    else:
+        assert held == {}
+        assert found is None
 
 
 @pytest.mark.asyncio

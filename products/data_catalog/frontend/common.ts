@@ -12,7 +12,7 @@ import type {
     DataCatalogMetricNameConflictApi,
     DataCatalogMetricNameConflictExistingApi,
 } from './generated/api.schemas'
-import type { NewMetricPrefill } from './proposedRows'
+import type { NewMetricPrefill } from './suggestedMetrics'
 
 export const DATA_CATALOG_DOCS_URL = 'https://posthog.com/docs/semantic-layer'
 

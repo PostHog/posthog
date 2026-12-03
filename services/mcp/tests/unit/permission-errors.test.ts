@@ -211,7 +211,7 @@ describe('handleToolError with permission errors', () => {
         expect(content?.text).toContain('MCP Server')
     })
 
-    it('fingerprints per tool to avoid dogpiling multiple tools into one issue', () => {
+    it('does not capture wrapped permission denials as exceptions', () => {
         captureException.mockClear()
         const error = new PostHogPermissionError({
             detail: "API key missing required scope 'user:read'",
@@ -220,14 +220,9 @@ describe('handleToolError with permission errors', () => {
             method: 'GET',
         })
 
-        handleToolError(error, 'insights-list')
-        handleToolError(error, 'dashboards-list')
+        handleToolError(wrapError('Failed to list insights', error), 'insights-list')
 
-        const fingerprints = captureException.mock.calls.map(([, options]) => options.properties.$exception_fingerprint)
-        expect(fingerprints).toEqual([
-            'posthog-permission-error:insights-list:user:read',
-            'posthog-permission-error:dashboards-list:user:read',
-        ])
+        expect(captureException).not.toHaveBeenCalled()
     })
 
     it('unwraps permission errors hidden behind Error.cause', () => {
@@ -418,6 +413,7 @@ describe('handleToolError with API errors', () => {
         { status: 500, statusText: 'Internal Server Error' },
         { status: 502, statusText: 'Bad Gateway' },
         { status: 503, statusText: 'Service Unavailable' },
+        { status: 504, statusText: 'Gateway Timeout' },
     ])(
         'captures $status PostHogApiError as an exception (real service failure)',
         ({ status, statusText }: { status: number; statusText: string }) => {
@@ -435,6 +431,38 @@ describe('handleToolError with API errors', () => {
             expect(result.isError).toBe(true)
         }
     )
+
+    it.each([
+        'Query has hit the max execution time before completing.',
+        'The funnel calculation timed out. Shorten the date range or remove some steps, then run the query again.',
+    ])('returns a query timeout to the agent with its recovery hint without capturing an exception: %s', (detail) => {
+        const error = new PostHogApiError({
+            status: 504,
+            statusText: 'Gateway Timeout',
+            body: JSON.stringify({ type: 'server_error', code: 'query_timeout', detail, attr: null }),
+            url: 'https://us.posthog.com/api/projects/2/logs/query/',
+            method: 'POST',
+        })
+
+        const result = handleToolError(wrapError('Failed to query logs', error), 'query-logs')
+
+        expect(captureException).not.toHaveBeenCalled()
+        expect((result.content[0] as { text: string }).text).toContain('Narrow the query and retry')
+    })
+
+    it('tells the agent to rerun, not narrow, a logs query that ran concurrently', () => {
+        const error = new PostHogApiError({
+            status: 503,
+            statusText: 'Service Unavailable',
+            body: JSON.stringify({ type: 'server_error', code: 'query_ran_concurrently', detail: 'Try again.' }),
+            url: 'https://us.posthog.com/api/projects/2/logs/query/',
+            method: 'POST',
+        })
+
+        const result = handleToolError(error, 'query-logs')
+
+        expect((result.content[0] as { text: string }).text).not.toContain('Narrow the query and retry')
+    })
 
     it('short-circuits PostHogValidationError without capturing an exception', () => {
         const error = new PostHogValidationError({

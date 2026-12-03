@@ -85,7 +85,7 @@ logger = logging.getLogger(__name__)
 # (or restructuring an existing one) without bumping the version would silently mix old
 # and new shapes in the cache. A redaction change bumps it too, so rows built before the
 # redaction stop being served.
-INVENTORY_SOURCE_VERSION = "v19"
+INVENTORY_SOURCE_VERSION = "v20"
 
 # Top-events ClickHouse query bounds. 7d is short enough to spot recent bursts and long
 # enough to stabilize counts on low-traffic teams; 50 covers the long tail without
@@ -718,10 +718,8 @@ def _business_knowledge(team: Team) -> dict[str, Any]:
     plus the 5 most recently updated sources.
 
     Inventory for a scout that already knows the knowledge base exists: which sources are there,
-    how much is searchable, what changed recently. The profile does NOT evaluate the
-    `product-business-knowledge` feature flag — it reads only authoritative tables so cached
-    profiles stay valid across flag flips. Whether the run is told about the base at all is the
-    prompt's call, gated per run on flag + a maintained base (`prompt._BUSINESS_KNOWLEDGE`).
+    how much is searchable, what changed recently. Whether the run is told about the base at all
+    is the prompt's call, gated per run on a maintained base (`prompt._BUSINESS_KNOWLEDGE`).
     """
     qs = KnowledgeSource.objects.for_team(team.id)
     total = qs.count()

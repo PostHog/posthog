@@ -34,6 +34,7 @@ export const AI_TAXONOMY_EVENT_PROPERTIES = [
     '$ai_evaluation_applicable',
     '$ai_evaluation_categorical_result',
     '$ai_evaluation_id',
+    '$ai_evaluation_judge_method',
     '$ai_evaluation_key_id',
     '$ai_evaluation_key_type',
     '$ai_evaluation_model',

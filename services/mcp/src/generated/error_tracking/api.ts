@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 35 enabled ops
+ * PostHog API - MCP 37 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -8222,6 +8222,17 @@ export const ErrorTrackingIssuesPartialUpdateBody = () => zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesAssignPartialUpdateParams = () => zod.object({
@@ -8832,6 +8843,36 @@ export const ErrorTrackingRecommendationsListQueryParams = () => zod.object({
     poll: zod.boolean().optional().describe('True reads the current state without scheduling a refresh.'),
 })
 
+export const ErrorTrackingReleasesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const errorTrackingReleasesListQueryLimitMax = 1000
+
+export const ErrorTrackingReleasesListQueryParams = () => zod.object({
+    limit: zod
+        .number()
+        .max(errorTrackingReleasesListQueryLimitMax)
+        .optional()
+        .describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    project: zod.string().min(1).optional().describe('Exact release name (app or service name).'),
+    version: zod.string().min(1).optional().describe('Exact release version.'),
+})
+
+export const ErrorTrackingReleasesRetrieveParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
 export const ErrorTrackingSettingsRetrieveSettingsRetrieveParams = () => zod.object({
     project_id: zod
         .string()
@@ -8847,6 +8888,8 @@ export const ErrorTrackingSettingsUpdateSettingsPartialUpdateParams = () => zod.
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
 })
+
+export const errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax = 365
 
 export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = () => zod.object({
     adaptive_ingestion_enabled: zod
@@ -8888,6 +8931,14 @@ export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = () => zod.ob
         .optional()
         .describe(
             "Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds."
+        ),
+    auto_resolve_after_days: zod
+        .number()
+        .min(1)
+        .max(errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax)
+        .nullish()
+        .describe(
+            'Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.'
         ),
 })
 
@@ -15484,12 +15535,25 @@ export const ErrorTrackingTagRulesCreateBody = () => zod.object({
     label: zod
         .string()
         .max(errorTrackingTagRulesCreateBodyLabelMax)
-        .describe('Display name of the tag the rule applies to each new issue whose first event matches the filters.'),
+        .describe('Display name of the tag the rule applies to matching issues.'),
     description: zod
         .string()
         .max(errorTrackingTagRulesCreateBodyDescriptionMax)
         .default(errorTrackingTagRulesCreateBodyDescriptionDefault)
         .describe('What the tag means. Shown with the tag. Defaults to empty.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label. Defaults to null.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -15634,7 +15698,7 @@ export const ErrorTrackingTagRulesCreateBody = () => zod.object({
             ),
         })
         .describe(
-            'Property-group filters on event properties, evaluated against the first event of each new issue. At least one filter is required. Person, cohort, HogQL and other filter types are rejected.'
+            'Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected.'
         ),
     order_key: zod
         .number()
@@ -15673,6 +15737,19 @@ export const ErrorTrackingTagRulesPartialUpdateBody = () => zod.object({
         .max(errorTrackingTagRulesPartialUpdateBodyDescriptionMax)
         .optional()
         .describe('Replacement description. Omit to keep the existing description.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -15818,7 +15895,7 @@ export const ErrorTrackingTagRulesPartialUpdateBody = () => zod.object({
         })
         .optional()
         .describe(
-            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply only to issues created after the update. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
+            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
         ),
 })
 

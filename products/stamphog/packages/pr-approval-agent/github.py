@@ -7,6 +7,7 @@ Also handles team membership checks for the ownership gate.
 
 import os
 import re
+import sys
 import json
 import tempfile
 import subprocess
@@ -54,6 +55,9 @@ class PRData:
     # reviewer, review_kind, findings_count, published, head_sha, base_ref, base_sha and skipped_paths. Trusted
     # metadata, never PR text. Empty for the Action, which has no such source.
     review_evidence: list[dict] = field(default_factory=list)
+    # Changed paths a trusted root .gitattributes marks linguist-generated, which the size ceiling
+    # skips. Both runtimes read the default branch's copy: a CLI run from origin, a hosted run from the server.
+    generated_paths: frozenset[str] = frozenset()
 
     def pending_review_evidence(self) -> list[dict]:
         """The external reviews still running on the current head."""
@@ -205,6 +209,11 @@ def is_bot_author(user: dict) -> bool:
 # GITHUB_TOKEN (github-actions[bot]) so they count toward branch protection.
 _SELF_REVIEW_LOGINS = {"stamphog[bot]", "github-actions[bot]"}
 
+# Mirrors ROUTING_COMMENT_MARKER in backend/logic/routing/comment.py. Reviewer routing posts that comment
+# as the PostHog App, so the login check above does not catch it. Its cut reasons are model text that the
+# PR description can steer, and as a bot comment they would read as independent assurance.
+_ROUTING_COMMENT_MARKER = "<!-- stamphog-reviewer-routing -->"
+
 
 def _prompt_worthy_author(login: str | None, association: str | None, is_bot: bool) -> bool:
     """One author-trust gate for reviews, inline comments, and discussion.
@@ -258,7 +267,7 @@ def _normalize_discussion_for_prompt(comments_raw: list[dict]) -> list[dict]:
     """Normalize the PR's issue-comment timeline for the reviewer prompt.
 
     These are the general discussion comments (not inline review comments).
-    Stamphog's own bot comments are excluded and the same author-trust gate as
+    Stamphog's own bot comments, reviewer routing's included, are excluded and the same author-trust gate as
     reviews/inline comments applies, so an untrusted external commenter can't
     slip a fake maintainer hold or assurance claim into the prompt.
     """
@@ -266,6 +275,8 @@ def _normalize_discussion_for_prompt(comments_raw: list[dict]) -> list[dict]:
     for comment in comments_raw:
         user = comment.get("user") or {}
         if not _prompt_worthy_author(user.get("login"), comment.get("author_association"), user.get("type") == "Bot"):
+            continue
+        if user.get("type") == "Bot" and (comment.get("body") or "").startswith(_ROUTING_COMMENT_MARKER):
             continue
         normalized.append(
             {
@@ -593,6 +604,93 @@ def git_touched_paths(base_sha: str, head_sha: str, repo_root: Path, merge_base_
     return [path for path in result.stdout.split("\0") if path]
 
 
+GITATTRIBUTES_PATH = ".gitattributes"
+
+
+def linguist_generated_paths(paths: list[str], gitattributes: str) -> frozenset[str]:
+    """The paths that the ``gitattributes`` text marks ``linguist-generated``.
+
+    Only the repository's root .gitattributes counts. Nested .gitattributes files are never read, so
+    a hosted run and a CLI run judge a path by the same single file. git evaluates the text in a
+    scratch repository with no user or system config, so its pattern rules apply exactly and
+    nothing outside the text adds an attribute. Raises RuntimeError when git fails.
+    """
+    if not paths or not gitattributes.strip():
+        return frozenset()
+    with tempfile.TemporaryDirectory(prefix="stamphog-attributes-") as scratch:
+        root = Path(scratch)
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            # A HOME without git config keeps ~/.config/git/attributes out of the answer.
+            "HOME": scratch,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CEILING_DIRECTORIES": str(root.parent),
+        }
+        try:
+            subprocess.run(["git", "init", "-q", scratch], env=env, capture_output=True, timeout=30, check=True)
+            (root / GITATTRIBUTES_PATH).write_text(gitattributes, encoding="utf-8")
+            result = subprocess.run(
+                ["git", "check-attr", "-z", "--stdin", "linguist-generated"],
+                input="\0".join(paths),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=root,
+                env=env,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"git check-attr failed: {exc}") from exc
+    # -z output is a flat run of (path, attribute, value) fields.
+    fields = result.stdout.split("\0")
+    generated = set()
+    for index in range(0, len(fields) - 2, 3):
+        path, value = fields[index], fields[index + 2]
+        if value in ("set", "true"):
+            generated.add(path)
+    return frozenset(generated)
+
+
+def _default_branch_gitattributes(default_branch: str, repo_root: Path) -> str:
+    """The root .gitattributes on ``origin/<default_branch>``, or "" when it has none or git cannot read it.
+
+    Not the merge base: a stacked PR's merge base can be an unmerged lower layer its author controls.
+    """
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        # A lazy fetch of a missing blob carries no credential, so on a private repository it can
+        # only fail. Without lazy fetches it fails at once.
+        env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+        return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30, cwd=repo_root, env=env)
+
+    ref = f"origin/{default_branch}"
+    listed = git("ls-tree", "--name-only", ref, "--", GITATTRIBUTES_PATH)
+    if listed.returncode != 0:
+        print(f"warning: cannot read {ref}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return ""
+    if not listed.stdout.strip():
+        return ""
+    shown = git("show", f"{ref}:{GITATTRIBUTES_PATH}")
+    if shown.returncode != 0:
+        print(f"warning: cannot read .gitattributes on {ref}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return ""
+    return shown.stdout
+
+
+def default_branch_generated_paths(paths: list[str], default_branch: str, repo_root: Path) -> frozenset[str]:
+    """The CLI's generated paths: the default branch's root .gitattributes, the copy a hosted run reads.
+
+    A PR cannot mark its own files. Fails closed: when git cannot answer, no path counts as generated.
+    """
+    gitattributes = _default_branch_gitattributes(default_branch, repo_root)
+    try:
+        return linguist_generated_paths(paths, gitattributes)
+    except RuntimeError as exc:
+        print(f"warning: {exc}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        return frozenset()
+
+
 def new_diff_file(directory: Path) -> Path:
     """Create a fresh, empty diff file under an unpredictable name inside ``directory``.
 
@@ -779,6 +877,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
     ensure_commits(pr_number, head_sha, base_ref, base_sha, git_root)
     files = _git_diff_files(base_sha, head_sha, git_root)
     touched_paths = git_touched_paths(base_sha, head_sha, git_root)
+    generated_paths = default_branch_generated_paths([f["filename"] for f in files], default_branch, git_root)
 
     review_comments, pr_reactions = _fetch_threads_and_reactions(repo, pr_number, pr["user"]["login"])
 
@@ -805,6 +904,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
         body=pr.get("body") or "",
         discussion=discussion,
         default_branch=default_branch,
+        generated_paths=generated_paths,
     )
 
 

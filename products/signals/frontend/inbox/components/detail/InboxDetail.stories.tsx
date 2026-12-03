@@ -389,9 +389,6 @@ export const Report: Story = {
 
 export const ReportReadyToImplement: Story = {
     decorators: [readyToImplementMocks],
-    parameters: {
-        featureFlags: { [FEATURE_FLAGS.INBOX_REPORT_IMPLEMENT_BUTTON_POSITION]: 'control' },
-    },
     render: () => (
         <Frame>
             <ReportDetail
@@ -404,17 +401,12 @@ export const ReportReadyToImplement: Story = {
     ),
 }
 
-export const ReportImplementButtonInHeader: Story = {
+export const ReportViewTaskButtonInHeader: Story = {
     ...ReportReadyToImplement,
+    decorators: [],
     parameters: {
-        featureFlags: { [FEATURE_FLAGS.INBOX_REPORT_IMPLEMENT_BUTTON_POSITION]: 'test' },
         testOptions: { snapshotBrowsers: [] },
     },
-}
-
-export const ReportViewTaskButtonInHeader: Story = {
-    ...ReportImplementButtonInHeader,
-    decorators: [],
 }
 
 export const ReportWithoutCodeAccess: Story = {
@@ -511,7 +503,14 @@ const reportNotesMocks = mswDecorator({
     },
 })
 
-const NOTE_AUTHOR = { id: 1, uuid: 'u-1', distinct_id: 'u-1', email: 'octo@example.com', first_name: 'Octo' }
+const NOTE_AUTHOR = {
+    type: 'human' as const,
+    id: 1,
+    uuid: 'u-1',
+    distinct_id: 'u-1',
+    email: 'octo@example.com',
+    first_name: 'Octo',
+}
 
 const noteArtefacts: SignalReportArtefact[] = [
     {

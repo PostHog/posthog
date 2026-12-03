@@ -1,5 +1,8 @@
 import json
+import random
 import datetime
+import dataclasses
+from contextlib import ExitStack
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -15,17 +18,22 @@ from posthog.schema import IntervalType
 
 from posthog.hogql.query import execute_hogql_query
 
-from posthog.models import Team
+from posthog.models import FileSystemViewLog, Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
 from products.signals.backend.anomaly_scores.read import (
+    AnomalyJudgeKind,
     ChartShare,
     FlaggedPoint,
+    JudgeVerdict,
+    SeriesImportance,
     SeriesSummary,
+    chart_share_series,
     chart_shares,
+    judge_verdict,
     rank_series,
     rollup,
 )
@@ -34,6 +42,7 @@ from products.signals.backend.anomaly_scores.search import (
     SCORING_DISABLED_MESSAGE,
     SCORING_SOURCE_OFF_MESSAGE,
     SCORING_TURNED_OFF_MESSAGE,
+    interval_ranges,
 )
 from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
 from products.signals.backend.models import SignalSourceConfig, SignalTeamConfig
@@ -201,6 +210,38 @@ class TestAnomalyRanking(SimpleTestCase):
 
         assert [summary.series_key for summary in ranked] == expected
 
+    @parameterized.expand([("unusual", False), ("recent", True)])
+    def test_ranks_the_same_with_only_the_chart_shares_that_can_change_the_order(
+        self, _name: str, recent_first: bool
+    ) -> None:
+        rng = random.Random(0)
+        late = datetime.timedelta(hours=23)
+        flag_times = {IntervalType.HOUR: [_day(21) + late, _day(22) + late], IntervalType.DAY: [_day(21), _day(22)]}
+        flag_times[IntervalType.WEEK] = [_day(15)]
+        for _ in range(300):
+            series = []
+            for index in range(rng.randint(2, 8)):
+                interval, flagged = rng.choice(list(flag_times)), rng.choice([0, 1, 3])
+                last_flagged = rng.choice(flag_times[interval]) if flagged else None
+                summary = _summary(
+                    f"s{index}", scored=20, flagged=flagged, last_flagged=last_flagged, interval=interval
+                )
+                series.append(dataclasses.replace(summary, insight_id=rng.choice([1, 2])))
+            shares = {
+                (summary.insight_id, summary.series_key): ChartShare(
+                    scored_buckets=rng.choice([5, 20]), flagged_buckets=rng.randint(0, 5)
+                )
+                for summary in series
+                if summary.flagged_buckets
+            }
+            importance = {1: SeriesImportance(on_dashboard=rng.random() < 0.5, viewers=rng.randint(0, 2))}
+            keys = chart_share_series(series, recent_first=recent_first)
+            needed = {key: share for key, share in shares.items() if key in keys}
+
+            ranked = rank_series(series, chart_shares=needed, importance=importance, recent_first=recent_first)
+
+            assert ranked == rank_series(series, chart_shares=shares, importance=importance, recent_first=recent_first)
+
     def test_rollup_sums_buckets_instead_of_averaging_rates(self) -> None:
         insight = rollup(
             [_summary("a", scored=1, flagged=1), _summary("b", scored=9, flagged=1), _summary("c", scored=5, flagged=0)]
@@ -213,6 +254,94 @@ class TestAnomalyRanking(SimpleTestCase):
             2,
         )
         assert insight.anomaly_rate == 2 / 15
+
+
+class TestAnomalyIntervalRanges(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("last_two_weeks_from_sunday", IntervalType.WEEK, "UTC", 0, _day(20), NOW, "2026-10-04T00:00:00+00:00"),
+            (
+                "last_two_weeks_from_monday_in_the_project_timezone",
+                IntervalType.WEEK,
+                "America/New_York",
+                1,
+                _day(20),
+                NOW,
+                "2026-10-05T00:00:00-04:00",
+            ),
+            ("last_month", IntervalType.MONTH, "UTC", 0, _day(20), NOW, "2026-09-01T00:00:00+00:00"),
+            ("day_keeps_the_requested_start", IntervalType.DAY, "UTC", 0, _day(20), NOW, "2026-10-20T00:00:00+00:00"),
+            (
+                "a_longer_range_applies_as_chosen",
+                IntervalType.WEEK,
+                "UTC",
+                0,
+                _day(1),
+                NOW,
+                "2026-10-01T00:00:00+00:00",
+            ),
+            (
+                "weeks_completed_by_a_past_end",
+                IntervalType.WEEK,
+                "UTC",
+                0,
+                _day(7),
+                _day(10),
+                "2026-09-20T00:00:00+00:00",
+            ),
+        ]
+    )
+    def test_starts_weekly_and_monthly_ranges_early_enough_to_hold_completed_buckets(
+        self,
+        _name: str,
+        interval: IntervalType,
+        timezone: str,
+        week_start_day: int,
+        date_from: datetime.datetime,
+        date_to: datetime.datetime,
+        expected_from: str,
+    ) -> None:
+        team = Team(timezone=timezone, week_start_day=week_start_day)
+
+        [applied] = interval_ranges(team, [interval], date_from=date_from, date_to=date_to, now=NOW)
+
+        assert (applied.interval, applied.date_from.isoformat(), applied.date_to) == (interval, expected_from, date_to)
+
+
+def _judged(**judge: Any) -> dict[str, Any]:
+    return {"z": 3.1, "members": [{"type": "zscore", "state": "fired", "score": 0.99}, {"type": "llm", **judge}]}
+
+
+class TestJudgeVerdict(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "a_verdict",
+                _judged(state="fired", kind="level_shift", rationale="  The value stepped up and stayed. "),
+                AnomalyJudgeKind.LEVEL_SHIFT,
+                "The value stepped up and stayed.",
+            ),
+            ("no_kind_named", _judged(state="fired", kind="none", rationale="Odd."), None, "Odd."),
+            ("a_kind_added_later", _judged(state="fired", kind="wobble", rationale="Odd."), None, "Odd."),
+            ("an_empty_rationale", _judged(state="fired", kind="spike", rationale=" "), AnomalyJudgeKind.SPIKE, None),
+            ("not_evaluated", _judged(state="not_evaluated", reason="cap"), None, None),
+            ("no_ai_member", {"z": 3.1, "members": [{"type": "zscore", "state": "fired"}]}, None, None),
+            ("no_members", {"z": 3.1}, None, None),
+            ("members_not_a_list", {"members": "llm"}, None, None),
+            ("member_not_an_object", {"members": ["llm"]}, None, None),
+            (
+                "rationale_not_text",
+                _judged(state="fired", kind="drop", rationale=["Odd."]),
+                AnomalyJudgeKind.DROP,
+                None,
+            ),
+            ("no_details", None, None, None),
+        ]
+    )
+    def test_reads_the_kind_and_reason_of_the_ai_member(
+        self, _name: str, details: dict[str, Any] | None, kind: AnomalyJudgeKind | None, reason: str | None
+    ) -> None:
+        assert judge_verdict(details) == JudgeVerdict(kind=kind, reason=reason)
 
 
 @time_machine.travel(NOW, tick=False)
@@ -245,6 +374,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         insight: Insight | None = None,
         team: Team | None = None,
         timestamp: datetime.datetime | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         _create_event(
             team=team or self.team,
@@ -266,7 +396,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
                 "$anomaly_detector_version": "v1",
                 "$anomaly_profile": "default-v1",
                 "$anomaly_scored_at": scored_at.isoformat(),
-                "$anomaly_details": '{"z": 3.1}',
+                "$anomaly_details": json.dumps(details or {"z": 3.1}),
             },
         )
 
@@ -313,7 +443,15 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         }
         assert (row["anomaly_rate"], row["coverage"]) == (0.5, 0.5)
         assert row["last_flagged_bucket"] == row["first_flagged_bucket"] == "2026-10-22T00:00:00+00:00"
-        assert row["flagged_points"] == [{"bucket_start": "2026-10-22T00:00:00+00:00", "value": 10.0, "score": 0.98}]
+        assert row["flagged_points"] == [
+            {
+                "bucket_start": "2026-10-22T00:00:00+00:00",
+                "value": 10.0,
+                "score": 0.98,
+                "anomaly_kind": None,
+                "anomaly_reason": None,
+            }
+        ]
         assert "points" not in row
 
     @parameterized.expand(
@@ -383,6 +521,38 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             ("logins", "2026-10-16T12:00:00+00:00", [("2026-10-23T11:00:00+00:00", True)]),
         ]
 
+    def _verdict_rows(self, endpoint: str) -> list[dict[str, Any]]:
+        if endpoint == "search":
+            return self._get("search", date_from="2026-10-19").json()["series"][0]["flagged_points"]
+        if endpoint == "search_points":
+            return self._get("search", date_from="2026-10-19", include_points=True).json()["series"][0]["points"]
+        if endpoint == "points":
+            return self._points((self.insight, "signups", "day")).json()["series"][0]["points"]
+        body = self._get("insight", insight_id=self.insight.id, date_from="2026-10-19").json()
+        return [bucket for bucket in body["series"][0]["buckets"] if bucket["scored"]]
+
+    @parameterized.expand(
+        [
+            ("search_flagged_points", "search", ["2026-10-22", "2026-10-20"]),
+            ("search_points", "search_points", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+            ("points", "points", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+            ("insight_buckets", "insight", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+        ]
+    )
+    def test_returns_the_ai_verdict_of_flagged_buckets_only(self, _name: str, endpoint: str, days: list[str]) -> None:
+        confirmed = "Signups jumped well above the usual range."
+        self._score(_day(22), score=0.98, flag=1, details=_judged(state="fired", kind="spike", rationale=confirmed))
+        # The judge rejected the z-score flag, so the bucket is not flagged and its rationale stays out.
+        self._score(_day(21), score=0.97, flag=0, details=_judged(state="not_fired", kind="none", rationale="Normal."))
+        self._score(_day(20), score=0.96, flag=1, details=_judged(state="not_evaluated", reason="cap"))
+        expected = {"2026-10-20": (None, None), "2026-10-21": (None, None), "2026-10-22": ("spike", confirmed)}
+
+        rows = self._verdict_rows(endpoint)
+
+        assert [(row["bucket_start"][:10], row["anomaly_kind"], row["anomaly_reason"]) for row in rows] == [
+            (day, *expected[day]) for day in days
+        ]
+
     @parameterized.expand(
         [
             ("series_row", "search", {}, lambda body: body["series"][0]),
@@ -429,24 +599,38 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unusual", "unusual", ["blip", "steady", "burst"]),
-            ("recent", "recent", ["blip", "steady", "burst"]),
+            ("unusual_series", "unusual", "series", ["blip", "steady", "alert", "burst"]),
+            ("recent_series", "recent", "series", ["blip", "alert", "steady", "burst"]),
+            ("unusual_insight", "unusual", "insight", ["blip", "steady", "alert", "burst"]),
+            ("recent_insight", "recent", "insight", ["blip", "alert", "steady", "burst"]),
         ]
     )
     def test_search_pages_through_rows_in_the_requested_order(
-        self, _name: str, order: str, expected: list[str]
+        self, _name: str, order: str, group_by: str, expected: list[str]
     ) -> None:
         # Before the range but inside the daily chart window, burst also flagged often, so it sorts last as unusual.
-        flagged_days = {"burst": {1, 2, 3, 4, 5, 6, 7, 15, 16, 17}, "steady": {19, 20}, "blip": {22}}
+        # Alert and blip were both last flagged on Oct 22, so only the chart share puts blip before the older alert.
+        flagged_days = {
+            "alert": {5, 6, 7, 8, 9, 10, 11, 12, 22},
+            "burst": {1, 2, 3, 4, 5, 6, 7, 15, 16, 17},
+            "steady": {19, 20},
+            "blip": {22},
+        }
         for series_key, days in flagged_days.items():
+            insight = Insight.objects.create(team=self.team, name=series_key, saved=True)
             for day in range(1, 23):
-                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key)
+                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key, insight=insight)
 
         pages = [
-            self._get("search", date_from="2026-10-15", order=order, limit=2, offset=offset).json() for offset in (0, 2)
+            self._get("search", date_from="2026-10-15", order=order, group_by=group_by, limit=2, offset=offset).json()
+            for offset in (0, 2)
         ]
 
-        assert [row["series_key"] for page in pages for row in page["series"]] == expected
+        assert [
+            row["series_key"] if group_by == "series" else row["insight_name"]
+            for page in pages
+            for row in page[group_by if group_by == "series" else "insights"]
+        ] == expected
         assert [(page["order"], page["has_more"], page["series_capped"], page["message"]) for page in pages] == [
             (order, True, False, None),
             (order, False, False, None),
@@ -488,6 +672,18 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             expected_capped,
         )
 
+    def test_search_reads_chart_shares_only_for_series_of_insights_the_user_can_read(self) -> None:
+        self._score(_day(22), score=0.99, flag=1)
+        missing = Insight(id=2_000_000_000, team=self.team)
+        self._score(_day(22), score=0.99, flag=1, series_key="forged_series_key", insight=missing)
+
+        with self.capture_select_queries() as queries:
+            self._get("search", date_from="2026-10-19")
+
+        shares_queries = [query for query in queries if "'signups'" in query]
+        assert len(shares_queries) == 1
+        assert "forged_series_key" not in shares_queries[0]
+
     def test_chart_shares_count_each_requested_series_in_the_window_of_its_requested_interval(self) -> None:
         # The insight was hourly before it turned daily, and its series kept the same key.
         self._score(_day(12), score=0.90, flag=1, interval="hour")
@@ -522,6 +718,89 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             [("weekly", "week"), ("older", "day")],
         ]
         assert [page["scored_through"] for page in pages] == ["2026-10-23T11:00:00+00:00"] * 2
+
+    def test_search_checks_weekly_and_monthly_series_in_a_short_range(self) -> None:
+        self.team.week_start_day = 1
+        self.team.save()
+        # The last 2 completed weeks start on Mondays Oct 5 and Oct 12, and the last completed month on Sep 1.
+        for week in (datetime.datetime(2026, 9, 28, tzinfo=datetime.UTC), _day(5), _day(12)):
+            self._score(week, score=0.99, flag=1, series_key="weekly", interval="week")
+        for month in (
+            datetime.datetime(2026, 8, 1, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 9, 1, tzinfo=datetime.UTC),
+        ):
+            self._score(month, score=0.99, flag=1, series_key="monthly", interval="month")
+        self._score(_day(19), score=0.99, flag=1, series_key="daily")
+
+        body = self._get("search", date_from="-3d").json()
+
+        assert {
+            row["series_key"]: (row["scored_buckets"], row["flagged_buckets"], row["expected_buckets"])
+            for row in body["series"]
+        } == {"weekly": (2, 2, 2), "monthly": (1, 1, 1)}
+        assert [(row["interval"], row["date_from"]) for row in body["interval_ranges"]] == [
+            ("hour", "2026-10-20T12:00:00+00:00"),
+            ("day", "2026-10-20T12:00:00+00:00"),
+            ("week", "2026-10-05T00:00:00+00:00"),
+            ("month", "2026-09-01T00:00:00+00:00"),
+        ]
+
+    @parameterized.expand(
+        [
+            ("whole_project_without_a_window", {}, False, ["checkout", "other", "signups"], (None, False)),
+            ("insights_opened_in_the_window", {"viewed_within_days": 14}, False, ["signups"], (14, False)),
+            (
+                "insights_on_dashboards_opened_in_the_window",
+                {"viewed_within_days": 30},
+                False,
+                ["checkout", "signups"],
+                (30, False),
+            ),
+            ("dashboard_filter_inside_the_scope", {"viewed_within_days": 30}, True, ["checkout"], (30, False)),
+            (
+                "whole_project_when_nothing_was_viewed_in_the_window",
+                {"viewed_within_days": 7},
+                False,
+                ["checkout", "other", "signups"],
+                (7, True),
+            ),
+        ]
+    )
+    def test_search_scopes_to_the_insights_the_user_viewed(
+        self,
+        _name: str,
+        params: dict[str, Any],
+        filter_dashboard: bool,
+        expected: list[str],
+        scope: tuple[int | None, bool],
+    ) -> None:
+        on_dashboard = Insight.objects.create(team=self.team, name="Checkout", saved=True)
+        other = Insight.objects.create(team=self.team, name="Other", saved=True)
+        dashboard = Dashboard.objects.create(team=self.team, name="Main")
+        DashboardTile.objects.create(dashboard=dashboard, insight=on_dashboard)
+        for series_key, insight in (("signups", self.insight), ("checkout", on_dashboard), ("other", other)):
+            self._score(_day(22), score=0.99, flag=1, series_key=series_key, insight=insight)
+        someone_else = self._create_user("someone-else@example.com")
+        for user, view_type, ref, days_ago in (
+            (self.user, "insight", self.insight.short_id, 10),
+            (self.user, "dashboard", str(dashboard.id), 20),
+            (someone_else, "insight", other.short_id, 1),
+            # The view log stores any ref and any time a member sends.
+            (self.user, "insight", other.short_id, -1),
+            (self.user, "dashboard", "²", 1),
+            (self.user, "dashboard", str(2**31), 1),
+            (self.user, "dashboard", "9" * 200, 1),
+        ):
+            FileSystemViewLog.objects.create(
+                team=self.team, user=user, type=view_type, ref=ref, viewed_at=NOW - datetime.timedelta(days=days_ago)
+            )
+        if filter_dashboard:
+            params = {**params, "dashboard_id": dashboard.id}
+
+        body = self._get("search", date_from="2026-10-19", **params).json()
+
+        assert sorted(row["series_key"] for row in body["series"]) == expected
+        assert (body["viewed_within_days"], body["viewed_scope_empty"]) == scope
 
     @parameterized.expand(
         [
@@ -588,6 +867,21 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
         assert (len(body["series"]), body["scored_days"], body["scored_history_ready"]) == (1, 5, False)
         assert "AnomalyScoresScoredDays" not in [call.kwargs["query_type"] for call in query.call_args_list]
+
+    @parameterized.expand([("cache_up", False, 1), ("cache_down", True, 2)])
+    def test_search_stores_the_watched_set_it_computes(self, _name: str, cache_down: bool, expected: int) -> None:
+        query = trends_metric_query(series=[{"kind": "EventsNode", "event": "$pageview"}])
+        Insight.objects.create(team=self.team, name="Pageviews", saved=True, query=query)
+        assert self._get("search").json()["watched_insights"] == 1
+        Insight.objects.create(team=self.team, name="Signups", saved=True, query=query)
+
+        with ExitStack() as stack:
+            if cache_down:
+                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.watched.cache"))
+                down.get.side_effect = down.set.side_effect = ConnectionError
+            response = self._get("search")
+
+        assert (response.status_code, response.json()["watched_insights"]) == (200, expected)
 
     @parameterized.expand(
         [

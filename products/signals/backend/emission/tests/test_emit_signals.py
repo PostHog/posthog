@@ -968,24 +968,6 @@ class TestCheckActionability:
         assert is_actionable is True
 
     @pytest.mark.asyncio
-    async def test_passes_team_attribution_headers(self):
-        mock_client = MagicMock()
-        mock_client.messages.create = AsyncMock(return_value=_make_llm_response("ACTIONABLE"))
-
-        output = _make_output(source_id="42")
-        await check_actionability(mock_client, 7, output, "Is this actionable? {description}")
-
-        call_kwargs = mock_client.messages.create.call_args.kwargs
-        assert call_kwargs["metadata"]["user_id"] == "team-7"
-        headers = call_kwargs["extra_headers"]
-        assert headers["x-posthog-property-ai_stage"] == "actionability"
-        assert headers["x-posthog-property-source_product"] == output.source_product
-        assert headers["x-posthog-property-source_type"] == output.source_type
-        # ai_product and $ai_billable are owned by the gateway product config, not headers
-        assert "x-posthog-property-ai_product" not in headers
-        assert "x-posthog-property-$ai_billable" not in headers
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "model,expected_output_config,trial",
         [
@@ -1016,7 +998,7 @@ class TestCheckActionability:
 
     @pytest.mark.asyncio
     @override_settings(AI_GATEWAY_URL="https://ai-gateway.example/v1", AI_GATEWAY_API_KEY="phs_test")
-    async def test_gateway_mode_labels_ride_on_properties_blob(self):
+    async def test_labels_and_team_ride_on_properties_blob(self):
         mock_client = MagicMock()
         mock_client.messages.create = AsyncMock(return_value=_make_llm_response("ACTIONABLE"))
 
@@ -1038,13 +1020,13 @@ class TestCheckActionability:
         ):
             await check_actionability(mock_client, 7, output, "Is this actionable? {description}")
 
-        headers = mock_client.messages.create.call_args.kwargs["extra_headers"]
+        call_kwargs = mock_client.messages.create.call_args.kwargs
+        assert call_kwargs["metadata"]["user_id"] == "team-7"
+        headers = call_kwargs["extra_headers"]
         decision_request = decide.call_args.args[0]
         assert headers["X-PostHog-Trace-Id"] == decision_request.trace_id
-        # The Go gateway reads labels only from X-PostHog-Properties; the per-key headers are gone.
         # The blob owns ai_product (no product route) and team_id (the customer team the usage
         # report attributes to), since the per-call blob replaces the client default.
-        assert "x-posthog-property-ai_stage" not in headers
         assert json.loads(headers["X-PostHog-Properties"]) == {
             "$ai_prompt_name": "signals-actionability-test_product-test",
             "ai_product": "signals_emission",
@@ -1194,11 +1176,14 @@ class TestSummarizeDescription:
 
         call_kwargs = client.messages.create.call_args.kwargs
         assert call_kwargs["metadata"]["user_id"] == "team-42"
-        headers = call_kwargs["extra_headers"]
-        assert headers["x-posthog-property-ai_stage"] == "summarization"
-        # ai_product and $ai_billable are owned by the gateway product config, not headers
-        assert "x-posthog-property-ai_product" not in headers
-        assert "x-posthog-property-$ai_billable" not in headers
+        assert json.loads(call_kwargs["extra_headers"]["X-PostHog-Properties"]) == {
+            "ai_product": "signals_emission",
+            "ai_stage": "summarization",
+            "source_id": output.source_id,
+            "source_product": output.source_product,
+            "source_type": output.source_type,
+            "team_id": "42",
+        }
 
 
 class TestSummarizeLongDescriptions:
@@ -1370,6 +1355,16 @@ class TestExistingSourceOnlyOutputs:
             content=Dismissal(state="suppressed", reason="already_fixed").model_dump_json(),
         )
 
+        open_dismissals = {}
+        for reason in ("other", "wontfix_intentional"):
+            open_dismissals[reason] = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
+            SignalReportArtefact.objects.create(
+                team=team,
+                report=open_dismissals[reason],
+                type=SignalReportArtefact.ArtefactType.DISMISSAL,
+                content=Dismissal(state="suppressed", reason=reason).model_dump_json(),
+            )
+
         merge_survivor = SignalReport.objects.create(team=team, status=SignalReport.Status.READY)
         merged_source = SignalReport.objects.create(team=team, status=SignalReport.Status.SUPPRESSED)
         SignalReportArtefact.objects.create(
@@ -1405,13 +1400,19 @@ class TestExistingSourceOnlyOutputs:
             {
                 str(resolved.id),
                 str(fixed_dismissal.id),
+                *(str(report.id) for report in open_dismissals.values()),
                 str(merged_source.id),
                 str(recurrence_parent.id),
                 str(failed.id),
             },
         )
 
-        assert closed == {str(resolved.id), str(fixed_dismissal.id), str(failed.id)}
+        assert closed == {
+            str(resolved.id),
+            str(fixed_dismissal.id),
+            str(open_dismissals["other"].id),
+            str(failed.id),
+        }
 
         direct_reports = SignalReport.objects.bulk_create(
             [SignalReport(team=team, status=SignalReport.Status.RESOLVED) for _ in range(20)]

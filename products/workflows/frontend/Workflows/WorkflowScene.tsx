@@ -23,8 +23,10 @@ import { ActivityScope } from '~/types'
 
 import { SOURCE_PREFILL_PARAM } from '../Broadcasts/broadcastAudiencePrefill'
 import { DRAFT_SOURCE_PARAM } from '../MessageAudience/aiEmailDraft'
+import { ATTEMPT_PREFILL_PARAM, parseAttemptPrefill } from '../MessageAudience/messageAudienceAttempts'
 import { EMAIL_PREFILL_PARAM } from '../MessageAudience/messageDrafts'
 import { batchWorkflowJobsLogic } from './batchWorkflowJobsLogic'
+import { MESSAGE_TEMPLATE_PREFILL_PARAM } from './emailTemplateWorkflowPrefill'
 import { WorkflowImportNotesBanner } from './import/WorkflowImportNotesBanner'
 import { NewWorkflowAgent } from './NewWorkflowAgent'
 import { newWorkflowLogic } from './newWorkflowLogic'
@@ -87,6 +89,7 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
     const rawEmailPrefill = searchParams[EMAIL_PREFILL_PARAM]
     const emailPrefill =
         rawEmailPrefill && typeof rawEmailPrefill !== 'string' ? JSON.stringify(rawEmailPrefill) : rawEmailPrefill
+    const messageTemplateId = searchParams[MESSAGE_TEMPLATE_PREFILL_PARAM]
     const rawDraftSource = searchParams[DRAFT_SOURCE_PARAM]
     const draftSource =
         rawDraftSource && typeof rawDraftSource !== 'string' ? JSON.stringify(rawDraftSource) : rawDraftSource
@@ -96,8 +99,10 @@ export function WorkflowScene(props: WorkflowSceneLogicProps): JSX.Element {
         editTemplateId,
         triggerPrefill,
         emailPrefill,
+        messageTemplateId: typeof messageTemplateId === 'string' ? messageTemplateId : undefined,
         draftSource,
         entrySource: typeof entrySource === 'string' ? entrySource : undefined,
+        entryAttemptId: parseAttemptPrefill(searchParams[ATTEMPT_PREFILL_PARAM]),
     }
 
     const batchJobsLogic = batchWorkflowJobsLogic({ id: workflowSceneProps.id })

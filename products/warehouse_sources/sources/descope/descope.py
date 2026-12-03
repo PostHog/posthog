@@ -27,6 +27,7 @@ from products.warehouse_sources.sources.sdk import (
 
 DESCOPE_BASE_URL = "https://api.descope.com"
 USERS_PAGE_SIZE = 100
+THIRD_PARTY_PAGE_SIZE = 100
 DAY_MS = 24 * 60 * 60 * 1000
 # The fan-out endpoints issue one request per parent, so a single stalled request would hang a
 # whole sync with no progress. Bound each one instead.
@@ -37,8 +38,9 @@ REQUEST_TIMEOUT_SECONDS = 60
 class DescopeResumeConfig:
     # The `POST /v2/mgmt/user/search` page to pick back up at. `Users` and `UserHistory` both walk
     # that list, and each schema syncs under its own job id, so the two never read each other's
-    # cursor. Every other endpoint returns its full result in one response, so there's nothing to
-    # save between heartbeats.
+    # cursor. `ThirdPartyApplications` and `ThirdPartyConsents` also page, but in no stable order,
+    # so a saved page number would not point at the same rows later: they restart from page 0.
+    # Every other endpoint returns its full result in one response.
     page: int
 
 
@@ -111,6 +113,14 @@ def _audit_row_id(row: dict[str, Any]) -> dict[str, Any]:
 
 def _analytics_row_id(row: dict[str, Any]) -> dict[str, Any]:
     return _synthetic_row_id(row, _ANALYTICS_ID_FIELDS)
+
+
+def _drop_sso_client_secret(row: dict[str, Any]) -> dict[str, Any]:
+    # An OIDC application's settings can carry its client secret, which has no place in the warehouse.
+    oidc_settings = row.get("oidcSettings")
+    if isinstance(oidc_settings, dict) and "clientSecret" in oidc_settings:
+        row["oidcSettings"] = {key: value for key, value in oidc_settings.items() if key != "clientSecret"}
+    return row
 
 
 def get_resource(
@@ -240,6 +250,75 @@ def get_resource(
             "table_format": "delta",
         }
         return access_keys_resource
+
+    if name == "Projects":
+        endpoint = {
+            "path": "/v1/mgmt/projects/list",
+            "method": "POST",
+            "json": {},
+            "paginator": SinglePagePaginator(),
+            "data_selector": "projects",
+        }
+        projects_resource: EndpointResource = {
+            "name": name,
+            "table_name": "projects",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+        return projects_resource
+
+    if name == "SSOApplications":
+        endpoint = {
+            "path": "/v1/mgmt/sso/idp/apps/load",
+            "paginator": SinglePagePaginator(),
+            "data_selector": "apps",
+        }
+        sso_applications_resource: EndpointResource = {
+            "name": name,
+            "table_name": "sso_applications",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "data_map": _drop_sso_client_secret,
+            "table_format": "delta",
+        }
+        return sso_applications_resource
+
+    if name == "ThirdPartyApplications":
+        # The v2 operation pages through the apps; the v1 GET returns every app at once.
+        endpoint = {
+            "path": "/v2/mgmt/thirdparty/apps/load",
+            "method": "POST",
+            "json": {"limit": THIRD_PARTY_PAGE_SIZE},
+            "paginator": PageNumberPaginator(base_page=0, page_param="page", param_location="json"),
+            "data_selector": "apps",
+        }
+        third_party_applications_resource: EndpointResource = {
+            "name": name,
+            "table_name": "third_party_applications",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+        return third_party_applications_resource
+
+    if name == "ThirdPartyConsents":
+        # Every filter is optional, so an empty filter searches the consents of all apps and users.
+        endpoint = {
+            "path": "/v1/mgmt/thirdparty/consents/search",
+            "method": "POST",
+            "json": {"limit": THIRD_PARTY_PAGE_SIZE},
+            "paginator": PageNumberPaginator(base_page=0, page_param="page", param_location="json"),
+            "data_selector": "consents",
+        }
+        third_party_consents_resource: EndpointResource = {
+            "name": name,
+            "table_name": "third_party_consents",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+        return third_party_consents_resource
 
     raise ValueError(f"Unknown Descope endpoint: {name}")
 
@@ -377,8 +456,7 @@ def descope_source(
                 initial_paginator_state = {"page": resume_config.page}
 
         def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-            # Only Users paginates; other endpoints never call this (SinglePagePaginator never
-            # reports a resume state), so this is a no-op for them.
+            # Only Users pages in a stable order (see DescopeResumeConfig).
             if endpoint != "Users" or not state:
                 return
             page = state.get("page")

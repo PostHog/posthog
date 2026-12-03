@@ -29,10 +29,7 @@ const RESOURCE_FEATURE_REQUIREMENTS: Partial<Record<AccessControlResourceType, A
 // until the user has that product rolled out or has opted in, matching the product's own nav gating.
 export const RESOURCE_ROLLOUT_FLAG_REQUIREMENTS: Partial<Record<AccessControlResourceType, string>> = {
     [AccessControlResourceType.CustomerAnalytics]: FEATURE_FLAGS.CUSTOMER_ANALYTICS,
-    [AccessControlResourceType.Metrics]: FEATURE_FLAGS.METRICS,
     [AccessControlResourceType.Tracing]: FEATURE_FLAGS.TRACING,
-    [AccessControlResourceType.Tagger]: FEATURE_FLAGS.LLM_ANALYTICS_TAGS,
-    [AccessControlResourceType.BusinessKnowledge]: FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE,
     [AccessControlResourceType.MarketingAnalytics]: FEATURE_FLAGS.WEB_ANALYTICS_MARKETING,
     [AccessControlResourceType.Canvas]: FEATURE_FLAGS.TODAY_RAIL_NAV,
 }
@@ -202,7 +199,6 @@ export const resourcesAccessControlLogic = kea<resourcesAccessControlLogicType>(
                     AccessControlResourceType.MarketingAnalytics,
                     AccessControlResourceType.Evaluation,
                     AccessControlResourceType.McpAnalytics,
-                    AccessControlResourceType.Tagger,
                     AccessControlResourceType.LlmSkill,
                     AccessControlResourceType.AiObservabilityClusters,
                     AccessControlResourceType.Metrics,

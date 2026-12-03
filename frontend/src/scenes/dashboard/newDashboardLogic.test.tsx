@@ -4,6 +4,7 @@ import { expectLogic } from 'kea-test-utils'
 
 import { teamLogic } from 'scenes/teamLogic'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { NodeKind } from '~/queries/schema/schema-general'
@@ -153,6 +154,7 @@ describe('Home dashboard creation', () => {
             },
         })
         initKeaTests()
+        aiPromptLogic.mount()
         teamLogic.mount()
         sidePanelStateLogic.mount()
         teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
@@ -168,11 +170,12 @@ describe('Home dashboard creation', () => {
         })
             .toDispatchActions(logic, ['submitNewDashboardSuccessWithResult'])
             .toDispatchActions(teamLogic, ['updateCurrentTeam', 'updateCurrentTeamSuccess'])
+            .toFinishAllListeners()
 
         expect(teamLogic.values.currentTeam?.home_tab_dashboard).toBe(123)
         expect(sidePanelStateLogic.values.selectedTab).toBe(SidePanelTab.Max)
-        expect(sidePanelStateLogic.values.selectedTabOptions).toContain('dashboard ID 123')
-        expect(sidePanelStateLogic.values.selectedTabOptions).toContain('Ask me what I want to track')
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toContain('dashboard ID 123')
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel?.prompt).toContain('Ask me what I want to track')
     })
 
     it('waits for the Home assignment to be saved before opening AI', async () => {
@@ -241,6 +244,7 @@ describe('Home dashboard creation', () => {
         })
             .toDispatchActions(logic, ['submitNewDashboardSuccessWithResult'])
             .toDispatchActions(teamLogic, ['updateCurrentTeam', 'updateCurrentTeamSuccess'])
+            .toFinishAllListeners()
 
         expect(teamLogic.values.currentTeam?.home_tab_dashboard).toBe(456)
         expect(sidePanelStateLogic.values.sidePanelOpen).toBe(false)

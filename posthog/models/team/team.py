@@ -37,7 +37,6 @@ from posthog.models.utils import (
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rbac.decorators import field_access_control
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.settings.utils import get_list
 
 # Relocated to the Django-free posthog.week_start_day module so the HogQL engine can use it
@@ -56,8 +55,6 @@ if TYPE_CHECKING:
     from posthog.hogql.database.database import Database
 
     from posthog.models.user import User
-
-    from products.dashboards.backend.models.dashboard import Dashboard
 
 TIMEZONES = [(tz, tz) for tz in pytz.all_timezones]
 
@@ -151,14 +148,11 @@ class TeamManager(models.Manager):
         team.primary_dashboard_id = starter_dashboard.id
 
         # Create default session recording playlists
-        for playlist in DEFAULT_PLAYLISTS:
-            SessionRecordingPlaylist.objects.create(
-                team=team,
-                name=str(playlist["name"]),
-                filters=playlist["filters"],
-                description=str(playlist.get("description", "")),
-                type="filters",
-            )
+        from products.session_replay.backend.facade import (
+            api as session_replay_api,  # noqa: PLC0415 -- breaks the team import cycle
+        )
+
+        session_replay_api.create_default_playlists(team.id, DEFAULT_PLAYLISTS)
         team.save()
 
         # Star the default products for all users who have access to this new team
@@ -340,17 +334,6 @@ class Team(UUIDTClassicModel):
     ingested_production_event_last_checked_at = models.DateTimeField(null=True, blank=True)
 
     person_processing_opt_out = field_access_control(models.BooleanField(null=True, default=False), "project", "admin")
-    secret_api_token = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
-    )
-    secret_api_token_backup = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
-    )
-
     # Session recording
     session_recording_opt_in = field_access_control(models.BooleanField(default=False), "project", "admin")
     session_recording_sample_rate = field_access_control(
@@ -614,28 +597,9 @@ class Team(UUIDTClassicModel):
         "dashboards.Dashboard",
         on_delete=models.SET_NULL,
         null=True,
-        related_name="primary_dashboard_teams",
+        related_name="+",
         blank=True,
     )  # Dashboard shown on project homepage
-
-    # Exposed as a field on TeamSerializer/ProjectSerializer, so this descriptor is required per
-    # posthog/models/team/README.md ("An extension exposed as a nested field on the team or
-    # project serializer is the exception, and does need the descriptor.").
-    @property
-    def home_tab_dashboard(self) -> "Dashboard | None":
-        from products.dashboards.backend.models import TeamHomeTabDashboardConfig
-
-        config = TeamHomeTabDashboardConfig.objects.for_team(self.pk).select_related("dashboard").first()
-        dashboard = config.dashboard if config else None
-        return dashboard if dashboard and not dashboard.deleted and dashboard.team_id == self.pk else None
-
-    @home_tab_dashboard.setter
-    def home_tab_dashboard(self, dashboard: "Dashboard | None") -> None:
-        from products.dashboards.backend.models import TeamHomeTabDashboardConfig
-
-        config, _ = TeamHomeTabDashboardConfig.objects.for_team(self.pk).get_or_create(team_id=self.pk)
-        config.dashboard = dashboard
-        config.save(update_fields=["dashboard"])
 
     default_data_theme = field_access_control(models.IntegerField(null=True, blank=True), "project", "admin")
 
