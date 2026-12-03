@@ -2,7 +2,7 @@ from copy import deepcopy
 from typing import Any
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.test import SimpleTestCase
@@ -19,6 +19,7 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days
 
@@ -493,6 +494,38 @@ class TestABTestSteps(APIBaseTest):
             response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", body, format="json")
 
         assert response.status_code == expected, response.json()
+
+    def test_publishing_a_restored_test_with_an_unwired_arm_is_refused(self):
+        flow_id, _ = self._publish(_graph())
+        revision = HogFlowRevision.objects.for_team(self.team.id).get(hog_flow_id=flow_id, version=1)
+        launched = HogFlow.objects.get(id=flow_id).actions
+        revision.content = {**revision.content, "actions": launched, "edges": _graph()["edges"][:2]}
+        revision.save()
+        without_step = {
+            "actions": [action for action in HogFlow.objects.get(id=flow_id).actions if action["id"] != STEP_ID],
+            "edges": [{"from": "trigger_node", "to": "exit_a", "type": "continue"}],
+        }
+        with _flag(True):
+            assert (
+                self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}", without_step, format="json"
+                ).status_code
+                == 200
+            )
+            restore = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1/restore", {})
+            assert restore.status_code == 200, restore.json()
+            with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
+                count.return_value = MagicMock(
+                    status_code=200, json=lambda: {"count": 0, "by_action": {}, "position_unknown": 0}
+                )
+                preview = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish", {})
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
+                    {"confirm": True, "confirm_token": preview.json().get("confirm_token")},
+                )
+
+        assert response.status_code == 400, response.json()
+        assert "needs one 'branch' edge per arm" in str(response.json())
 
     def test_publishing_two_tests_whose_ids_match_once_cleaned_gives_each_its_own_flag(self):
         graph = _graph()

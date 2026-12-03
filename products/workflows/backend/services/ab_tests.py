@@ -111,14 +111,9 @@ def validate_ab_test_flow(
     actions: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     trigger: dict[str, Any],
-    only: set[str] | None = None,
 ) -> None:
     """Refuse a workflow whose ab_test steps can't split people: a missing arm edge, or runs with no person."""
-    steps = [
-        action
-        for action in actions
-        if action.get("type") == AB_TEST_ACTION_TYPE and (only is None or action.get("id") in only)
-    ]
+    steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
     if not steps:
         return
     step_ids = {action.get("id") for action in actions}
@@ -262,13 +257,6 @@ def published_ab_test_configs(actions: list) -> dict[str, dict]:
         for action in actions or []
         if action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" in (action.get("config") or {})
     }
-
-
-def validate_launched_ab_tests(stored_actions: list, actions: list, edges: list, trigger: dict[str, Any]) -> None:
-    """A launched test that a save keeps must still split people, whatever else the save changes."""
-    launched = set(published_ab_test_configs(stored_actions))
-    if launched:
-        validate_ab_test_flow(actions, edges, trigger, only=launched)
 
 
 def launch_ab_tests(
