@@ -5228,16 +5228,18 @@ describe('CDP API', () => {
         })
 
         it.each([
-            ['answers', ['queued', 'failed']],
-            ['fails', []],
+            ['answers', 'never', ['queued', 'failed']],
+            ['answers only at the refusal', 'once', ['queued', 'failed']],
+            ['fails', 'always', []],
         ] as const)(
             'logs a keyed send to a workflow that is not active only when its claim lookup %s',
-            async (lookup, loggedStatuses) => {
+            async (_lookup, fails, loggedStatuses) => {
                 const other = await insertHogFlow(transactionalFlow('api', 'draft'))
-                if (lookup === 'fails') {
-                    jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
-                        new Error('connection refused')
-                    )
+                const lookup = jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys')
+                if (fails === 'once') {
+                    lookup.mockRejectedValueOnce(new Error('connection refused'))
+                } else if (fails === 'always') {
+                    lookup.mockRejectedValue(new Error('connection refused'))
                 }
 
                 const res = await send(
@@ -5498,6 +5500,23 @@ describe('CDP API', () => {
                     ])
                 )
                 expect(emailStatusRows()).toHaveLength(4)
+            })
+
+            it('refuses a suppressed recipient and queues the rest without a refusal row when the claim lookup fails', async () => {
+                const { suppressed } = await refusableRecipients()
+                const sendable = recipient('ada@example.com')
+                jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
+                    new Error('connection refused')
+                )
+
+                const res = await sendBatch(TEMPLATE, { variables: body.variables, recipients: [sendable, suppressed] })
+
+                expect(res.body.results).toEqual([
+                    { status: 202, body: queuedAs(runIdOf(sendable)) },
+                    { status: 422, body: { error: 'recipient_suppressed', invocation_id: runIdOf(suppressed) } },
+                ])
+                expect(intakeRunsOf(intakeRecords()).map(({ id }) => id)).toEqual([runIdOf(sendable)])
+                expect(emailStatusRows().filter((row) => row.status === 'failed')).toEqual([])
             })
 
             it('refuses the recipients whose lookups answered and publishes the rest when the suppression read does not answer in time', async () => {
