@@ -1,0 +1,33 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "limit": {
+            "default": 20,
+            "description": "How many views to check in this page.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "number"
+        },
+        "offset": {
+            "default": 0,
+            "description": "How many views to skip, for paging.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "saved_query_ids": {
+            "description": "Saved query (view) IDs to check, at most 200. Leave out to check every view of the project, ordered by name.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+        },
+        "team_id": {
+            "description": "ID of the project whose views to check.",
+            "minimum": 1,
+            "type": "number"
+        }
+    },
+    "required": ["team_id"],
+    "type": "object"
+}
