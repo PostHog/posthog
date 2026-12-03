@@ -1069,7 +1069,11 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             # The row is locked here, so this read sees any snooze another member just set.
             snoozed_until = self._readable_configuration(team_id, configuration_id).snooze_until
             # Ending a snooze early restarts the checks, like turning the alert on.
-            if snooze_until is None or (snoozed_until is not None and snooze_until < snoozed_until):
+            if (
+                snoozed_until is not None
+                and snoozed_until > timezone.now()
+                and (snooze_until is None or snooze_until < snoozed_until)
+            ):
                 self._require_pipeline_log_access(current.source_kind, stored.source_config)
             return stored
 

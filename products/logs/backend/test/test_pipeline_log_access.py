@@ -440,10 +440,18 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             ("platform_shorten_restricted", "platform", "restricted", 10, 403),
             ("platform_extend_restricted", "platform", "restricted", 25, 200),
             ("platform_unsnooze_granted", "platform", "granted", None, 200),
+            ("logs_clear_without_snooze_restricted", "logs", "restricted", None, 200, False),
+            ("platform_clear_without_snooze_restricted", "platform", "restricted", None, 200, False),
         ]
     )
     def test_ending_a_pipeline_log_alert_snooze_early_follows_property_access(
-        self, _name: str, api: str, access: PropertyAccess, days: int | None, expected: int
+        self,
+        _name: str,
+        api: str,
+        access: PropertyAccess,
+        days: int | None,
+        expected: int,
+        snoozed_first: bool = True,
     ) -> None:
         condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
         filters = {"serviceNames": [_PIPELINE]}
@@ -471,8 +479,9 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                 def snooze(until: str | None) -> Any:
                     return self.client.post(f"{base}{alert_id}/snooze/", {"snooze_until": until}, format="json")
 
-            first = snooze((timezone.now() + dt.timedelta(days=20)).isoformat())
-            assert first.status_code == 200, first.json()
+            if snoozed_first:
+                first = snooze((timezone.now() + dt.timedelta(days=20)).isoformat())
+                assert first.status_code == 200, first.json()
             set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
 
             response = snooze(snooze_until)
