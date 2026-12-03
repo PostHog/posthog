@@ -2912,6 +2912,37 @@ export interface SavedQueryAncestorsApi {
     ancestors: string[]
 }
 
+/**
+ * Body of the `check_materialization_change` action: the settings about to be saved. A field left
+ * out keeps the model's stored value.
+ */
+export interface CheckMaterializationChangeApi {
+    /**
+     * The HogQL query about to be saved. Omit to keep the stored query.
+     * @maxLength 262144
+     */
+    query?: string
+    /** The incremental config about to be saved. Null turns incremental off. Omit to keep the stored one. */
+    incremental?: IncrementalConfigApi | null
+    /** The history config about to be saved. Null stops keeping history. Omit to keep the stored one. */
+    snapshot?: SnapshotConfigApi | null
+}
+
+/**
+ * What saving the checked settings does to the model's stored table.
+ */
+export interface MaterializationChangeApi {
+    /** True when the next run rebuilds the whole table from the source, because the query, incremental column or unique key no longer match what the stored rows were built from. */
+    rebuilds: boolean
+    /** True when saving deletes the model's recorded history. The save then needs confirm_history_reset, because the history can't be recreated from the source. */
+    history_reset_required: boolean
+    /**
+     * One sentence on why the history would be deleted. Null when it is kept.
+     * @nullable
+     */
+    history_reset_reason: string | null
+}
+
 export interface SavedQueryDependenciesApi {
     /** How many tables and queries this query reads from directly. */
     upstream_count: number

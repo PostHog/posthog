@@ -1180,6 +1180,92 @@ export const WarehouseSavedQueriesCancelCreateBody = /* @__PURE__ */ zod
     )
 
 /**
+ * Preview what saving new materialization settings does to the model's stored table, without
+ * saving: whether the next run rebuilds it, and whether the save deletes its recorded history.
+ */
+export const warehouseSavedQueriesCheckMaterializationChangeCreateBodyQueryMax = 262144
+
+export const warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneEnabledDefault = false
+export const warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsDefault = 0
+export const warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsMin = 0
+export const warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsMax = 2592000
+
+export const WarehouseSavedQueriesCheckMaterializationChangeCreateBody = /* @__PURE__ */ zod
+    .object({
+        query: zod
+            .string()
+            .max(warehouseSavedQueriesCheckMaterializationChangeCreateBodyQueryMax)
+            .optional()
+            .describe('The HogQL query about to be saved. Omit to keep the stored query.'),
+        incremental: zod
+            .union([
+                zod
+                    .object({
+                        enabled: zod
+                            .boolean()
+                            .default(
+                                warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneEnabledDefault
+                            )
+                            .describe('Whether runs update the table incrementally instead of rebuilding it.'),
+                        incremental_key: zod
+                            .string()
+                            .describe(
+                                "Output column whose advancing value marks rows as new. Each run reads only rows at or after the last run's highest value for it. When the query groups, this must be one of the grouped columns, so every group a run touches is recomputed in full."
+                            ),
+                        unique_key: zod
+                            .array(zod.string())
+                            .describe(
+                                'Output columns that identify a row, used to match recomputed rows against stored ones. Must include every GROUP BY column. These columns can never be null.'
+                            ),
+                        lookback_seconds: zod
+                            .number()
+                            .min(
+                                warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsMin
+                            )
+                            .max(
+                                warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsMax
+                            )
+                            .default(
+                                warehouseSavedQueriesCheckMaterializationChangeCreateBodyIncrementalOneLookbackSecondsDefault
+                            )
+                            .describe(
+                                "How far back before the last run's high point to re-read, so late-arriving data is picked up. Only applies when the incremental key is a date or time."
+                            ),
+                    })
+                    .describe('How a view updates its materialized table in place rather than rebuilding it.'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The incremental config about to be saved. Null turns incremental off. Omit to keep the stored one.'
+            ),
+        snapshot: zod
+            .union([
+                zod
+                    .object({
+                        strategy: zod
+                            .enum(['check', 'timestamp'])
+                            .describe('\* `check` - Check\n\* `timestamp` - Timestamp')
+                            .describe(
+                                "How a run finds changed rows. 'check' compares every column with the last run, and dates a change by the run that saw it. 'timestamp' is not available yet.\n\n\* `check` - Check\n\* `timestamp` - Timestamp"
+                            ),
+                        unique_key: zod
+                            .array(zod.string())
+                            .describe(
+                                "Output columns that identify a row. Each key appears once per run and is never null. A key missing from a run's result is marked as ended at that run."
+                            ),
+                    })
+                    .describe('How a model records a history of its rows, like a dbt snapshot.'),
+                zod.null(),
+            ])
+            .optional()
+            .describe('The history config about to be saved. Null stops keeping history. Omit to keep the stored one.'),
+    })
+    .describe(
+        "Body of the `check_materialization_change` action: the settings about to be saved. A field left\nout keeps the model's stored value."
+    )
+
+/**
  * Return the descendants of this saved query.
  *
  * By default, we return every descendant. The `level` parameter bounds how many hops

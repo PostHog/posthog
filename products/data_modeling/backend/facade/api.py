@@ -148,6 +148,8 @@ _LAZY = {
     "enrich_view_semantics_sync": "logic.enrich_view_semantics",
     "view_ready_for_enrichment": "logic.enrich_view_semantics",
     "SnapshotDisabledError": "facade.contracts",
+    "MaterializationChange": "facade.contracts",
+    "check_materialization_change": "logic.materialization_change",
     "history_reset_reasons": "logic.snapshot",
     "parse_snapshot_config": "logic.snapshot",
     "reset_history_state": "logic.snapshot",

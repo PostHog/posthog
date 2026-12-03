@@ -83,6 +83,15 @@ class Dependent:
 
 
 @frozen
+class MaterializationChange:
+    """What saving new materialization settings does to a model's stored table."""
+
+    rebuilds: bool
+    # Set when the change deletes the model's recorded history, which needs the user's confirmation.
+    history_reset_reason: str | None
+
+
+@frozen
 class ModelRenameRewrite:
     """A model whose query reads the renamed model, with its query before and after the rename."""
 

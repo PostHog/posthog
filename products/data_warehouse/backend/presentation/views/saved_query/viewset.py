@@ -74,7 +74,7 @@ from products.managed_warehouse.backend.facade.sql_editor import managed_trino_q
 from products.warehouse_sources.backend.facade.api import team_has_had_direct_query_source
 from products.warehouse_sources.backend.facade.models import sync_frequency_to_sync_frequency_interval
 
-from . import editing, incremental_config, lifecycle, lineage, sync_cadence, view_state
+from . import editing, incremental_config, lifecycle, lineage, snapshot_config, sync_cadence, view_state
 from .rename_reporting import RENAME_EVENT, RenameReport, RenameStage, route_saved_query_id
 
 logger = structlog.get_logger(__name__)
@@ -600,6 +600,43 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                     "key_candidate_types": result.key_candidate_types,
                     "blockers": result.blockers,
                     "warnings": result.warnings,
+                }
+            ).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @extend_schema(
+        request=snapshot_config.CheckMaterializationChangeSerializer,
+        responses={200: snapshot_config.MaterializationChangeSerializer},
+    )
+    @action(
+        methods=["POST"],
+        detail=True,
+        required_scopes=["warehouse_view:read"],
+        throttle_classes=[incremental_config.CheckIncrementalThrottle],
+    )
+    def check_materialization_change(self, request: request.Request, *args, **kwargs) -> response.Response:
+        """Preview what saving new materialization settings does to the model's stored table, without
+        saving: whether the next run rebuilds it, and whether the save deletes its recorded history."""
+        from products.data_modeling.backend.facade.api import check_materialization_change
+
+        saved_query = self.get_object()
+        body = snapshot_config.CheckMaterializationChangeSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+
+        change = check_materialization_change(
+            saved_query,
+            query={"kind": "HogQLQuery", "query": data["query"]} if "query" in data else saved_query.query,
+            incremental_config=data.get("incremental", saved_query.incremental_config),
+            snapshot_config=data.get("snapshot", saved_query.snapshot_config),
+        )
+        return response.Response(
+            snapshot_config.MaterializationChangeSerializer(
+                {
+                    "rebuilds": change.rebuilds,
+                    "history_reset_required": change.history_reset_reason is not None,
+                    "history_reset_reason": change.history_reset_reason,
                 }
             ).data,
             status=status.HTTP_200_OK,
