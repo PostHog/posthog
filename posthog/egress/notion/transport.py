@@ -27,6 +27,9 @@ class NotionEgressBudgetExhausted(EgressBudgetExhausted):
 class NotionClient(EgressClient):
     observability = notion_egress
     egress_domain = "notion"
+    # The token check probes a token PostHog has not stored yet and passes no scope, so it records
+    # without drawing on a budget. See ``token_check`` on ``notion_request``.
+    unscoped_calls_skip_gate = True
 
     def _consume(self, scope: str, priority: Priority, source: str, url: str) -> bool:
         return consume_notion_sync(scope, priority=priority, source=source)

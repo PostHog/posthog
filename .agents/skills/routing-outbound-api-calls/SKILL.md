@@ -110,8 +110,8 @@ These do not:
 ## Traps this package already hit
 
 - **A fake gate.** `CRITICAL` plus a huge budget, or `_consume` that always returns `True`. Use `RecordedEgressClient` instead.
-- **A missing scope.** A scope of `None` or `""` skips the gate. A single-account domain passes a constant scope such as `"default"`, or every call goes through ungated.
-- **The base lane.** `EgressClient.request` defaults to `CRITICAL`. The `<domain>_request` helper sets its own sheddable default.
+- **A missing scope.** A gated client raises on a scope of `None` or `""`, so a single-account domain passes a constant scope such as `"default"`. Setting `unscoped_calls_skip_gate` to silence the error turns the gate off for those calls; only a domain with identity-blind callers sets it.
+- **The helper lane.** `EgressClient.request` takes no default `priority`, but a helper's own default is unchecked unless the helper is named `<domain>_request`. Give every helper a sheddable default.
 - **Header names guessed from another vendor.** Firecrawl shipped gauges for GitHub-style `X-RateLimit-*` names that Firecrawl never documented, and they never recorded a value.
 - **A vendor fact copied from a PR description.** Open the vendor page, even when the page needs a browser to render.
 - **A caller from an unmerged PR documented as if it exists.**
