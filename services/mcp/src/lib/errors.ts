@@ -506,6 +506,23 @@ export function wrapError(message: string, cause: unknown): Error {
 
 const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authenticate-with-the-posthog-api'
 
+// The backend sends these details when the user's organization role does not give the billing access that an
+// endpoint needs. Another call does not change the role, so the agent must stop calling the billing tools that need
+// it. Other billing denials, such as a project filter outside the user's projects, stay on the generic path because
+// the agent can change the request and try again.
+const BILLING_ROLE_DENIALS = [
+    {
+        detail: 'does not have access to billing usage and spend for this organization',
+        stopInstruction:
+            'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again in this conversation. Billing tools that any member can read still work.',
+    },
+    {
+        detail: 'does not have billing access for this organization',
+        stopInstruction:
+            'Do not call billing-overview-get, or other billing tools that need full billing access, again in this conversation.',
+    },
+]
+
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
     const callTarget =
         error.method && error.url ? `${error.method} ${formatSafeRequestTarget(error.url)}` : 'this MCP request'
@@ -534,6 +551,21 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             'To fix: use a Personal API key or OAuth token with organization access. In PostHog, open User settings → Personal API keys and set the key access to "All access" or "Organizations" (with this organization), not "Projects".',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
+        ].join('\n')
+    }
+
+    const billingDenial = formatSafeRequestTarget(error.url).includes('/billing/')
+        ? BILLING_ROLE_DENIALS.find(({ detail }) => error.detail.includes(detail))
+        : undefined
+    if (billingDenial) {
+        return [
+            'PostHog API permission denied',
+            '',
+            `The request to ${callTarget} was rejected with HTTP 403. Your PostHog user's role in this organization does not give this billing access. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
+            '',
+            `${billingDenial.stopInstruction} The tool descriptions say which access each tool needs. Call these tools again only if the user says that their access changed.`,
+            '',
+            'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role. You can ask the user one time if they can give you the billing figures they need.',
         ].join('\n')
     }
 

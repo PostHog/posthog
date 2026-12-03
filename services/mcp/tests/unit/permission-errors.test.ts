@@ -109,6 +109,46 @@ describe('formatPermissionErrorMessage', () => {
         expect(text).toContain('"All access"')
         expect(text).not.toContain('have access to this project')
     })
+
+    it.each([
+        [
+            'https://us.posthog.com/api/billing/usage/?usage_types=events',
+            'Your PostHog user does not have access to billing usage and spend for this organization. Ask someone with billing access to run this or update your role.',
+            'Do not call billing-usage-get, billing-spend-get, billing-overview-get',
+        ],
+        [
+            'https://us.posthog.com/api/billing/',
+            'Your PostHog user does not have billing access for this organization. Ask someone with billing access to run this or update your role.',
+            'Do not call billing-overview-get, or other billing tools that need full billing access',
+        ],
+    ])(
+        'tells the agent to stop calling billing tools after a billing role denial on %s',
+        (url, detail, stopInstruction) => {
+            const text = formatPermissionErrorMessage(new PostHogPermissionError({ detail, url, method: 'GET' }))
+
+            expect(text).toContain(stopInstruction)
+            expect(text).toContain('someone with billing access in this organization')
+            expect(text).not.toContain('have access to this project')
+        }
+    )
+
+    it.each([
+        [
+            'a billing project filter denial',
+            'https://us.posthog.com/api/billing/usage/',
+            'The requested projects are not available to this PostHog user or token. Adjust the project filter or ask someone with billing access to run this.',
+        ],
+        [
+            'a billing role denial outside a billing endpoint',
+            'https://us.posthog.com/api/projects/47074/',
+            'Your PostHog user does not have billing access for this organization. Ask someone with billing access to run this or update your role.',
+        ],
+    ])('keeps %s retryable', (_name, url, detail) => {
+        const text = formatPermissionErrorMessage(new PostHogPermissionError({ detail, url, method: 'GET' }))
+
+        expect(text).toContain('Verify that your API key')
+        expect(text).not.toContain('Do not call')
+    })
 })
 
 describe('buildInsufficientScopeChallenge', () => {
