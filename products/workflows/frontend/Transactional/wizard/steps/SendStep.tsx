@@ -7,7 +7,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { testSenderResultBanner } from '../../../TemplateLibrary/emailTestFlow'
 import { TransactionalEmailApiExample } from '../../../TemplateLibrary/TransactionalEmailApiExample'
-import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { TEST_SENDER_SENSITIVE_REASON, transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function SendStep(): JSX.Element {
     const { draft, senders, variables, sendsFromTestSender, testSendResult, testSendResultLoading } =
@@ -53,11 +53,7 @@ export function SendStep(): JSX.Element {
                             type="secondary"
                             onClick={sendTestEmail}
                             loading={testSendResultLoading}
-                            disabledReason={
-                                draft.sensitive
-                                    ? "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
-                                    : undefined
-                            }
+                            disabledReason={draft.sensitive ? TEST_SENDER_SENSITIVE_REASON : undefined}
                             data-attr="transactional-email-wizard-send-test"
                         >
                             Send me a test

@@ -6,15 +6,25 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { EditorRef, emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { TEST_SENDER_SENSITIVE_REASON, transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { NameStep } from './NameStep'
 import { SendStep } from './SendStep'
 
 jest.mock('lib/lemon-ui/LemonToast', () => ({ lemonToast: { success: jest.fn(), error: jest.fn() } }))
+
+const TEST_SENDER_STATUS = {
+    integration_id: null,
+    from_address: 'team-997@test-sender.example.com',
+    display_name: 'Your team via PostHog',
+    organization_blocked: false,
+    adoption_enabled: true,
+}
 
 describe('SendStep', () => {
     let logic: ReturnType<typeof transactionalEmailWizardLogic.build>
@@ -34,13 +44,7 @@ describe('SendStep', () => {
         useMocks({
             get: {
                 '/api/environments/:team_id/integrations/': { results: [] },
-                '/api/projects/:team_id/workflow_email_sandbox/status/': {
-                    integration_id: null,
-                    from_address: 'team-997@test-sender.example.com',
-                    display_name: 'Your team via PostHog',
-                    organization_blocked: false,
-                    adoption_enabled: true,
-                },
+                '/api/projects/:team_id/workflow_email_sandbox/status/': TEST_SENDER_STATUS,
                 '/api/projects/:team_id/hog_flows/email_sending_suspension/': {
                     email_sending_suspended: false,
                     email_sending_suspension_reason: '',
@@ -160,6 +164,46 @@ describe('SendStep', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(invocations).toEqual([])
+    })
+
+    it('sends nothing when the email is marked sensitive while the test sender is being set up', async () => {
+        let release = (): void => {}
+        const held = new Promise<void>((resolve) => (release = resolve))
+        let statusRequests = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
+                    statusRequests++
+                    await held
+                    return [200, TEST_SENDER_STATUS]
+                },
+            },
+        })
+        render(
+            <Provider>
+                <NameStep />
+            </Provider>
+        )
+
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await waitFor(() => expect(statusRequests).toBe(1))
+        fireEvent.click(screen.getByRole('switch'))
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(invocations).toEqual([])
+        expect(lemonToast.error).toHaveBeenCalledWith(TEST_SENDER_SENSITIVE_REASON)
+    })
+
+    it('takes the person back to the content step instead of testing an email without a subject', async () => {
+        logic.actions.updateDraft({ email: { ...logic.values.draft.email, subject: '' } })
+
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(invocations).toEqual([])
+        expect(events).toEqual([])
+        expect(logic.values.currentStep).toEqual('content')
     })
 
     it('sends the edit the email editor has not handed over yet', async () => {

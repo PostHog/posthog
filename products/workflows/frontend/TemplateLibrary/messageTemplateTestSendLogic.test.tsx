@@ -220,6 +220,10 @@ describe('messageTemplateTestSendLogic', () => {
     })
 
     describe('with no verified sender', () => {
+        const TemplatePageModal = (): JSX.Element => (
+            <SendTestEmailModal id="new" isOpen={useValues(logic).isModalOpen} />
+        )
+
         beforeEach(async () => {
             useMocks({
                 get: { '/api/projects/:team_id/integrations/': { results: [] } },
@@ -246,9 +250,6 @@ describe('messageTemplateTestSendLogic', () => {
                 return undefined
             })
 
-            const TemplatePageModal = (): JSX.Element => (
-                <SendTestEmailModal id="new" isOpen={useValues(logic).isModalOpen} />
-            )
             render(
                 <Provider>
                     <TemplatePageModal />
@@ -279,12 +280,20 @@ describe('messageTemplateTestSendLogic', () => {
         })
 
         it('does not offer the PostHog test sender for a sensitive template', async () => {
-            await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.sendDisabledReason).toBeUndefined()
+            render(
+                <Provider>
+                    <TemplatePageModal />
+                </Provider>
+            )
+            expect(await screen.findByText('PostHog test sender')).toBeInTheDocument()
 
             templateLogic.actions.setTemplateValue('sensitive', true)
 
-            expect(logic.values.sendDisabledReason).toEqual('Connect an email sender first')
+            await waitFor(() => expect(screen.queryByText('PostHog test sender')).not.toBeInTheDocument())
+            expect(screen.getByText('Send test email', { selector: 'button *' }).closest('button')).toHaveAttribute(
+                'aria-disabled',
+                'true'
+            )
         })
     })
 

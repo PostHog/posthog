@@ -36,6 +36,7 @@ export interface TestSenderEmail {
     variables: string[]
     surface: EmailTestContext['surface']
     messageCategoryType?: 'transactional'
+    blockedReason?: () => string | null
 }
 
 export async function sendFromTestSender({
@@ -46,10 +47,16 @@ export async function sendFromTestSender({
     variables,
     surface,
     messageCategoryType,
+    blockedReason,
 }: TestSenderEmail): Promise<HogflowTestResult> {
     const teamId = ApiConfig.getCurrentTeamId()
     if (!(await readySandboxSender(String(teamId), 'transactional_test'))) {
         throw new Error(TEST_SENDER_UNAVAILABLE)
+    }
+    // Setting up the sender waits on the network, and the email can change meanwhile.
+    const reason = blockedReason?.()
+    if (reason) {
+        throw new Error(reason)
     }
     const ownAction = {
         id: TEST_EMAIL_ACTION_ID,

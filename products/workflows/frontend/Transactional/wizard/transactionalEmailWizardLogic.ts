@@ -36,6 +36,9 @@ export type TransactionalEmailWizardStep = 'name' | 'sender' | 'content' | 'send
 
 export const TRANSACTIONAL_EMAIL_WIZARD_STEPS: TransactionalEmailWizardStep[] = ['name', 'sender', 'content', 'send']
 
+export const TEST_SENDER_SENSITIVE_REASON =
+    "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
+
 export interface TransactionalEmailDraft {
     name: string
     description: string
@@ -119,6 +122,7 @@ export interface transactionalEmailWizardLogicValues {
     editorGlobals: {
         variables: Record<string, string>
     }
+    firstInvalidStep: TransactionalEmailWizardStep | null
     hasChanges: boolean
     isCreating: boolean
     panelVariables: string[]
@@ -197,6 +201,9 @@ export interface transactionalEmailWizardLogicMeta {
             senders: IntegrationType[],
             sendsFromTestSender: boolean
         ) => Record<TransactionalEmailWizardStep, string[]>
+        firstInvalidStep: (
+            stepErrors: Record<TransactionalEmailWizardStep, string[]>
+        ) => TransactionalEmailWizardStep | null
         currentStepErrors: (
             stepErrors: Record<TransactionalEmailWizardStep, string[]>,
             currentStep: TransactionalEmailWizardStep
@@ -247,12 +254,16 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         createTransactionalEmail: true,
         createTransactionalEmailFinished: (created: boolean) => ({ created }),
     }),
-    loaders(({ values }) => ({
+    loaders(({ actions, values }) => ({
         testSendResult: [
             null as HogflowTestResult | null,
             {
                 sendTestEmail: async () => {
                     if (!(await latestEmailEditSaved()) || values.draft.sensitive) {
+                        return null
+                    }
+                    if (values.firstInvalidStep) {
+                        actions.setStep(values.firstInvalidStep)
                         return null
                     }
                     const draft = values.draft
@@ -264,6 +275,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                         variables: values.variables,
                         surface: 'transactional_wizard',
                         messageCategoryType: 'transactional',
+                        blockedReason: () => (values.draft.sensitive ? TEST_SENDER_SENSITIVE_REASON : null),
                     })
                     return values.draft === draft ? result : null
                 },
@@ -370,6 +382,11 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 sendsFromTestSender: boolean
             ): Record<TransactionalEmailWizardStep, string[]> => wizardStepErrors(draft, senders, sendsFromTestSender),
         ],
+        firstInvalidStep: [
+            (s) => [s.stepErrors],
+            (stepErrors: Record<TransactionalEmailWizardStep, string[]>): TransactionalEmailWizardStep | null =>
+                TRANSACTIONAL_EMAIL_WIZARD_STEPS.find((step) => stepErrors[step].length > 0) ?? null,
+        ],
         currentStepErrors: [
             (s) => [s.stepErrors, s.currentStep],
             (stepErrors: Record<TransactionalEmailWizardStep, string[]>, currentStep: TransactionalEmailWizardStep) =>
@@ -398,9 +415,8 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 actions.createTransactionalEmailFinished(false)
                 return
             }
-            const firstInvalidStep = TRANSACTIONAL_EMAIL_WIZARD_STEPS.find((step) => values.stepErrors[step].length > 0)
-            if (firstInvalidStep) {
-                actions.setStep(firstInvalidStep)
+            if (values.firstInvalidStep) {
+                actions.setStep(values.firstInvalidStep)
                 actions.createTransactionalEmailFinished(false)
                 return
             }
