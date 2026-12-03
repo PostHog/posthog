@@ -232,10 +232,25 @@ class TestExportedProperties(BaseTest):
         with override_instance_config("HOGQL_PROPERTIES_NARROWING_ENABLED", True):
             assert "map('email', " in self._print(select, native=native)
 
-    def test_native_export_reads_one_subcolumn(self) -> None:
-        printed = self._print(f"SELECT properties.utm_source FROM {STAR_EVENTS}", native=True)
-        assert "map('utm_source', " in printed, printed
-        assert "toJSONString(events.properties.utm_source)" in printed, printed
+    @parameterized.expand(
+        [
+            ("dot_key", f"SELECT properties.utm_source FROM {STAR_EVENTS}", ["utm_source"]),
+            (
+                "bracket_keys_in_aggregates_over_a_windowed_cte",
+                "WITH ranked AS (SELECT *, row_number() OVER (PARTITION BY properties.email ORDER BY timestamp) AS rn "
+                "FROM events WHERE properties.utm_source = 'google'), "
+                "first_rows AS (SELECT * FROM ranked WHERE rn = 1) "
+                "SELECT uniq(properties['email']), countIf(properties['plan'] = 'paid'), "
+                "max(lower(toString(properties['amount']))) FROM first_rows",
+                ["amount", "email", "plan"],
+            ),
+        ]
+    )
+    def test_native_export_reads_only_the_subcolumns(self, _name: str, select: str, keys: list[str]) -> None:
+        printed = self._print(select, native=True)
+        assert f"map('{keys[0]}', " in printed, printed
+        for key in keys:
+            assert f"toJSONString(events.properties.{key})" in printed, printed
         assert "JSONExtractKeysAndValuesRaw" not in printed, printed
 
     @parameterized.expand(
@@ -346,6 +361,14 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             (
                 "cte",
                 f"WITH e AS {STAR_EVENTS} SELECT properties.email FROM e ORDER BY 1",
+            ),
+            (
+                "bracket_keys_in_aggregates_over_a_windowed_cte",
+                "WITH ranked AS (SELECT *, row_number() OVER (PARTITION BY properties.utm_source ORDER BY timestamp DESC) AS rn "
+                "FROM events WHERE properties.amount IS NOT NULL), "
+                "latest AS (SELECT * FROM ranked WHERE rn = 1) "
+                "SELECT uniq(properties['email']), countIf(properties['utm_source'] = 'google'), "
+                "max(lower(toString(properties['amount']))) FROM latest",
             ),
             (
                 "union_branches",
