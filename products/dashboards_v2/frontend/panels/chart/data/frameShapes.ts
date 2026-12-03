@@ -95,9 +95,13 @@ export function splitPrevious(frames: DataFrame[]): { current: DataFrame[]; comp
     const first = current[0]
     const repeat =
         previous.find((frame) => frame.refId === first?.refId && frame.name === `${first?.name} (previous)`) ??
-        previous[0]
+        previous.find((frame) => frame.refId === first?.refId)
     const before = total(repeat)
-    return { current, compared: true, change: before ? ((total(first) - before) / Math.abs(before)) * 100 : null }
+    return {
+        current,
+        compared: true,
+        change: repeat && before ? ((total(first) - before) / Math.abs(before)) * 100 : null,
+    }
 }
 
 export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLabels: string[]; cells: number[][] } {

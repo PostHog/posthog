@@ -145,6 +145,7 @@ export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs
     }
     const current = frames.map((frame, index) => ({ frame, index })).filter(({ frame }) => !frame.meta?.previous)
     const positions = new Map<string | undefined, number>()
+    const taken = new Set<number>()
     const aligned = frames.map((frame, index) => {
         if (!frame.meta?.previous) {
             return frame
@@ -153,7 +154,7 @@ export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs
         const name = frame.name?.endsWith(PREVIOUS_SUFFIX) ? frame.name.slice(0, -PREVIOUS_SUFFIX.length) : frame.name
         const position = positions.get(frame.refId) ?? 0
         positions.set(frame.refId, position + 1)
-        const match = sameTarget.find((one) => one.frame.name === name) ?? sameTarget[position]
+        const match = sameTarget.find((one) => one.frame.name === name && !taken.has(one.index)) ?? sameTarget[position]
         if (!match) {
             return frame
         }
@@ -163,6 +164,7 @@ export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs
             return frame
         }
         pairs.set(index, match.index)
+        taken.add(match.index)
         return {
             ...frame,
             fields: frame.fields.map((field) =>
