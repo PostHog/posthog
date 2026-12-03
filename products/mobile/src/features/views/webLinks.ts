@@ -19,6 +19,7 @@ const NAV_LIST_PATHS: Record<NavList, string> = {
     replay: '/replay/home',
     web_analytics: '/web',
     live: '/web/live',
+    experiments: '/experiments',
 }
 
 /** The web page of a list that has a navigation tab, for its tabs menu. */

@@ -21,6 +21,7 @@ from posthog.paging import Page, PageRequest
 
 from products.wizard.backend import metrics
 from products.wizard.backend.facade.contracts import (
+    CreateNotebookArtifactInput,
     CreatePullRequestArtifactInput,
     CreateWizardRunInput,
     ListWizardRunsInput,
@@ -35,10 +36,13 @@ from products.wizard.backend.facade.contracts import (
     WizardRunCreationResult,
     WizardRunDTO,
     WizardRunGitDiffArtifactDTO,
+    WizardRunNotebookArtifactDTO,
     WizardRunPullRequestArtifactDTO,
+    WizardRunSpendProjectionArtifactDTO,
     WizardRunTaskDTO,
     WizardScanResult,
     WizardSessionDTO,
+    WizardSpendProjection,
 )
 from products.wizard.backend.facade.enums import WizardRunStage, WizardRunStatus
 from products.wizard.backend.facade.validation import validate_wizard_version as validate_wizard_version_value
@@ -215,6 +219,22 @@ def create_pull_request_artifact(params: CreatePullRequestArtifactInput) -> Wiza
     Uploads a pull request artifact generated in a Wizard run.
     """
     return artifacts.create_pull_request_artifact(params)
+
+
+def create_notebook_artifact(params: CreateNotebookArtifactInput) -> WizardRunNotebookArtifactDTO:
+    """
+    Records the notebook a Wizard run created in the project, with the dashboards and insights it made for it.
+    """
+    return artifacts.create_notebook_artifact(params)
+
+
+def create_spend_projection_artifact(
+    team_id: int, run_id: UUID, projection: WizardSpendProjection
+) -> WizardRunSpendProjectionArtifactDTO:
+    """
+    Records the priced savings a spend audit run projected.
+    """
+    return artifacts.create_spend_projection_artifact(team_id, run_id, projection)
 
 
 def list_run_artifacts(team_id: int, run_id: UUID) -> list[WizardRunArtifactDTO]:

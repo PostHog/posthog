@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonButton, LemonInput, LemonModal } from '@posthog/lemon-ui'
+import { LemonButton, LemonDialog, LemonInput, LemonModal } from '@posthog/lemon-ui'
 
 import { IconSlack } from 'lib/lemon-ui/icons'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -8,6 +8,17 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { CommentsLogicProps } from './commentsLogic'
 import { linkSlackThreadLogic } from './linkSlackThreadLogic'
 import { SlackDestinationPicker } from './SlackDestinationPicker'
+
+/** Asks before unlinking, because it removes the discussion and every reply written here. */
+export function confirmUnlinkSlackThread(unlink: () => void): void {
+    LemonDialog.open({
+        title: 'Unlink this Slack thread?',
+        description:
+            'This discussion and its replies are removed here and stop syncing. The thread stays in Slack, and you can link it again.',
+        primaryButton: { children: 'Unlink', status: 'danger', onClick: unlink },
+        secondaryButton: { children: 'Cancel' },
+    })
+}
 
 export function LinkSlackThreadModal(props: CommentsLogicProps): JSX.Element {
     const { isOpen, integrationId, url, error, isSubmitting } = useValues(linkSlackThreadLogic(props))
