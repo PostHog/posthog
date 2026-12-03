@@ -307,10 +307,11 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
         GithubAccess.NONE,
         "slack",
     )
-    # The PostHog reads reach only people the flag is on for.
+    # The PostHog reads reach only people the flag is on for, and their token holds only the scopes those reads need.
     assert ("activity-summary-get" in start.call_args.kwargs["prompt"]) == posthog_context
-    # Every run, flag on or off, holds the read-only posture; the MCP store proxy that serves the Slack MCP needs it.
-    assert context.posthog_mcp_scopes == "read_only"
+    assert context.posthog_mcp_scopes == (
+        ["project:read", "task:read", "feature_flag:read"] if posthog_context else "read_only"
+    )
     posts = bot.return_value.client.chat_postMessage.call_args_list
     if expected == "sent":
         assert retry == "already_sent" and start.call_count == 1 and len(posts) == 1
