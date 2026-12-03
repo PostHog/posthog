@@ -16,7 +16,7 @@ describe('Error tracking alert filters', () => {
         initKeaTests()
         render(<ErrorTrackingAlertFilters projectId="2" alert={null} />)
 
-        fireEvent.click(within(screen.getByRole('region', { name: 'Issue filters' })).getByText('Add filter'))
+        fireEvent.click(within(screen.getByLabelText('Issue filters')).getByText('Add filter'))
 
         expect(await screen.findByText('Issue severity')).toBeInTheDocument()
         for (const label of ['Issue name', 'Issue assignee', 'Issue first seen']) {
