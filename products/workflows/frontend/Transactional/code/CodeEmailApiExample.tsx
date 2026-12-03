@@ -33,8 +33,8 @@ export function CodeEmailApiExample({ templateKey }: { templateKey: string }): J
                 {codeShown ? (
                     <div id={codeId} className="flex flex-col gap-2">
                         <p className="m-0 text-sm text-secondary">
-                            Repeating a send with the same idempotency key and the same content within 7 days returns
-                            the first send's message ID instead of sending the email again.
+                            Repeating the same request with the same idempotency key within 7 days returns the first
+                            send's message ID instead of sending the email again.
                         </p>
                         <SendFromCodeSnippet from={null} templateKey={templateKey} surface="code_email" />
                     </div>

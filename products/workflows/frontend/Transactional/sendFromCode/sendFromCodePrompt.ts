@@ -37,7 +37,7 @@ export function sendFromCodePrompt({
         '',
         'Steps',
         key
-            ? '1. Find where our server code sends this email, or where it belongs if nothing sends it yet. If more than one place fits, ask me.'
+            ? '1. Find where our server code sends this email, or where it belongs if nothing sends it yet. If more than one place fits, ask me. If our code already sends it, keep everything that send passes, such as attachments or bcc, and ask me before you drop anything the SDK does not take.'
             : '1. Find the place in our server code where the first email belongs, such as right after sign-up or a password reset request. If more than one place fits, ask me.',
         `2. Install posthog-node@6 for Node.js or posthog~=8.0 for Python. For another language, follow ${DOCS_URL}`,
         '3. Create the PostHog client with the project token, the host and the secret key, then call emails.send with the following. Use the field names of the SDK, such as templateKey in Node.js and template_key in Python.',

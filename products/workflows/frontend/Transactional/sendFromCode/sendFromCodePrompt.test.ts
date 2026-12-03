@@ -25,6 +25,9 @@ describe('sendFromCodePrompt', () => {
         expect(prompt).toContain('Send the PostHog email with the template key "password-reset" from our server code.')
         expect(prompt).toContain('- the template key "password-reset", exactly as it is')
         expect(prompt).toContain(
+            'If our code already sends it, keep everything that send passes, such as attachments or bcc, and ask me before you drop anything the SDK does not take.'
+        )
+        expect(prompt).toContain(
             "If our code already sends this email with a from address, keep that address. Otherwise leave out the from address, so PostHog picks the project's sender."
         )
         expect(prompt).toContain(
