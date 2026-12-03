@@ -145,6 +145,8 @@ describe('resealAvailableJobs', () => {
             sealInvocation(parkedInvocation('$transactional_email'), new EncryptedFields(OLD_SEAL)),
             'available'
         )
+        // Keyed sends use UUIDv5 ids, which sort above every UUIDv7 id.
+        await insert({ ...parkedInvocation('$pageview'), id: '87a4673e-3a05-52a6-9f6d-385423b9a40a' }, 'available')
         let added = false
         const busyPool = {
             query: async (sql: string, params?: unknown[]) => {
@@ -158,6 +160,12 @@ describe('resealAvailableJobs', () => {
 
         const result = await resealAvailableJobs(busyPool, ROTATED, { batchSize: 1 })
 
-        expect(result.scanned).toBe(1)
+        expect(result.scanned).toBe(2)
+    })
+
+    it('refuses to run when a key ring has no key', async () => {
+        await expect(
+            resealAvailableJobs(pool, { sealedStateKeys: ' , ,', saltKeys: ROTATED.saltKeys })
+        ).rejects.toThrow('Both key rings need at least one key.')
     })
 })

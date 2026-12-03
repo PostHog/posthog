@@ -107,6 +107,9 @@ export async function resealAvailableJobs(
     { apply = false, batchSize = 500 }: { apply?: boolean; batchSize?: number } = {}
 ): Promise<ResealReport> {
     const rings = { sealed: ring(keys.sealedStateKeys), salt: ring(keys.saltKeys) }
+    if (!rings.sealed.length || !rings.salt.length) {
+        throw new Error('Both key rings need at least one key.')
+    }
     const report: ResealReport = {
         scanned: 0,
         changed: 0,
@@ -119,16 +122,16 @@ export async function resealAvailableJobs(
     const count = (into: Record<string, number>, labels: string[]): void =>
         labels.forEach((label) => (into[label] = (into[label] ?? 0) + 1))
 
-    // Workers seal newer jobs with the first keys already, and a busy queue would otherwise never let the scan end.
+    // Workers seal newer jobs with the first keys already. The bound is on `created` because keyed sends use UUIDv5
+    // ids, which do not sort by age, and a busy queue would otherwise never let the scan end.
+    const { rows: start } = await pool.query(`SELECT now() AS started`)
     let lastId = '00000000-0000-0000-0000-000000000000'
-    const { rows: newest } = await pool.query(`SELECT id FROM cyclotron_jobs ORDER BY id DESC LIMIT 1`)
-    const lastIdAtStart: string = newest[0]?.id ?? lastId
     for (;;) {
         const { rows } = await pool.query(
             `SELECT id, team_id, status, state FROM cyclotron_jobs
-             WHERE status IN ('available', 'running') AND state IS NOT NULL AND id > $1 AND id <= $3
+             WHERE status IN ('available', 'running') AND state IS NOT NULL AND id > $1 AND created <= $3
              ORDER BY id LIMIT $2`,
-            [lastId, batchSize, lastIdAtStart]
+            [lastId, batchSize, start[0].started]
         )
         for (const row of rows) {
             report.scanned++
@@ -177,8 +180,8 @@ export async function resealAvailableJobs(
 // Run with `node dist/cdp/services/cyclotron-v2/reseal-available-jobs.js [--apply]`.
 if (require.main === module) {
     const { CYCLOTRON_NODE_DATABASE_URL, CDP_SEALED_STATE_KEYS, ENCRYPTION_SALT_KEYS } = defaultConfig
-    if (!CYCLOTRON_NODE_DATABASE_URL || !CDP_SEALED_STATE_KEYS.trim() || !ENCRYPTION_SALT_KEYS.trim()) {
-        console.error('Set CYCLOTRON_NODE_DATABASE_URL, CDP_SEALED_STATE_KEYS and ENCRYPTION_SALT_KEYS.')
+    if (!CYCLOTRON_NODE_DATABASE_URL) {
+        console.error('Set CYCLOTRON_NODE_DATABASE_URL.')
         process.exit(1)
     }
     const pool = new Pool({ connectionString: CYCLOTRON_NODE_DATABASE_URL })
