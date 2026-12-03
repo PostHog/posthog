@@ -10,6 +10,17 @@ turbo-discover.js from that revision on the recorded inputs. When the output equ
 django_shards, run_legacy and selection, the case is `original`; otherwise it is `rebuilt` and lists the fields
 that differ.
 
+Recording runs the revision's code as the operator, so it records only reviewed revisions: those on the first-parent
+line of origin's master, which the recorder fetches into refs/postmono-record/master before each check. A commit that
+reached master only through a merge's second parent does not count. A run of any other revision, such as a PR's merge
+commit, is refused before the recorder checks it out. Read that revision's diff against its merge-base with master,
+then pass --trust-revision with its full SHA to record it.
+
+The revision's code runs with only the variables in PASSED_VARIABLES of the operator's environment. That keeps tokens
+held in environment variables, such as GITHUB_TOKEN, away from it, and nothing more. The code still runs as the
+operator with HOME set, so it can read the operator's files: gh's stored token, git credentials, ssh keys, and the
+socket of a running ssh agent. Trusting a revision trusts its code with the operator's account.
+
 The old side of the case is what the run started, job guards included: the product matrix when its jobs ran, and
 each Django variant that had a job. The new side's evidence comes from the same revision: Hoglint's answer as
 turbo-discover.js closed it, the selector artifact in PostMono's selector format, and the schema reach.
@@ -18,13 +29,14 @@ Needs the `depot` and `gh` CLIs, node, uv, and a turbo binary. The checkout is a
 Recorded cases are kept outside the repo; replay.py reads them with a second --cases.
 
     uv run --no-project tools/postmono-replay/record.py --workdir ~/.cache/postmono-record \\
-        --out <recorded runs> <depot-run-id> [...]
+        --out <recorded runs> [--trust-revision <sha> ...] <depot-run-id> [...]
 """
 
 import os
 import re
 import sys
 import json
+import stat
 import shutil
 import zipfile
 import argparse
@@ -39,6 +51,21 @@ WORKFLOW = "ci-backend.yml"
 DISCOVER = "turbo-discover.js"
 SELF_CHECK_FIELDS = ("matrix", "run_legacy", "run_legacy_reason", "django_shards", "selection")
 DURATION_FILES = (".test_durations", ".test_durations.core", ".test_durations.temporal", "events-schema-prune.json")
+# The files the recorder reads from each artifact. An archive with any other member is refused.
+ARTIFACT_MEMBERS = {"select-tests-output": ("selection.json",), "test-durations-plan": DURATION_FILES}
+MAX_MEMBER_BYTES = 512 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
+# A ref that only this tool writes. A short name such as origin/master can resolve to a tag or a local branch of the
+# same name, which any fetch from a fork remote can bring in.
+MASTER_REF = "refs/postmono-record/master"
+# The repo sets core.hooksPath to the relative .husky, which git reads from the worktree it runs in. With hooks on, a
+# git command in the checkout would run the revision's hooks.
+GIT = ("git", "-c", "core.hooksPath=/dev/null")
+# The only variables of the operator's environment that code from the checkout gets, so that it cannot read tokens
+# held in environment variables. It still runs as the operator, so files under HOME stay readable to it. LC_*
+# variables pass too.
+PASSED_VARIABLES = ("PATH", "HOME", "LANG", "TMPDIR")
 SCHEMA_TRIGGERS = ("frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py")
 LINKS_READER = REPO_ROOT / ".github" / "scripts" / "postmono_links.py"
 # The directories whose tracked symlinks turbo-discover.js follows (linksToChangedFiles).
@@ -109,6 +136,66 @@ class RecordError(Exception):
     pass
 
 
+def parse_json(text: str, source: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise RecordError(f"{source} is not JSON: {error}") from error
+
+
+def checkout_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key in PASSED_VARIABLES or key.startswith("LC_")}
+
+
+def pull_request_number(telemetry: dict[str, Any]) -> int | None:
+    """The PR number the discover log names. The log is output of the revision's own code, so its value is checked."""
+    number = telemetry.get("pr_number")
+    if number is None:
+        return None
+    if type(number) is not int:
+        raise RecordError(f"the discover log names {number!r} as the PR number, which is not a number")
+    return number
+
+
+def _unpack_checked_artifact(archive: Path, target: Path, allowed: tuple[str, ...]) -> None:
+    """Checks every member before it writes any, so a refused archive writes nothing.
+
+    The allowed names are plain file names, so no member can write outside the target.
+    """
+    with zipfile.ZipFile(archive) as bundle:
+        members = bundle.infolist()
+        names = [member.filename for member in members]
+        unexpected = sorted(set(names) - set(allowed))
+        if unexpected:
+            raise RecordError(f"{archive.name} holds {', '.join(unexpected)}, which the recorder does not read")
+        if len(set(names)) != len(names):
+            raise RecordError(f"{archive.name} holds a member twice")
+        for member in members:
+            # Zips from tools that record no file mode carry 0 here.
+            if stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG):
+                raise RecordError(f"the member {member.filename} of {archive.name} is not a regular file")
+            if member.file_size > MAX_MEMBER_BYTES:
+                raise RecordError(f"the member {member.filename} of {archive.name} is over {MAX_MEMBER_BYTES} bytes")
+        if sum(member.file_size for member in members) > MAX_ARTIFACT_BYTES:
+            raise RecordError(f"{archive.name} unpacks to more than {MAX_ARTIFACT_BYTES} bytes")
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True)
+        for member in members:
+            # zipfile reads no more than the member's declared size and then checks its CRC, so a member cannot
+            # write past the caps checked above.
+            with bundle.open(member) as source, (target / member.filename).open("xb") as written:
+                shutil.copyfileobj(source, written)
+
+
+def unpack_artifact(archive: Path, target: Path, allowed: tuple[str, ...]) -> None:
+    try:
+        _unpack_checked_artifact(archive, target, allowed)
+    except zipfile.BadZipFile as error:
+        # A member that fails its CRC check raises after the members before it are written.
+        shutil.rmtree(target, ignore_errors=True)
+        raise RecordError(f"{archive.name} is not a readable zip archive: {error}") from error
+
+
 @dataclass(frozen=True)
 class Job:
     job_id: str
@@ -123,14 +210,15 @@ class Job:
 class DepotRun:
     """One Depot CI run of the backend workflow: its jobs, the discover job's log and its artifacts."""
 
-    def __init__(self, run_id: str, created_at: str, jobs: list[Job]) -> None:
+    def __init__(self, run_id: str, created_at: str, sha: str, jobs: list[Job]) -> None:
         self.run_id = run_id
         self.created_at = created_at
+        self.sha = sha
         self.jobs = jobs
 
     @classmethod
     def fetch(cls, run_id: str) -> "DepotRun":
-        status = json.loads(run(["depot", "ci", "status", run_id, "-o", "json"]))
+        status = parse_json(run(["depot", "ci", "status", run_id, "-o", "json"]), f"Depot's status of run {run_id}")
         for workflow in status.get("workflows", []):
             if workflow.get("workflow_path") != WORKFLOW:
                 continue
@@ -138,8 +226,15 @@ class DepotRun:
                 Job(job["job_id"], job["job_key"], job.get("job_display_name", ""), job["status"])
                 for job in workflow["jobs"]
             ]
-            shown = json.loads(run(["depot", "ci", "run", "show", run_id, "-o", "json"]))
-            return cls(run_id, shown.get("created_at", ""), jobs)
+            shown = parse_json(
+                run(["depot", "ci", "run", "show", run_id, "-o", "json"]), f"Depot's record of run {run_id}"
+            )
+            # For a pull request run, `sha` is the merge commit the run tested and `head_sha` is the PR's head.
+            sha = shown.get("sha")
+            # The SHA goes into git commands as an argument, so a value such as `--upload-pack=...` must not pass.
+            if not isinstance(sha, str) or not FULL_SHA.fullmatch(sha):
+                raise RecordError(f"Depot's record of run {run_id} names {sha!r}, which is not a full commit SHA")
+            return cls(run_id, shown.get("created_at", ""), sha, jobs)
         raise RecordError(f"run {run_id} has no {WORKFLOW} workflow")
 
     def job(self, key: str) -> Job:
@@ -155,7 +250,10 @@ class DepotRun:
         return run(["depot", "ci", "logs", self.job(key).job_id])
 
     def download(self, name: str, directory: Path) -> Path | None:
-        listing = json.loads(run(["depot", "ci", "artifacts", "list", self.run_id, "-o", "json"]))
+        listing = parse_json(
+            run(["depot", "ci", "artifacts", "list", self.run_id, "-o", "json"]),
+            f"Depot's artifacts of run {self.run_id}",
+        )
         found = [item for item in listing.get("artifacts", []) if item["name"] == name]
         if not found:
             return None
@@ -164,8 +262,7 @@ class DepotRun:
         archive = directory / f"{name}.zip"
         archive.unlink(missing_ok=True)
         run(["depot", "ci", "artifacts", "download", newest["artifact_id"], "--output-file", str(archive)])
-        with zipfile.ZipFile(archive) as opened:
-            opened.extractall(directory / name)
+        unpack_artifact(archive, directory / name, ARTIFACT_MEMBERS[name])
         return directory / name
 
 
@@ -177,8 +274,18 @@ class DiscoverLog:
         results = [line[len("Result: ") :] for line in text.splitlines() if line.startswith("Result: ")]
         if not results:
             raise RecordError("the discover log has no Result line")
-        self.result: dict[str, Any] = json.loads(results[-1])
-        self.telemetry: dict[str, Any] = self.result["telemetry"]
+        result = parse_json(results[-1], "the discover log's Result line")
+        # The log is output of the revision's own code, so its shape is checked before any field is read.
+        if not isinstance(result, dict):
+            raise RecordError("the discover log's Result line is not a JSON object")
+        for key, kind in (("telemetry", dict), ("matrix", list), ("selection", dict)):
+            if not isinstance(result.get(key), kind):
+                raise RecordError(f"the discover log's Result line has no {key} {kind.__name__}")
+        for key in ("sha", "event_type"):
+            if not isinstance(result["telemetry"].get(key), str):
+                raise RecordError(f"the discover log's telemetry has no {key} string")
+        self.result: dict[str, Any] = result
+        self.telemetry: dict[str, Any] = result["telemetry"]
 
     def dropped(self, label: str) -> list[str]:
         """The names a `<label>: a,b — dropped N product(s)` line lists."""
@@ -203,7 +310,7 @@ class PullRequestLabels:
         """The labels the PR carried at `when`, replayed from its timeline."""
         pages = run(["gh", "api", "--paginate", "--slurp", f"repos/{REPO}/issues/{number}/timeline"])
         labels: set[str] = set()
-        for page in json.loads(pages):
+        for page in parse_json(pages, f"the timeline of PR #{number}"):
             for event in page:
                 if event.get("created_at", "") > when or event.get("event") not in ("labeled", "unlabeled"):
                     continue
@@ -218,33 +325,68 @@ class PullRequestLabels:
 class Checkout:
     """A detached worktree of this repo at the run's merge commit, reused across runs."""
 
-    def __init__(self, workdir: Path) -> None:
+    def __init__(self, workdir: Path, repo_root: Path = REPO_ROOT) -> None:
         self.path = workdir / "wt"
+        self.repo_root = repo_root
+
+    def is_on_master(self, sha: str) -> bool:
+        """Whether the revision is on master's first-parent line, the commits that landed on master one by one."""
+        run([*GIT, "fetch", "--no-tags", "origin", f"+refs/heads/master:{MASTER_REF}"], cwd=self.repo_root)
+        first_parents = run([*GIT, "rev-list", "--first-parent", MASTER_REF, "--"], cwd=self.repo_root)
+        return sha in first_parents.split()
+
+    def _refuse_foreign_worktree(self) -> None:
+        """Refuses a path that is not the top of its own worktree.
+
+        Without that, git would find an enclosing repo, and the forced checkout and clean would run on that repo.
+        """
+        shown = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], cwd=self.path, capture_output=True, text=True)
+        if shown.returncode != 0 or Path(shown.stdout.strip()).resolve() != self.path.resolve():
+            raise RecordError(f"{self.path} is not a worktree of its own, so the recorder does not reuse it")
+
+    def _remove_node_modules(self) -> None:
+        """Removes a node_modules that the revision commits, as a directory or as a symlink.
+
+        turbo-discover.js runs ./node_modules/.bin/turbo when the tree holds one. CI runs the turbo on PATH, as the
+        reproduction does without this directory. Any failure stops the run, so a turbo the revision brings never runs.
+        """
+        node_modules = self.path / "node_modules"
+        if node_modules.is_symlink():
+            node_modules.unlink()
+        elif node_modules.exists():
+            shutil.rmtree(node_modules)
 
     def at(self, sha: str) -> None:
         # Fetching by SHA without --depth: a depth would mark the shared object store shallow for every worktree.
-        run(["git", "fetch", "--no-tags", "origin", sha], cwd=REPO_ROOT)
+        run([*GIT, "fetch", "--no-tags", "origin", sha], cwd=self.repo_root)
         if not self.path.exists():
-            run(["git", "worktree", "add", "--detach", str(self.path), sha], cwd=REPO_ROOT)
+            run([*GIT, "worktree", "add", "--detach", str(self.path), sha], cwd=self.repo_root)
         else:
-            run(["git", "checkout", "--force", "--detach", sha], cwd=self.path)
+            self._refuse_foreign_worktree()
+            run([*GIT, "checkout", "--force", "--detach", sha], cwd=self.path)
+        # An earlier run leaves untracked and ignored files behind, such as a .venv that uv runs or a node_modules.
+        run([*GIT, "clean", "-ffdx"], cwd=self.path)
+        self._remove_node_modules()
         for name in DURATION_FILES:
-            (self.path / name).unlink(missing_ok=True)
+            path = self.path / name
+            if path.is_dir() and not path.is_symlink():
+                raise RecordError(f"the revision commits {name} as a directory, where the recorder writes a file")
+            path.unlink(missing_ok=True)
 
     def diff(self, base: str, head: str) -> list[str]:
-        output = run(["git", "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
+        output = run([*GIT, "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
         fields = [item for item in output.split("\0") if item]
         return [f"{status}\t{file}" for status, file in zip(fields[0::2], fields[1::2])]
 
     def units(self) -> list[str]:
-        output = run(["git", "ls-tree", "-d", "--name-only", "HEAD", "products/"], cwd=self.path)
+        output = run([*GIT, "ls-tree", "-d", "--name-only", "HEAD", "products/"], cwd=self.path)
         return sorted(Path(line).name for line in output.splitlines())
 
     def package_dirs(self) -> dict[str, str]:
         """Turbo's dashed product names, mapped to their directory under products/."""
         names: dict[str, str] = {}
         for manifest in sorted((self.path / "products").glob("*/package.json")):
-            name = json.loads(manifest.read_text()).get("name", "")
+            name = parse_json(manifest.read_text(), str(manifest.relative_to(self.path))).get("name", "")
             if name.startswith(PRODUCT_PACKAGE_PREFIX):
                 names[name[len(PRODUCT_PACKAGE_PREFIX) :]] = manifest.parent.name
         return names
@@ -255,10 +397,13 @@ class RunFacts:
 
     def __init__(self, depot: DepotRun, discover: DiscoverLog, changes: ChangesLog, labels: list[str]) -> None:
         telemetry = discover.telemetry
+        # The log is the output of the PR's own turbo-discover.js, so only Depot's record names the commit to check out.
+        if telemetry["sha"] != depot.sha:
+            raise RecordError(f"the discover log names commit {telemetry['sha']}, but Depot's run tested {depot.sha}")
         self.event = telemetry["event_type"]
-        self.sha = telemetry["sha"]
+        self.sha = depot.sha
         self.branch = telemetry.get("branch") or ""
-        self.pr = telemetry.get("pr_number")
+        self.pr = pull_request_number(telemetry)
         self.draft = bool(telemetry.get("pr_draft"))
         self.merge_queue = bool(telemetry.get("merge_queue"))
         self.labels = labels
@@ -329,12 +474,13 @@ class Reproduction:
         shim.chmod(0o755)
         (self.workdir / "fixed-date.js").write_text(FIXED_DATE)
 
-    def _env(self, facts: RunFacts, selection: Path | None) -> dict[str, str]:
+    def environment(self, facts: RunFacts, selection: Path | None) -> dict[str, str]:
+        self.capture.mkdir(parents=True, exist_ok=True)
         event_file = self.capture / "event.json"
         event_file.write_text(
             json.dumps({"pull_request": {"number": facts.pr, "draft": facts.draft}} if facts.pr else {})
         )
-        env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+        env = checkout_env()
         env.update(
             {
                 "PATH": f"{self.shims}:{env['PATH']}",
@@ -369,8 +515,8 @@ class Reproduction:
                 if (durations / name).exists():
                     shutil.copy(durations / name, self.checkout.path / name)
         command = ["nice", "-n", "10", "node", "-r", str(self.workdir / "fixed-date.js"), f".github/scripts/{DISCOVER}"]
-        output = run(command, cwd=self.checkout.path, env=self._env(facts, selection))
-        return json.loads(output)
+        output = run(command, cwd=self.checkout.path, env=self.environment(facts, selection))
+        return parse_json(output, f"the output of the revision's {DISCOVER}")
 
     def hoglint_answer(self) -> HoglintAnswer:
         """Hoglint's answer from the reproduction, or from a run of its own when turbo-discover.js needed none."""
@@ -378,9 +524,8 @@ class Reproduction:
         if not (watched.exists() and imports.exists()):
             if not (self.checkout.path / ".github/scripts/hoglint_run.py").exists():
                 raise RecordError("the revision predates hoglint_run.py, so it has no Hoglint answer to record")
-            env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
             command = ["uv", "run", "--no-project", ".github/scripts/hoglint_run.py", "watched", "--level", "isolated"]
-            run([*command, "--out", str(watched), "--map", str(imports)], cwd=self.checkout.path, env=env)
+            run([*command, "--out", str(watched), "--map", str(imports)], cwd=self.checkout.path, env=checkout_env())
         return HoglintAnswer(watched=watched, imports=imports)
 
 
@@ -423,8 +568,9 @@ class EvidenceBuilder:
         A watched path at a link makes a change to the link's target a contract change, so the trim keeps it.
         """
         kept = set(changed) | linked_paths(links, changed)
-        output = run(["node", "-e", GRAPH_SCRIPT, str(watched_file), str(map_file)], cwd=self.checkout.path)
-        answer = json.loads(output)
+        command = ["node", "-e", GRAPH_SCRIPT, str(watched_file), str(map_file)]
+        output = run(command, cwd=self.checkout.path, env=checkout_env())
+        answer = parse_json(output, "the revision's graph of Hoglint's answer")
         isolated = set(answer["isolated"])
         units = {
             unit: {"isolated": unit in isolated, "watched": sorted(set(files) & kept)}
@@ -479,11 +625,15 @@ class EvidenceBuilder:
         """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches."""
         out = self.checkout.path.parent / "links.json"
         command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--out", str(out)]
-        run([*command, *(f"--under={directory}" for directory in LINKED_DIRECTORIES)], cwd=self.checkout.path)
-        return trim_links(json.loads(out.read_text()), changed)
+        arguments = [*command, *(f"--under={directory}" for directory in LINKED_DIRECTORIES)]
+        # The reader is this repo's own script. `uv run` reads .python-version and .venv from its working directory,
+        # so it starts here and not in the checkout.
+        run(arguments, cwd=REPO_ROOT, env=checkout_env())
+        return trim_links(parse_json(out.read_text(), "the links reader's output"), changed)
 
     def schema_reach(self, base: str) -> dict[str, Any]:
-        impact = json.loads(run(["node", "-e", SCHEMA_SCRIPT, base], cwd=self.checkout.path))
+        output = run(["node", "-e", SCHEMA_SCRIPT, base], cwd=self.checkout.path, env=checkout_env())
+        impact = parse_json(output, "the revision's schema impact")
         if impact["kind"] == "fallback":
             return {"format": 1, "complete": False, "targets": []}
         products = [*impact.get("affectedProducts", []), *impact.get("wildcardProducts", [])]
@@ -543,26 +693,43 @@ class OldSide:
         return old
 
 
+def refuse_untrusted_revision(checkout: Checkout, sha: str, trusted_revisions: list[str]) -> None:
+    if sha in trusted_revisions:
+        return
+    if checkout.is_on_master(sha):
+        return
+    raise RecordError(
+        f"revision {sha} is not on the first-parent line of {MASTER_REF}, origin's master as just fetched, and "
+        f"recording it runs its code as you. Read its diff with `git fetch origin {sha} && "
+        f"git diff $(git merge-base {MASTER_REF} {sha}) {sha}`, then pass --trust-revision {sha} to record it"
+    )
+
+
 class Recorder:
-    def __init__(self, workdir: Path, out: Path) -> None:
+    def __init__(self, workdir: Path, out: Path, trusted_revisions: list[str], repo_root: Path = REPO_ROOT) -> None:
         self.workdir = workdir
         self.out = out
-        self.checkout = Checkout(workdir)
+        self.trusted_revisions = trusted_revisions
+        self.checkout = Checkout(workdir, repo_root)
         self.reproduction = Reproduction(workdir, self.checkout)
 
     def record(self, run_id: str) -> Path:
         depot = DepotRun.fetch(run_id)
         discover = DiscoverLog(depot.log("turbo-discover"))
         changes = ChangesLog(depot.log("changes"))
-        telemetry = discover.telemetry
-        labels = PullRequestLabels().at(telemetry["pr_number"], depot.created_at) if telemetry.get("pr_number") else []
+        pr = pull_request_number(discover.telemetry)
+        refuse_untrusted_revision(self.checkout, depot.sha, self.trusted_revisions)
+        self.checkout.at(depot.sha)
+
+        labels = PullRequestLabels().at(pr, depot.created_at) if pr else []
         facts = RunFacts(depot, discover, changes, labels)
         artifacts = self.workdir / "artifacts" / run_id
         selection_dir = depot.download("select-tests-output", artifacts)
         durations = depot.download("test-durations-plan", artifacts)
         selection_file = selection_dir / "selection.json" if selection_dir else None
+        if selection_file is not None and not selection_file.is_file():
+            raise RecordError(f"the select-tests-output artifact of run {run_id} holds no selection.json")
 
-        self.checkout.at(facts.sha)
         reproduced = self.reproduction.run(facts, selection_file, durations)
         differs = [field for field in SELF_CHECK_FIELDS if reproduced.get(field) != discover.result.get(field)]
 
@@ -575,7 +742,7 @@ class Recorder:
         files: dict[str, Any] = {
             "hoglint-evidence.json": evidence.graph(hoglint.watched, hoglint.imports, changed, links)
         }
-        selection = json.loads(selection_file.read_text()) if selection_file else None
+        selection = parse_json(selection_file.read_text(), "selection.json") if selection_file else None
         selector = evidence.selector(selection, changed, kill_switch=facts.kill_switch)
         if selector is not None:
             files["selection.postmono.json"] = selector
@@ -630,13 +797,28 @@ class Recorder:
         return f"Recorded {stage} run of {subject}: Django {reason}, selection mode {mode}."
 
 
+def full_sha(value: str) -> str:
+    """Refuses a short or upper-case SHA, which would never equal the full SHA that Depot names."""
+    if not FULL_SHA.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a full lower-case commit SHA")
+    return value
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("runs", nargs="+", help="Depot CI run ids of the backend workflow")
     parser.add_argument("--workdir", type=Path, required=True, help="holds the worktree, shims and downloads")
     parser.add_argument("--out", type=Path, required=True, help="the directory the case files go to")
+    parser.add_argument(
+        "--trust-revision",
+        action="append",
+        default=[],
+        type=full_sha,
+        metavar="SHA",
+        help="record this revision although it is not on origin/master; read its diff first. Repeat for more",
+    )
     args = parser.parse_args()
-    recorder = Recorder(args.workdir.expanduser().resolve(), args.out)
+    recorder = Recorder(args.workdir.expanduser().resolve(), args.out, args.trust_revision)
     failed = False
     for run_id in args.runs:
         try:
