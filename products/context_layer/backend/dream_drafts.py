@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from django.db.models import Count, Func, IntegerField, Sum
+from django.db.models import Count, F, Func, IntegerField, Sum
 from django.utils import timezone
 
 from products.context_layer.backend import pages, repo_lint, store
@@ -59,15 +59,12 @@ def _assert_may_stage(organization_id: uuid.UUID | str, path: str, *, deleting: 
         )
 
 
-class _OctetLength(Func):
-    function = "octet_length"
-    output_field = IntegerField()
-
-
 def _assert_draft_fits(organization_id: uuid.UUID | str, task_id: uuid.UUID, path: str, content: str | None) -> None:
     """Bound the draft by the wiki's own limits, so a runaway dream cannot grow it before publish refuses it."""
     others = DreamDraftPage.objects.filter(organization_id=organization_id, task_id=task_id).exclude(path=path)
-    totals = others.aggregate(pages=Count("id"), size=Sum(_OctetLength("content")))
+    totals = others.aggregate(
+        pages=Count("id"), size=Sum(Func(F("content"), function="octet_length", output_field=IntegerField()))
+    )
     if totals["pages"] + 1 > repo_lint.MAX_FILE_COUNT:
         raise pages.InvalidPagePathError(f"a dream can stage at most {repo_lint.MAX_FILE_COUNT} pages")
     size = (totals["size"] or 0) + len((content or "").encode("utf-8"))
