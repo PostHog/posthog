@@ -264,15 +264,7 @@ function process(event: PluginEvent, next: () => void): void {
     if (props['ai.prompt.messages'] !== undefined && props['gen_ai.input.messages'] === undefined) {
         props['gen_ai.input.messages'] = props['ai.prompt.messages']
     } else if (props['ai.prompt'] !== undefined && props['gen_ai.input.messages'] === undefined) {
-        let prompt = props['ai.prompt']
-        if (typeof prompt === 'string') {
-            try {
-                prompt = parseJSON(prompt)
-            } catch {
-                // Keep original string
-            }
-        }
-        const messages = promptToMessages(prompt)
+        const messages = promptToMessages(parseTelemetryValue(props['ai.prompt']))
         if (messages) {
             props['gen_ai.input.messages'] = messages
         }
@@ -295,16 +287,7 @@ function process(event: PluginEvent, next: () => void): void {
     if (props['ai.prompt.tools'] !== undefined && props['gen_ai.tool.definitions'] === undefined) {
         const tools = props['ai.prompt.tools']
         if (Array.isArray(tools)) {
-            props['gen_ai.tool.definitions'] = tools.map((tool) => {
-                if (typeof tool !== 'string') {
-                    return tool
-                }
-                try {
-                    return parseJSON(tool)
-                } catch {
-                    return tool
-                }
-            })
+            props['gen_ai.tool.definitions'] = tools.map(parseTelemetryValue)
         }
     }
 
@@ -348,26 +331,10 @@ function process(event: PluginEvent, next: () => void): void {
             props['$ai_span_name'] = props['ai.toolCall.name']
         }
         if (props['ai.toolCall.args'] !== undefined) {
-            let args = props['ai.toolCall.args']
-            if (typeof args === 'string') {
-                try {
-                    args = parseJSON(args)
-                } catch {
-                    // Keep original string
-                }
-            }
-            props['$ai_input_state'] = args
+            props['$ai_input_state'] = parseTelemetryValue(props['ai.toolCall.args'])
         }
         if (props['ai.toolCall.result'] !== undefined) {
-            let result = props['ai.toolCall.result']
-            if (typeof result === 'string') {
-                try {
-                    result = parseJSON(result)
-                } catch {
-                    // Keep original string
-                }
-            }
-            props['$ai_output_state'] = result
+            props['$ai_output_state'] = parseTelemetryValue(props['ai.toolCall.result'])
         }
 
         delete props['ai.toolCall.name']

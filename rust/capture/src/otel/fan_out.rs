@@ -137,7 +137,7 @@ pub fn expand_into_events(
         .map(|ss| ss.spans.len())
         .sum();
     let mut events = Vec::with_capacity(total_spans.min(super::MAX_SPANS_PER_REQUEST));
-    let mut event_spans: Vec<&Span> = Vec::with_capacity(events.capacity());
+    let mut embedding_spans: Vec<(usize, &Span)> = Vec::new();
 
     for rs in &request.resource_spans {
         let resource_attrs = rs
@@ -208,18 +208,20 @@ pub fn expand_into_events(
 
                 let timestamp = nanos_to_datetime(span.start_time_unix_nano);
 
+                if event_name == AI_EMBEDDING_EVENT {
+                    embedding_spans.push((events.len(), span));
+                }
                 events.push(SpanEvent {
                     event_name: event_name.to_string(),
                     distinct_id,
                     properties: Value::Object(properties),
                     timestamp,
                 });
-                event_spans.push(span);
             }
         }
     }
 
-    demote_embedding_parents(&mut events, &event_spans);
+    demote_embedding_parents(&mut events, &embedding_spans);
     events
 }
 
@@ -229,22 +231,17 @@ pub fn expand_into_events(
 /// the same `gen_ai.operation.name` as the request span under it. A child
 /// exported in a different request is not seen here, so its parent keeps
 /// `$ai_embedding`.
-fn demote_embedding_parents(events: &mut [SpanEvent], event_spans: &[&Span]) {
-    let embedding_parents: HashSet<(&[u8], &[u8])> = events
+fn demote_embedding_parents(events: &mut [SpanEvent], embedding_spans: &[(usize, &Span)]) {
+    let embedding_parents: HashSet<(&[u8], &[u8])> = embedding_spans
         .iter()
-        .zip(event_spans)
-        .filter(|(event, span)| {
-            event.event_name == AI_EMBEDDING_EVENT && !span.parent_span_id.is_empty()
-        })
+        .filter(|(_, span)| !span.parent_span_id.is_empty())
         .map(|(_, span)| (span.trace_id.as_slice(), span.parent_span_id.as_slice()))
         .collect();
-    if embedding_parents.is_empty() {
-        return;
-    }
-    for (event, span) in events.iter_mut().zip(event_spans) {
-        if event.event_name == AI_EMBEDDING_EVENT
-            && embedding_parents.contains(&(span.trace_id.as_slice(), span.span_id.as_slice()))
-        {
+    for (index, span) in embedding_spans {
+        if !embedding_parents.contains(&(span.trace_id.as_slice(), span.span_id.as_slice())) {
+            continue;
+        }
+        if let Some(event) = events.get_mut(*index) {
             event.event_name = AI_SPAN_EVENT.to_string();
         }
     }
