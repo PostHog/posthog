@@ -76,8 +76,7 @@ describe('HogFlowManager', () => {
         expect(items.map((item) => item.team_id)).toEqual([teamId1, teamId1])
 
         expect(
-            // The manager's queries are unordered, so sort before snapshotting. forSnapshot rewrites
-            // its input in place, so it gets a copy and the cached flows keep their ids.
+            // The manager's queries are unordered, so sort before snapshotting.
             forSnapshot(
                 structuredClone(items).sort((a, b) => a.name.localeCompare(b.name)),
                 {
@@ -108,7 +107,6 @@ describe('HogFlowManager', () => {
             id: hogFlows[0].id,
             name: 'Test Hog Flow team 1 updated',
         })
-        // A reload reads the row again even when the row looks unchanged
         const reloadedFlow = items.find((item) => item.id === hogFlows[1].id)
         expect(reloadedFlow).toEqual(unchangedFlow)
         expect(reloadedFlow).not.toBe(unchangedFlow)
@@ -124,8 +122,7 @@ describe('HogFlowManager', () => {
                 const unchangedFlow = items.find((item) => item.id === hogFlows[1].id)
                 expect(unchangedFlow).toBeDefined()
 
-                // Edit WITHOUT dispatching the reload notification - the missed-publish case. The
-                // edit moves neither version nor updated_at, as a queryset update or a backfill can.
+                // Edit WITHOUT dispatching the reload notification - the missed-publish case
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
                     `UPDATE posthog_hogflow SET name='Renamed without notification' WHERE id = $1`,
