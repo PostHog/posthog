@@ -12,7 +12,7 @@ from posthog.api.capture import capture_batch_internal
 from posthog.api.integration_push_tokens import DEVICE_SUBSCRIPTION_PREFIX
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
-from posthog.models.integration import Integration
+from posthog.integrations import CrossTeamFilter, IntegrationManager
 from posthog.models.person.util import get_persons_by_uuids
 from posthog.models.team import Team
 from posthog.redis import get_client
@@ -57,7 +57,10 @@ class Command(BaseCommand):
             [options["team_id"]]
             if options["team_id"]
             else sorted(
-                set(Integration.objects.filter(kind__in=["apns", "firebase"]).values_list("team_id", flat=True))
+                {
+                    row.team_id
+                    for row in IntegrationManager.kinds("apns", "firebase").list_across_teams(CrossTeamFilter())
+                }
             )
         )
 
