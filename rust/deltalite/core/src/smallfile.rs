@@ -36,9 +36,10 @@ pub(crate) struct SmallFile {
     bytes: Bytes,
 }
 
-/// Whether a file of `size` bytes is read in one request, given the footer read size.
-pub(crate) fn reads_whole(size: u64, footer_hint: u64) -> bool {
-    size > 0 && size <= footer_hint && crate::limits::env_switch(SMALL_FILE_SINGLE_GET_ENV)
+/// Whether a file of `size` bytes is read in one request, given the largest size the
+/// reader reads whole (the footer read size, or more for a reader of every column).
+pub(crate) fn reads_whole(size: u64, max_bytes: u64) -> bool {
+    size > 0 && size <= max_bytes && crate::limits::env_switch(SMALL_FILE_SINGLE_GET_ENV)
 }
 
 /// Read all of `path` in one request. `size` is the size that the Delta log records;

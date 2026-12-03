@@ -4,13 +4,7 @@ import time
 import asyncio
 
 import structlog
-from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
-
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
-from posthog.session_recordings.recordings.recording_api_client import recording_api_client
-from posthog.session_recordings.session_recording_v2_service import RecordingBlock, list_blocks_async
 
 from products.replay_vision.backend.temporal.network_capture import NetworkCollector, SessionNetworkPayload
 from products.replay_vision.backend.temporal.state import (
@@ -19,6 +13,10 @@ from products.replay_vision.backend.temporal.state import (
     store_data_in_redis,
 )
 from products.replay_vision.backend.temporal.types import FetchSessionNetworkInputs
+from products.session_replay.backend.facade.api import list_recording_blocks
+from products.session_replay.backend.facade.contracts import RecordingBlock
+from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
+from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 
 logger = structlog.get_logger(__name__)
 
@@ -88,9 +86,8 @@ async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
 
 
 async def _load_payload(team_id: int, session_id: str) -> SessionNetworkPayload:
-    recording = await sync_to_async(_build_recording)(team_id, session_id)
     try:
-        blocks = await list_blocks_async(recording)
+        blocks = await list_recording_blocks(team_id, session_id)
     except RecordingDeletedError:
         # A deleted recording has no network data to read, and retrying cannot bring it back.
         return SessionNetworkPayload()
@@ -110,11 +107,6 @@ async def _load_payload(team_id: int, session_id: str) -> SessionNetworkPayload:
         return SessionNetworkPayload(partial=True)
 
     return await _collect(blocks, session_id=session_id, team_id=team_id)
-
-
-def _build_recording(team_id: int, session_id: str) -> SessionRecording:
-    """The block listing keys off `session_id` and `team_id` only, so an unsaved instance is enough."""
-    return SessionRecording(session_id=session_id, team_id=team_id)
 
 
 def _next_batch(blocks: list[RecordingBlock], start: int) -> list[RecordingBlock]:

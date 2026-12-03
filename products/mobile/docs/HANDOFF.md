@@ -145,7 +145,7 @@ Tapping the action bar's agent status card opens that task's chat sheet, passing
 the displayed run id when available. It sends `mobile_report_action_pressed` with `action: task_chat`,
 `from` (`status_card`, `decided_card`, or `pr_card` for "View task activity") and `run_status`. The round
 Chat button sends it with `action: chat`. A claim without a task id cannot open a task chat yet. The
-round Chat button beside the Reassign / Resolve / Dismiss pill starts a new conversation with the report attached.
+round Chat button beside the report actions menu starts a new conversation with the report attached.
 The streamed command beneath the status title stays on one line and truncates at the end.
 
 ## Stream handling
@@ -273,6 +273,27 @@ Execution, attention and pull requests are independent footer state. A failed or
 keeps its known PR available, alongside its run outcome and task-chat entry point. A completed
 turn with no outstanding request is idle; continuation happens in task chat. A connection failure
 shows reconnecting or unavailable, rather than claiming work is running or stopped.
+
+## Agent actions
+
+The report footer shows one suggested action beside a report actions menu and Chat. Available PR actions
+come first. With no PR, the first suggested prompt is the button. It uses a neutral fill when the separate
+hand-off button is visible. The menu includes the other available actions and prompts, Reassign, Resolve
+and Dismiss. With no suggestion, a labeled Report actions button opens the menu. A pending decision
+takes priority over suggestions.
+
+The server lists available agent actions at `GET signals/reports/{id}/actions/` (`inbox:read`). Tapping one
+opens an editable message. **Send message** asks for AI approval, calls
+`POST signals/reports/{id}/actions/run/` (`inbox:write`, `task:write`), then opens the new task's chat.
+Suggested prompts send the confirmed text as an `ask` request. Edited PR requests keep their action and its server-side gates.
+The run works in the background: when it needs a decision, it stops and writes a note to the report.
+A request that fails to create a task keeps the sheet open with the server's reason. If the task was created but
+its run could not start, the app opens that task for recovery in chat.
+Demo mode reads `src/demo/reportActions.ts` and adds a line to the report's activity instead of starting a run.
+
+Tracking: `mobile_report_action_pressed` with `action: ai_action` and `kind`, then
+`mobile_report_ai_action_started` (`kind`, `task_id`, `run_id`) or `mobile_report_ai_action_failed`
+(`kind`, `reason`: the server's error code or the request failure kind). Never the request text.
 
 ## What is not possible
 

@@ -83,7 +83,6 @@ function MCPAnalyticsSetupDoorStep(): JSX.Element {
             stepKey={OnboardingStepKey.INSTALL}
             continueText="Go to dashboard"
             hideTitle
-            fullWidth
         >
             {status !== 'loading' && status !== 'has-data' ? (
                 <ProductEmptyState

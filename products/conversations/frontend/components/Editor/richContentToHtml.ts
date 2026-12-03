@@ -5,7 +5,7 @@ import { RichContentNodeMention } from 'lib/components/RichContentEditor/RichCon
 import { RichContentNodeType } from 'lib/components/RichContentEditor/types'
 
 import { isRenderableRichContent } from './isRenderableRichContent'
-import { SUPPORT_PREVIEW_EXTENSIONS } from './SupportEditor'
+import { SUPPORT_PREVIEW_EXTENSIONS } from './supportEditorExtensions'
 
 /**
  * A mention normally shows a member's name through a React node view, which never runs during

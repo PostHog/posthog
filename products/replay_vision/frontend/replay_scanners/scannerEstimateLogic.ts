@@ -21,7 +21,7 @@ import { urls } from 'scenes/urls'
 
 import { visionScannersEstimateCreate } from '../generated/api'
 import type { DraftScannerResponseApi, EstimateResponseApi } from '../generated/api.schemas'
-import { type ExperimentScannerContext, scannerExperimentScope } from './experimentTargeting'
+import { type ExperimentScannerContext, scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { ReplayScannerLogicProps, replayScannerLogic } from './replayScannerLogic'
 import { type GoalDraftRequest, scannerWizardLogic } from './scannerWizardLogic'
 import { MAX_CREDIT_LIMIT, OBSERVATION_CREDITS_BY_MODEL, ScannerFormValues } from './types'
@@ -290,7 +290,8 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
             }
             const version = values.estimateRequestVersion
             try {
-                const scope = scannerExperimentScope(scanner)
+                // Under the flag the scope holds the live edit, not the older column.
+                const scope = scannerExperimentScope(scanner, scannerScopeEnabled())
                 const isExperimentType = scanner.scanner_type === 'experiment'
                 const context = values.experimentContext
                 const waitsForLaunch = context?.experiment.id === scope?.experimentId && !context?.experiment.start_date
@@ -305,9 +306,13 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
                     // Sent alongside the query so the preview counts the same exposed-person
                     // population the scan will, instead of every eligible session. The API
                     // refuses a request that sends both fields.
-                    experiment_targeting: isExperimentType ? null : (scanner.experiment_targeting ?? null),
+                    // On the scope, not the type: a scanner of any answer format can carry one, and
+                    // sending its targeting instead would count every matching session rather than
+                    // the experiment's participants.
+                    experiment_targeting:
+                        isExperimentType || scanner.scope ? null : (scanner.experiment_targeting ?? null),
                     experiment:
-                        isExperimentType && scope
+                        (isExperimentType || scanner.scope) && scope
                             ? { experiment_id: scope.experimentId, variants: scope.variants }
                             : null,
                     sampling_rate: scanner.sampling_rate,

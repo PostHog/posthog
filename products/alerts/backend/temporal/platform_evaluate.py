@@ -83,6 +83,7 @@ with workflow.unsafe.imports_passed_through():
         DELIVERY_EXECUTION_TIMEOUT,
         source_evaluation_timeout,
         start_deliveries,
+        wait_for_start_offset,
     )
 
 PLAN_START_TO_CLOSE = dt.timedelta(seconds=10)
@@ -546,6 +547,9 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        # Before the expiry, because the dispatcher extended this run's timeout by the offset and
+        # the slot expiry has to end with the run.
+        await wait_for_start_offset(inputs)
         # From the workflow's clock, so a retried plan reuses the expiry and gets its slots back. A
         # check releases its slot only while the slot still carries this expiry.
         expires_at = (workflow.now() + source_evaluation_timeout(SourceKind.INSIGHT)).timestamp()

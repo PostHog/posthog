@@ -74,7 +74,6 @@ export enum PluginServerMode {
     cdp_rerun_worker = 'cdp-rerun-worker',
     cdp_dlq_replay = 'cdp-dlq-replay',
     recording_api = 'recording-api',
-    ingestion_v2_combined = 'ingestion-v2-combined',
     ingestion_traces = 'ingestion-traces',
     cdp_hogflow_scheduler = 'cdp-hogflow-scheduler',
     ingestion_api = 'ingestion-api',
@@ -128,13 +127,6 @@ export type CommonConfig = BaseServerConfig & {
 
     // PersonHog gRPC
     PERSONHOG_ENABLED: boolean
-    /**
-     * Which world the ingestion persons store writes: 'pg' (default),
-     * 'personhog', or 'shadow' (pg authoritative, personhog best-effort).
-     * Until the merge saga lands, merge events fail loudly in personhog
-     * mode, so it is only safe for traffic that produces none.
-     */
-    PERSONS_STORE_MODE: string
     /** Host and port of the personhog identity server. */
     PERSONHOG_IDENTITY_ADDR: string
     PERSONHOG_ADDR: string
@@ -429,7 +421,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_ENABLED: false,
         PERSONHOG_ADDR: '',
         PERSONHOG_LEADER_ADDR: '',
-        PERSONS_STORE_MODE: 'pg',
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
