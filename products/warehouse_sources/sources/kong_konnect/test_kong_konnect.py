@@ -20,6 +20,7 @@ from products.warehouse_sources.sources.kong_konnect.kong_konnect import (
     get_lookup_rows,
     validate_credentials,
 )
+from products.warehouse_sources.sources.kong_konnect.settings import KONG_KONNECT_ENDPOINTS
 from products.warehouse_sources.sources.kong_konnect.source import KongKonnectSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -414,6 +415,7 @@ class TestLookupRows:
                 "scorecard_id",
                 "https://us.api.konghq.com/v1/scorecards",
                 "https://us.api.konghq.com/v1/scorecards/{id}/catalog-services",
+                ["name", "name", "name"],
             ),
             (
                 "page_number_child_on_v2",
@@ -421,11 +423,34 @@ class TestLookupRows:
                 "api_product_id",
                 "https://us.api.konghq.com/v2/api-products",
                 "https://us.api.konghq.com/v2/api-products/{id}/product-versions",
+                ["name", "name", "name"],
+            ),
+            (
+                "page_number_child_on_v3",
+                "portal_applications",
+                "portal_id",
+                "https://us.api.konghq.com/v3/portals",
+                "https://us.api.konghq.com/v3/portals/{id}/applications",
+                ["created_at", "created_at", "created_at"],
+            ),
+            (
+                "unsorted_child_of_sorted_parent",
+                "portal_teams",
+                "portal_id",
+                "https://us.api.konghq.com/v3/portals",
+                "https://us.api.konghq.com/v3/portals/{id}/teams",
+                ["created_at", None, None],
             ),
         ]
     )
     def test_page_number_children_fan_out_over_parents(
-        self, _name: str, endpoint: str, parent_id_field: str, parent_url: str, child_url: str
+        self,
+        _name: str,
+        endpoint: str,
+        parent_id_field: str,
+        parent_url: str,
+        child_url: str,
+        sorts: list[str | None],
     ) -> None:
         result = _driver().run(
             endpoint,
@@ -443,7 +468,7 @@ class TestLookupRows:
             child_url.format(id="p-1"),
             child_url.format(id="p-gone"),
         ]
-        assert result.params("sort") == ["name", "name", "name"]
+        assert result.params("sort") == sorts
 
     @parameterized.expand(
         [
@@ -501,6 +526,164 @@ class TestLookupRows:
             "/v1/realms/realm-a/consumers",
         ]
         assert result.params("page[after]") == [None, None, "abc=="]
+
+    @parameterized.expand(
+        [
+            (
+                "budgets",
+                "ai_budgets",
+                [{"id": "b-1", "name": "Team cap"}],
+                [{"id": "b-2", "name": "Org cap"}],
+                "created_at",
+                [{"id": "b-1", "name": "Team cap"}, {"id": "b-2", "name": "Org cap"}],
+            ),
+            (
+                "balances_key_on_budget_and_value",
+                "ai_budget_balances",
+                [{"budget": {"id": "b-1"}, "value": None, "consumed": "12.5"}],
+                [{"budget": {"id": "b-2"}, "value": "principal/u-1", "consumed": "3"}],
+                None,
+                [
+                    {"budget": {"id": "b-1"}, "budget_id": "b-1", "value": "", "consumed": "12.5"},
+                    {"budget": {"id": "b-2"}, "budget_id": "b-2", "value": "principal/u-1", "consumed": "3"},
+                ],
+            ),
+        ]
+    )
+    def test_ai_cost_lists_follow_page_after_cursor_from_meta_page_next(
+        self,
+        _name: str,
+        endpoint: str,
+        first: list[dict[str, Any]],
+        second: list[dict[str, Any]],
+        sort: str | None,
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        path = KONG_KONNECT_ENDPOINTS[endpoint].path
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(
+                    json={
+                        "data": first,
+                        "meta": {
+                            "page": {
+                                "size": LIST_PAGE_SIZE,
+                                "next": f"/v1{path}?evaluated_at=2026-06-15T12%3A00%3A00Z&page%5Bafter%5D=c2",
+                            }
+                        },
+                    }
+                ),
+                ScriptedResponse(json={"data": second, "meta": {"page": {"size": LIST_PAGE_SIZE, "next": None}}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == expected_rows
+        assert result.paths == [f"/v1{path}", f"/v1{path}"]
+        assert result.params("page[after]") == [None, "c2"]
+        assert result.params("sort") == [sort, sort]
+        # Balances keep the budget windows the first page was evaluated in.
+        assert result.params("evaluated_at") == [None, "2026-06-15T12:00:00Z"]
+
+
+def _events_page(*ids: str, next_cursor: str | None = None, time: str = "2026-06-15T10:00:00.000Z") -> ScriptedResponse:
+    next_uri = f"/v1/ai-cost-management/events?page%5Bafter%5D={next_cursor}" if next_cursor else None
+    return ScriptedResponse(
+        json={
+            "data": [{"id": event_id, "source": "//control-planes/cp-1", "time": time} for event_id in ids],
+            "meta": {"page": {"size": LIST_PAGE_SIZE, "next": next_uri}},
+        }
+    )
+
+
+class TestAiUsageEvents:
+    @parameterized.expand(
+        [
+            ("first_sync_reads_lookback_days", {}, "2026-06-05T12:00:00Z"),
+            (
+                "incremental_rereads_late_arrival_hour",
+                {
+                    "should_use_incremental_field": True,
+                    "incremental_field": "time",
+                    "db_incremental_field_last_value": datetime(2026, 6, 15, 9, 30, tzinfo=UTC),
+                },
+                "2026-06-15T08:30:00Z",
+            ),
+            (
+                "future_watermark_capped_at_now",
+                {
+                    "should_use_incremental_field": True,
+                    "incremental_field": "time",
+                    "db_incremental_field_last_value": datetime(2027, 1, 1, tzinfo=UTC),
+                },
+                "2026-06-15T12:00:00Z",
+            ),
+        ]
+    )
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_walks_pages_with_time_filter_and_sort_on_every_page(
+        self, _name: str, inputs: dict[str, Any], expected_start: str
+    ) -> None:
+        result = _driver(lookback_days=10).run(
+            "ai_usage_events",
+            [_events_page("e-1", "e-2", next_cursor="c1"), _events_page(next_cursor="c2"), _events_page("e-3")],
+            **inputs,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["e-1", "e-2", "e-3"]
+        assert result.paths == ["/v1/ai-cost-management/events"] * 3
+        assert result.params("filter[time][gte]") == [expected_start] * 3
+        assert result.params("sort") == ["time"] * 3
+        assert result.params("page[after]") == [None, "c1", "c2"]
+        assert result.saved_states == [
+            KongKonnectResumeConfig(start=expected_start, end="2026-06-15T12:00:00Z", page_after="c1"),
+            KongKonnectResumeConfig(start=expected_start, end="2026-06-15T12:00:00Z", page_after="c2"),
+        ]
+        assert result.response is not None
+        assert result.response.sort_mode == "asc"
+        assert result.response.primary_keys == ["source", "id"]
+
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_stops_at_events_newer_than_the_run_start(self) -> None:
+        result = _driver().run(
+            "ai_usage_events",
+            [
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {"id": "e-1", "source": "//principals/p-1", "time": "2026-06-15T11:59:59.999Z"},
+                            {"id": "e-2", "source": "//principals/p-1", "time": "2026-06-15T12:00:00.000Z"},
+                        ],
+                        "meta": {"page": {"next": "/v1/ai-cost-management/events?page%5Bafter%5D=c1"}},
+                    }
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["e-1"]
+        assert len(result.requests) == 1
+        assert result.saved_states == []
+
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_resume_keeps_saved_window_and_cursor(self) -> None:
+        resume = KongKonnectResumeConfig(start="2026-06-01T00:00:00Z", end="2026-06-02T00:00:00Z", page_after="c7")
+
+        result = _driver().run(
+            "ai_usage_events",
+            [
+                _events_page("e-8", next_cursor="c8", time="2026-06-01T23:00:00.000Z"),
+                _events_page("e-9", time="2026-06-02T01:00:00.000Z"),
+            ],
+            resume_state=resume,
+        )
+
+        assert result.raised is None
+        assert result.params("filter[time][gte]") == ["2026-06-01T00:00:00Z"] * 2
+        assert result.params("page[after]") == ["c7", "c8"]
+        assert [row["id"] for row in result.rows] == ["e-8"]
 
 
 if __name__ == "__main__":

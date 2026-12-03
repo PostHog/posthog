@@ -342,6 +342,7 @@ export interface WizardRunErrorApi {
  * * `dispatching` - dispatching
  * * `provisioning` - provisioning
  * * `preparing_workspace` - preparing_workspace
+ * * `selecting_app` - selecting_app
  * * `executing_wizard` - executing_wizard
  * * `creating_artifacts` - creating_artifacts
  */
@@ -351,6 +352,7 @@ export const WizardRunStageEnumApi = {
     Dispatching: 'dispatching',
     Provisioning: 'provisioning',
     PreparingWorkspace: 'preparing_workspace',
+    SelectingApp: 'selecting_app',
     ExecutingWizard: 'executing_wizard',
     CreatingArtifacts: 'creating_artifacts',
 } as const
@@ -396,6 +398,7 @@ export interface WizardInstallStatusApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -511,6 +514,77 @@ export interface GitRepositoryWorkspaceApi {
 
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
+export interface WizardRunAppOptionApi {
+    /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
+    readonly path: string
+    /**
+     * Framework the setup agent detected, or null.
+     * @nullable
+     */
+    readonly framework: string | null
+    /**
+     * Display name of that framework, or null.
+     * @nullable
+     */
+    readonly framework_name: string | null
+    /** Whether the program can run in this app. */
+    readonly eligible: boolean
+    /** Whether a person can pick this app although the program is not known to run in it. */
+    readonly pickable: boolean
+    /**
+     * Why the app is not eligible, as a code. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_reason: string | null
+    /**
+     * Why the app is not eligible, in words. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_label: string | null
+    /** Whether the setup agent ranked this app as the main app. */
+    readonly is_main_app: boolean
+    /** Whether the run started in this app. For a cloud run it is the repository root. */
+    readonly is_run_app: boolean
+}
+
+export interface WizardRunAppSelectionApi {
+    /** Program the options were worked out for. */
+    readonly program_id: string
+    /** The options: each app the setup agent found, as this program sees it. At most 25. */
+    readonly apps: readonly WizardRunAppOptionApi[]
+    /**
+     * App the run takes when nobody picks one.
+     * @nullable
+     */
+    readonly default_app: string | null
+    /**
+     * App the run works in. Null until that is settled.
+     * @nullable
+     */
+    readonly selected_app: string | null
+    /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
+     *
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default */
+    readonly picked_by: WizardAppPickedByEnumApi | null
+    /**
+     * When the run stops waiting for a pick. Null when the run is not waiting.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /**
+     * Why the run has nothing to set up, as a code. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_reason: string | null
+    /**
+     * Why the run has nothing to set up, in words. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_message: string | null
+}
+
 export interface WizardRunApi {
     /** Unique ID of the Wizard run. */
     readonly id: string
@@ -555,6 +629,7 @@ export interface WizardRunApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -580,6 +655,8 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
+    /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+    readonly app_selection: WizardRunAppSelectionApi | null
 }
 
 export interface PaginatedWizardRunListApi {
@@ -640,6 +717,14 @@ export interface PatchedWizardRunStatusUpdateRequestApi {
      * @nullable
      */
     error_code?: string | null
+}
+
+export interface WizardRunAppPickRequestApi {
+    /**
+     * Path of the app to work in, as one of the selection's options gives it.
+     * @maxLength 512
+     */
+    app_path: string
 }
 
 /**
@@ -753,7 +838,113 @@ export interface WizardRunPullRequestArtifactApi {
     readonly closed_at: string | null
 }
 
-export type WizardRunArtifactApi = WizardRunGitDiffArtifactApi | WizardRunPullRequestArtifactApi
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `notebook` - Notebook
+ */
+export type WizardRunNotebookArtifactApiArtifactType =
+    (typeof WizardRunNotebookArtifactApiArtifactType)[keyof typeof WizardRunNotebookArtifactApiArtifactType]
+
+export const WizardRunNotebookArtifactApiArtifactType = {
+    Notebook: 'notebook',
+} as const
+
+export interface WizardRunNotebookArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook */
+    readonly artifact_type: WizardRunNotebookArtifactApiArtifactType
+    /** Short ID of the notebook the run created. */
+    readonly short_id: string
+    /** IDs of the dashboards the run created in the project. */
+    readonly dashboard_ids: readonly number[]
+    /** IDs of the insights the run created in the project. */
+    readonly insight_ids: readonly number[]
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+/**
+ * Format of the changes produced by the run.
+ *
+ * * `spend_projection` - Spend projection
+ */
+export type WizardRunSpendProjectionArtifactApiArtifactType =
+    (typeof WizardRunSpendProjectionArtifactApiArtifactType)[keyof typeof WizardRunSpendProjectionArtifactApiArtifactType]
+
+export const WizardRunSpendProjectionArtifactApiArtifactType = {
+    SpendProjection: 'spend_projection',
+} as const
+
+export interface WizardSpendRangeApi {
+    /** Lower end of the range. */
+    readonly low: number
+    /** Upper end of the range. */
+    readonly high: number
+}
+
+export interface WizardSpendProjectionItemApi {
+    /** Stable ID of the recommendation within the run. */
+    readonly id: string
+    /** What to change, in one line. */
+    readonly title: string
+    /** Billed product or add-on the change reduces. */
+    readonly billing_type: string
+    /** Billable unit of the volume, such as events. */
+    readonly unit: string
+    /** Measured monthly volume before the change. */
+    readonly volume_before: number
+    /** Expected monthly volume after the change. */
+    readonly volume_after: WizardSpendRangeApi
+    /** Monthly saving in USD, priced from the organization's billing tiers. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** The measurement the saving is based on. */
+    readonly evidence: string
+    /** What the customer gives up with the change. */
+    readonly tradeoff: string
+    /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+    readonly effort: string
+    /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+    readonly fixed_in: string
+}
+
+export interface WizardRunSpendProjectionArtifactApi {
+    /** Unique ID of the run artifact. */
+    readonly id: string
+    /** Project that owns the run artifact. */
+    readonly team_id: number
+    /** Wizard run that produced the artifact. */
+    readonly run_id: string
+    /** Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection */
+    readonly artifact_type: WizardRunSpendProjectionArtifactApiArtifactType
+    /** Currency of every amount. Always USD. */
+    readonly currency: string
+    /** Projected monthly bill of the organization before the changes. */
+    readonly baseline_monthly: number
+    /** Projected monthly saving if every recommendation ships. */
+    readonly saving_monthly: WizardSpendRangeApi
+    /** Recommendations ordered by saving, largest first. */
+    readonly items: readonly WizardSpendProjectionItemApi[]
+    /** Time when the savings were priced. */
+    readonly priced_at: string
+    /** Time when the artifact was stored. */
+    readonly created_at: string
+}
+
+export type WizardRunArtifactApi =
+    | WizardRunGitDiffArtifactApi
+    | WizardRunPullRequestArtifactApi
+    | WizardRunNotebookArtifactApi
+    | WizardRunSpendProjectionArtifactApi
 
 export interface PaginatedWizardRunArtifactListApi {
     count: number
@@ -1112,6 +1303,26 @@ export type WizardRunPullRequestArtifactArtifactTypeEnumApi =
 
 export const WizardRunPullRequestArtifactArtifactTypeEnumApi = {
     PullRequest: 'pull_request',
+} as const
+
+/**
+ * * `notebook` - Notebook
+ */
+export type WizardNotebookArtifactTypeEnumApi =
+    (typeof WizardNotebookArtifactTypeEnumApi)[keyof typeof WizardNotebookArtifactTypeEnumApi]
+
+export const WizardNotebookArtifactTypeEnumApi = {
+    Notebook: 'notebook',
+} as const
+
+/**
+ * * `spend_projection` - Spend projection
+ */
+export type WizardSpendProjectionArtifactTypeEnumApi =
+    (typeof WizardSpendProjectionArtifactTypeEnumApi)[keyof typeof WizardSpendProjectionArtifactTypeEnumApi]
+
+export const WizardSpendProjectionArtifactTypeEnumApi = {
+    SpendProjection: 'spend_projection',
 } as const
 
 export type WizardDiscoveryDetectedSourcesRetrieveParams = {
