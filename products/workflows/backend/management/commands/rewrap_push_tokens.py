@@ -105,13 +105,19 @@ class Command(BaseCommand):
                     for person_uuid, rewrap in sets.items()
                     if person_uuid in distinct_ids
                 ]
-                if not live:
+                if not live or not events:
                     rewrapped += len(events)
                     continue
                 result = capture_batch_internal(
                     events=events, token=team.api_token, event_source=EVENT_SOURCE, process_person_profile=True
                 )
-                not_stored = len(result.dropped) + len(result.retried) + len(result.unaccounted)
+                # Capture acks the event but skips the person update, so the token stays on the old key.
+                skipped = [
+                    u
+                    for u in result.warnings
+                    if result.results.get(u, {}).get("details") == "person_processing_disabled"
+                ]
+                not_stored = len(result.dropped) + len(result.retried) + len(result.unaccounted) + len(skipped)
                 rewrapped += len(events) - not_stored
                 failed += not_stored
 

@@ -51,12 +51,19 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         get_client().delete(STOP_KEY)
         self.addCleanup(get_client().delete, STOP_KEY)
 
-    def _run(self, *args: str) -> tuple[list[dict[str, Any]], str]:
+    def _run(self, *args: str, person_processing_disabled: bool = False) -> tuple[list[dict[str, Any]], str]:
         captured: list[dict[str, Any]] = []
 
         def capture(*, events: list[dict[str, Any]], **kwargs: Any) -> CaptureInternalResult:
             captured.extend(events)
-            return CaptureInternalResult(status_code=200, ok=[e["event_uuid"] for e in events])
+            uuids = [e["event_uuid"] for e in events]
+            if person_processing_disabled:
+                return CaptureInternalResult(
+                    status_code=200,
+                    warnings=uuids,
+                    results={u: {"details": "person_processing_disabled"} for u in uuids},
+                )
+            return CaptureInternalResult(status_code=200, ok=uuids)
 
         out = StringIO()
         with patch(
@@ -73,6 +80,11 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         assert _fernet(PRIMARY_KEY).decrypt(captured[0]["properties"]["$set"][f"{APP_KEY}:a"].encode()) == b"old-token"
         assert captured[0]["options"] == {"process_person_profile": True}
         assert "re-emitted=1 unreadable=1 failed=0" in out
+
+    def test_counts_a_skipped_person_update_as_failed(self) -> None:
+        _, out = self._run("--live-run", person_processing_disabled=True)
+
+        assert "re-emitted=0 unreadable=1 failed=1" in out
 
     @parameterized.expand([("dry_run", (), False), ("kill_switch", ("--live-run",), True)])
     def test_emits_nothing(self, _name: str, args: tuple[str, ...], stopped: bool) -> None:
