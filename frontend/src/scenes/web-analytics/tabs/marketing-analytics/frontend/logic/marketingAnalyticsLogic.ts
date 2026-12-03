@@ -355,7 +355,6 @@ export interface marketingAnalyticsLogicValues {
     dataWarehouseTables: DatabaseSchemaDataWarehouseTable[] // sourceManagementLogic
     database: Required<DatabaseSchemaQueryResponse> | null // sourceManagementLogic
     baseCurrency: CurrencyCode // teamLogic
-    drillDownLevel: MarketingAnalyticsDrillDownLevel
     _integrationFilter: IntegrationFilter
     activeTab: MarketingAnalyticsTab
     allAvailableSources: {
@@ -408,6 +407,7 @@ export interface marketingAnalyticsLogicValues {
         interval: IntervalType
     }
     draftConversionGoal: ConversionGoalFilter | null
+    drillDownLevel: MarketingAnalyticsDrillDownLevel
     externalTables: ExternalTable[]
     hasNoConfiguredSources: boolean
     hasSources: boolean
