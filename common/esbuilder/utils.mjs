@@ -209,26 +209,7 @@ export function createHashlessEntrypoints(absWorkingDir, entrypoints) {
     }
 }
 
-// esbuild-sass-plugin caches per build, and every bundle imports the same stylesheets. Watch mode skips
-// the memo, because Tailwind's output also depends on the files it scans, which can change mid-rebuild.
-const stylesheetTransforms = new Map()
-
-function transformStylesheet(source, filePath) {
-    if (isDev) {
-        return runPostcss(source, filePath)
-    }
-    const key = `${filePath}\0${source}`
-    let transform = stylesheetTransforms.get(key)
-    if (!transform) {
-        transform = runPostcss(source, filePath)
-        stylesheetTransforms.set(key, transform)
-        // A failed transform must not stay cached, so that the next build reports the error again.
-        transform.catch(() => stylesheetTransforms.delete(key))
-    }
-    return transform
-}
-
-async function runPostcss(source, filePath) {
+async function transformStylesheet(source, filePath) {
     const plugins = [tailwindcss, autoprefixer, postcssPresetEnv({ stage: 0 })]
     if (!isDev) {
         plugins.push(cssnano({ preset: 'default' }))
@@ -350,6 +331,9 @@ export const commonConfig = {
             },
         },
         sassPlugin({
+            // The plugin otherwise keeps one cache per build, and every production bundle compiles the same
+            // stylesheets. Watch mode keeps the default, one cache per long-lived context.
+            cache: isDev ? true : new Map(),
             transform(source, resolveDir, filePath) {
                 return transformStylesheet(source, filePath)
             },
@@ -579,8 +563,8 @@ let buildsInProgress = 0
 // disposes its context before releasing the lock (see runBuild), so the next heavy build reuses
 // the freed memory instead of stacking on top of it. Dev is unaffected: it keeps contexts alive
 // for incremental watch rebuilds and isn't memory-constrained.
-// onBuildComplete runs after the lock is released, so heavy post-build work there must take the
-// lock too. The lock is not reentrant: fn must never call runExclusiveHeavy, or it waits forever.
+// onBuildComplete runs after the lock is released. Post-build work that holds a whole build graph
+// should take the lock too. The lock is not reentrant: fn must never call runExclusiveHeavy, or it waits forever.
 let heavyBuildChain = Promise.resolve()
 export function runExclusiveHeavy(fn) {
     const result = heavyBuildChain.then(fn)

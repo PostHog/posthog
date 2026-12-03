@@ -14,7 +14,6 @@ import {
     createHashlessEntrypoints,
     isDev,
     reportTopChunks,
-    runExclusiveHeavy,
     startDevServer,
 } from '@posthog/esbuilder'
 import { minifySeparately } from '@posthog/esbuilder/minify.mjs'
@@ -172,8 +171,9 @@ await buildInParallel(
                     console.error('Could not get entrypoint for bundle "PostHog App."')
                     throw new Error('Could not get entrypoint for bundle "PostHog App."')
                 }
-                // onBuildComplete runs outside the heavy-build lock, and this work runs esbuild over every chunk.
-                const stable = isDev ? null : await runExclusiveHeavy(() => finishAppBuild(buildResponse))
+                // Outside the heavy-build lock, so the per-chunk minify uses the cores that the next bundle's
+                // single-threaded link step leaves idle. minifySeparately works in batches to bound its memory.
+                const stable = isDev ? null : await finishAppBuild(buildResponse)
                 writeIndexHtml(chunks, entrypoints, stable)
             }
 
