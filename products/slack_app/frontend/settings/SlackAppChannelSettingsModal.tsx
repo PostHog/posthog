@@ -31,7 +31,7 @@ export function SlackAppChannelSettingsModal({ integration }: { integration: Int
             onClose={channelSaving ? undefined : closeChannelModal}
             width={520}
             title={title}
-            description="A channel's project and repository win over each person's own. Anyone in your organization can change them."
+            description="A channel's settings win over each person's own. Anyone in your organization can change them, except how PostHog answers questions, which only project admins can change."
             footer={
                 <>
                     <LemonButton
