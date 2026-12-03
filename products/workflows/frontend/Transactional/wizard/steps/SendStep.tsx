@@ -66,7 +66,9 @@ export function SendStep(): JSX.Element {
                             Sends to {user?.email} from the PostHog test sender. Variables show their names.
                         </span>
                     </div>
-                    {testSendResult ? <LemonBanner {...testSenderResultBanner(testSendResult)} /> : null}
+                    {testSendResult ? (
+                        <LemonBanner className="w-full max-w-200" {...testSenderResultBanner(testSendResult)} />
+                    ) : null}
                 </div>
             ) : null}
             {sendsFromTestSender ? (
