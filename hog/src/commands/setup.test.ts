@@ -21,6 +21,7 @@ import { escapeControls } from '@/core/output'
 import { processRuntime } from '@/core/runtime'
 import { LOGIN_SCOPES } from '@/posthog/device-auth'
 import { AGENTS_FILE, writeBlock } from '@/setup/agents-md'
+import { STEP_IDS } from '@/setup/state'
 import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
 
 const EU = 'https://eu.posthog.com'
@@ -28,6 +29,9 @@ const TELEMETRY = 'https://us.i.posthog.com/batch/'
 const START = Date.UTC(2026, 0, 1)
 const AGENT = { CLAUDECODE: '1' }
 const TOKEN = 'phc_example_project_token'
+const TIMEOUT = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+const TIMED_OUT = "hog couldn't reach https://us.posthog.com (timed out)."
+const VERIFY_COUNTS = 7
 
 function mcpJson(url: string): string {
     return JSON.stringify({ mcpServers: { posthog: { type: 'http', url } } })
@@ -93,7 +97,9 @@ interface World {
     files: Record<string, string>
     // When PostHog received each event, as epoch milliseconds.
     events: number[]
+    queryFailure?: (request: number) => Error | { status: number; body: unknown } | undefined
     intentStatus: number
+    enablementStatus: number
     token: string
     login: 'approved' | 'pending' | 'slow_down' | 'rejected'
     catalog: CatalogSkill[]
@@ -103,10 +109,12 @@ interface World {
 // device login, the project, product intents and event counts.
 function world(files: Record<string, string> = {}, cwd = '/work'): World {
     let keychain: Record<string, string> = {}
+    let queries = 0
     const state: World = {
         files,
         events: [],
         intentStatus: 201,
+        enablementStatus: 200,
         token: TOKEN,
         login: 'approved',
         catalog: CATALOG,
@@ -152,7 +160,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 if (url.endsWith('/api/projects/42/product_enablement/')) {
-                    return { status: 200, body: { results: { session_replay: 'enabled' } } }
+                    return { status: state.enablementStatus, body: { results: { session_replay: 'enabled' } } }
                 }
                 if (url.endsWith('/api/environments/42/add_product_intent/')) {
                     return { status: state.intentStatus, body: { detail: 'Intent refused.' } }
@@ -167,6 +175,13 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     return { status: 200, body: { distinct_id: 'user-1' } }
                 }
                 if (url.endsWith('/api/environments/42/query')) {
+                    const failure = state.queryFailure?.(queries++)
+                    if (failure instanceof Error) {
+                        throw failure
+                    }
+                    if (failure) {
+                        return failure
+                    }
                     const query = (body as { query: { query: string } }).query.query
                     const since = Date.parse(/created_at >= toDateTime\('([^']+)'\)/.exec(query)?.[1] ?? '')
                     return { status: 200, body: { results: [[state.events.filter((at) => at >= since).length]] } }
@@ -194,6 +209,19 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
 
 const ANSWERS = ['--reason', 'See where users drop off', '--products', 'session-replay,feature-flags', '--region', 'eu']
 const ONE_PRODUCT = ['--reason', 'x', '--products', 'product-analytics']
+
+// What hog sent to each PostHog URL ending in `path`, in order.
+function sent(result: HogRun, path: string): unknown[] {
+    return result.requests.filter((request) => request.url.endsWith(path)).map((request) => request.body)
+}
+
+// A folder someone else set up: its posthog.json and the final PostHog section in AGENTS.md.
+function setUpFolder({ host = EU, before = '', section = 'Project 42.' } = {}): Record<string, string> {
+    return {
+        '/work/posthog.json': JSON.stringify({ host, projectId: 42 }),
+        '/work/AGENTS.md': `${before}<!-- posthog:setup:start -->\n${section}\n<!-- posthog:setup:end -->\n`,
+    }
+}
 
 function telemetryEvents(
     result: HogRun
@@ -334,7 +362,7 @@ describe('hog setup', () => {
             step: 'connected',
             status: 'connected',
             next: { kind: 'done' },
-            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0 } },
+            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0, status: 'none' } },
         })
 
         expect(reviewed.stdout.length).toBeLessThan(10_000)
@@ -391,7 +419,7 @@ describe('hog setup', () => {
         expect((summary.json() as any).next.instructions).not.toContain('tell the user')
         expect(summary.json()).toMatchObject({
             status: 'connected',
-            context: { loggedIn: true, events: { count: 1 } },
+            context: { loggedIn: true, events: { count: 1, status: 'found' } },
         })
 
         const day = 24 * 60 * 60 * 1000
@@ -550,6 +578,81 @@ describe('hog setup', () => {
         }
     )
 
+    test.each<[string, World['queryFailure'], string]>([
+        ['times out', () => TIMEOUT, TIMED_OUT],
+        [
+            'gets HTTP 503',
+            () => ({ status: 503, body: { detail: 'Service unavailable.' } }),
+            'PostHog answered with HTTP 503.',
+        ],
+        [
+            'gets an answer without a count',
+            () => ({ status: 200, body: { results: [] } }),
+            "PostHog's answer to the event count had no count in it.",
+        ],
+    ])(
+        'an event count that %s is reported as a failed check, not as zero events',
+        async (_name, queryFailure, error) => {
+            const machine = world()
+            await machine.run(['setup', ...ONE_PRODUCT])
+            await machine.run(['setup'])
+            await machine.run(['skills', 'read', 'instrument-integration'])
+            await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+            await machine.run(['setup'])
+            machine.queryFailure = queryFailure
+
+            const finished = await machine.run(['setup', '--reviewed'])
+            const later = await machine.run(['setup', 'status'])
+
+            expect(finished.json()).toMatchObject({
+                status: 'connected',
+                context: {
+                    events: { count: null, status: 'failed', error },
+                    warnings: [`hog couldn't check for events: ${error}`],
+                },
+            })
+            const message: string = (finished.json() as any).next.message
+            expect(message).toContain(`I couldn't check whether PostHog has received events from the app: ${error}`)
+            expect(message).not.toContain("hasn't received any events")
+            expect(later.json()).toMatchObject({
+                context: { events: { count: null, status: 'failed', error } },
+                next: {
+                    instructions: expect.stringContaining(
+                        `hog couldn't check whether PostHog has received events: ${error} This doesn't mean no events arrived.`
+                    ),
+                },
+            })
+        }
+    )
+
+    test.each<[string, World['queryFailure'], object, string[]]>([
+        [
+            'a count PostHog answered stands when the later counts fail',
+            (request) => (request > 0 ? TIMEOUT : undefined),
+            { count: 0, status: 'none' },
+            [],
+        ],
+        [
+            'the summary does not count again after every count of verify failed',
+            (request) => (request < VERIFY_COUNTS ? TIMEOUT : undefined),
+            { count: null, status: 'failed', error: TIMED_OUT },
+            [`hog couldn't check for events: ${TIMED_OUT}`],
+        ],
+    ])('%s', async (_name, queryFailure, events, warnings) => {
+        const machine = world()
+        await machine.run(['setup', ...ONE_PRODUCT])
+        await machine.run(['setup'])
+        await machine.run(['skills', 'read', 'instrument-integration'])
+        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+        await machine.run(['setup'])
+        machine.queryFailure = queryFailure
+
+        const finished = await machine.run(['setup', '--reviewed'])
+
+        expect(finished.json()).toMatchObject({ status: 'connected', context: { events, warnings } })
+        expect(finished.requests.filter((request) => request.url.endsWith('/query'))).toHaveLength(VERIFY_COUNTS)
+    })
+
     test('a clone without the state file starts over at the first step it can not prove', async () => {
         const machine = world()
         await machine.run(['setup', ...ANSWERS])
@@ -587,6 +690,134 @@ describe('hog setup', () => {
             context: { loggedIn: false },
             next: { kind: 'run', command: 'hog auth login' },
         })
+    })
+
+    test("a teammate adds a product to a folder someone else set up, after logging in to the folder's project", async () => {
+        const machine = world(
+            setUpFolder({
+                before: '# My app\n\n',
+                section:
+                    'This folder sends data to PostHog project 42.\n\n- Session replay: `hog skills read integration-session-replay`',
+            })
+        )
+
+        const asked = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(asked.json()).toMatchObject({
+            step: 'login',
+            code: 'setup_login_pending',
+            next: { kind: 'wait', message: expect.stringContaining('Pick project 42 on that page.') },
+        })
+
+        // The resumed call has no --products, and still hands over the product once the login is approved.
+        const handedOff = await machine.run(['setup'])
+        expect(handedOff.json()).toMatchObject({
+            step: 'products',
+            status: 'in_progress',
+            code: 'setup_products_read',
+            next: {
+                kind: 'read',
+                read: [expect.stringContaining('error')],
+                instructions: expect.stringContaining("If the app's PostHog project token isn't `context.token`"),
+            },
+            context: { loggedIn: true, projectId: '42', host: EU, token: TOKEN },
+        })
+        expect(sent(handedOff, '/add_product_intent/')).toEqual([
+            { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
+        ])
+        // Nothing turns on until the agent has checked that the app sends to this project.
+        expect(sent(handedOff, '/product_enablement/')).toEqual([])
+        const agentsMd = machine.files['/work/AGENTS.md'] ?? ''
+        expect(agentsMd).toStartWith('# My app\n\n<!-- posthog:setup:start -->')
+        expect(agentsMd).toContain(`project 42 on ${EU}`)
+        expect(agentsMd).toContain('- Session replay:')
+        expect(agentsMd.split('\n').find((line) => line.startsWith('- '))).toContain('Session replay')
+        expect(readJson(machine.files['/work/posthog.json'] ?? '')).toEqual({ host: EU, projectId: 42 })
+
+        const turnedOn = await machine.run(['setup'])
+        expect(turnedOn.json()).toMatchObject({ status: 'connected', context: { loggedIn: true } })
+        expect(sent(turnedOn, '/product_enablement/')).toEqual([{ products: ['error_tracking'] }])
+
+        const after = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(after.json()).toMatchObject({ status: 'connected' })
+        expect(sent(after, '/add_product_intent/')).toEqual([])
+    })
+
+    test('a finished folder adds a new product without logging in again, and retries one hog could not turn on', async () => {
+        const machine = world()
+        await machine.run(['setup', ...ANSWERS])
+        await machine.run(['setup'])
+        const state = readJson(machine.files[statePath('/work')] ?? '{}') as { completed: string[] }
+        machine.files[statePath('/work')] = JSON.stringify({
+            ...state,
+            completed: [...STEP_IDS],
+        })
+        expect((await machine.run(['setup', 'status'])).json()).toMatchObject({ status: 'connected' })
+
+        const handedOff = await machine.run(['setup', '--products', 'error-tracking,session-replay'])
+        expect(handedOff.json()).toMatchObject({
+            step: 'products',
+            code: 'setup_products_read',
+            next: { kind: 'read', read: [expect.stringContaining('error')] },
+        })
+        expect(sent(handedOff, '/oauth/device-authorization/')).toEqual([])
+        expect(sent(handedOff, '/add_product_intent/')).toEqual([
+            { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
+        ])
+
+        machine.enablementStatus = 500
+        const failed = await machine.run(['setup'])
+        expect(failed.json()).toMatchObject({
+            status: 'connected',
+            context: { warnings: [expect.stringContaining("hog couldn't turn on Error tracking")] },
+        })
+
+        machine.enablementStatus = 200
+        const retried = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(retried.json()).toMatchObject({ code: 'setup_products_read' })
+        const turnedOn = await machine.run(['setup'])
+        expect(sent(turnedOn, '/product_enablement/')).toEqual([{ products: ['error_tracking'] }])
+
+        const again = await machine.run(['setup', '--products', 'session-replay,error-tracking'])
+        expect(again.json()).toMatchObject({ status: 'connected' })
+        expect(sent(again, '/add_product_intent/')).toEqual([])
+    })
+
+    test('products asked for one project are not turned on in another', async () => {
+        const machine = world(setUpFolder())
+        await machine.run(['setup', '--products', 'error-tracking'])
+        await machine.run(['setup'])
+        machine.files['/work/posthog.json'] = JSON.stringify({ host: EU, projectId: 7 })
+
+        const other = await machine.run(['setup'])
+        expect(other.json()).toMatchObject({ status: 'connected', context: { projectId: '7' } })
+        expect(sent(other, '/product_enablement/')).toEqual([])
+    })
+
+    test('a folder set up for a self-hosted PostHog needs --host to add products', async () => {
+        const machine = world(setUpFolder({ host: 'https://posthog.example.com' }))
+
+        const result = await machine.run(['setup', '--products', 'error-tracking'])
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.stderr).toContain('setup_host_needed')
+        expect(result.stderr).toContain('on https://posthog.example.com')
+        expect(result.stderr).not.toContain('--host https://posthog.example.com')
+        expect(sent(result, '/oauth/device-authorization/')).toEqual([])
+        expect(readJson(machine.files['/work/posthog.json'] ?? '')).toMatchObject({ projectId: 42 })
+    })
+
+    test('hog setup status names the products a resumed setup will add, and changes nothing', async () => {
+        const machine = world(setUpFolder())
+        machine.login = 'pending'
+        await machine.run(['setup', '--products', 'surveys'])
+
+        const status = await machine.run(['setup', 'status'])
+        expect(status.json()).toMatchObject({
+            step: 'products',
+            code: 'setup_products_pending',
+            next: { kind: 'run', command: 'hog setup', instructions: expect.stringContaining('Surveys') },
+        })
+        expect(sent(status, '/add_product_intent/')).toEqual([])
     })
 
     test('each app in a monorepo keeps its own setup, from its own posthog.json', async () => {
@@ -831,6 +1062,18 @@ describe('the AGENTS.md block', () => {
         expect(written.map((file) => file.status)).toEqual(['updated', 'unchanged'])
         expect(lstatSync(join(folder, 'CLAUDE.md')).isSymbolicLink()).toBe(true)
         expect(readFileSync(join(folder, AGENTS_FILE), 'utf8')).toBe(`# App\n\n${block('new')}\n`)
+    })
+
+    test('a CLAUDE.md linked to a file inside the folder that is not Markdown is not written', async () => {
+        const { folder } = linkedFolder()
+        mkdirSync(join(folder, '.git'))
+        writeFileSync(join(folder, '.git', 'config'), '[core]\n')
+        symlinkSync('.git/config', join(folder, 'CLAUDE.md'))
+
+        await expect(writeBlock(processRuntime(), folder, 'new')).rejects.toMatchObject({
+            code: 'setup_file_not_markdown',
+        })
+        expect(readFileSync(join(folder, '.git', 'config'), 'utf8')).toBe('[core]\n')
     })
 
     test('a group-writable AGENTS.md stays group-writable whatever the umask', async () => {

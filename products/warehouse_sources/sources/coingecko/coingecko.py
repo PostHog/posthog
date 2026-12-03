@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.coingecko.settings import (
     MAX_EXCHANGES,
     MINIMUM_START_DATE,
     OHLC_ENDPOINT,
+    SUPPLY_BREAKDOWN_ENDPOINT,
     SUPPORTED_VS_CURRENCIES_ENDPOINT,
     TICKERS_ENDPOINT,
     CoinGeckoEndpointConfig,
@@ -36,6 +37,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     create_auth,
     create_response_hooks,
+    lift_nested,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -59,6 +61,7 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 NO_COINS_ERROR = "No coin IDs configured"
 NO_EXCHANGES_ERROR = "No exchange IDs configured"
+NO_SUPPLY_BREAKDOWN_ERROR = "No configured coin has a supply breakdown"
 
 # CoinGecko signals rate limiting via a 429 status (retried by the client on status alone) and, on the
 # keyless/demo tier, via a 200/4xx body carrying ``{"status":{"error_code":429}}``. The client only
@@ -78,6 +81,13 @@ _MARKET_CHART_SERIES = {"prices": "price", "market_caps": "market_cap", "total_v
 _GLOBAL_CHART_SERIES = {"market_cap": "market_cap", "volume": "volume"}
 
 _OHLC_COLUMNS = ("open", "high", "low", "close")
+
+# CoinGecko has a supply breakdown for only some coins (its /coins/{id} `has_supply_breakdown` flag),
+# so a configured coin without one is skipped rather than failing the whole table.
+_SNAPSHOT_RESPONSE_ACTIONS: list[ResponseAction] = [
+    *_RATE_LIMIT_RESPONSE_ACTIONS,
+    {"status_code": 404, "action": "ignore"},
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -263,6 +273,17 @@ def _exchange_ticker_row(row: dict[str, Any], exchange_id: str) -> dict[str, Any
     return {**row, "exchange_id": exchange_id}
 
 
+def _supply_breakdown_row(body: dict[str, Any], coin_id: str) -> dict[str, Any]:
+    """Lift the ``supply_data`` totals into columns. The wallet list stays one column, because a coin
+    has any number of non-circulating wallets."""
+    if not isinstance(body.get("supply_data"), dict) or not isinstance(body.get("non_circulating_wallets"), list):
+        raise ValueError(
+            "Required a supply breakdown object with supply_data and non_circulating_wallets. "
+            "The API response shape may have changed."
+        )
+    return {**lift_nested(body, "supply_data"), "coin_id": coin_id}
+
+
 def _single_object_body(page: list[Any], expected: str) -> dict[str, Any]:
     """These endpoints answer with a single object, which the client hands over as a one-item page.
     Anything else is a changed response shape rather than a row."""
@@ -387,6 +408,11 @@ _CHART_ROW_BUILDERS: dict[str, Callable[[list[Any], str], list[dict[str, Any]]]]
     EXCHANGE_VOLUME_CHART_ENDPOINT: _exchange_volume_rows,
 }
 
+# Per-coin endpoints that answer with one object per coin, keyed to the builder that turns it into a row.
+_SNAPSHOT_ROW_BUILDERS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
+    SUPPLY_BREAKDOWN_ENDPOINT: _supply_breakdown_row,
+}
+
 _TICKER_ROW_BUILDERS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
     TICKERS_ENDPOINT: _ticker_row,
     EXCHANGE_TICKERS_ENDPOINT: _exchange_ticker_row,
@@ -441,6 +467,44 @@ def _ticker_pages(
             initial_paginator_state=initial_paginator_state,
         ):
             yield [build_row(row, parent_id) for row in page]
+
+
+def _snapshot_pages(
+    client: RESTClient,
+    config: CoinGeckoEndpointConfig,
+    parent_ids: list[str],
+    resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    hooks = create_response_hooks(_SNAPSHOT_RESPONSE_ACTIONS, resource_name=config.name)
+    build_row = _SNAPSHOT_ROW_BUILDERS[config.name]
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    start_index = resume.coin_index if resume is not None else 0
+
+    yielded = False
+
+    for index in range(start_index, len(parent_ids)):
+        parent_id = parent_ids[index]
+        # An ignored 404 yields no page at all, unlike an empty 200 body, which must fail loud below.
+        page: Optional[list[Any]] = next(
+            client.paginate(
+                path=config.path.format(id=parent_id),
+                params=dict(config.extra_params),
+                paginator=SinglePagePaginator(),
+                hooks=hooks,
+            ),
+            None,
+        )
+        resumable_source_manager.save_state(CoinGeckoResumeConfig(coin_index=index + 1))
+        if page is None:
+            resumable_source_manager.safe_point()
+            continue
+        yield [build_row(_single_object_body(page, f"a {config.name} object"), parent_id)]
+        yielded = True
+
+    # A full refresh that writes no rows leaves the last snapshot in place, so a coin list with no
+    # breakdown at all must fail rather than keep showing stale supply figures.
+    if not yielded and start_index == 0:
+        raise ValueError(NO_SUPPLY_BREAKDOWN_ERROR)
 
 
 def _fetch_single_page(
@@ -546,6 +610,21 @@ def _fan_out_source(
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     client = _rest_client(plan, api_key)
+
+    if config.name in _SNAPSHOT_ROW_BUILDERS:
+        return SourceResponse(
+            name=config.name,
+            items=lambda: _snapshot_pages(
+                client=client,
+                config=config,
+                parent_ids=_ids_for_fanout(config, coin_ids, exchange_ids, logger),
+                resumable_source_manager=resumable_source_manager,
+            ),
+            primary_keys=config.primary_keys,
+            # A point-in-time snapshot carries no stable created_at to partition on.
+            partition_count=None,
+            partition_size=None,
+        )
 
     if config.date_field is None:
         return SourceResponse(

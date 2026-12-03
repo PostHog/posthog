@@ -3575,6 +3575,15 @@ export interface HighlightFeedReasonApi {
      * * `failure` - Failure
      * * `struggle` - Struggle
      * * `revenue` - Revenue */
+    highlight_category?: HighlightFeedCategoryEnumApi
+    /**
+     * Deprecated: use `highlight_category`, which carries the same value.
+     *
+     * * `failure` - Failure
+     * * `struggle` - Struggle
+     * * `revenue` - Revenue
+     * @deprecated
+     */
     watch_category?: HighlightFeedCategoryEnumApi
     /**
      * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
@@ -3878,6 +3887,14 @@ export type VisionObservationsRetrieveParams = {
      */
     group?: string
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean
@@ -3930,11 +3947,11 @@ export type VisionObservationsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string
 }
@@ -4154,6 +4171,14 @@ export type VisionScannersObservationsListParams = {
      */
     group?: string
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean
@@ -4214,11 +4239,11 @@ export type VisionScannersObservationsListParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string
 }
@@ -4240,6 +4265,14 @@ export type VisionScannersObservationsRetrieveParams = {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -4293,11 +4326,11 @@ export type VisionScannersObservationsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string
 }
@@ -4319,6 +4352,14 @@ export type VisionScannersObservationsSignalReportsListParams = {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -4372,11 +4413,11 @@ export type VisionScannersObservationsSignalReportsListParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string
 }
@@ -4422,6 +4463,14 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -4475,11 +4524,11 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string
 }
