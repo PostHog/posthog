@@ -34,6 +34,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaSnapshot
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
@@ -623,17 +624,39 @@ class TestCreateObservationActivity:
             )
         )
 
+    def _assert_admission_budget_matches_scanner(self, scanner: ReplayScanner) -> None:
+        cached = ReplayScanner.all_origins.get(pk=scanner.pk)
+        budget = ReplayVisionAdmissionBudget.objects.get(scanner_id=scanner.pk)
+        assert {
+            "organization_id": budget.organization_id,
+            "credit_limit": budget.credit_limit,
+            "period_start": budget.period_start,
+            "credits_used": budget.credits_used,
+            "credits_since_refresh": budget.credits_since_refresh,
+            "refreshed_at": budget.refreshed_at,
+        } == {
+            "organization_id": scanner.team.organization_id,
+            "credit_limit": cached.credit_limit,
+            "period_start": cached.admission_budget_period_start,
+            "credits_used": cached.admission_budget_used,
+            "credits_since_refresh": cached.admission_credits_since_refresh,
+            "refreshed_at": cached.admission_budget_refreshed_at,
+        }
+
     def test_fresh_admission_cache_admits_without_running_the_budget_aggregates(self) -> None:
         # The fast path is the point of the cache: an admission inside the TTL must not re-run
         # compute_scanner_budget, or every capped admission pays the aggregate queries again.
         scanner = make_scanner(credit_limit=1_000)
         with unsynced_allowance(credit_limit=1_000_000):
             assert self._admit(scanner, "sess-cache-warmup").was_created
+            # A refresh by a release that does not write the budget table leaves its row behind the scanner.
+            ReplayScanner.all_origins.filter(pk=scanner.pk).update(admission_budget_used=40)
             with patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.compute_scanner_budget",
                 side_effect=AssertionError("aggregates ran on a fresh cache"),
             ):
                 assert self._admit(scanner, "sess-cache-fast").was_created
+        self._assert_admission_budget_matches_scanner(scanner)
 
     def test_warm_cache_admission_still_refuses_at_the_limit(self) -> None:
         # The cold path refuses via fresh aggregates (covered above); this pins the warm path: the
@@ -644,6 +667,7 @@ class TestCreateObservationActivity:
             assert self._admit(scanner, "sess-warm-a").was_created
             assert not self._admit(scanner, "sess-warm-b").was_created
         assert ReplayObservation.objects.filter(scanner=scanner, status=ObservationStatus.PENDING).count() == 1
+        self._assert_admission_budget_matches_scanner(scanner)
 
     def test_admission_cache_from_a_previous_period_does_not_block_a_new_period(self) -> None:
         # A period rollover must invalidate the cache: a scanner that exhausted last period's cap

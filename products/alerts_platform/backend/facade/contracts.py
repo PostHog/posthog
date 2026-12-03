@@ -11,7 +11,7 @@ import re
 import hashlib
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
@@ -19,7 +19,12 @@ from uuid import UUID
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertCheckStatus, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import (
+    DeliveryPath,
+    PlatformAlertCheckStatus,
+    PlatformAlertKind,
+    PlatformAlertState,
+)
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -54,6 +59,11 @@ class AlertBatchKey:
 
     team_id: int
     slot: str
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD
+    # The count travels with the key because a batch cannot recount it: a chunk that finished first
+    # has already moved its checks out of the slot, so a recount assigns the rest differently.
+    chunk: int = 0
+    chunks: int = 1
 
 
 @frozen
@@ -99,6 +109,7 @@ class SourceEvaluationInputs:
     source: SourceKind
     cutoff: str
     batch_key: AlertBatchKey
+    start_offset_seconds: float = 0.0
 
 
 # Where a source keeps its bound inside `source_config`. Each source gives it its own shape and
@@ -282,6 +293,8 @@ class PlatformAlertCheckInput:
     # The calendar half of the schedule, so a source can tell when its own cadence has moved.
     recurrence_unit: str | None = None
     anchor_time: str | None = None
+    created_at: datetime | None = None
+    evaluated_until: datetime | None = None
     created_by_id: int | None = None
     # When the owner last changed, so a source can tell its own history from the platform's.
     owner_changed_at: datetime | None = None
@@ -387,6 +400,8 @@ class PlatformAlertUpsert:
     # Written only when the upsert creates the copy. An existing copy keeps the grouping its own
     # edits set, because a source row stores none.
     grouping: Grouping = Grouping()
+    # Written only when the upsert creates the copy, as `grouping` is, because a source row stores none.
+    send_resolved: bool = True
     created_by_id: int | None = None
     # None keeps the copy's own, so a source that records no first enable leaves the copy's alone.
     first_enabled_at: datetime | None = None
@@ -421,6 +436,9 @@ class PlatformAlertRuntime:
     grouping: Grouping
     labels: dict[str, str]
     annotations: dict[str, str]
+    send_resolved: bool
+    # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
 
 @frozen
@@ -753,12 +771,13 @@ class AlertEventKind(StrEnum):
     BROKEN = "broken"
     # A follow-up about a firing that already went out. History readers leave it out of the checks.
     VERDICT_CHANGED = "verdict_changed"
+    APPEARED = "appeared"
 
     @property
     def delivered_as(self) -> AlertEventKind:
-        """The kind a destination hears this as. No destination can list a follow-up, so a follow-up
-        reaches the destinations of the firing it follows, the way that firing did."""
-        return AlertEventKind.FIRING if self is AlertEventKind.VERDICT_CHANGED else self
+        """The kind a destination hears this as. No destination can list a follow-up or an appearance,
+        so each reaches the destinations a firing would."""
+        return AlertEventKind.FIRING if self in (AlertEventKind.VERDICT_CHANGED, AlertEventKind.APPEARED) else self
 
 
 @frozen
@@ -895,6 +914,10 @@ class PlatformAlertOutcome:
     # The delivery this check decided on, held back until its source or the safety net releases it.
     # The source leaves it out of the deliveries it starts.
     held_delivery: HeldDelivery | None = None
+    # The end of the window a check read, for a source that reads closed windows. It is written with
+    # the check's groups, so a window is announced once: a check that records nothing leaves the next
+    # one to read it again.
+    evaluated_until: datetime | None = None
 
     @classmethod
     def ungrouped(
@@ -1117,6 +1140,9 @@ class AlertDeliveryRequest:
     owned_by_platform: bool = False
     overflowed: int = 0
     overflow_is_lower_bound: bool = False
+    # A source's legacy webhook body and events describe its threshold alerts, so an appearance alert's
+    # deliveries never use them, including its failures.
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD
     # How many activities the delivery workflow splits an evaluation into, by `MAX_TRANSITIONS_PER_DELIVERY`,
     # and which of them one activity sends. The workflow sets `part`.
     parts: int = 1
@@ -1292,6 +1318,7 @@ class PlatformAlertConfigurationView:
     name: str
     enabled: bool
     source_kind: str
+    alert_kind: str
     source_config: dict[str, Any]
     check_interval_minutes: int
     recurrence_unit: str | None
@@ -1299,6 +1326,7 @@ class PlatformAlertConfigurationView:
     evaluation_periods: int
     datapoints_to_alarm: int
     cooldown_minutes: int
+    send_resolved: bool
     schedule_restriction: dict[str, Any] | None
     next_check_at: datetime | None
     consecutive_failures: int
@@ -1344,6 +1372,7 @@ class PlatformAlertConfigurationEdit:
     annotations: dict[str, str] = field(default_factory=dict)
     # Only a native create reads it, because an edit never moves the schedule. None takes the kind's default.
     check_interval_minutes: int | None = None
+    send_resolved: bool = True
 
 
 class InvalidPlatformAlertEdit(ValueError):
@@ -2049,6 +2078,9 @@ class SourceDescription:
     # Slack elements that act on the alert from the message, such as a snooze menu, beside the
     # buttons. They are Slack's own Block Kit, so every other provider leaves them out.
     slack_elements: tuple[dict[str, Any], ...] = ()
+    # Replaces the platform's headline, such as "New log pattern in api", for a transition that is
+    # not a failure. A failure keeps the platform's headline for the same reason as its details.
+    headline: str | None = None
 
 
 class SourceDescriber(Protocol):
@@ -2386,3 +2418,88 @@ class DestinationSend:
     path: DeliveryPath
     succeeded: bool
     error: str | None
+
+
+class OccurrenceKind(StrEnum):
+    """Whether an identity is new to the project, or came back after a person resolved it."""
+
+    NEW = "new"
+    REAPPEARED = "reappeared"
+
+
+APPEARANCE_IDENTITY_LABEL: Final = "identity"
+APPEARANCE_GROUPING: Final = Grouping(mode=GroupingMode.BY_RESULT_LABELS, keys=(APPEARANCE_IDENTITY_LABEL,))
+APPEARANCE_DETAIL_KEY: Final = "appearance"
+
+
+@frozen
+class Occurrence:
+    """One identity that appeared, or reappeared, in a window an occurrence store was asked about.
+
+    `first_seen_at` is the source's own first sighting of the identity. Every message about it
+    threads on that time, so a reappearance replies under the message that announced it.
+    `occurred_at` is when this occurrence happened, which places it in a check's window.
+    """
+
+    identity_key: str
+    kind: OccurrenceKind
+    first_seen_at: datetime
+    occurred_at: datetime
+    labels: dict[str, str] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+@frozen
+class OccurrenceWindow:
+    """What the registry recorded in a window, oldest first.
+
+    `read_until` is set when the read stopped at its limit: the window is complete only up to it, and
+    the next check starts there. `truncated` is set when rows before `read_until` were left out.
+    """
+
+    occurrences: tuple[Occurrence, ...]
+    truncated: bool = False
+    read_until: datetime | None = None
+
+
+@frozen
+class SeenIdentity:
+    """One identity a feed saw in a window, at its earliest sighting there."""
+
+    identity_key: str
+    seen_at: datetime
+    labels: dict[str, str] = field(default_factory=dict)
+    detail: dict[str, Any] = field(default_factory=dict)
+    # Its latest sighting in the window, so an identity resolved inside the window can still come back
+    # in it. None means the earliest sighting is the only one the feed reports.
+    last_seen_at: datetime | None = None
+
+
+@frozen
+class OccurrenceFeed:
+    """What a source without detection of its own gives the platform's registry.
+
+    The registry asks the feed what it saw since the registry last asked, and records every
+    identity. It does not filter, because an alert's filters decide only what that alert announces.
+    """
+
+    ready_until: Callable[[int, datetime], datetime]
+    # Called as (team_id, since, until, limit, offset). Identities come earliest first, in an order that
+    # stays the same between calls, so the registry can page through one instant with more than a read holds.
+    seen: Callable[[int, datetime, datetime, int, int], Sequence[SeenIdentity]]
+    # How far back the first read of a project goes. Identities seen there are known before any
+    # alert can announce them, so an alert does not announce what the project already had.
+    seed_lookback: timedelta
+
+
+# A client sends `skip` in this header on a read that must not count as managing the alert. The
+# PostHog Terraform provider is to send it on the read that follows an import in the same run,
+# because that import may be a plan that nobody applies. The provider marks the import in its
+# private state and clears the mark on that read. A provider without the mark stamps every read.
+MANAGED_READ_HEADER: Final = "X-PostHog-Managed-Read"
+
+MANAGED_VIA_HELP: Final = (
+    "When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as "
+    "`terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages "
+    "the alert. Empty when no such client has read or changed it."
+)

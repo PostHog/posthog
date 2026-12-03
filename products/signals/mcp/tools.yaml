@@ -646,7 +646,8 @@ tools:
 
             Without `view`, the list holds reports from the whole project, not only the user's. Unless you are a scout
             run, pass `view=for_you` for the user's own inbox, and leave `view` out only when the user asks for the
-            whole project. For the next fixable work across the project, pass `view=actionable` with
+            whole project. To catch the user up, add `created_after` for only the new reports, or `count_only=true` for
+            only the total. For the next fixable work across the project, pass `view=actionable` with
             `use_priority_preference=true` and `sort=priority`, and add `unclaimed=true` to leave out the reports that
             someone already works on. Each parameter's description says how it filters.
 
@@ -1192,11 +1193,12 @@ tools:
             created in the month is reported separately, as are missing scout receipts. Fractional credits are decimal
             strings; multiply by pricing.usd_per_credit to convert to USD. Exempt credits are a subset of recorded
             usage. This is not an invoice: billing cutovers, grants, discounts and rounding can change billed amounts.
-            Child environments resolve to the parent project, which requires parent-project access; project_id
-            identifies the project whose usage is returned. For daily trends, individual runs or reports, custom
-            filters, or finer breakdowns, use execute-sql with system.signal_spend, system.scout_runs and
-            system.inbox_reports. Report detail can show associated scout costs shared with other reports; do not add
-            those shared amounts to this summary or across reports.
+            Before you suggest pausing a scout to cut cost, read its `run_billing` from `scout-config-list`: pausing an
+            `included` scout saves nothing. Child environments resolve to the parent project, which requires
+            parent-project access; project_id identifies the project whose usage is returned. For daily trends,
+            individual runs or reports, custom filters, or finer breakdowns, use execute-sql with system.signal_spend,
+            system.scout_runs and system.inbox_reports. Report detail can show associated scout costs shared with other
+            reports; do not add those shared amounts to this summary or across reports.
         feature_flag: self-driving-usage-display
     scout-check-record-result:
         operation: signals_scout_record_check_result
@@ -1277,7 +1279,8 @@ tools:
             scouts run, how often, and whether they emit findings to the inbox. Pass `search` to narrow the list to the
             scouts matching a substring of either name. Read one config in full with `scout-config-retrieve`, for its
             output destinations, write scopes, failure streak, pre-check queries and their last outcome, structured
-            output schema, and owners. Pair with `scout-config-update` to tune them.
+            output schema, and owners. Pair with `scout-config-update` to tune them. `run_billing` says whether a
+            scout's runs are charged: pausing an `included` scout saves the project nothing.
         response:
             include:
                 - id
@@ -1286,6 +1289,7 @@ tools:
                 - description
                 - scout_origin
                 - scout_role
+                - run_billing
                 - enabled
                 - status
                 - pause_reason
@@ -1328,7 +1332,8 @@ tools:
             Return one scout config by its `id` from `scout-config-list`, with every field: schedule, `enabled`, `emit`,
             `status`, output destinations, write scopes, report actions, MCP servers, repositories, pre-check queries
             and their last outcome, structured output schema, model, owners, and who last turned it on or off. Use it
-            when the compact list row does not carry the field you need.
+            when the compact list row does not carry the field you need. `run_billing` says whether the scout's runs are
+            charged: pausing an `included` scout saves the project nothing.
         feature_flag: scout-config-retrieve-mcp
     scout-config-sync:
         operation: signals_scout_config_sync
