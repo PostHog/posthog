@@ -64,10 +64,12 @@ export type ShadowFlagEvaluationInputs = {
  */
 export function shadowFlagEvaluationInputs(team: ShadowTeamIdentity, region: string): ShadowFlagEvaluationInputs {
     const teamId = String(team.id)
+    // As in Django: self-hosted and dev have no CLOUD_DEPLOYMENT, and an empty region must not match a condition.
+    const personProperties: Record<string, string> = region ? { team_id: teamId, region } : { team_id: teamId }
     return {
         distinctId: team.uuid,
         groups: { organization: team.organizationId, project: teamId },
-        personProperties: { team_id: teamId, region },
+        personProperties,
         groupProperties: { organization: { id: team.organizationId }, project: { id: teamId } },
     }
 }
@@ -103,7 +105,6 @@ function parsePayloadObject(payload: unknown): Record<string, unknown> | null {
         : null
 }
 
-/** The kinds and the sample percent of a flag payload. A malformed payload gives no kinds. */
 export function parseFlagPayload(payload: unknown): ParsedPayload {
     const object = parsePayloadObject(payload)
     if (object === null) {
@@ -137,7 +138,6 @@ export type TeamShadowGate = { shadow: ParsedPayload; dualWriteKinds: ReadonlySe
 
 const GATE_OFF: TeamShadowGate = { shadow: NO_KINDS, dualWriteKinds: new Set() }
 
-/** A map that keeps at most `maxEntries` keys and drops the oldest insertion first. */
 class BoundedMap<K, V> {
     private entries = new Map<K, V>()
 
@@ -164,7 +164,6 @@ class BoundedMap<K, V> {
     }
 }
 
-/** Admits each key at most once per interval. The oldest key goes out when the map is full. */
 export class ShadowRowLimiter {
     private admittedAt: BoundedMap<string, number>
 
@@ -191,7 +190,6 @@ export class ShadowRowLimiter {
     }
 }
 
-/** A token bucket that refills continuously at `tokensPerMinute`, up to `capacity`. */
 export class ShadowTokenBucket {
     private tokens: number
     private updatedAt: number
@@ -226,7 +224,6 @@ export type ShadowIntegrationSourceOptions = {
     now?: () => number
     random?: () => number
     randomBytes?: (size: number) => Buffer
-    /** Throw for an unknown outcome instead of counting `error`. On by default in tests. */
     strictOutcomes?: boolean
 }
 
