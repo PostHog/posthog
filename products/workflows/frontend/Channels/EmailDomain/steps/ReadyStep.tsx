@@ -3,7 +3,10 @@ import { useValues } from 'kea'
 import { IconCheck, IconInfo, IconWarning } from '@posthog/icons'
 import { LemonCollapse, Link } from '@posthog/lemon-ui'
 
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { urls } from 'scenes/urls'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DnsRecordRows } from '../components/DnsRecordRows'
 import { NextWorkflowCard } from '../components/NextWorkflowCard'
@@ -60,7 +63,13 @@ export function ReadyStep({
             </div>
             <SenderCard />
             {integrationId !== null && (
-                <PreviousProviderCard integrationId={integrationId} offersImport={offersImport} />
+                <PreviousProviderCard
+                    integrationId={integrationId}
+                    offersImport={
+                        offersImport &&
+                        !getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
+                    }
+                />
             )}
             <LemonCollapse
                 defaultActiveKey={allRecordsFound ? undefined : 'records'}

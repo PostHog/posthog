@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    beforeUnmount,
+    connect,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import posthog from 'posthog-js'
 
 import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -38,6 +51,15 @@ const importerFor = (
 ): ImportProviderOptionApi | null => {
     const importerKey = offersImport && provider ? IMPORTER_KEYS[provider] : undefined
     return importProviders?.find((importProvider) => importProvider.key === importerKey) ?? null
+}
+
+const capturePick = (provider: PreviousProvider, importOffered: boolean): void => {
+    // pinned: analytics event name and properties, which insights read
+    posthog.capture('email previous provider selected', {
+        provider,
+        surface: 'email_domain_ready',
+        import_offered: importOffered,
+    })
 }
 
 export interface PreviousProviderLogicProps {
@@ -108,18 +130,12 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
         ],
     }),
     listeners(({ props, values, cache }) => {
-        const recordPick = (provider: PreviousProvider): void => {
-            // pinned: analytics event name and properties, which insights read
-            posthog.capture('email previous provider selected', {
-                provider,
-                surface: 'email_domain_ready',
-                import_offered: importerFor(provider, values.importProviders, props.offersImport) !== null,
-            })
-        }
         const recordPicksMadeWhileLoading = (): void => {
             const picks: PreviousProvider[] = cache.picksMadeWhileLoading ?? []
             cache.picksMadeWhileLoading = []
-            picks.forEach(recordPick)
+            picks.forEach((provider) =>
+                capturePick(provider, importerFor(provider, values.importProviders, props.offersImport) !== null)
+            )
         }
         return {
             pickProvider: ({ provider }) => {
@@ -127,10 +143,21 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
                     cache.picksMadeWhileLoading = [...(cache.picksMadeWhileLoading ?? []), provider]
                     return
                 }
-                recordPick(provider)
+                capturePick(provider, importerFor(provider, values.importProviders, props.offersImport) !== null)
             },
             [providerImportLogic.actionTypes.loadImportProvidersSuccess]: recordPicksMadeWhileLoading,
             [providerImportLogic.actionTypes.loadImportProvidersFailure]: recordPicksMadeWhileLoading,
         }
+    }),
+    afterMount(({ props, values }) => {
+        if (props.offersImport && values.importProviders === null && !values.importProvidersLoading) {
+            providerImportLogic.actions.loadImportProviders()
+        }
+    }),
+    beforeUnmount(({ cache }) => {
+        // The card never showed an offer for a pick still waiting on the importer list.
+        const picks: PreviousProvider[] = cache.picksMadeWhileLoading ?? []
+        cache.picksMadeWhileLoading = []
+        picks.forEach((provider) => capturePick(provider, false))
     }),
 ])

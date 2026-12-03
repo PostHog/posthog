@@ -2,6 +2,7 @@ import '@testing-library/jest-dom'
 
 import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo } from '~/mocks/utils'
+import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
 
 jest.unmock('posthog-js')
 
@@ -50,8 +51,21 @@ describe('previous provider pick on the ready step', () => {
 
     let backend: InstanceType<typeof app.backendModule.FakeEmailDomainBackend>
     let senderId: number
+    let appContextBefore: AppContext | undefined
+
+    const grantWorkflowAccess = (level: AccessControlLevel): void => {
+        window.POSTHOG_APP_CONTEXT = {
+            ...appContextBefore,
+            resource_access_control: {
+                ...appContextBefore?.resource_access_control,
+                [AccessControlResourceType.Workflow]: level,
+            },
+        } as AppContext
+    }
 
     beforeEach(() => {
+        appContextBefore = window.POSTHOG_APP_CONTEXT
+        grantWorkflowAccess(AccessControlLevel.Editor)
         sentEvents.length = 0
         backend = new app.backendModule.FakeEmailDomainBackend()
         senderId = backend.addSender({ email: `hello@${DOMAIN}` }).id
@@ -71,7 +85,10 @@ describe('previous provider pick on the ready step', () => {
         app.featureFlagLogic.mount()
     })
 
-    afterEach(() => app.rtl.cleanup())
+    afterEach(() => {
+        app.rtl.cleanup()
+        window.POSTHOG_APP_CONTEXT = appContextBefore
+    })
 
     const openReadyStep = async (): Promise<void> => {
         app.router.actions.push(app.urls.workflowsEmailDomain(senderId))
@@ -92,18 +109,24 @@ describe('previous provider pick on the ready step', () => {
             .filter((sent) => sent.event === EVENT)
             .map(({ properties: { provider, surface, import_offered } }) => ({ provider, surface, import_offered }))
 
-    it('records each pick, and offers the import only for a provider the project can import from', async () => {
+    it('records each pick, and offers what the picked provider can import', async () => {
         const { fakeImportProvider } = app.backendModule
-        backend.importProviders = [fakeImportProvider('resend', 'Resend'), fakeImportProvider('postmark', 'Postmark')]
+        backend.importProviders = [
+            fakeImportProvider('resend', 'Resend', ['suppressions', 'contacts']),
+            fakeImportProvider('postmark', 'Postmark', ['suppressions']),
+        ]
         await openReadyStep()
 
         await pick('Amazon SES')
         await pick('Mailgun')
+        await pick('Postmark')
+        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions from Postmark' })
         await pick('Resend')
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([
                 { provider: 'Amazon SES', surface: 'email_domain_ready', import_offered: false },
                 { provider: 'Mailgun', surface: 'email_domain_ready', import_offered: false },
+                { provider: 'Postmark', surface: 'email_domain_ready', import_offered: true },
                 { provider: 'Resend', surface: 'email_domain_ready', import_offered: true },
             ])
         )
@@ -124,5 +147,29 @@ describe('previous provider pick on the ready step', () => {
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
         )
+    })
+
+    it('records a pick made while the import list loads when the person leaves before it arrives', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
+        backend.hold('import_providers')
+        await openReadyStep()
+
+        await pick('Resend')
+        app.rtl.cleanup()
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
+        )
+    })
+
+    it('offers no import to someone who can only view workflows', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
+        grantWorkflowAccess(AccessControlLevel.Viewer)
+        await openReadyStep()
+
+        await pick('Resend')
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
+        )
+        expect(app.rtl.screen.queryByRole('button', { name: /^Bring your/ })).toBeNull()
     })
 })

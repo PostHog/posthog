@@ -16,8 +16,9 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
             <div className="flex flex-col gap-0.5">
                 <h2 className="m-0 text-lg font-semibold">Moving from another provider?</h2>
                 <p className="m-0 text-sm text-secondary">
-                    Optional. Pick the one you sent from before. For some providers, you can bring your suppressions and
-                    contacts over.
+                    {props.offersImport
+                        ? 'Optional. Pick the one you sent from before. For some providers, you can bring your suppressions and contacts over.'
+                        : 'Optional. Pick the one you sent from before.'}
                 </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -44,7 +45,9 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
                     onClick={() => openImportModal(importer.key, 'email-domain')}
                     data-attr="email-domain-previous-provider-import"
                 >
-                    Bring your suppressions and contacts from {pickedProvider}
+                    {importer.steps.some((step) => step.key === 'contacts')
+                        ? `Bring your suppressions and contacts from ${pickedProvider}`
+                        : `Bring your suppressions from ${pickedProvider}`}
                 </LemonButton>
             )}
         </section>

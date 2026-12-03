@@ -9,24 +9,35 @@ import type {
     IntegrationConfigApi,
     PaginatedIntegrationConfigListApi,
 } from 'products/integrations/frontend/generated/api.schemas'
-import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
+import type { ImportProviderOptionApi, ImportStepOptionApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../generated/api.schemas'
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
 import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
 
-export const fakeImportProvider = (key: ImportProviderOptionApi['key'], label: string): ImportProviderOptionApi => ({
+const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOptionApi, 'key'>> = {
+    suppressions: {
+        label: 'Suppressed addresses',
+        description: 'Adds the addresses the provider bounced or got a spam report for to the suppression list.',
+        needs: [],
+        counts_as_events: false,
+    },
+    contacts: {
+        label: 'Contacts',
+        description: 'Imports each contact list as a static cohort.',
+        needs: [],
+        counts_as_events: false,
+    },
+}
+
+export const fakeImportProvider = (
+    key: ImportProviderOptionApi['key'],
+    label: string,
+    steps: (keyof typeof FAKE_IMPORT_STEPS)[] = ['suppressions', 'contacts']
+): ImportProviderOptionApi => ({
     key,
     label,
-    steps: [
-        {
-            key: 'suppressions',
-            label: 'Suppressed addresses',
-            description: `Adds the addresses ${label} bounced or got a spam report for to the suppression list.`,
-            needs: [],
-            counts_as_events: false,
-        },
-    ],
+    steps: steps.map((step) => ({ key: step, ...FAKE_IMPORT_STEPS[step] })),
     retains_credentials: false,
     api_key_label: `${label} API key`,
     api_key_help: `Create a full access API key in ${label}.`,
