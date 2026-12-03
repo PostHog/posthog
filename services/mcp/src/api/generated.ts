@@ -30171,6 +30171,11 @@ export namespace Schemas {
     }
 
     /**
+     * The same `settings` you'd start the import with, such as Mailgun's `region`.
+     */
+    export type CheckDomainSetupSettings = {[key: string]: string};
+
+    /**
      * * `customerio` - Customer.io
      * * `resend` - Resend
      * * `postmark` - Postmark
@@ -30205,6 +30210,8 @@ export namespace Schemas {
          * @maxLength 512
          */
       api_key: string;
+      /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+      settings?: CheckDomainSetupSettings;
     }
 
     export interface CheckFailedSignalExtra {
