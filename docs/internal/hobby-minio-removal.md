@@ -64,7 +64,7 @@ Hobby now runs only `objectstorage`, and every service signs its requests with t
 
 - `objectstorage` runs on the old `seaweedfs` volume, so session recordings, usually the largest data, stay in place.
 - It takes over the old server's container name, `seaweedfs-main`. SeaweedFS does not lock its data directory, and Compose refuses to start a second container with that name, so two servers never share the volume.
-- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby` and the installer run it after the stack starts.
+- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it after the stack starts.
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
 - At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
 
