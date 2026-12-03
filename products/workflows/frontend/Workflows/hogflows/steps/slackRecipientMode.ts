@@ -25,7 +25,7 @@ export function slackRecipientMode(templateId: string | undefined): SlackRecipie
 export type SlackStepInputs = Record<string, CyclotronJobInputType>
 
 type SlackStep = {
-    config: { template_id: string; inputs?: SlackStepInputs }
+    config: { template_id: string; inputs?: SlackStepInputs; mappings?: unknown }
 }
 
 const hasValue = (value: unknown): boolean =>
@@ -36,10 +36,13 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
     const kept = Object.fromEntries(
         SHARED_INPUT_KEYS.filter((key) => hasValue(inputs?.[key]?.value)).map((key) => [key, inputs![key]])
     )
+    // The worker overlays a step's mappings on its inputs, so the old template's mappings would
+    // override the workspace the editor shows.
+    const { mappings: _mappings, ...config } = step.config
     return {
         ...step,
         config: {
-            ...step.config,
+            ...config,
             template_id: TEMPLATE_ID_BY_MODE[mode],
             inputs: { ...kept, ...(mode === 'channel' && kept.text ? { blocks: { value: [] } } : {}) },
         },

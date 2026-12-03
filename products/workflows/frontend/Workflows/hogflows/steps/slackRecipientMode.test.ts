@@ -74,6 +74,15 @@ describe('switchSlackStep', () => {
             blocks: { value: [] },
         })
     })
+
+    it('a channel step with input mappings switched to a team member drops them, so they cannot override its workspace', () => {
+        const mappedStep = {
+            ...channelStep,
+            config: { ...channelStep.config, mappings: [{ inputs: { slack_workspace: { value: 9 } } }] },
+        }
+
+        expect(switchSlackStep(mappedStep, 'team_member').config).not.toHaveProperty('mappings')
+    })
 })
 
 describe('savesOutput', () => {
