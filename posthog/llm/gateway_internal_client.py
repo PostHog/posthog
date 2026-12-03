@@ -1,5 +1,5 @@
 import dataclasses
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from django.conf import settings
@@ -226,6 +226,114 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
             if isinstance(row, dict)
         ],
         truncated=bool(data.get("truncated", False)),
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class AdminAction:
+    seq: int
+    when: str
+    # The name the caller sent with the write. The gateway does not verify it.
+    actor: str
+    action: str
+    target: str
+    status: str
+    reason: str
+
+
+@dataclasses.dataclass(frozen=True)
+class AdminActionsPage:
+    rows: list[AdminAction]
+    next_cursor: str | None
+
+
+def list_admin_actions(
+    *,
+    action_prefix: str = "",
+    actor: str = "",
+    target: str = "",
+    start: datetime | None = None,
+    end: datetime | None = None,
+    limit: int,
+    cursor: str | None = None,
+) -> AdminActionsPage:
+    """One page of the manual admin writes the gateway recorded, newest first, created in [start, end).
+
+    `cursor` is the `next_cursor` of the page before. The gateway sets `next_cursor` on every full page, so the
+    page after the last full one can be empty. Each row's `before` and `after` records are not read.
+    """
+    url, token = _config()
+    params = {"limit": str(limit)}
+    # The gateway reads an empty value as no filter, so a filter with nothing in it sends no parameter.
+    for name, value in (
+        ("action_prefix", action_prefix),
+        ("actor", actor),
+        ("target", target),
+        ("from", _rfc3339(start, "start")),
+        ("to", _rfc3339(end, "end")),
+        ("cursor", cursor or ""),
+    ):
+        if value:
+            params[name] = value
+    try:
+        response = httpx.get(
+            f"{url}/internal/admin/api/actions",
+            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),
+            params=params,
+            timeout=INTERNAL_API_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise AIGatewayInternalError(f"admin actions read failed: {exc}") from exc
+    if response.status_code >= 400:
+        raise AIGatewayInternalError(f"admin actions read failed: {_error_detail(response)}")
+    try:
+        data: Any = response.json()
+    except ValueError as exc:
+        raise AIGatewayInternalError(f"admin actions read failed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AIGatewayInternalError("admin actions response was not an object")
+    rows = data.get("rows")
+    if not isinstance(rows, list):
+        raise AIGatewayInternalError("admin actions response had no rows")
+    next_cursor = data.get("next_cursor")
+    if next_cursor is not None and not isinstance(next_cursor, str):
+        raise AIGatewayInternalError(f"admin actions response had a next_cursor that is not a string: {next_cursor!r}")
+    return AdminActionsPage(rows=[_admin_action(row) for row in rows], next_cursor=next_cursor or None)
+
+
+def _rfc3339(value: datetime | None, name: str) -> str:
+    if value is None:
+        return ""
+    if value.tzinfo is None:
+        raise ValueError(f"{name} must have a timezone, got {value!r}")
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _admin_action(row: Any) -> AdminAction:
+    if not isinstance(row, dict):
+        raise AIGatewayInternalError(f"admin actions response had a row that is not an object: {row!r}")
+    seq = row.get("seq")
+    # bool is an int subclass, and a true seq would read as 1.
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        raise AIGatewayInternalError(f"admin actions response had a row with a seq that is not an integer: {seq!r}")
+    for field in ("when", "actor", "action", "status"):
+        if not isinstance(row.get(field), str) or not row[field]:
+            raise AIGatewayInternalError(f"admin actions response had no {field} for seq {seq}: {row.get(field)!r}")
+    # The gateway leaves out a target or a reason that the write did not store.
+    for field in ("target", "reason"):
+        if not isinstance(row.get(field, ""), str):
+            raise AIGatewayInternalError(
+                f"admin actions response had a {field} that is not a string for seq {seq}: {row[field]!r}"
+            )
+    return AdminAction(
+        seq=seq,
+        when=row["when"],
+        actor=row["actor"],
+        action=row["action"],
+        target=row.get("target", ""),
+        status=row["status"],
+        reason=row.get("reason", ""),
     )
 
 

@@ -5,7 +5,7 @@ Frozen dataclasses that define what this product exposes.
 No Django imports. Used by facade as inputs/outputs.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -190,6 +190,58 @@ class OrganizationWallet:
 
 class OrganizationWalletUnavailable(Exception):
     """The wallet could not be read: the gateway's internal API is not set up in this region, or a call failed."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class ChangeLogTool:
+    """One choice of the change log's tool filter."""
+
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
+class ChangeLogQuery:
+    limit: int
+    # A `ChangeLogTool.key`, or None for every tool.
+    tool: str | None = None
+    # Each matches the whole value. Empty does not filter.
+    actor: str = ""
+    target: str = ""
+    # The UTC days [start, end). None leaves that side open.
+    start: date | None = None
+    end: date | None = None
+    # The `next_cursor` of the page before. None starts at the newest change.
+    cursor: str | None = None
+
+
+@dataclass(frozen=True)
+class ChangeLogEntry:
+    at: datetime
+    # The name the caller sent with the change. The gateway does not verify it.
+    actor: str
+    change: str
+    # What the change was made to: a model, a product, a team ID, an organization ID or a host. Empty when the
+    # gateway stored none.
+    target: str
+    # "pending", "applied" or "failed".
+    status: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ChangeLogPage:
+    entries: list[ChangeLogEntry]
+    # Set after every full page, so the page it leads to can be empty.
+    next_cursor: str | None
+
+
+class ChangeLogUnavailable(Exception):
+    """The change log could not be read: the gateway's internal API is not set up in this region, or the call failed."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)

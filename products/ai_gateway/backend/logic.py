@@ -12,7 +12,7 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
@@ -41,6 +41,11 @@ from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
 from .facade.contracts import (
+    ChangeLogEntry,
+    ChangeLogPage,
+    ChangeLogQuery,
+    ChangeLogTool,
+    ChangeLogUnavailable,
     DevTeamUsage,
     DevToken,
     DevTokenActivity,
@@ -973,3 +978,151 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
         raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
     except gateway_internal_client.AIGatewayInternalError as exc:
         raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+@frozen
+class _ChangeLogTool:
+    key: str
+    label: str
+    # The gateway filters by one prefix of the action name, so a tool is the actions that share one.
+    action_prefix: str
+    # Gateway action name to what the change log calls it.
+    changes: dict[str, str]
+
+
+# Every action the gateway records for a manual write. An action that is missing here shows under its gateway
+# name and is found only without a tool filter.
+_CHANGE_LOG_TOOLS = (
+    _ChangeLogTool(
+        key="routing",
+        label="Routing",
+        action_prefix="routing_policy.",
+        changes={"routing_policy.set": "Routing policy set", "routing_policy.clear": "Routing policy cleared"},
+    ),
+    _ChangeLogTool(
+        key="host-overrides",
+        label="Host overrides",
+        action_prefix="host_override.",
+        changes={"host_override.set": "Host override set", "host_override.clear": "Host override cleared"},
+    ),
+    _ChangeLogTool(
+        key="provider-rates",
+        label="Provider rates and models",
+        action_prefix="catalog.",
+        changes={
+            "catalog.model.add": "Model added",
+            "catalog.model.set_price": "Model price set",
+            "catalog.model.disable": "Model disabled",
+            "catalog.model.enable": "Model enabled",
+            "catalog.model.remove": "Model removed",
+            "catalog.refresh": "Price feed refreshed",
+        },
+    ),
+    _ChangeLogTool(
+        key="products",
+        label="Products",
+        action_prefix="product_pricing_policy.",
+        changes={
+            "product_pricing_policy.set": "Pricing rule set",
+            "product_pricing_policy.clear": "Pricing rule cleared",
+        },
+    ),
+    _ChangeLogTool(
+        key="rate-limits",
+        label="Rate limits",
+        action_prefix="team.rate_limit",
+        changes={
+            "team.rate_limit.set": "Rate limit set",
+            "team.rate_limit.clear": "Rate limit cleared",
+            "team.rate_limit.reset": "Rate limit reset",
+            "team.rate_limit_embeddings.set": "Embeddings rate limit set",
+            "team.rate_limit_embeddings.clear": "Embeddings rate limit cleared",
+        },
+    ),
+    _ChangeLogTool(
+        key="caps",
+        label="Caps",
+        action_prefix="team.cap.",
+        changes={"team.cap.set": "Cap set", "team.cap.delete": "Cap deleted"},
+    ),
+    _ChangeLogTool(
+        key="budgets",
+        label="Budgets",
+        action_prefix="team.budget.",
+        changes={"team.budget.set": "Budget set", "team.budget.delete": "Budget deleted"},
+    ),
+    _ChangeLogTool(
+        key="scoped-tokens",
+        label="Scoped tokens",
+        action_prefix="team.scoped_tokens.",
+        changes={"team.scoped_tokens.revoke": "Scoped tokens revoked"},
+    ),
+    _ChangeLogTool(
+        key="wallet-credits",
+        label="Wallet credits",
+        action_prefix="account.credits.",
+        changes={"account.credits.topup": "Credit added", "account.credits.reversal": "Credit reversed"},
+    ),
+    _ChangeLogTool(
+        key="balance-transfers",
+        label="Balance transfers",
+        action_prefix="team.balance.",
+        changes={"team.balance.transfer_to_org": "Team balance moved to its organization"},
+    ),
+)
+_CHANGE_LABELS = {action: label for tool in _CHANGE_LOG_TOOLS for action, label in tool.changes.items()}
+
+
+def change_log_tools() -> list[ChangeLogTool]:
+    return [ChangeLogTool(key=tool.key, label=tool.label) for tool in _CHANGE_LOG_TOOLS]
+
+
+def _utc_midnight(day: date | None) -> datetime | None:
+    return None if day is None else datetime.combine(day, time.min, tzinfo=UTC)
+
+
+def change_log(query: ChangeLogQuery) -> ChangeLogPage:
+    action_prefix = ""
+    if query.tool is not None:
+        prefixes = {tool.key: tool.action_prefix for tool in _CHANGE_LOG_TOOLS}
+        if query.tool not in prefixes:
+            raise ValueError(f"tool must be one of {', '.join(prefixes)}, got {query.tool!r}")
+        action_prefix = prefixes[query.tool]
+    try:
+        page = gateway_internal_client.list_admin_actions(
+            action_prefix=action_prefix,
+            actor=query.actor,
+            target=query.target,
+            start=_utc_midnight(query.start),
+            end=_utc_midnight(query.end),
+            limit=query.limit,
+            cursor=query.cursor,
+        )
+        return ChangeLogPage(
+            entries=[
+                ChangeLogEntry(
+                    at=_gateway_time(row.when, "when"),
+                    actor=row.actor,
+                    change=_CHANGE_LABELS.get(row.action, row.action),
+                    target=row.target,
+                    status=row.status,
+                    reason=row.reason,
+                )
+                for row in page.rows
+            ],
+            next_cursor=page.next_cursor,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise ChangeLogUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise ChangeLogUnavailable(f"The change log is unavailable: {exc}") from exc
+
+
+def _gateway_time(value: str, field: str) -> datetime:
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}") from exc
+    if at.tzinfo is None:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}")
+    return at.astimezone(UTC)

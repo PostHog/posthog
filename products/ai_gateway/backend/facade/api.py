@@ -98,3 +98,16 @@ def organization_access(org_id: str) -> contracts.OrganizationAccess:
 def organization_wallet(org_id: str, start: date, end: date) -> contracts.OrganizationWallet:
     """Reads the balance and the spend on the UTC days [start, end). Raises `contracts.OrganizationWalletUnavailable`."""
     return logic.organization_wallet(org_id, start, end)
+
+
+def change_log_tools() -> list[contracts.ChangeLogTool]:
+    """The tools the change log can be filtered by."""
+    return logic.change_log_tools()
+
+
+def change_log(query: contracts.ChangeLogQuery) -> contracts.ChangeLogPage:
+    """Reads one page of the manual staff changes the gateway recorded, newest first.
+
+    Raises `contracts.ChangeLogUnavailable`.
+    """
+    return logic.change_log(query)
