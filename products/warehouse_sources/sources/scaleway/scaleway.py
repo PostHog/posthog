@@ -140,6 +140,7 @@ def _iter_pages(
     """
     if config.pagination == "token":
         token = start_token
+        resuming = token is not None
         while True:
             # A page_token carries the original window/order server-side, so subsequent requests must
             # send only the token (plus page size) — re-sending the time filter alongside it can be
@@ -148,7 +149,20 @@ def _iter_pages(
                 params = {"page_size": PAGE_SIZE, "page_token": token}
             else:
                 params = {**base_params}
-            data = _fetch(session, url, params, logger)
+            try:
+                data = _fetch(session, url, params, logger)
+            except requests.HTTPError as e:
+                status = e.response.status_code if e.response is not None else None
+                if resuming and status == 400:
+                    # A saved page_token can go stale between runs (Audit Trail cursors expire
+                    # server-side). Restart the window from the beginning instead of failing the
+                    # whole sync — merge dedupes the re-pulled rows on the primary key.
+                    logger.warning(f"Scaleway: saved page_token for {url} was rejected, restarting from scratch")
+                    token = None
+                    resuming = False
+                    continue
+                raise
+            resuming = False
             items = data.get(config.data_key) or []
             next_token = data.get("next_page_token") or None
             has_more = next_token is not None
