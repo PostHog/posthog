@@ -242,6 +242,15 @@ export type projectSecretAPIKeysLogicType = MakeLogicType<
     projectSecretAPIKeysLogicMeta
 >
 
+function canOpenPresetIn(team: TeamType | TeamPublicType | null): boolean {
+    return (
+        isAuthenticatedTeam(team) &&
+        (team.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin &&
+        // Key requests go to the project's ID, so a legacy child environment would get its parent's key.
+        team.id === team.project_id
+    )
+}
+
 export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
     path(['scenes', 'settings', 'project', 'projectSecretAPIKeysLogic']),
     connect(() => ({
@@ -466,13 +475,12 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
 
             const preset = values.availablePresets.find(({ value }) => value === presetValue)
-            const team = values.currentTeam
-            const canCreateHere =
-                isAuthenticatedTeam(team) &&
-                (team.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin &&
-                // Key requests go to the project's ID, so a legacy child environment would get its parent's key.
-                team.id === team.project_id
-            if (!preset || !canCreateHere || values.createKeyDisabledReason || values.editingKeyId) {
+            if (
+                !preset ||
+                !canOpenPresetIn(values.currentTeam) ||
+                values.createKeyDisabledReason ||
+                values.editingKeyId
+            ) {
                 return
             }
             actions.setEditingKeyId('new')
