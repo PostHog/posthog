@@ -674,7 +674,8 @@ describe('hog setup', () => {
 
         expect(result.exitCode).toBe(EXIT_USAGE)
         expect(result.stderr).toContain('setup_host_needed')
-        expect(result.stderr).toContain('--host https://posthog.example.com')
+        expect(result.stderr).toContain('on https://posthog.example.com')
+        expect(result.stderr).not.toContain('--host https://posthog.example.com')
         expect(result.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
         expect(readJson(machine.files['/work/posthog.json'] ?? '')).toMatchObject({ projectId: 42 })
     })

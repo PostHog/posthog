@@ -1,4 +1,5 @@
 import { EXIT_USAGE, HogError } from '@/core/errors'
+import { escapeControls } from '@/core/output'
 import { sameHost } from '@/posthog/host'
 
 import { finalBlock, listedProducts, writeBlock } from './agents-md'
@@ -29,11 +30,12 @@ async function stopped(run: SetupRun, step: StepId, stop: Stop): Promise<SetupRe
 // replace the folder's project.
 async function hostNeeded(run: SetupRun): Promise<HogError> {
     const loaded = await run.ctx.config()
-    const named = loaded?.config.host ?? 'another PostHog'
+    const named = escapeControls(loaded?.config.host ?? 'another PostHog')
+    // The host comes from the repository, so it stays out of the command an agent runs.
     return new HogError(
         'setup_host_needed',
         `posthog.json names project ${loaded?.config.projectId ?? 'unknown'} on ${named}, so hog needs that host to add products.`,
-        `Run \`${SETUP_COMMAND} --host ${named}\` with the same \`--products\`.`,
+        `If you trust that host, run \`${SETUP_COMMAND}\` with \`--host\` set to it and the same \`--products\`.`,
         EXIT_USAGE
     )
 }
