@@ -3,7 +3,7 @@ name: creating-feature-flags
 metadata:
   audience: customer
   feature_flag: feature-flags-mcp-launch
-description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking it with test evaluation, and reporting what is set and what comes next. Also covers kill switches and \"is my flag live?\".\nTRIGGER when: the user asks to create a feature flag, a kill switch or a percentage rollout in PostHog, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add flag checks to their code (use instrument-feature-flags), to clean up stale flags, or to change an existing flag."
+description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking it with test evaluation, and reporting what is set and what comes next. Also covers remote config values the app reads without a deploy, kill switches and \"is my flag live?\".\nTRIGGER when: the user asks to create a feature flag, a kill switch, a percentage rollout or a remote config value in PostHog, or asks how to change a value in their app without deploying, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add flag checks to their code (use instrument-feature-flags), to clean up stale flags, or to change an existing flag."
 ---
 
 # Creating feature flags
@@ -50,6 +50,7 @@ Say why you picked it, in one line.
 
 - On/off, to turn a feature on for some people.
 - Multivariate, to serve two or more versions.
+- Remote config, to deliver a value the app reads without a deploy, like a color or a model name. People who don't know it exists won't ask for it, so name it when a request fits.
 - An experiment instead of a flag, when the person sounds unsure which version works better. See "Flag or experiment?" above.
 
 ## Step 3: Pick where the flag evaluates
@@ -80,6 +81,17 @@ Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/
 - Start a new release at 5 to 10%, check it, then raise it.
 - Warn before targeting a "Latest" person property, like the latest current URL. Its value changes with every event, so people move in and out of the flag.
 - Persist a flag across login only when the person needs it. It's a stopgap for identity problems, not a default.
+
+## Remote config
+
+Create the flag with `is_remote_configuration: true`, and put the value in `filters.payloads.true` as a JSON-encoded string.
+Start with a value that changes nothing, such as `{"backgroundColor": null}`, so creating the flag doesn't change the app.
+Tell the person how their app reads the value:
+
+- In the browser: `posthog.getFeatureFlagResult('<key>')?.payload`.
+- On a server: `getRemoteConfigPayload('<key>')` in Node, or `get_remote_config_payload('<key>')` in Python and Ruby. The server SDK needs a project secret API key with the `feature_flag:read` scope.
+
+Reading a remote config value doesn't count as evaluating the flag, so `feature-flags-status-retrieve` can show it as never called while the app reads it.
 
 ## Step 5: Check it works
 
