@@ -189,23 +189,28 @@ def build_commit(
         "GET",
         f"/repos/{docs_repository}/git/commits/{base_sha}",
         endpoint="/repos/{owner}/{repo}/git/commits/{commit_sha}",
+        timeout=COMMIT_TIMEOUT_SECONDS,
     )
     if base_commit.status_code != 200:
         raise DocsCommitFailed(f"knowledge writer could not read the docs base commit: {base_commit.status_code}")
-    tree = github.api_request(
-        "POST",
-        f"/repos/{docs_repository}/git/trees",
-        endpoint="/repos/{owner}/{repo}/git/trees",
-        json_body={
-            "base_tree": base_commit.json()["tree"]["sha"],
-            "tree": tree_entries(change, github, docs_repository),
-        },
-        timeout=COMMIT_TIMEOUT_SECONDS,
-        retry_transient=True,
-    )
-    if tree.status_code != 201:
-        raise DocsCommitFailed(f"knowledge writer could not create its docs tree: {tree.status_code}")
-    tree_sha = str(tree.json()["sha"])
+    base_tree_sha = str(base_commit.json()["tree"]["sha"])
+    if not change.written and not change.deleted:
+        tree_sha = base_tree_sha
+    else:
+        tree = github.api_request(
+            "POST",
+            f"/repos/{docs_repository}/git/trees",
+            endpoint="/repos/{owner}/{repo}/git/trees",
+            json_body={
+                "base_tree": base_tree_sha,
+                "tree": tree_entries(change, github, docs_repository),
+            },
+            timeout=COMMIT_TIMEOUT_SECONDS,
+            retry_transient=True,
+        )
+        if tree.status_code != 201:
+            raise DocsCommitFailed(f"knowledge writer could not create its docs tree: {tree.status_code}")
+        tree_sha = str(tree.json()["sha"])
     commit = github.api_request(
         "POST",
         f"/repos/{docs_repository}/git/commits",
@@ -259,6 +264,7 @@ def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: st
         f"/repos/{docs_repository}/git/refs",
         endpoint="/repos/{owner}/{repo}/git/refs",
         json_body={"ref": f"refs/heads/{head_branch}", "sha": commit.sha},
+        timeout=COMMIT_TIMEOUT_SECONDS,
     )
     if created.status_code == 201:
         return True
@@ -268,6 +274,7 @@ def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: st
         "GET",
         f"/repos/{docs_repository}/git/ref/heads/{quote(head_branch, safe='/')}",
         endpoint="/repos/{owner}/{repo}/git/ref/heads/{branch}",
+        timeout=COMMIT_TIMEOUT_SECONDS,
     )
     if existing.status_code == 404:
         raise DocsCommitFailed(
@@ -289,6 +296,7 @@ def advance_branch_ref(
         f"/repos/{repository}/git/refs/heads/{quote(branch, safe='/')}",
         endpoint="/repos/{owner}/{repo}/git/refs/heads/{branch}",
         json_body={"sha": commit.sha, "force": False},
+        timeout=COMMIT_TIMEOUT_SECONDS,
     )
     if updated.status_code == 200:
         return True
@@ -302,6 +310,7 @@ def holds_commit_content(github: GitHubIntegration, docs_repository: str, branch
         "GET",
         f"/repos/{docs_repository}/git/commits/{branch_sha}",
         endpoint="/repos/{owner}/{repo}/git/commits/{commit_sha}",
+        timeout=COMMIT_TIMEOUT_SECONDS,
     )
     if head.status_code != 200:
         raise DocsCommitFailed(f"knowledge writer could not read its docs branch head: {head.status_code}")

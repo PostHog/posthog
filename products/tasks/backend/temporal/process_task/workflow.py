@@ -2306,6 +2306,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 except Exception as error:
                     if _is_dead_sandbox_failure(error):
                         raise
+                    if self.context.fail_on_any_clone_failure:
+                        raise
                     if fail_on_primary_clone_failure and repository == repositories_to_clone[0]:
                         raise
                     workflow.logger.warning(

@@ -21,6 +21,8 @@ class TriagedFactsState:
     stale_claims: tuple[str, ...] = ()
     contradicted_claims: tuple[str, ...] = ()
     unmapped_files: tuple[str, ...] = ()
+    unmapped_symbols: tuple[str, ...] = ()
+    judge_overflow_count: int = 0
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})

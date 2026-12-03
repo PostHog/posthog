@@ -34,7 +34,7 @@ from .cli_parse import (
 )
 from .codes import resolve_facts_root
 from .docsmap import BindInput as BindInput
-from .git_io import load_yaml_if_exists
+from .git_io import load_yaml_if_exists, read_text_bounded
 from .query_cmd import cmd_impact, cmd_query
 from .schema import (
     DOCS_REPO_DIR_ENV,
@@ -104,6 +104,18 @@ def _single_non_docs_repo_key(facts_dir: Path) -> str | None:
     return keys[0] if len(keys) == 1 else None
 
 
+def _resolve_triaged_state_env(active_env: Mapping[str, str]) -> str | None:
+    raw = active_env.get(FACTS_TRIAGED_STATE_ENV, "").strip()
+    if not raw:
+        return None
+    if not raw.startswith("@"):
+        return raw
+    target = Path(raw[1:])
+    if target.is_symlink() or not target.is_file():
+        raise FactsValidationError(f"FACTS_TRIAGED_STATE file not found: {target}")
+    return read_text_bounded(target, limits.MAX_DOCSMAP_BYTES, label="FACTS_TRIAGED_STATE")
+
+
 def resolve_workspace(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> FactsWorkspace:
     active_env = os.environ if env is None else env
     facts_dir = args.facts_dir or Path(active_env.get(FACTS_REPO_DIR_ENV) or ".")
@@ -130,7 +142,7 @@ def resolve_workspace(args: argparse.Namespace, env: Mapping[str, str] | None = 
 
     raw_role = args.role if getattr(args, "role", None) is not None else active_env.get(FACTS_ROLE_ENV, "")
     run_id = getattr(args, "run_id", None) or active_env.get(FACTS_RUN_ID_ENV, "").strip() or None
-    triaged = active_env.get(FACTS_TRIAGED_STATE_ENV, "").strip() or None
+    triaged = _resolve_triaged_state_env(active_env)
     return FactsWorkspace(
         facts_dir=facts_dir,
         docs_dir=docs_dir,

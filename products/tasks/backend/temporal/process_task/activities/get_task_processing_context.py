@@ -98,6 +98,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     get_pr_authorship_mode,
     get_task_run_credential_user,
     is_slack_interaction_state,
+    parse_run_state,
     resolve_user_github_integration_for_task,
 )
 
@@ -169,6 +170,7 @@ class TaskProcessingContext:
     # (request == limit). Captured at workflow start so it's stable across activity retries.
     burstable_sandbox_resources_enabled: bool = True
     overlap_clone_boot_enabled: bool = False
+    fail_on_any_clone_failure: bool = False
     # Captured at workflow start so the warmup decision stays stable across retries.
     desktop_workspace_warm_enabled: bool = False
     baked_repo_clone_enabled: bool = False
@@ -1541,6 +1543,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         burstable_sandbox_resources_enabled=burstable_sandbox_resources_enabled,
         use_hogland_hotplug_golden=use_hogland_hotplug_golden,
         overlap_clone_boot_enabled=overlap_clone_boot_enabled,
+        fail_on_any_clone_failure=parse_run_state(state).fail_on_any_clone_failure,
         desktop_workspace_warm_enabled=desktop_workspace_warm_enabled,
         baked_repo_clone_enabled=baked_repo_clone_enabled,
         agent_shadow_enabled=agent_shadow_enabled,

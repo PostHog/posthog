@@ -768,6 +768,7 @@ class SandboxBase(ABC):
         blobless: bool = False,
         gitlab_token: str | None = None,
         baked_repo_clone: bool = False,
+        commit_sha: str | None = None,
     ) -> ExecutionResult:
         if not self.is_running():
             raise RuntimeError("Sandbox not in running state.")
@@ -786,20 +787,32 @@ class SandboxBase(ABC):
         depth_flag = f" --depth {shlex.quote('1')}" if shallow else ""
         branch_flag = f" --branch {shlex.quote(branch)}" if branch else ""
         blob_filter = ""
-        if not shallow:
-            blob_filter = " --filter=blob:none" if blobless else " --filter=blob:limit=128k"
+        if blobless:
+            blob_filter = " --filter=blob:none"
+        elif not shallow:
+            blob_filter = " --filter=blob:limit=128k"
         checkout_workers = " -c checkout.workers=0" if baked_repo_clone else ""
-        fresh_clone_command = _timed_clone_command(
-            prepare=f"rm -rf {shlex.quote(target_path)} && mkdir -p {shlex.quote(org_path)} && cd {shlex.quote(org_path)}",
-            fetch=(
-                f"git clone --no-checkout --single-branch{blob_filter}{depth_flag}{branch_flag} "
-                f"{shlex.quote(repo_url)} {shlex.quote(repo)}"
-            ),
-            checkout=(
-                f"cd {shlex.quote(repo)} && "
-                f"{{ ! git rev-parse -q --verify HEAD > /dev/null || git{checkout_workers} checkout -q -f; }}"
-            ),
-        )
+        if commit_sha:
+            fresh_clone_command = _timed_clone_command(
+                prepare=f"rm -rf {shlex.quote(target_path)} && mkdir -p {shlex.quote(target_path)} && cd {shlex.quote(target_path)}",
+                fetch=(
+                    f"git init -q && git remote add origin {shlex.quote(repo_url)} && "
+                    f"git fetch -q --no-tags{blob_filter}{depth_flag} origin {shlex.quote(commit_sha)}"
+                ),
+                checkout=f"git{checkout_workers} checkout -q -f --detach FETCH_HEAD",
+            )
+        else:
+            fresh_clone_command = _timed_clone_command(
+                prepare=f"rm -rf {shlex.quote(target_path)} && mkdir -p {shlex.quote(org_path)} && cd {shlex.quote(org_path)}",
+                fetch=(
+                    f"git clone --no-checkout --single-branch{blob_filter}{depth_flag}{branch_flag} "
+                    f"{shlex.quote(repo_url)} {shlex.quote(repo)}"
+                ),
+                checkout=(
+                    f"cd {shlex.quote(repo)} && "
+                    f"{{ ! git rev-parse -q --verify HEAD > /dev/null || git{checkout_workers} checkout -q -f; }}"
+                ),
+            )
         clone_command = f"MODE=fresh && {fresh_clone_command}"
         if shallow and baked_repo_clone:
             resolve_branch = (

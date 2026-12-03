@@ -200,7 +200,12 @@ def reached_default_branch(github: GitHubReader, repository: str, listed: Mappin
     return status in ("behind", "identical")
 
 
-def read_diff_by_path(github: GitHubReader, change: LandedChange) -> dict[str, str]:
+def read_diff_by_path(
+    github: GitHubReader,
+    change: LandedChange,
+    *,
+    max_diff_bytes: int | None = None,
+) -> dict[str, str]:
     response = read_github(
         github,
         f"/repos/{change.repository}/commits/{change.after}",
@@ -209,7 +214,13 @@ def read_diff_by_path(github: GitHubReader, change: LandedChange) -> dict[str, s
     )
     diff_lines_by_path: dict[str, list[str]] = {}
     current_lines: list[str] | None = None
+    accumulated_bytes = 0
     for line in response.text.splitlines(keepends=True):
+        if max_diff_bytes is not None:
+            line_bytes = len(line.encode("utf-8"))
+            if accumulated_bytes + line_bytes > max_diff_bytes:
+                break
+            accumulated_bytes += line_bytes
         header = DIFF_FILE_HEADER_PATTERN.match(line.rstrip("\n"))
         if header:
             current_lines = diff_lines_by_path.setdefault(header.group(1), [])

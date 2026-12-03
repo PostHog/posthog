@@ -44,6 +44,11 @@ async def publish_docs_pull_request_activity(inputs: PublishInputs) -> None:
         )
     if published is None:
         return
+    for companion_repo, companion_number in published.companion_pull_requests:
+        await watch_published_pull_request(
+            PublishedPullRequest(repository=companion_repo, number=companion_number),
+            team_id=inputs.team_id,
+        )
     await watch_published_pull_request(published, team_id=inputs.team_id)
 
 

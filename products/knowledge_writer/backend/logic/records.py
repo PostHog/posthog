@@ -1,4 +1,5 @@
 from dataclasses import replace
+from typing import Literal
 from uuid import UUID
 
 from pydantic import TypeAdapter
@@ -70,6 +71,12 @@ class StagedFactsChangePointer:
     facts_pull_request_number: int | None = None
     facts_head_branch: str | None = None
     settled: bool = False
+    verified_sha256: str = ""
+    facts_base_sha: str | None = None
+    source_repository: str | None = None
+    source_commit_sha: str | None = None
+    settlement_status: Literal["pending", "merged", "closed", "aborted"] = "pending"
+    settle_error: str | None = None
 
 
 request_json = TypeAdapter(DocsRequest)
