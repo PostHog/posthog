@@ -9,7 +9,12 @@ from .publish_workflow import (
     start_held_requests_activity,
 )
 from .pull_request_workflow import WriterPullRequestWorkflow, settle_pull_request_activity
-from .reconcile_workflow import MergeReconcileWorkflow, reconcile_merged_pull_requests_activity
+from .reconcile_workflow import (
+    DocsReconcileWorkflow,
+    MergeReconcileWorkflow,
+    reconcile_docs_activity,
+    reconcile_merged_pull_requests_activity,
+)
 
 if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
@@ -18,6 +23,7 @@ WORKFLOWS = [
     PublishWorkflow,
     MergeCheckWorkflow,
     MergeReconcileWorkflow,
+    DocsReconcileWorkflow,
     WriterPullRequestWorkflow,
     StartHeldRequestsWorkflow,
 ]
@@ -27,6 +33,7 @@ ACTIVITIES: list[ActivityDefinition] = [
     run_merge_check_activity,
     tell_docs_check_waiters_activity,
     reconcile_merged_pull_requests_activity,
+    reconcile_docs_activity,
     settle_pull_request_activity,
     start_held_requests_activity,
 ]

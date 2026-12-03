@@ -1,6 +1,6 @@
 # Knowledge writer
 
-- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds every input's verdict from its merge check report, since the docs command runs the same check.
+- `adapters/`: one per input, holding its source and the writer's opening sentence; `repo_merge.py` builds the verdict of a merge and of a docs command from the merge check report, since the docs command runs the same check. Docs reconcile has no merge, so `logic/docs_reconcile.py` builds its verdict.
 - `facade/finished_check_hooks.py`: tells products that cannot be imported, such as commands, how a docs command's check ended.
 - `logic/intake.py`: caps, page routing, and the start decision.
 - `logic/launch.py`: creates the writer task.

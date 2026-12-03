@@ -18,6 +18,7 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.utils import close_db_connections
 
 from ...merge_check.sources import GitHubReader, LandedChange, landed_change, read_closed_pull_requests, read_github
+from ..logic.docs_reconcile import reconcile_docs
 from ..logic.intake import drain_legacy_held_requests
 from ..logic.pull_requests import OpenPullRequestsUnavailable, docs_github, open_writer_pull_requests
 from ..settings import writer_settings
@@ -29,6 +30,7 @@ from .pull_request_workflow import PullRequestInputs, start_pull_request_workflo
 logger = structlog.get_logger(__name__)
 
 RECONCILE_WORKFLOW_NAME = "knowledge-writer-merge-reconcile"
+DOCS_RECONCILE_WORKFLOW_NAME = "knowledge-writer-docs-reconcile"
 RECONCILE_OVERLAP = timedelta(hours=3)
 PULL_REQUESTS_PER_PAGE = 100
 RECONCILED_AT_TTL = timedelta(days=1)
@@ -169,3 +171,20 @@ class MergeReconcileWorkflow:
             )
         finally:
             await run_legacy_held_requests_activity()
+
+
+@activity.defn
+@close_db_connections
+async def reconcile_docs_activity() -> None:
+    await database_sync_to_async(reconcile_docs, thread_sensitive=False)()
+
+
+@workflow.defn(name=DOCS_RECONCILE_WORKFLOW_NAME)
+class DocsReconcileWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        await workflow.execute_activity(
+            reconcile_docs_activity,
+            start_to_close_timeout=timedelta(hours=4),
+            retry_policy=RetryPolicy(maximum_attempts=1),
+        )
