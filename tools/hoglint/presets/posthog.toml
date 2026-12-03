@@ -780,12 +780,12 @@ growth_key    = ["src.module"]
 
 [rules.thin-commands]
 primitive  = "edge"
-doc        = "A management command reaches its own product through the facade. Dev seeders named as test code are out."
+doc        = "A management command reaches its own product through the facade. Dev tooling the preset names as test code is out."
 why        = "A management command is an entry point. An entry point uses its product through the facade, so the command stays thin."
 ways       = [
+  { safety = "person", text = "If the command is dev tooling (a seeder, a demo or smoke command, a DEBUG-only command, a bridge for a dev CLI) or a one-off backfill, stop and tell the person. Dev tooling gets a reviewed line in the preset's dev tooling list, not a facade function." },
   { safety = "safe", text = "If the facade exports the name, import it from the facade." },
-  { safety = "care", text = "Add a facade function for the operation. Call it from the command." },
-  { safety = "person", text = "If the command is a dev seeder or a one-off backfill, stop and tell the person." },
+  { safety = "care", text = "Add a facade function only for an operation the product offers to other code. Call it from the command." },
 ]
 example    = { finding = "from products.billing.backend.logic.invoices import recount  # in a management command", fixed = "from products.billing.backend.facade.api import recount" }
 view       = "zones"
