@@ -41,7 +41,6 @@
         "testcontainers": "^12.2.1",
         "tsx": "^4.23.15",
         "typescript": "catalog:",
-        "vite-tsconfig-paths": "^5.1.4",
         "vitest": "catalog:"
     }
 }

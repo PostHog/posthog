@@ -1,5 +1,4 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin'
-import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 import { dispatchHandlers } from './tests/workers/fixtures/handlers'
@@ -14,6 +13,7 @@ import { dispatchHandlers } from './tests/workers/fixtures/handlers'
 // Fixtures are real PostHog API responses captured from a local dev server.
 
 export default defineConfig({
+    resolve: { tsconfigPaths: true },
     plugins: [
         cloudflareTest({
             wrangler: { configPath: './wrangler.jsonc' },
@@ -39,7 +39,6 @@ export default defineConfig({
                 outboundService: dispatchHandlers,
             },
         }),
-        tsconfigPaths({ root: '.' }),
     ],
     test: {
         name: 'workers',

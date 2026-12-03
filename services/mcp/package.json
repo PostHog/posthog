@@ -106,7 +106,6 @@
         "typescript": "catalog:compiler-api",
         "typescript-native": "catalog:",
         "vite": "catalog:",
-        "vite-tsconfig-paths": "^5.1.4",
         "vitest": "catalog:",
         "wrangler": "^4.149.0"
     }

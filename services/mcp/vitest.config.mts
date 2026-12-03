@@ -1,4 +1,3 @@
-import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 import { textLoader } from './tests/vitest-text-loader'
@@ -17,7 +16,8 @@ export default defineConfig({
         globalSetup: ['tests/global-setup.ts'],
         projects: [
             {
-                plugins: [tsconfigPaths({ root: '.' }), textLoader],
+                resolve: { tsconfigPaths: true },
+                plugins: [textLoader],
                 test: {
                     name: 'unit',
                     globals: true,
