@@ -47,6 +47,8 @@ NEEDS_SECONDARY_METRIC = "Runs once the experiment has a secondary metric"
 SECONDARY_METRICS_UNREADABLE = "Couldn't read the results of the secondary metrics"
 # A missing result is a metric that the check hasn't read, not a metric without a significant result.
 NEEDS_SECONDARY_METRIC_RESULTS = "Runs once every secondary metric has results"
+NEEDS_PRIMARY_METRIC_ANALYSIS = "Runs once the primary metric has results for every variant"
+NEEDS_SECONDARY_METRIC_ANALYSIS = "Runs once a secondary metric has results for a variant"
 
 
 @frozen
@@ -122,11 +124,15 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
         return not_applicable(WAITS_FOR_DAYS)
     if results_questioned(ctx):
         return not_applicable(QUESTIONED_BY_A_WARNING)
-    # A null means that validation stopped the analysis of the variant, so the results don't say it isn't significant.
     primary_variants = readout.primary_result.variants
-    if not primary_variants or any(variant.significant is not False for variant in primary_variants):
+    if any(variant.significant for variant in primary_variants):
         return None
+    # A null means that validation stopped the analysis of the variant, so the results don't say it isn't significant.
+    if not primary_variants or any(variant.significant is None for variant in primary_variants):
+        return not_checked(NEEDS_PRIMARY_METRIC_ANALYSIS)
     compared = readout.compared
+    if not compared:
+        return not_checked(NEEDS_SECONDARY_METRIC_ANALYSIS)
     significant = [(index, variant) for index, variant in compared if variant.significant]
     if not significant:
         return None

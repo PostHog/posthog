@@ -20,6 +20,8 @@ from products.experiments.backend.facade.contracts import (
 )
 from products.experiments.backend.health.checks.result_ready import WAITS_FOR_DAYS
 from products.experiments.backend.health.checks.secondary_significance import (
+    NEEDS_PRIMARY_METRIC_ANALYSIS,
+    NEEDS_SECONDARY_METRIC_ANALYSIS,
     NEEDS_SECONDARY_METRIC_RESULTS,
     SECONDARY_METRICS_UNREADABLE,
     WITHIN_CHANCE,
@@ -122,7 +124,11 @@ class TestSecondarySignificance(TestCase):
             ("strong_decrease", _context([[0.0005], [0.97], [0.5], [0.5], [0.5], [0.5]]), None),
             ("no_significant_secondary", _context([[0.9], [0.1]]), None),
             ("primary_significant", _context([[0.97], [0.5]], primary=[0.99]), None),
-            ("primary_variant_without_an_analysis", _context([[0.97], [0.5]], primary=[FLAT, None]), None),
+            (
+                "primary_significant_next_to_a_variant_without_an_analysis",
+                _context([[0.97]], primary=[0.99, None]),
+                None,
+            ),
             # A tail of 0.015 is beyond chance at 0.05 / 2 comparisons, and within it at 0.05 / 4.
             ("one_variant", _context([[0.985], [0.5]]), None),
             ("two_variants", _context([[0.985, 0.5], [0.5, 0.5]]), WITHIN_CHANCE),
@@ -221,6 +227,16 @@ class TestSecondarySignificance(TestCase):
                 not_checked(SECONDARY_METRICS_UNREADABLE),
             ),
             ("first_days", replace(BORDERLINE_STEPS, hours_since_launch=48), not_applicable(WAITS_FOR_DAYS)),
+            (
+                "a_primary_variant_without_an_analysis",
+                _context([[0.97], [0.5]], primary=[FLAT, None]),
+                not_checked(NEEDS_PRIMARY_METRIC_ANALYSIS),
+            ),
+            (
+                "no_secondary_variant_with_an_analysis",
+                _context([[None], [None]]),
+                not_checked(NEEDS_SECONDARY_METRIC_ANALYSIS),
+            ),
         ]
     )
     def test_says_why_it_did_not_look(self, _name: str, ctx: HealthContext, expected: CheckOutcome) -> None:
