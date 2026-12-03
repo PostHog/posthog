@@ -72,7 +72,7 @@ class Collected:
 @click.command(name="tasks:run", help="Start a local task run.", no_args_is_help=True)
 @click.argument("prompt", required=False)
 @click.option("--repo", help="Repository (org/name).")
-@click.option("--wait", is_flag=True, help="Follow until it ends.")
+@click.option("--wait", is_flag=True, help="Follow until the turn ends.")
 @click.option("--smoke", is_flag=True, help="PONG check; implies --wait.")
 @click.option("--timeout", "timeout_seconds", type=int, default=TIMEOUT_SECONDS_DEFAULT, show_default=True)
 @click.option("--user-email", help="Local user (default first).")
@@ -218,6 +218,7 @@ def _report(collected: Collected, header: dict[str, Any] | None) -> dict[str, An
         "errors": errors,
         "issues": issues,
         "hints": [hint for marker, hint in HINTS if any(marker in text for text in texts)],
+        "notices": [event["text"] for event in collected.all("notice")],
         "output": _unexplained_output(collected),
         "exit_status": collected.returncode,
     }
@@ -279,6 +280,8 @@ def render_event(event: dict[str, Any]) -> None:
         _shared.echo(click.style(f"  [{_elapsed(event)}] {event['status']}{stage}", dim=True))
     elif kind == "item":
         render_item(event)
+    elif kind == "notice":
+        _shared.echo(click.style(f"  {event['text']}", dim=True))
     elif kind == "error":
         _shared.echo(f"  {click.style('✗', fg='red')} {event['message']}")
 

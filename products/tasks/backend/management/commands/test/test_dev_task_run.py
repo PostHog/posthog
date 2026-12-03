@@ -20,7 +20,7 @@ from posthog.storage.object_storage import ObjectStorageError
 
 from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
 from products.tasks.backend.logic.run_log_view import view_of
-from products.tasks.backend.logic.services.dev_task_run import Snapshot, Turn, watch
+from products.tasks.backend.logic.services.dev_task_run import POLL_SECONDS, Snapshot, Turn, watch
 from products.tasks.backend.models import Task, TaskRun
 
 SERVICE = "products.tasks.backend.logic.services.dev_task_run"
@@ -290,6 +290,18 @@ class TestWatch(SimpleTestCase):
         result = events[-1]
         self.assertEqual({key: result[key] for key in expected}, expected)
         self.assertEqual(result["event"], "result")
+
+    @parameterized.expand(
+        [
+            ("slow_setup", [_snapshot("in_progress", PONG_LOG[:1])] * 15 + [_snapshot("in_progress", PONG_LOG[:2])], 1),
+            ("fast_setup", [_snapshot("in_progress", PONG_LOG[:1])] * 9 + [_snapshot("in_progress", PONG_LOG[:2])], 0),
+            ("setup_never_seen", [_snapshot("queued", [])] * 15, 0),
+        ]
+    )
+    def test_sandbox_build_notice(self, _name: str, snapshots: list[Snapshot], count: int) -> None:
+        events = self._watch(snapshots, timeout_seconds=(len(snapshots) - 1) * POLL_SECONDS)
+
+        self.assertEqual(len([event for event in events if event["event"] == "notice"]), count)
 
     def test_retries_after_a_failed_read(self) -> None:
         snapshots = iter([_snapshot("completed", PONG_LOG, PONG_TURN, terminal=True)])

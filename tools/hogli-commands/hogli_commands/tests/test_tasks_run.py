@@ -211,6 +211,7 @@ def test_devbox_runs_the_command_on_the_box_over_ssh(
 
 _LOG_EVENTS: list[dict[str, Any]] = [
     {"event": "run", "run_id": _RUN_ID, "task_id": _TASK_ID, "team_id": 7},
+    {"event": "notice", "kind": "sandbox_build", "text": "The sandbox image may be building"},
     _item("user", "Fetch the project name"),
     _item("tool", "posthog.exec call project-get {}", status="completed"),
     _item("tool", "Bash ls /missing", status="failed", detail="No such file"),
@@ -227,8 +228,9 @@ def test_logs_renders_items(
     result = invoke(run.tasks_logs, [_RUN_ID], events)
 
     assert result.exit_code == 0
-    assert result.stdout.splitlines()[:7] == [
+    assert result.stdout.splitlines()[:8] == [
         f"Run {_RUN_ID} (task {_TASK_ID})",
+        "  The sandbox image may be building",
         "  > Fetch the project name",
         "  ↳ posthog.exec call project-get {}",
         "  ↳ Bash ls /missing (failed): No such file",
@@ -270,5 +272,6 @@ def test_logs_json(invoke: Invoker, result_event: dict[str, Any] | None, exit_co
     assert (result.exit_code, report["exit_code"]) == (exit_code, exit_code)
     assert [item["kind"] for item in report["items"]] == ["user", "tool", "tool", "error", "agent"]
     assert report["issues"] == ["MCP server didn't connect (CONNECT_TIMEOUT after 30000ms)"]
+    assert report["notices"] == ["The sandbox image may be building"]
     assert any("tasks:funnel" in hint for hint in report["hints"])
     assert invoke.commands[0][-1] == "--follow"

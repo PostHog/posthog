@@ -32,6 +32,9 @@ TITLE_LIMIT = 80
 WAIT_ITEM_KINDS = frozenset({"progress", "error", "warning"})
 READ_ERRORS = (DatabaseError, ObjectStorageError)
 USER_PROMPT_MARKER = "user_message"
+SANDBOX_SETUP_LABEL = "Setting up sandbox"
+SANDBOX_BUILD_NOTICE_SECONDS = 30.0
+SANDBOX_BUILD_NOTICE = "The sandbox image may be building (first build ~10 min)"
 
 Emit = Callable[[dict[str, Any]], None]
 
@@ -226,6 +229,8 @@ def watch(
     printed = 0
     last_state: tuple[str, str | None, str | None] | None = None
     latest: Snapshot | None = None
+    setup_since: float | None = None
+    noticed = False
     while True:
         current = _read_or_warn(read, emit)
         if current is not None:
@@ -237,6 +242,10 @@ def watch(
             if state != last_state:
                 last_state = state
                 emit({"event": "status", **_status_fields(current), "error": current.error})
+            setup_since = _setup_since(current.items, setup_since, clock())
+            if not noticed and setup_since is not None and clock() - setup_since >= SANDBOX_BUILD_NOTICE_SECONDS:
+                noticed = True
+                emit({"event": "notice", "kind": "sandbox_build", "text": SANDBOX_BUILD_NOTICE})
             outcome = outcome_of(current)
             if outcome is not None:
                 result = result_event(current, outcome)
@@ -249,6 +258,12 @@ def watch(
                 emit(result_event(latest, "timeout"))
             return False
         sleep(POLL_SECONDS)
+
+
+def _setup_since(items: list[dict[str, Any]], since: float | None, now: float) -> float | None:
+    if not items or items[-1]["kind"] != "progress" or items[-1]["text"] != SANDBOX_SETUP_LABEL:
+        return None
+    return now if since is None else since
 
 
 def _read_or_warn(read: Callable[[], Snapshot], emit: Emit) -> Snapshot | None:
