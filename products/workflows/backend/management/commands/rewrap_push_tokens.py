@@ -33,13 +33,23 @@ LIMIT %(limit)s
 SETTINGS optimize_aggregation_in_order = 1
 """
 
+LATEST_PROPERTIES = """
+SELECT id, argMax(properties, version) AS props
+FROM person
+WHERE team_id = %(team_id)s AND id IN %(ids)s
+GROUP BY id
+HAVING argMax(is_deleted, version) = 0
+"""
+
 
 class Command(BaseCommand):
     help = (
         "Re-encrypt push device tokens in person properties with the first key in ENCRYPTION_SALT_KEYS, "
         "by sending a $set through capture. Run it after you add a new key at the front of the list, "
         "and before you remove the old key. The push sender drops a token it cannot decrypt, "
-        f"so a device on a removed key gets no push. Set the Redis key {STOP_KEY} to stop it between batches."
+        f"so a device on a removed key gets no push. Set the Redis key {STOP_KEY} to stop it between batches. "
+        "Each token is checked again just before its $set, and skipped if it changed. "
+        "A logout that ingestion has applied but ClickHouse has not yet shown can still have its token restored."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -64,13 +74,13 @@ class Command(BaseCommand):
             )
         )
 
-        rewrapped = unreadable = failed = 0
+        rewrapped = unreadable = failed = changed = 0
         for team in Team.objects.filter(id__in=team_ids).order_by("id"):
             after = "00000000-0000-0000-0000-000000000000"
             while True:
                 if get_client().exists(STOP_KEY):
                     self.stdout.write(f"Kill switch {STOP_KEY} is set: stopped at team {team.id} after {after}.")
-                    return self._report(live, rewrapped, unreadable, failed)
+                    return self._report(live, rewrapped, unreadable, failed, changed)
                 rows = sync_execute(
                     PERSONS_WITH_PUSH_TOKENS,
                     {
@@ -86,7 +96,7 @@ class Command(BaseCommand):
                     break
                 after = str(rows[-1][0])
 
-                sets: dict[str, dict[str, str]] = {}
+                sets: dict[str, dict[str, tuple[str, str]]] = {}
                 for person_uuid, props in rows:
                     rewrap, lost = _rewrap(props, cipher, primary)
                     unreadable += lost
@@ -100,6 +110,23 @@ class Command(BaseCommand):
                     for p in get_persons_by_uuids(team.id, list(sets), distinct_id_limit=1)
                     if p.distinct_ids
                 }
+                # Read the tokens again right before the $set, so one a logout removed since the scan stays removed.
+                latest = {
+                    str(person_uuid): props
+                    for person_uuid, props in sync_execute(
+                        LATEST_PROPERTIES,
+                        {"team_id": team.id, "ids": list(sets)},
+                        workload=Workload.OFFLINE,
+                        team_id=team.id,
+                    )
+                }
+                to_set: dict[str, dict[str, str]] = {}
+                for person_uuid, tokens in sets.items():
+                    current = json.loads(latest.get(person_uuid, "{}"))
+                    still_there = {k: new for k, (old, new) in tokens.items() if current.get(k) == old}
+                    changed += len(tokens) - len(still_there)
+                    if still_there:
+                        to_set[person_uuid] = still_there
                 events = [
                     {
                         "event": "$set",
@@ -108,10 +135,10 @@ class Command(BaseCommand):
                         "properties": {"$set": rewrap},
                         "options": {"process_person_profile": True},
                     }
-                    for person_uuid, rewrap in sets.items()
+                    for person_uuid, rewrap in to_set.items()
                     if person_uuid in distinct_ids
                 ]
-                failed += len(sets) - len(events)
+                failed += len(to_set) - len(events)
                 if not live or not events:
                     rewrapped += len(events)
                     continue
@@ -128,15 +155,15 @@ class Command(BaseCommand):
                 rewrapped += len(events) - not_stored
                 failed += not_stored
 
-        self._report(live, rewrapped, unreadable, failed)
+        self._report(live, rewrapped, unreadable, failed, changed)
 
-    def _report(self, live: bool, rewrapped: int, unreadable: int, failed: int) -> None:
+    def _report(self, live: bool, rewrapped: int, unreadable: int, failed: int, changed: int) -> None:
         verb = "re-emitted" if live else "would re-emit"
-        self.stdout.write(f"Done. {verb}={rewrapped} unreadable={unreadable} failed={failed}")
+        self.stdout.write(f"Done. {verb}={rewrapped} unreadable={unreadable} failed={failed} changed={changed}")
 
 
-def _rewrap(properties: str, cipher: MultiFernet, primary: Fernet) -> tuple[dict[str, str], int]:
-    rewrap: dict[str, str] = {}
+def _rewrap(properties: str, cipher: MultiFernet, primary: Fernet) -> tuple[dict[str, tuple[str, str]], int]:
+    rewrap: dict[str, tuple[str, str]] = {}
     unreadable = 0
     for key, value in json.loads(properties).items():
         if not key.startswith(DEVICE_SUBSCRIPTION_PREFIX) or not isinstance(value, str):
@@ -147,7 +174,7 @@ def _rewrap(properties: str, cipher: MultiFernet, primary: Fernet) -> tuple[dict
         except InvalidToken:
             pass
         try:
-            rewrap[key] = cipher.rotate(value.encode("utf-8")).decode("utf-8")
+            rewrap[key] = (value, cipher.rotate(value.encode("utf-8")).decode("utf-8"))
         except InvalidToken:
             # No key in the ring opens it, so leave it. The sender already ignores it.
             unreadable += 1
