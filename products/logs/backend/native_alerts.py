@@ -7,7 +7,7 @@ Each function takes ids and returns the platform's view, so the logs API present
 `LogsAlertConfiguration.from_platform_view` and never holds a row it could save.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
@@ -121,9 +121,11 @@ def update_native(
     send_resolved: bool | None,
     snooze_until: datetime | None,
     snooze_changed: bool,
+    authorize_stored_filters: Callable[[dict[str, Any]], None] | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Writes a logs API edit onto the configuration the platform owns, and leaves any logs row as it was.
     `changes` holds the logs API's fields, only the ones the edit names. None when the alert is gone.
+    `authorize_stored_filters` sees the filters stored under the lock, before the edit applies.
 
     Raises `InvalidPlatformAlertEdit` for an edit the platform's logs schema rejects.
     """
@@ -131,6 +133,8 @@ def update_native(
     if view is None:
         return None
     alert = LogsAlertConfiguration.from_platform_view(view, team_id=team_id, now=timezone.now())
+    if authorize_stored_filters is not None:
+        authorize_stored_filters(alert.filters or {})
     for field, value in changes.items():
         setattr(alert, field, value)
     return update_configuration(
