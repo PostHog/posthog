@@ -32,6 +32,7 @@ from posthog.integrations.backend.protocol import (
     NewIntegration,
     RowFilter,
     RowScope,
+    SourceRows,
     StorageBackend,
     TokenRefresh,
 )
@@ -335,6 +336,10 @@ class ShadowReadBackend:
         # A read of many teams or of every team is a cross-team read, which this wrapper does not shadow.
         if team_id is None:
             return
+        # The service lists source rows mixed with other rows only for a token that names no kind, and
+        # every shadow token names the enrolled kinds. Such a read would always end as `forbidden`.
+        if scope.source_rows == SourceRows.INCLUDE:
+            return
 
         def admit() -> bool:
             where = json.dumps(dict(row_filter.where), sort_keys=True, default=str)
@@ -448,11 +453,9 @@ class ShadowReadBackend:
                     self._shadow(), _narrowed_scope(sample.scope, enrolled), _row_ids(sample, enrolled)
                 )
         except Exception as error:
-            # When the primary found no row, a row of a kind that the token does not name is out of the
-            # scope too, so the service refusing it agrees with the primary.
-            if isinstance(error, IntegrationNotFound) and (
-                not isinstance(error, IntegrationKindForbidden) or sample.expected is NOT_FOUND
-            ):
+            # A refused kind can mean a row of another kind or a missing policy entry. The two look the
+            # same, so it always counts as `forbidden`, never as agreement with the primary.
+            if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 return NOT_FOUND
             outcome = _service_error_outcome(error)
             _count_each(enrolled, outcome)
