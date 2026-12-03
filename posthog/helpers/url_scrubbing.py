@@ -1,4 +1,5 @@
 import re
+import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import ParseResult, SplitResult, unquote
@@ -155,7 +156,7 @@ def _cannot_hold_credential(name: str, value: object) -> bool:
         if name == "sessionid":
             return _REPLAY_SESSION_ID.fullmatch(value) is not None
         return name in _PROJECT_TOKEN_NAMES and _PUBLIC_TOKEN_FORMS.fullmatch(value) is not None
-    return value is None or isinstance(value, bool)
+    return value is None or isinstance(value, bool) or (name == "sessionid" and isinstance(value, uuid.UUID))
 
 
 def _walk_value(value: object, depth: int) -> object:

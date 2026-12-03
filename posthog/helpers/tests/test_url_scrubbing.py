@@ -171,12 +171,14 @@ class TestScrubLogEvent(SimpleTestCase):
                     "api_token": "phc_...ab12",
                     "has_token": True,
                     "secret": None,
+                    "sessionId": uuid.UUID("0190f00d-0000-7000-8000-000000000001"),
                 },
                 {
                     "query": {"token": "phc_fakePublicKey123"},
                     "api_token": "phc_...ab12",
                     "has_token": True,
                     "secret": None,
+                    "sessionId": uuid.UUID("0190f00d-0000-7000-8000-000000000001"),
                 },
             ),
             (
