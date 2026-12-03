@@ -19,8 +19,10 @@ ENDPOINTS = (
     "PaymentSchedules",
     "PaymentSources",
     "PromotionalCredits",
+    "Quotes",
     "Subscriptions",
     "Transactions",
+    "UnbilledCharges",
     "Usages",
 )
 
@@ -37,6 +39,7 @@ INCREMENTAL_ENDPOINTS = (
     "PaymentSchedules",
     "PaymentSources",
     "PromotionalCredits",
+    "Quotes",
     "Subscriptions",
     "Transactions",
     "Usages",
@@ -143,6 +146,14 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
             "label": "created_at",
             "type": IncrementalFieldType.DateTime,
             "field": "created_at",
+            "field_type": IncrementalFieldType.Integer,
+        },
+    ],
+    "Quotes": [
+        {
+            "label": "updated_at",
+            "type": IncrementalFieldType.DateTime,
+            "field": "updated_at",
             "field_type": IncrementalFieldType.Integer,
         },
     ],
