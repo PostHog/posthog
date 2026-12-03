@@ -94,6 +94,9 @@ break-even FTE = (monthly spend the alternative replaces - monthly infrastructur
 - **Infrastructure** is their own estimate, or the default below.
 - **One-off cost** is the build or self-host work plus migration, from "One-off build cost" below.
   Spread over 36 months, the build default alone takes up 0.17-0.33 FTE, so leaving it out can flip the verdict.
+  AI coding tools can make the build faster, but they do not run, fix, or upgrade the system after it is live.
+  If the user expects a fast build, also work out the break-even with the one-off cost at zero.
+  If the alternative still cannot win, the build cost does not change the answer; the ongoing headcount decides it.
 - **Engineer cost** is their own figure, or the default for their location below.
 
 How to read the result:
@@ -108,6 +111,7 @@ How to read the result:
   - Below the ownership floor in "Staffing": the alternative cannot win on cost in practice.
   - Above the staffing default for their volume: the alternative can win on cost.
   - In between: the answer depends on their team.
+    Say how far the break-even is below the default, for example 0.7 FTE against a default of 2.
     Ask who would own it and how much of their week it would take.
 - When an input is a range, lead with the middle, as "Engineer cost" says, and work out both ends too.
   If the two ends give different verdicts, show both, and say the answer depends on where they land in the range.
@@ -122,7 +126,7 @@ Use these only when the user can't give their own numbers.
 They are rough planning figures for a production setup, not quotes.
 
 The "Staffing", "One-off build cost", "Who the engineers are", and "Infrastructure" sections are for an events pipeline only.
-Engineer cost and the ownership floor apply to every product, except that a session replay build has its own floor; see "Session replay defaults".
+Engineer cost and the ownership floor apply to every product, except that session replay and feature flag builds have their own floors; see "Session replay defaults" and "Feature flags defaults".
 
 ### Staffing
 
@@ -232,8 +236,8 @@ Check current rates on the provider's pricing page before quoting.
 ## Session replay and feature flags
 
 The workflow, the break-even headcount, the ownership floor, and the engineer cost defaults apply to these products too.
-Session replay has staffing and one-off build defaults under "Session replay defaults".
-Feature flags have none yet, and neither product has infrastructure defaults.
+Each has staffing and one-off build defaults, under "Session replay defaults" and "Feature flags defaults".
+Neither has infrastructure defaults.
 Do not use the events figures for them.
 
 For both products:
@@ -264,7 +268,8 @@ For both products:
 #### Session replay defaults
 
 These figures come from the Replay team.
-They are planning judgements reasoned from how replay is built, not measured, and the team thinks the one-off build cost is the figure most likely to be too low.
+They are planning judgements reasoned from how replay is built, not measured.
+The one-off build figures assume no AI coding tools, so treat them as the top of the range.
 Tell the user that.
 They cover web recordings for an internal tool, not a product sold to others.
 
@@ -280,13 +285,18 @@ Ask first which search the team needs, because it decides the build cost:
 | -------------------- | ----------------------- | ---------------------------- | -------------------------- |
 | 100k                 | Ownership floor         | Ownership floor              | Ownership floor            |
 | 1M                   | 0.5-1                   | 1-2                          | 2-3                        |
-| 10M                  | 1-1.5                   | 2-3                          | 3-6                        |
+| 10M                  | 1-1.5                   | About 2                      | 3-6                        |
 
 - **Ownership floor for a replay build:** 0.5 FTE.
   A build has six parts, each needing an owner: the recorder, ingest, storage, the player, finding recordings, and the platform.
   At 100k recordings the volume no longer drives the number, so every option sits at its floor.
   Self-hosting PostHog keeps the 0.2 FTE floor in "Staffing", and its column is a minimum, as for events.
+- **Why the build figures grow slowly with volume.**
+  Ingest, storage, and the platform grow with the number of recordings.
+  The recorder and the player do not; their work grows with how complex the site is.
+  PostHog's recorder has to work on every site, but a team that records only its own site can leave out much of that work.
 - **One-off cost:** 1-2 engineer-months to self-host PostHog, 8-16 for a build with two-step search, and 15-28 for a build with native search.
+  The build figures are the top of the range; work out the result with the one-off cost at zero too, as "Break-even headcount" says.
   Add the migration work under "Other things to weigh", and spread the total over 36 months as the break-even formula does.
 - **Mobile is a separate build.**
   iOS and Android need their own recorders, because rrweb only records the browser, and the player is different.
@@ -294,10 +304,12 @@ Ask first which search the team needs, because it decides the build cost:
   Add 4-8 engineer-months and 0.3-0.5 FTE for each mobile platform, on top of the floor or the table figure, and ask early whether they need mobile.
   These mobile figures are the weakest in this section.
 - For a volume between rows, use the nearer row and say so.
+- Above 10M recordings, use the 10M row as a minimum and say so.
+  Ingest, storage, and the platform keep growing with volume, so the real headcount is higher.
 - Where the user has no estimate for headcount or one-off cost, use these defaults instead of leaving the figure out, and label them as defaults.
   There is still no infrastructure default, so leave infrastructure out as "For both products" says.
 - With these defaults, read the result as "How to read the result" says, with this table and the replay floor, instead of the "For both products" rule.
-  Compare with the middle of a staffing range, and show the top too if it changes the verdict.
+  Compare with the middle of a staffing range, and work out both ends too, as "How to read the result" says.
 - If the user asks about self-hosting, say that at these figures a replay build needs more headcount than self-hosting PostHog at every volume.
 
 ### Feature flags
@@ -315,6 +327,44 @@ Ask first which search the team needs, because it decides the build cost:
   Local evaluation billing depends on the SDK version, the poll interval, and checks that fall back to a `/flags` request.
   Read it on the page; do not quote it from memory.
 - If the user says flag checks can't leave their infrastructure, check first whether local evaluation meets their policy, as the page says.
+
+#### Feature flags defaults
+
+These figures come from the Feature Flags team.
+They are planning judgements, not measured, and the stored-data row and the 1B column are the least certain.
+Tell the user that.
+
+Ask first what the team needs from flags, because each row adds work to the rows above it:
+
+| What the team needs                                                                                                 | 10M requests (FTE) | 100M (FTE) | 1B (FTE) | One-off build (engineer-months) |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------ | ---------- | -------- | ------------------------------- |
+| Toggles, rollouts, and targeting on properties the caller sends: a flag service, a cache, an admin UI, and 2-3 SDKs | 0.5                | 0.75       | 2-3      | 4-6                             |
+| Add stored person and group properties and static cohorts, with a copy of user data kept in sync                    | +0.25-0.5          | +0.5       | +1       | +3-5                            |
+| Add flag call events for analysis                                                                                   | +0-0.05            | +0.1-0.2   | +0.5-1   | +1-2                            |
+
+- Add up the rows the team needs.
+  For example, toggles with stored properties at 100M requests a month is 1.25 FTE and 7-11 engineer-months.
+- FTE is the ongoing headcount after the build, including on-call.
+  0.25 FTE is about one day a week of one engineer.
+- At 1B requests, the first row means sharded Postgres, Redis clusters, Kubernetes, and a real on-call rotation.
+- **Ownership floor for a flag build:** 0.5 FTE, the first row at 10M requests.
+  The service needs the same parts at any volume, so use it below 10M too.
+- Above 1B requests, use the 1B column as a minimum and say so.
+- **Behavioral cohorts**, targeting on what users did, do not grow with flag requests.
+  They need event ingestion and a query engine, which is a small analytics product.
+  Price their headcount and build from the events defaults at the team's event volume, and add them.
+- The build figures are probably too low, and each extra SDK adds to them.
+  Experiments add more; ask whether the team runs them.
+- **Reliability.** A flag service must be more reliable than the product that uses it, because the two availabilities multiply.
+  A 99.9% flag service takes a 99.9% product down to about 99.8%.
+  These figures assume about 99.9%.
+  If the team needs 99.99%, that usually means a staffed 24/7 on-call rotation of 5-6 people, not all of them full time on flags.
+  Say so.
+- For a volume between columns, use the nearer column and say so.
+- Where the user has no estimate for headcount or one-off cost, use these defaults instead of leaving the figure out, and label them as defaults.
+  There is still no infrastructure default, so leave infrastructure out as "For both products" says.
+- With these defaults, read the result as "How to read the result" says, with this table and the flag floor, instead of the "For both products" rule.
+  Compare with the middle of a range, and work out both ends too.
 
 ## Products without a page
 
