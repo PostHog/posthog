@@ -127,9 +127,15 @@ class TestUploadGradedRun(SimpleTestCase):
             (
                 "a_crashed_grader_is_an_error_not_a_fail",
                 _trial(),
-                Verdict(grader="jev", passed=None, score=None, rationale="grader failed", error="TimeoutError: slow"),
+                Verdict(
+                    grader="jev",
+                    passed=None,
+                    score=None,
+                    rationale="grader failed",
+                    error="InvalidHeader: Bearer CANARY",
+                ),
                 {"status": "error", "error_code": "grader_failed"},
-                {"error_message": "TimeoutError: slow"},
+                {"error_message": "grader failed"},
             ),
             (
                 "an_unreachable_server_is_an_error_not_a_fail",

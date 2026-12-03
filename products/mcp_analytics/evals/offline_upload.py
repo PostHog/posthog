@@ -130,7 +130,8 @@ def _case(scenario: Scenario, trial: AgentTrial, grade: TrialGrade) -> CaseResul
 
 def _scorer_result(verdict: Verdict) -> ScorerResult:
     if verdict.error:
-        return ScorerResult(status="error", error_code="grader_failed", error_message=verdict.error)
+        # The exception text stays in the local report, because a grader's HTTP client can quote its credential in it.
+        return ScorerResult(status="error", error_code="grader_failed", error_message=verdict.rationale)
     if verdict.passed is None:
         return ScorerResult(status="not_applicable", reasoning=verdict.rationale)
     details = {"score": verdict.score, "grader_model": verdict.model}
