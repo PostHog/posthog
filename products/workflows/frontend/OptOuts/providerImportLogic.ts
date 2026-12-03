@@ -103,6 +103,7 @@ export interface providerImportLogicValues {
     chosenImportSettings: Record<string, string>
     chosenProviderKey: string | null
     domainSetupCheck: DomainSetupCheckApi | null
+    domainSetupCheckError: string | null
     domainSetupCheckLoading: boolean
     entryPoint: ImportEntryPoint
     hasSeveralProviders: boolean
@@ -268,6 +269,9 @@ export interface providerImportLogicActions {
     selectProvider: (providerKey: string | null) => {
         providerKey: string | null
     }
+    setDomainSetupCheckError: (error: string | null) => {
+        error: string | null
+    }
     setIgnoreCloseRequests: (ignore: boolean) => {
         ignore: boolean
     }
@@ -426,10 +430,11 @@ export const providerImportLogic = kea<providerImportLogicType>([
         setShowImportAgainForm: (show: boolean) => ({ show }),
         setStartingProviderKey: (providerKey: string | null) => ({ providerKey }),
         clearDomainSetupCheck: true,
+        setDomainSetupCheckError: (error: string | null) => ({ error }),
         setImportSetting: (key: string, value: string) => ({ key, value }),
         importedDataChanged: true,
     }),
-    loaders(({ values, cache }) => ({
+    loaders(({ actions, values, cache }) => ({
         importRuns: [
             null as ProviderImportRunApi[] | null,
             {
@@ -518,8 +523,14 @@ export const providerImportLogic = kea<providerImportLogicType>([
                         )
                         breakpoint()
                         return check
-                    } catch {
+                    } catch (error: any) {
                         breakpoint()
+                        if (error?.status === 429) {
+                            actions.setDomainSetupCheckError(
+                                error.detail ??
+                                    'This project checked its sending domains too many times. Try again in a minute.'
+                            )
+                        }
                         // Starting the import reports a bad key, and the import itself never fails on the limit.
                         return null
                     }
@@ -573,6 +584,13 @@ export const providerImportLogic = kea<providerImportLogicType>([
             {
                 openImportModal: (_, { providerKey }) => providerKey,
                 selectProvider: (_, { providerKey }) => providerKey,
+            },
+        ],
+        domainSetupCheckError: [
+            null as string | null,
+            {
+                setDomainSetupCheckError: (_, { error }) => error,
+                clearDomainSetupCheck: () => null,
             },
         ],
         importError: [

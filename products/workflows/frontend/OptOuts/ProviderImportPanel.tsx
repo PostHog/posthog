@@ -21,7 +21,9 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
-import { ImportedDomainsDnsTable } from './ImportedDomainsDnsTable'
+import { DOMAIN_SETUP_STEP } from './importedDomainRecords'
+import { ImportedDomainRecords } from './ImportedDomainRecords'
+import { ImportedDomainsDnsActions } from './ImportedDomainsDnsActions'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
@@ -94,8 +96,17 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
 }
 
 function DomainSetupCheckBanner({ provider }: { provider: ImportProviderOptionApi }): JSX.Element | null {
-    const { domainSetupCheck, isDomainSetupSelected } = useValues(providerImportLogic)
+    const { domainSetupCheck, domainSetupCheckError, isDomainSetupSelected } = useValues(providerImportLogic)
 
+    if (isDomainSetupSelected && domainSetupCheckError) {
+        return (
+            <div data-attr={`${provider.key}-import-domain-check-throttled`}>
+                <LemonBanner type="warning" className="text-sm">
+                    {domainSetupCheckError} You can still start the import.
+                </LemonBanner>
+            </div>
+        )
+    }
     if (!isDomainSetupSelected || !domainSetupCheck) {
         return null
     }
@@ -177,6 +188,7 @@ function ImportRunResult({
     provider: ImportProviderOptionApi
 }): JSX.Element {
     const { closeImportModal } = useActions(providerImportLogic)
+    const { importedDomainSenders } = useValues(providerImportLogic)
 
     return (
         <div className="space-y-3">
@@ -194,8 +206,18 @@ function ImportRunResult({
                     PostHog deleted your {keyNoun(provider)} when the import ended.
                 </div>
             )}
-            <ProviderImportRunProgress run={run} onOpenLink={closeImportModal} />
-            <ImportedDomainsDnsTable />
+            <ProviderImportRunProgress
+                run={run}
+                onOpenLink={closeImportModal}
+                renderStepExtra={(step) => (step.key === DOMAIN_SETUP_STEP ? <ImportedDomainsDnsActions /> : null)}
+                renderItemExtra={(step, item) => {
+                    const sender =
+                        step.key === DOMAIN_SETUP_STEP
+                            ? importedDomainSenders.find(({ domain }) => domain === item.label)
+                            : undefined
+                    return sender ? <ImportedDomainRecords integrationId={sender.integrationId} /> : null
+                }}
+            />
             {run.finished_at && (
                 <div className="flex items-center justify-between text-sm">
                     <span>Finished</span>

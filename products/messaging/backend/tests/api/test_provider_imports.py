@@ -1,12 +1,15 @@
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.rate_limit import EmailImportDomainCheckBurstRateThrottle
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -318,6 +321,26 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "can't add sending domains" in response.json()["detail"]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_domain_checks_are_throttled_for_the_session_authenticated_ui(
+        self, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        cache.clear()
+        body = {"provider": "customerio", "api_key": "app-key"}
+
+        with patch.object(EmailImportDomainCheckBurstRateThrottle, "rate", "2/minute"):
+            for _ in range(2):
+                assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 400
+            throttled = self.client.post(f"{self._url()}domain_setup_check/", body)
+            other_actions = self.client.get(f"{self._url()}providers/")
+
+        assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert throttled.json()["detail"].startswith(
+            "This project checked its sending domains too many times. Try again in"
+        )
+        assert throttled.headers["Retry-After"]
+        assert other_actions.status_code == status.HTTP_200_OK
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock

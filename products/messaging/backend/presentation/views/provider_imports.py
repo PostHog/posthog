@@ -7,9 +7,10 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
@@ -18,6 +19,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.rate_limit import EmailImportDomainCheckBurstRateThrottle, EmailImportDomainCheckSustainedRateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -240,6 +242,12 @@ class ProviderUnavailable(APIException):
     default_code = "provider_unavailable"
 
 
+class DomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
     Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
@@ -259,6 +267,16 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self.action == "create":
             return ["hog_flow:write", "person:read"]
         return None
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        if self.action == "domain_setup_check":
+            return [EmailImportDomainCheckBurstRateThrottle(), EmailImportDomainCheckSustainedRateThrottle()]
+        return super().get_throttles()
+
+    def throttled(self, request: Request, wait: float | None) -> None:
+        if self.action == "domain_setup_check":
+            raise DomainCheckThrottled(wait)
+        super().throttled(request, wait)
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
@@ -401,6 +419,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",

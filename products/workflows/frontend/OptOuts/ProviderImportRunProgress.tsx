@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { ReactNode, useState } from 'react'
 
 import { IconCheckCircle, IconCircleDashed, IconWarning } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
@@ -67,7 +67,21 @@ function StepTimeLeft({ step }: { step: ImportStepProgressApi }): JSX.Element | 
     )
 }
 
-function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: () => void }): JSX.Element {
+/** Slots for a step's own content, such as the DNS records the domain setup step asks the person to publish. */
+interface StepExtras {
+    renderStepExtra?: (step: ImportStepProgressApi) => ReactNode
+    renderItemExtra?: (step: ImportStepProgressApi, item: ImportStepItemApi) => ReactNode
+}
+
+function ItemRow({
+    item,
+    extra,
+    onOpenLink,
+}: {
+    item: ImportStepItemApi
+    extra?: ReactNode
+    onOpenLink?: () => void
+}): JSX.Element {
     return (
         <li className="flex flex-col gap-0.5 py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -87,6 +101,7 @@ function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: (
                     {note}
                 </div>
             ))}
+            {extra}
         </li>
     )
 }
@@ -94,7 +109,15 @@ function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: (
 // The window scrolls as a whole, so a long list shows its first rows until the person asks for the rest.
 const COLLAPSED_ITEM_COUNT = 5
 
-function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLink?: () => void }): JSX.Element {
+function StepItems({
+    step,
+    renderItemExtra,
+    onOpenLink,
+}: {
+    step: ImportStepProgressApi
+    renderItemExtra?: StepExtras['renderItemExtra']
+    onOpenLink?: () => void
+}): JSX.Element {
     const [expanded, setExpanded] = useState(false)
     const shown = expanded ? step.items : step.items.slice(0, COLLAPSED_ITEM_COUNT)
     const hidden = step.items.length - shown.length
@@ -102,7 +125,12 @@ function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLi
     return (
         <ul className="m-0 ml-6 pl-0 list-none divide-y divide-border">
             {shown.map((item, index) => (
-                <ItemRow key={`${item.label}-${index}`} item={item} onOpenLink={onOpenLink} />
+                <ItemRow
+                    key={`${item.label}-${index}`}
+                    item={item}
+                    extra={renderItemExtra?.(step, item)}
+                    onOpenLink={onOpenLink}
+                />
             ))}
             {hidden > 0 && (
                 <li className="py-1">
@@ -149,16 +177,24 @@ function SkippedStepsBanner({ steps }: { steps: ImportStepProgressApi[] }): JSX.
 export function ProviderImportRunProgress({
     run,
     onOpenLink,
+    renderStepExtra,
+    renderItemExtra,
 }: {
     run: ProviderImportRunApi
     onOpenLink?: () => void
-}): JSX.Element {
+} & StepExtras): JSX.Element {
     return (
         <>
             <SkippedStepsBanner steps={run.steps} />
             <ul className="flex flex-col gap-3 m-0 p-0 list-none" data-attr={`${run.provider}-import-run-progress`}>
                 {run.steps.map((step) => (
-                    <ProviderImportStep key={step.key} step={step} onOpenLink={onOpenLink} />
+                    <ProviderImportStep
+                        key={step.key}
+                        step={step}
+                        onOpenLink={onOpenLink}
+                        renderStepExtra={renderStepExtra}
+                        renderItemExtra={renderItemExtra}
+                    />
                 ))}
             </ul>
         </>
@@ -168,10 +204,12 @@ export function ProviderImportRunProgress({
 function ProviderImportStep({
     step,
     onOpenLink,
+    renderStepExtra,
+    renderItemExtra,
 }: {
     step: ImportStepProgressApi
     onOpenLink?: () => void
-}): JSX.Element {
+} & StepExtras): JSX.Element {
     const skipped = isSkipped(step)
     // The banner above the steps already shows why a step was skipped.
     const warnings = skipped ? step.warnings.slice(1) : step.warnings
@@ -212,7 +250,10 @@ function ProviderImportStep({
                     )}
                 </ul>
             )}
-            {step.items.length > 0 && <StepItems step={step} onOpenLink={onOpenLink} />}
+            {renderStepExtra?.(step)}
+            {step.items.length > 0 && (
+                <StepItems step={step} renderItemExtra={renderItemExtra} onOpenLink={onOpenLink} />
+            )}
         </li>
     )
 }
