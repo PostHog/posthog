@@ -56,7 +56,6 @@ const WebAnalyticsReactInstructionsWrapper = withOnboardingDocsWrapper({
 })
 const WebAnalyticsNextJSInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: NextJSInstallation,
-    snippets: WEB_SNIPPETS,
     wizardIntegrationName: 'Next.js',
 })
 const WebAnalyticsSvelteInstructionsWrapper = withOnboardingDocsWrapper({

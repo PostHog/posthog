@@ -255,7 +255,6 @@ const FeatureFlagsRNInstructionsWrapper = withMobileReplay({
 // Wrappers for SSR frameworks
 const FeatureFlagsNextJSInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: NextJSInstallation,
-    snippets: SSR_FRAMEWORK_SNIPPETS,
     wizardIntegrationName: 'Next.js',
 })
 const FeatureFlagsSvelteInstructionsWrapper = withOnboardingDocsWrapper({

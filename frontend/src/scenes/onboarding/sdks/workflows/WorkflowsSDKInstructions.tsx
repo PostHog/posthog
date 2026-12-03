@@ -100,7 +100,6 @@ const WorkflowsNextJSInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: NextJSInstallation,
     modifySteps: workflowsModifySteps,
     wizardIntegrationName: 'Next.js',
-    snippets: JS_WEB_SNIPPETS,
 })
 const WorkflowsSvelteInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: SvelteInstallation,

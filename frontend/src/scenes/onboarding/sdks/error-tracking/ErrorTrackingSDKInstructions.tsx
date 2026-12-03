@@ -65,7 +65,6 @@ const ErrorTrackingWebInstructionsWrapper = withOnboardingDocsWrapper({
 })
 const ErrorTrackingNextJSInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: NextJSInstallation,
-    snippets: JS_WEB_SNIPPETS,
     wizardIntegrationName: 'Next.js',
 })
 const ErrorTrackingNodeInstructionsWrapper = withOnboardingDocsWrapper({

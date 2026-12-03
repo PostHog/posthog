@@ -1,5 +1,6 @@
 import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
 
+import { SDK_DEFAULTS_DATE } from '../product-analytics/_snippets/sdkDefaults'
 import { getNextJSClientSteps } from '../product-analytics/nextjs'
 import { StepDefinition } from '../steps'
 
@@ -15,40 +16,11 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
             <>
                 <Markdown>
                     {dedent`
-                        PostHog can automatically capture unhandled exceptions in your Next.js app using the JavaScript Web SDK. Turn it on with \`capture_exceptions: true\` in your \`posthog.init\` call:
+                        \`@posthog/next\` enables automatic browser exception capture by default (\`capture_exceptions: true\`). You can disable it anytime with \`clientOptions={{ capture_exceptions: false }}\` on \`PostHogProvider\`.
+
+                        You can also manually capture exceptions using \`posthog.captureException(error, additionalProperties)\`, especially inside error boundaries, which catch errors before autocapture sees them:
                     `}
                 </Markdown>
-                <CodeBlock
-                    blocks={[
-                        {
-                            language: 'javascript',
-                            file: 'instrumentation-client.js',
-                            code: dedent`
-                                posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
-                                  api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-                                  capture_exceptions: true,
-                                })
-                            `,
-                        },
-                    ]}
-                />
-                <Markdown>
-                    {dedent`
-                        It is also possible to manually capture exceptions using the \`captureException\` method:
-                    `}
-                </Markdown>
-                <CodeBlock
-                    blocks={[
-                        {
-                            language: 'javascript',
-                            file: 'JavaScript',
-                            code: dedent`
-                                posthog.captureException(error, additionalProperties)
-                            `,
-                        },
-                    ]}
-                />
-                Manual capture is very useful if you already use error boundaries to handle errors in your app:
                 <Tab.Group tabs={['App router', 'Pages router']}>
                     <Tab.List>
                         <Tab>App router</Tab>
@@ -58,7 +30,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                         <Tab.Panel>
                             <Markdown>
                                 {dedent`
-                                    Next.js uses [error boundaries](https://nextjs.org/docs/app/building-your-application/routing/error-handling#using-error-boundaries) to handle uncaught exceptions by rendering a fallback UI instead of the crashing components. To set one up, create a \`error.tsx\` file in any of your route directories. This triggers when there is an error rendering your component. An error boundary catches the error before autocapture sees it, so add the capture to **every** \`error.tsx\` your app has. It should look like this:
+                                    Next.js uses [error boundaries](https://nextjs.org/docs/app/building-your-application/routing/error-handling#using-error-boundaries) to handle uncaught exceptions by rendering a fallback UI instead of the crashing components. To set one up, create an \`error.tsx\` file in any of your route directories and capture the error in \`useEffect\`. An error boundary catches the error before autocapture sees it, so add the capture to **every** \`error.tsx\` your app has:
                                 `}
                             </Markdown>
                             <CodeBlock
@@ -67,9 +39,9 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         language: 'typescript',
                                         file: 'error.tsx',
                                         code: dedent`
-                                            "use client"
-                                            import posthog from "posthog-js"
-                                            import { useEffect } from "react"
+                                            'use client'
+                                            import { usePostHog } from '@posthog/next'
+                                            import { useEffect } from 'react'
 
                                             export default function Error({
                                               error,
@@ -78,9 +50,11 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                               error: Error & { digest?: string }
                                               reset: () => void
                                             }) {
+                                              const posthog = usePostHog()
+
                                               useEffect(() => {
                                                 posthog.captureException(error)
-                                              }, [error])
+                                              }, [error, posthog])
                                               return (
                                                 ...
                                               )
@@ -91,7 +65,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                             />
                             <Markdown>
                                 {dedent`
-                                    Also add the capture to a [Global Error component](https://nextjs.org/docs/app/building-your-application/routing/error-handling#handling-global-errors) at \`app/global-error.tsx\`, and create one if your app has none: it catches errors in the root layout and in the first render, before autocapture loads.
+                                    Also add the capture to a [Global Error component](https://nextjs.org/docs/app/building-your-application/routing/error-handling#handling-global-errors) at \`app/global-error.tsx\`, and create one if your app has none: it catches errors in the root layout before \`PostHogProvider\` mounts. Because \`PostHogProvider\` is not mounted when \`global-error.tsx\` renders, install \`posthog-js\` directly if you use strict dependency resolution (such as \`pnpm\`) and initialize it before capturing (use \`api_host: '/ingest'\` if you configured the reverse proxy):
                                 `}
                             </Markdown>
                             <CodeBlock
@@ -101,9 +75,9 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         file: 'app/global-error.tsx',
                                         code: dedent`
                                             'use client'
-                                            import posthog from "posthog-js"
-                                            import NextError from "next/error"
-                                            import { useEffect } from "react"
+                                            import posthog from 'posthog-js'
+                                            import NextError from 'next/error'
+                                            import { useEffect } from 'react'
 
                                             export default function GlobalError({
                                               error,
@@ -113,6 +87,11 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                               reset: () => void
                                             }) {
                                               useEffect(() => {
+                                                if (!posthog.__loaded && process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN) {
+                                                  posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
+                                                    api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+                                                  })
+                                                }
                                                 posthog.captureException(error)
                                               }, [error])
                                               return (
@@ -133,7 +112,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                         <Tab.Panel>
                             <Markdown>
                                 {dedent`
-                                    For Pages Router, you can use React's [Error Boundaries](https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary) to catch JavaScript errors anywhere in the component tree. Create a custom error boundary component and report errors to PostHog in the \`componentDidCatch\` method:
+                                    For Pages Router, you can use React's [Error Boundaries](https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary) to catch JavaScript errors anywhere in the component tree. Create an error boundary that receives the client from \`usePostHog\` and reports errors in \`componentDidCatch\`:
                                 `}
                             </Markdown>
                             <CodeBlock
@@ -142,8 +121,44 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         language: 'typescript',
                                         file: 'components/ErrorBoundary.tsx',
                                         code: dedent`
-                                            componentDidCatch(error, errorInfo) {
-                                              posthog.captureException(error)
+                                            import React from 'react'
+                                            import { usePostHog } from '@posthog/next'
+
+                                            type PostHogClient = ReturnType<typeof usePostHog>
+
+                                            interface ErrorBoundaryInnerProps {
+                                              posthog: PostHogClient
+                                              children: React.ReactNode
+                                            }
+
+                                            interface ErrorBoundaryState {
+                                              hasError: boolean
+                                            }
+
+                                            class ErrorBoundaryInner extends React.Component<ErrorBoundaryInnerProps, ErrorBoundaryState> {
+                                              state: ErrorBoundaryState = { hasError: false }
+
+                                              static getDerivedStateFromError(): ErrorBoundaryState {
+                                                return { hasError: true }
+                                              }
+
+                                              componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+                                                this.props.posthog.captureException(error, {
+                                                  componentStack: errorInfo.componentStack,
+                                                })
+                                              }
+
+                                              render() {
+                                                if (this.state.hasError) {
+                                                  return <h2>Something went wrong.</h2>
+                                                }
+                                                return this.props.children
+                                              }
+                                            }
+
+                                            export default function ErrorBoundary({ children }: { children: React.ReactNode }) {
+                                              const posthog = usePostHog()
+                                              return <ErrorBoundaryInner posthog={posthog}>{children}</ErrorBoundaryInner>
                                             }
                                         `,
                                     },
@@ -151,7 +166,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                             />
                             <Markdown>
                                 {dedent`
-                                    Then wrap your app or specific components with the error boundary:
+                                    Then wrap your app with \`ErrorBoundary\` inside \`PostHogProvider\` in \`pages/_app.tsx\`:
                                 `}
                             </Markdown>
                             <CodeBlock
@@ -161,13 +176,23 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         file: 'pages/_app.tsx',
                                         code: dedent`
                                             import type { AppProps } from 'next/app'
+                                            import { PostHogProvider, PostHogPageView } from '@posthog/next/pages'
                                             import ErrorBoundary from '../components/ErrorBoundary'
 
                                             export default function App({ Component, pageProps }: AppProps) {
                                               return (
-                                                <ErrorBoundary>
-                                                  <Component {...pageProps} />
-                                                </ErrorBoundary>
+                                                <PostHogProvider
+                                                  projectToken={process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!}
+                                                  clientOptions={{
+                                                    api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+                                                    defaults: '${SDK_DEFAULTS_DATE}',
+                                                  }}
+                                                >
+                                                  <PostHogPageView />
+                                                  <ErrorBoundary>
+                                                    <Component {...pageProps} />
+                                                  </ErrorBoundary>
+                                                </PostHogProvider>
                                               )
                                             }
                                         `,
@@ -201,17 +226,15 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
             <>
                 <Markdown>
                     {dedent`
-                        Next.js enables you to both server-side render pages and add server-side functionality. To capture server-side exceptions, use [\`@posthog/next\`](https://posthog.com/docs/libraries/next-js/posthog-next) for the errors Next.js reports and the [Node SDK](https://posthog.com/docs/libraries/node) for everything else.
-
-                        First, install \`@posthog/next\` 0.11.0+ and \`posthog-node\` 5.61.1+, and upgrade \`posthog-js\` to 1.445.1+ if yours is older:
+                        Next.js enables you to both server-side render pages and add server-side functionality. \`@posthog/next\` handles server-side request errors via \`onRequestError\` and \`withPostHogProxy\`. To also capture uncaught process exceptions and unhandled promise rejections outside a request, install \`posthog-node\` v6:
                     `}
                 </Markdown>
                 <CodeBlock
                     blocks={[
-                        { language: 'bash', file: 'npm', code: dedent`npm install @posthog/next@0.11 posthog-node@5` },
-                        { language: 'bash', file: 'yarn', code: dedent`yarn add @posthog/next@0.11 posthog-node@5` },
-                        { language: 'bash', file: 'pnpm', code: dedent`pnpm add @posthog/next@0.11 posthog-node@5` },
-                        { language: 'bash', file: 'bun', code: dedent`bun add @posthog/next@0.11 posthog-node@5` },
+                        { language: 'bash', file: 'npm', code: dedent`npm install posthog-node@6` },
+                        { language: 'bash', file: 'yarn', code: dedent`yarn add posthog-node@6` },
+                        { language: 'bash', file: 'pnpm', code: dedent`pnpm add posthog-node@6` },
+                        { language: 'bash', file: 'bun', code: dedent`bun add posthog-node@6` },
                     ]}
                 />
                 <Markdown>
@@ -260,7 +283,10 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 try {
                                   throw new Error('This is a test exception for error tracking')
                                 } catch (error) {
-                                  posthog.captureException(error, 'user_distinct_id', { source: 'test' })
+                                  posthog.captureException(error, {
+                                    distinctId: 'user_distinct_id',
+                                    properties: { source: 'test' },
+                                  })
                                 }
                             `,
                         },
@@ -292,7 +318,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
             <>
                 <Markdown>
                     {dedent`
-                        To capture errors that occur in your server-side code, set up an [\`instrumentation.ts\`](https://nextjs.org/docs/app/building-your-application/optimizing/instrumentation) file at the root of your project (or in \`src/\`). Next.js calls its \`onRequestError\` hook when a Server Component, Route Handler, or Server Action throws. [\`createOnRequestError\`](https://posthog.com/docs/libraries/next-js/posthog-next) returns that hook, and links each error to the user and session. \`register()\` starts the \`posthog-node\` client when the server starts.
+                        To capture errors that occur in your server-side code, set up an [\`instrumentation.ts\`](https://nextjs.org/docs/app/building-your-application/optimizing/instrumentation) file at the root of your project (or in \`src/\`). Next.js calls its \`onRequestError\` hook when a Server Component, Route Handler, or Server Action throws. [\`createOnRequestError\`](https://posthog.com/docs/libraries/next-js#capture-server-side-request-errors) returns that hook, and links each error to the user and session. \`register()\` starts the \`posthog-node\` client when the server starts.
 
                         This looks like this:
                     `}
@@ -313,7 +339,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 }
 
                                 export const onRequestError = createOnRequestError({
-                                  apiKey: process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN,
+                                  projectToken: process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN,
                                   host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
                                 })
                             `,
@@ -322,7 +348,7 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                 />
                 <Markdown>
                     {dedent`
-                        \`onRequestError\` misses errors thrown in \`proxy.ts\` and in Node.js middleware. If your app has either, wrap it with \`withPostHogProxy\`:
+                        \`onRequestError\` misses errors thrown in \`proxy.ts\` and in Node.js middleware. If your app has either, update your \`proxy.ts\` (or \`middleware.ts\` on Next.js 15 and earlier) to wrap your handler with \`withPostHogProxy\`:
                     `}
                 </Markdown>
                 <CodeBlock
@@ -331,21 +357,13 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
                             language: 'typescript',
                             file: 'proxy.ts',
                             code: dedent`
-                                import { NextResponse } from 'next/server'
-                                import type { NextRequest } from 'next/server'
-                                import { withPostHogProxy } from '@posthog/next'
+                                import { postHogMiddleware, withPostHogProxy } from '@posthog/next'
 
-                                // On Next.js 15 and earlier, this is middleware.ts with \`export const middleware\`
-                                export const proxy = withPostHogProxy(
-                                  async (request: NextRequest) => {
-                                    // Your existing proxy code
-                                    return NextResponse.next()
-                                  },
-                                  {
-                                    apiKey: process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN,
-                                    host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-                                  }
-                                )
+                                export default withPostHogProxy(postHogMiddleware({ proxy: true }))
+
+                                export const config = {
+                                    matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+                                }
                             `,
                         },
                     ]}

@@ -1,10 +1,10 @@
 import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
 
-import { getNextJSSteps as getNextJSStepsPA } from '../product-analytics/nextjs'
+import { getNextJSClientSteps } from '../product-analytics/nextjs'
 import { StepDefinition } from '../steps'
 import { createSurveysStepsFromPA } from './_snippets/create-surveys-steps'
 
 export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition[] =>
-    createSurveysStepsFromPA(getNextJSStepsPA, ctx)
+    createSurveysStepsFromPA(getNextJSClientSteps, ctx)
 
 export const SurveysNextJSInstallation = createInstallation(getNextJSSteps)
