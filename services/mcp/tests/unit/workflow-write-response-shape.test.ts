@@ -106,7 +106,7 @@ describe('workflow write response shape', () => {
         const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
         try {
             if (route !== 'the MCP server') {
-                const library = createApiToolLibrary({
+                const library = await createApiToolLibrary({
                     catalog: route === 'the CLI' ? buildCliCatalog(null) : withoutEnableEntry(),
                 })
                 const catalog = library.catalog()

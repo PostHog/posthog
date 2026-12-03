@@ -31,6 +31,7 @@ import IconLinkedIn from 'public/services/linkedin.png'
 import IconMailjet from 'public/services/mailjet.png'
 import IconMetaAds from 'public/services/meta-ads.png'
 import IconMotherDuck from 'public/services/motherduck.png'
+import IconNotion from 'public/services/notion.png'
 import IconPardot from 'public/services/pardot.png'
 import IconPinterest from 'public/services/pinterest_ads.png'
 import IconPostgres from 'public/services/postgres.png'
@@ -53,6 +54,11 @@ import IconYouTubeAnalytics from 'public/services/youtube_analytics.png'
  * `integration_link_existing_offered`. `unnamed` counts entries shown by installation id because
  * their account name is missing, which is the case a reader cannot recognize.
  */
+export interface IntegrationStateMismatchDetails {
+    hasToken: boolean
+    otherFlowCookiePresent: boolean
+}
+
 export interface IntegrationLinkExistingCounts {
     discoveryId?: string
     installationIds?: string[]
@@ -142,6 +148,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     's3-compatible': IconS3Compatible,
     snowflake: IconSnowflake,
     motherduck: IconMotherDuck,
+    notion: IconNotion,
     'youtube-analytics': IconYouTubeAnalytics,
 }
 

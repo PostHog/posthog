@@ -36,6 +36,7 @@ class TestTaskProfileRegistry(SimpleTestCase):
             ("read_without_channel", {"read_without_channel": Read.TEAM}),
             ("idle_minutes", {"idle_minutes": 5}),
             ("too_many_hidden_mcp_tools", {"mcp_exclude_tools": tuple(f"tool-{i}" for i in range(33))}),
+            ("resume_snapshot_ttl_below_one_day", {"resume_snapshot_ttl_days": 0}),
         ]
     )
     def test_rejects_an_invalid_profile(self, _name: str, overrides: dict) -> None:

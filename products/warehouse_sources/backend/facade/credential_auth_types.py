@@ -1101,6 +1101,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "rudder-stack": "credentials",
     "ruddr": "token",
     "run-pod": "token",
+    "safe-base": "token",
     "safety-culture": "token",
     "sage-hr": "credentials",
     "sage-intacct": "credentials",

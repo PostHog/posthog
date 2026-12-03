@@ -6,7 +6,7 @@
         },
         "analyzing-ai-citations": {
             "audience": "customer",
-            "feature_flag": "aeo-citation-tracking"
+            "feature_flag": "web-analytics-content-autopilot"
         },
         "analyzing-expensive-users": {
             "audience": "customer"
@@ -20,6 +20,9 @@
         "analyzing-offline-evaluations": {
             "audience": "customer"
         },
+        "analyzing-survey-responses": {
+            "audience": "customer"
+        },
         "assessing-heatmaps": {
             "audience": "customer"
         },
@@ -27,6 +30,9 @@
             "audience": "customer"
         },
         "auditing-experiments-flags": {
+            "audience": "customer"
+        },
+        "auditing-tracking-coverage": {
             "audience": "customer"
         },
         "auditing-warehouse-source-health": {
@@ -147,6 +153,9 @@
             "audience": "customer",
             "feature_flag": "engineering-analytics"
         },
+        "diagnosing-data-pipeline-failures": {
+            "audience": "customer"
+        },
         "diagnosing-endpoint-performance": {
             "audience": "customer"
         },
@@ -263,6 +272,9 @@
             "audience": "customer",
             "feature_flag": "engineering-analytics"
         },
+        "investigating-csp-violations": {
+            "audience": "customer"
+        },
         "investigating-error-issue": {
             "audience": "customer"
         },
@@ -274,6 +286,9 @@
             "feature_flag": "metrics"
         },
         "investigating-replay": {
+            "audience": "customer"
+        },
+        "investigating-web-traffic": {
             "audience": "customer"
         },
         "investigating-web-vitals": {
@@ -308,6 +323,9 @@
             "audience": "customer"
         },
         "measuring-email-performance": {
+            "audience": "customer"
+        },
+        "measuring-support-inbox-health": {
             "audience": "customer"
         },
         "migrating-from-customer-io": {
@@ -371,7 +389,7 @@
         },
         "setting-up-ai-visibility": {
             "audience": "customer",
-            "feature_flag": "aeo-citation-tracking"
+            "feature_flag": "web-analytics-content-autopilot"
         },
         "setting-up-an-email-domain": {
             "audience": "customer"

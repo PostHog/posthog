@@ -77,12 +77,12 @@ def load_cases() -> list[dict[str, Any]]:
       added to that offset, `properties`, `distinct_id` and `person_id`. Every event is written to both the shared
       events table and ai_events.
     - `selection`: `date_from` and `date_to` in minutes, and optionally `properties` (property filter objects),
-      `filter_test_accounts`, `include_support_traces`, `search`, `quick_filter` (`errors` or `feedback`),
-      `person_id`, `error`, `tool`, `failed_tool`, `group` as `{"key", "type_index"}`, `order` (`newest_first` or
-      `oldest_first`) and `session_id`.
+      `filter_test_accounts`, `include_support_traces`, `search`, `quick_filter` (`errors`, `feedback`, `slow` or
+      `needs_review`), `person_id`, `error`, `tool`, `failed_tool`, `group` as `{"key", "type_index"}`, `order`
+      (`newest_first` or `oldest_first`) and `session_id`.
     - `expected_trace_ids`: the first page, in the selection's order.
-    - `expected_counts`: `total`, `errors` and `feedback` for the selection without its quick filter, or null for a
-      session scope, which reads no counts.
+    - `expected_counts`: `total`, `errors`, `feedback`, `slow` and `needs_review` for the selection without its quick
+      filter, or null for a session scope, which reads no counts.
     """
     return json.loads(CASES_PATH.read_text())
 
@@ -154,7 +154,14 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         self.team.save()
         seed(self.team, case["events"])
 
-        read = load_rows_after(self.team, self.user, to_selection(self.team, case["selection"]), after=None, take=50)
+        read = load_rows_after(
+            self.team,
+            self.user,
+            to_selection(self.team, case["selection"]),
+            after=None,
+            take=50,
+            reviewed_trace_ids=frozenset(case.get("reviewed_trace_ids", [])),
+        )
 
         assert [position.trace_id for position in read.rows.positions] == case["expected_trace_ids"]
         assert (asdict(read.counts) if read.counts else None) == case["expected_counts"]
@@ -263,7 +270,14 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
             for trace_id in expected_order
         ]
 
-    @parameterized.expand([("errors", ["failed-late", "failed-early"]), ("feedback", [])])
+    @parameterized.expand(
+        [
+            ("errors", ["failed-late", "failed-early"]),
+            ("feedback", []),
+            ("slow", ["slow-mid"]),
+            ("needs_review", ["failed-late", "slow-mid", "failed-early"]),
+        ]
+    )
     def test_paging_a_quick_filter_returns_only_its_traces(self, quick_filter: str, expected: list[str]) -> None:
         seed(
             self.team,
@@ -275,7 +289,12 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
                     "minutes": 3,
                     "properties": {"$ai_is_error": True},
                 },
-                {"event": "$ai_generation", "trace_id": "healthy-mid", "minutes": 2},
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "slow-mid",
+                    "minutes": 2,
+                    "properties": {"$ai_latency": 10},
+                },
                 {
                     "event": "$ai_generation",
                     "trace_id": "failed-early",
@@ -289,7 +308,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
 
         assert [position.trace_id for position in self._page_through(limit=1, selection=selection)] == expected
         first = load_rows_after(self.team, self.user, selection, after=None, take=1)
-        assert first.counts == SelectionCounts(total=5, errors=2, feedback=0)
+        assert first.counts == SelectionCounts(total=5, errors=2, feedback=0, slow=1, needs_review=3)
 
     def test_window_bounds_keep_their_microseconds(self) -> None:
         buffer_minutes = CAPTURE_BUFFER // timedelta(minutes=1)
@@ -324,7 +343,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
             "error-past-read-end",
             "error-at-read-end",
         ]
-        assert page.counts == SelectionCounts(total=3, errors=1, feedback=0)
+        assert page.counts == SelectionCounts(total=3, errors=1, feedback=0, slow=0, needs_review=1)
 
     def test_counts_ignore_the_cursor(self) -> None:
         seed(
@@ -342,7 +361,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         second = load_rows_after(self.team, self.user, selection, after=first.rows.positions[-1], take=1)
 
         assert [position.trace_id for position in second.rows.positions] == ["second"]
-        assert first.counts == second.counts == SelectionCounts(total=3, errors=1, feedback=1)
+        assert first.counts == second.counts == SelectionCounts(total=3, errors=1, feedback=1, slow=0, needs_review=1)
 
     def test_a_trace_id_with_awkward_characters_selects(self) -> None:
         # No quote or backslash: those depend on production's materialized trace id column, which tests do not have.
@@ -393,7 +412,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         page = load_rows_after(self.team, self.user, self._selection(**scope), after=None, take=10)
 
         assert page.rows.positions == ()
-        assert page.counts in (None, SelectionCounts(total=0, errors=0, feedback=0))
+        assert page.counts in (None, SelectionCounts(total=0, errors=0, feedback=0, slow=0, needs_review=0))
 
     def test_a_search_combines_with_a_filter_only_the_events_table_resolves(self) -> None:
         create_group(team_id=self.team.pk, group_type_index=0, group_key="org-a", properties={"plan": "enterprise"})
