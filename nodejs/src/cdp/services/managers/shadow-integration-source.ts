@@ -60,14 +60,16 @@ export type ShadowFlagEvaluationInputs = {
 
 /**
  * The same inputs that `posthog/integrations/rollout.py` gives the dual-write flag, plus a `region`
- * person property. Team ids clash across regions, so flag conditions target organization ids.
+ * person property when the region is set. Team ids clash across regions, so flag conditions target organization ids.
  */
 export function shadowFlagEvaluationInputs(team: ShadowTeamIdentity, region: string): ShadowFlagEvaluationInputs {
     const teamId = String(team.id)
+    // As in Django: self-hosted and dev have no CLOUD_DEPLOYMENT, and an empty region must not match a condition.
+    const personProperties: Record<string, string> = region ? { team_id: teamId, region } : { team_id: teamId }
     return {
         distinctId: team.uuid,
         groups: { organization: team.organizationId, project: teamId },
-        personProperties: { team_id: teamId, region },
+        personProperties,
         groupProperties: { organization: { id: team.organizationId }, project: { id: teamId } },
     }
 }

@@ -401,14 +401,17 @@ describe('ShadowIntegrationSource', () => {
             expect(h.resolve).toHaveBeenCalledTimes(expected['slack/match'] ? 1 : 0)
         })
 
-        it('evaluates both flags in one call with the rollout inputs and the region', async () => {
+        it.each<[string, string, Record<string, string>]>([
+            ['with the region', 'EU', { team_id: '42', region: 'EU' }],
+            ['with no region when it is empty', '', { team_id: '42' }],
+        ])('evaluates both flags in one call with the rollout inputs %s', async (_name, region, personProperties) => {
             const evaluateFlags = jest.fn((_distinctId: string, _options: Record<string, unknown>) =>
                 Promise.resolve({
                     getFlag: (key: string) => (key === SHADOW_READ_FLAG ? true : undefined),
                     getFlagPayload: (key: string) => (key === SHADOW_READ_FLAG ? { kinds: ['slack'] } : undefined),
                 })
             )
-            const evaluator = posthogShadowFlagEvaluator('EU', { evaluateFlags } as any)
+            const evaluator = posthogShadowFlagEvaluator(region, { evaluateFlags } as any)
 
             const flags = await evaluator({ id: 42, uuid: 'team-uuid', organizationId: 'org-uuid' }, [
                 SHADOW_READ_FLAG,
@@ -424,7 +427,7 @@ describe('ShadowIntegrationSource', () => {
                     'team-uuid',
                     {
                         groups: { organization: 'org-uuid', project: '42' },
-                        personProperties: { team_id: '42', region: 'EU' },
+                        personProperties,
                         groupProperties: { organization: { id: 'org-uuid' }, project: { id: '42' } },
                         flagKeys: [SHADOW_READ_FLAG, DUAL_WRITE_FLAG],
                         disableGeoip: true,
