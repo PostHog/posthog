@@ -79,7 +79,7 @@ def create_workflow(
             require_sandbox_runtime(data.get("actions"))
         if "actions" in data:
             data["encrypted_inputs"] = strip_secrets_from_content(data, template_cache={})
-        instance = HogFlow.objects.create(team_id=team_id, created_by_id=user_id, **data)
+        instance = HogFlow(team_id=team_id, created_by_id=user_id, **data)
         if instance.status == HogFlow.State.ACTIVE:
             instance.actions = launch_ab_tests(
                 team_id=team_id,
@@ -89,7 +89,8 @@ def create_workflow(
                 actions=instance.actions,
                 edges=instance.edges,
             )
-            instance.save(update_fields=["actions"])
+        instance.save(force_insert=True)
+        if instance.status == HogFlow.State.ACTIVE:
             record_conversion_goals(instance.team_id, instance.pk, [instance.conversion])
         if tags:
             set_tags_on_object(tags, instance)
