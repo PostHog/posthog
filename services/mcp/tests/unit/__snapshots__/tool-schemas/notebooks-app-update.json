@@ -220,7 +220,7 @@
                                         "type": "string"
                                     }
                                 },
-                                "required": ["id", "title", "color", "number_format", "show_legend"],
+                                "required": ["id"],
                                 "type": "object"
                             },
                             "type": "array"
@@ -496,7 +496,7 @@
                                         "type": "string"
                                     }
                                 },
-                                "required": ["id", "title", "color", "number_format", "show_legend"],
+                                "required": ["id"],
                                 "type": "object"
                             },
                             "type": "array"
