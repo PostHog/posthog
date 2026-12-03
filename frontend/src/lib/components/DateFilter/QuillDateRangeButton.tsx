@@ -12,7 +12,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { DateRange } from '~/queries/schema/schema-general'
 import { DateMappingOption } from '~/types'
 
-export interface DateRangeButtonProps {
+export interface QuillDateRangeButtonProps {
     dateRange: DateRange
     onChange: (dateRange: DateRange) => void
     /** Options the trigger label resolves named ranges against. */
@@ -23,15 +23,14 @@ export interface DateRangeButtonProps {
     fullWidth?: boolean
 }
 
-/** Error tracking's date range control: a quill trigger over the quill date picker. */
-export const DateRangeButton = ({
+export const QuillDateRangeButton = ({
     dateRange,
     onChange,
     dateOptions = dateMapping,
     namedChips,
     className,
     fullWidth = false,
-}: DateRangeButtonProps): JSX.Element => {
+}: QuillDateRangeButtonProps): JSX.Element => {
     const { weekStartDay } = useValues(teamLogic)
     const [open, setOpen] = useState(false)
 
@@ -62,7 +61,7 @@ export const DateRangeButton = ({
                 <PopoverContent
                     align="start"
                     collisionAvoidance={{ side: 'flip', align: 'shift', fallbackAxisSide: 'none' }}
-                    className="w-auto overflow-hidden border-none p-0 shadow-none ring-0"
+                    className="w-auto overflow-hidden p-0"
                 >
                     <QuillDateFilter
                         selection={selection}

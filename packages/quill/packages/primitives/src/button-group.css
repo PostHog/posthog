@@ -36,14 +36,32 @@
     }
 
     .quill-button-group[data-orientation='horizontal'] > [data-slot]:not(:has(~ [data-slot])) {
-        border-start-end-radius: var(--radius-sm) !important;
-        border-end-end-radius: var(--radius-sm) !important;
+        border-start-end-radius: var(--quill-button-radius, var(--radius-sm)) !important;
+        border-end-end-radius: var(--quill-button-radius, var(--radius-sm)) !important;
     }
 
     .quill-button-group[data-orientation='horizontal'] > [data-slot] ~ [data-slot] {
         border-inline-start: 0;
         border-start-start-radius: 0;
         border-end-start-radius: 0;
+    }
+
+    /*
+     * A primary button draws its edge on pseudo-elements outside the button, so two joined primaries draw two
+     * edges at the seam. `~`, not `+`, reaches past the focus guards an open menu's trigger adds.
+     */
+    .quill-button-group[data-orientation='horizontal']
+        > .quill-button--variant-primary:has(~ .quill-button--variant-primary)::before,
+    .quill-button-group[data-orientation='horizontal']
+        > .quill-button--variant-primary:has(~ .quill-button--variant-primary)::after {
+        inset-inline-end: 0;
+        border-inline-end-width: 0;
+    }
+
+    .quill-button-group
+        > .quill-button--variant-primary
+        ~ .quill-button-group__separator:has(~ .quill-button--variant-primary) {
+        display: none;
     }
 
     /* ----- Orientation: vertical ----- */
@@ -57,8 +75,8 @@
     }
 
     .quill-button-group[data-orientation='vertical'] > [data-slot]:not(:has(~ [data-slot])) {
-        border-end-start-radius: var(--radius-sm) !important;
-        border-end-end-radius: var(--radius-sm) !important;
+        border-end-start-radius: var(--quill-button-radius, var(--radius-sm)) !important;
+        border-end-end-radius: var(--quill-button-radius, var(--radius-sm)) !important;
     }
 
     .quill-button-group[data-orientation='vertical'] > [data-slot] ~ [data-slot] {
