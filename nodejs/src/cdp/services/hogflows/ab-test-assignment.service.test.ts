@@ -35,6 +35,11 @@ describe('ABTestAssignmentService', () => {
     it.each([
         ['the variant the flags service evaluated', { flags: { 'workflow-ab': { variant: 'test' } } }, 'test'],
         ['no variant for a paused experiment, whose flag the answer leaves out', { flags: {} }, null],
+        [
+            'the variant when another flag in the project failed',
+            { errorsWhileComputingFlags: true, flags: { 'workflow-ab': { variant: 'test' } } },
+            'test',
+        ],
     ])('returns %s', async (_name, body, variant) => {
         answer(body)
 

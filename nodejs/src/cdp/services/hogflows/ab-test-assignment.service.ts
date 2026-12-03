@@ -43,8 +43,9 @@ export class ABTestAssignmentService {
             flags?: Record<string, { variant?: string | null; failed?: boolean }>
         }
         // A failed evaluation still answers 200, and taking control then would skip the step's retries.
+        // The errors flag covers the whole project, so it only counts when our flag is missing.
         const evaluated = body.flags?.[flag.flagKey]
-        if (body.errorsWhileComputingFlags || evaluated?.failed) {
+        if (evaluated ? evaluated.failed : body.errorsWhileComputingFlags) {
             throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
         }
         // A paused experiment's flag is off, and the answer leaves it out: nobody is in the test.
