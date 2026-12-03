@@ -22,7 +22,6 @@ import {
 import { personResolveKeysPerCallHistogram } from '~/common/persons/metrics'
 import { PersonMessage } from '~/common/persons/person-message'
 import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
-import { PersonRepositoryTransaction } from '~/common/persons/repositories/person-repository-transaction'
 import { CreatePersonResult } from '~/common/utils/db/db'
 import { logger } from '~/common/utils/logger'
 import { NoRowsUpdatedError } from '~/common/utils/utils'
@@ -101,7 +100,7 @@ export const personhogStoreSamePersonMergeCounter = new Counter({
 })
 
 export interface PersonhogPersonsStoreOptions {
-    /** Bounds concurrent RPC fan-out; separate from the Postgres store's same-named pool option. */
+    /** Bounds concurrent RPC fan-out. */
     maxConcurrentUpdates: number
     updateAllProperties: boolean
     /** The saga's per-source move guard for SYNC mode, which carries no limit of its own. */
@@ -228,13 +227,11 @@ function pruneMarks(marks: Map<string, number>, oldestRead: number): void {
  * The personhog person store: resolution and creation through the identity
  * service, person state through the leader's strong reads, and property
  * updates buffered as per-person lanes of folded ops the leader resolves
- * authoritatively. The cache holds BatchWritingPersonsCache's coherence
- * grade: a merge purges local state rather than repairing it, and a stale
- * view self-heals through the leader's tombstone redirect and re-reads.
+ * authoritatively. A merge purges cached state rather than repairing it,
+ * and a stale view self-heals through the leader's tombstone redirect and
+ * re-reads.
  */
 export class PersonhogPersonsStore implements PersonsStore {
-    readonly backend = 'personhog' as const
-
     private options: PersonhogPersonsStoreOptions
     /**
      * Folded ops, one entry per person, keyed by `${teamId}:${personId}` and
@@ -251,10 +248,8 @@ export class PersonhogPersonsStore implements PersonsStore {
     /** Prefetches still resolving, by distinct key. */
     private pendingPrefetches: Map<string, Promise<void>> = new Map()
 
-    // The cache mirrors BatchWritingPersonsCache structure for structure,
-    // with two differences the names carry: `projections` holds a whole
-    // projected person rather than a PersonUpdate diff (the diffs live in
-    // the lanes as raw ops for the leader), and `resolutions` is tri-state
+    // `projections` holds a whole projected person (the diffs live in the
+    // lanes as raw ops for the leader), and `resolutions` is tri-state
     // (person key, null for known-absent, missing for never-resolved).
 
     /** ↔ distinctIdToPersonId. `${teamId}:${distinctId}` to a person key, or null for known-absent. */
@@ -469,7 +464,7 @@ export class PersonhogPersonsStore implements PersonsStore {
     /**
      * Frees an edge whose last batch released, and the mapped person's
      * documents with it; a sibling id still naming the person pays one
-     * re-read, as under the Postgres cache.
+     * re-read.
      */
     private evictDistinctKey(distinctKey: string): void {
         const personKey = this.resolutions.get(distinctKey)
@@ -477,8 +472,7 @@ export class PersonhogPersonsStore implements PersonsStore {
             return
         }
         this.resolutions.delete(distinctKey)
-        // A dirty lane keeps its documents; the Postgres cache defers this
-        // eviction too.
+        // A dirty lane keeps its documents.
         if (personKey !== null && !this.entries.get(personKey)?.segments.length) {
             this.projections.delete(personKey)
             this.personCheckCache.delete(personKey)
@@ -610,7 +604,7 @@ export class PersonhogPersonsStore implements PersonsStore {
         site: ResolveSite,
         keys: DistinctIdKey[]
     ): ReturnType<PersonHogPersonWriteRepository['resolvePersonsByDistinctIds']> {
-        personResolveKeysPerCallHistogram.observe({ backend: this.backend, site }, keys.length)
+        personResolveKeysPerCallHistogram.observe({ backend: 'personhog', site }, keys.length)
         return this.repository.resolvePersonsByDistinctIds(keys, CALLER_TAG)
     }
 
@@ -618,7 +612,7 @@ export class PersonhogPersonsStore implements PersonsStore {
         site: ResolveSite,
         keys: DistinctIdKey[]
     ): ReturnType<PersonHogPersonWriteRepository['resolvePersonIdsByDistinctIds']> {
-        personResolveKeysPerCallHistogram.observe({ backend: this.backend, site }, keys.length)
+        personResolveKeysPerCallHistogram.observe({ backend: 'personhog', site }, keys.length)
         return this.repository.resolvePersonIdsByDistinctIds(keys, CALLER_TAG)
     }
 
@@ -722,7 +716,6 @@ export class PersonhogPersonsStore implements PersonsStore {
         _uuid: string,
         primaryDistinctId: { distinctId: string; version?: number },
         extraDistinctIds: { distinctId: string; version?: number }[] | undefined,
-        _tx: PersonRepositoryTransaction | undefined,
         batchId: number
     ): Promise<CreatePersonResult> {
         const read = this.beginRead()
@@ -773,7 +766,7 @@ export class PersonhogPersonsStore implements PersonsStore {
         batchId: number
     ): Promise<[InternalPerson, PersonMessage[]]> {
         // The denylist gates property writes only: a denied op still
-        // advances identity and last-seen, matching the Postgres store.
+        // advances identity and last-seen.
         if (ops.denied && ops.isIdentified === undefined && ops.lastSeenAtMs === undefined) {
             return [person, []]
         }
@@ -809,8 +802,8 @@ export class PersonhogPersonsStore implements PersonsStore {
         batchId: number,
         read: number
     ): [InternalPerson, PersonMessage[]] {
-        // The caller's view, matching what Postgres would apply; the
-        // leader's application at flush is the authoritative one.
+        // The caller's view; the leader's application at flush is the
+        // authoritative one.
         const refined = refineEventOps(ops, person.properties ?? {}, this.options.updateAllProperties, false)
         const [projected] = applyEventPropertyUpdates(refined, person)
         const scalarUpdates = computeOpsScalarUpdates(ops, projected)
@@ -924,8 +917,8 @@ export class PersonhogPersonsStore implements PersonsStore {
                 CALLER_TAG
             )
         } catch (error) {
-            // The saga may have run without answering; Postgres purges on
-            // any merge throw too. Settled refusals get their own reason.
+            // The saga may have run without answering, so any merge throw
+            // purges. Settled refusals get their own reason.
             const invalid = error instanceof ConnectError && error.code === Code.InvalidArgument
             const opIdReused =
                 error instanceof ConnectError &&
@@ -1141,8 +1134,7 @@ export class PersonhogPersonsStore implements PersonsStore {
 
     /**
      * Writes every affected lane before the merge goes out, so buffered
-     * source properties fold with source precedence, as Postgres reads
-     * them through its cache.
+     * source properties fold with source precedence.
      */
     private async drainLanesBeforeMerge(teamId: number, personKeys: string[], opId: string): Promise<void> {
         // Waiting out in-flight writers lets the drain capture their
@@ -1186,8 +1178,7 @@ export class PersonhogPersonsStore implements PersonsStore {
                     personhogStoreMergeDrainCounter.inc({ action: 'lane_fenced_own' })
                     continue
                 }
-                // The claim-race boundary the Postgres merge throws; the
-                // service drops with a warning.
+                // A claim race: the merge service drops it with a warning.
                 personhogStoreMergeDrainCounter.inc({ action: 'lane_claimed' })
                 throw new PersonClaimedByLifecycleOpError(
                     `person held by lifecycle op ${error.fencingOpId ?? 'unknown'} during a merge drain`,
@@ -1245,8 +1236,7 @@ export class PersonhogPersonsStore implements PersonsStore {
         otherUpdates: Partial<InternalPerson>,
         distinctId: string,
         batchId: number,
-        forceUpdate?: boolean,
-        _tx?: PersonRepositoryTransaction
+        forceUpdate?: boolean
     ): Promise<[InternalPerson, PersonMessage[], boolean]> {
         const unsupported = Object.keys(otherUpdates).filter((key) => key !== 'is_identified' && key !== 'last_seen_at')
         if (unsupported.length > 0) {
@@ -1744,10 +1734,9 @@ export class PersonhogPersonsStore implements PersonsStore {
 
     /**
      * Re-resolves a vanished person's distinct id and writes to whoever
-     * owns it now, matching the Postgres merged-away recovery. One resolve
-     * is enough: the saga repoints mappings before the leader answers a
-     * tombstone, and no owner means a genuine delete. Returns whether the
-     * ops were written; a delete drops them.
+     * owns it now. One resolve is enough: the saga repoints mappings before
+     * the leader answers a tombstone, and no owner means a genuine delete.
+     * Returns whether the ops were written; a delete drops them.
      */
     private async redirectToSurvivor(
         entry: OpsLaneEntry,
@@ -1778,8 +1767,8 @@ export class PersonhogPersonsStore implements PersonsStore {
             this.clearPersonCacheForPersonId(`${entry.teamId}:${entry.personId}`, 'redirect_gone')
         }
         if (survivorId === undefined) {
-            // The person was deleted after these ops folded. Postgres drops
-            // them too; failing the flush would restart the processor and
+            // The person was deleted after these ops folded, so they are
+            // dropped: failing the flush would restart the processor and
             // replay every in-flight batch for ops no owner can take.
             personhogStoreFlushCounter.inc({ outcome: 'redirect_deleted' })
             logger.warn('🤔', 'ops dropped: the person was deleted and its distinct id resolves to nobody', {
@@ -1804,7 +1793,7 @@ export class PersonhogPersonsStore implements PersonsStore {
             this.setDistinctIdToPersonId(distinctKey, `${entry.teamId}:${survivorId}`)
         }
         this.clearPersonCacheForPersonId(`${entry.teamId}:${entry.personId}`, 'redirect_survivor')
-        // Ops travel as they stand, deletions included, matching Postgres.
+        // Ops travel as they stand, deletions included.
         try {
             await this.writeSegments(entry, survivorId, progress, retryBudget)
         } finally {
