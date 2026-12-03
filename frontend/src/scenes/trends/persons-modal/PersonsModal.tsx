@@ -25,6 +25,7 @@ import { PropertiesTimeline } from 'lib/components/PropertiesTimeline'
 import { consumePersonsModalClick } from 'lib/components/ResultMenu/personsModalCapture'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import ViewRecordingsPlaylistButton from 'lib/components/ViewRecordingButton/ViewRecordingsPlaylistButton'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconPlayCircle } from 'lib/lemon-ui/icons'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
@@ -32,9 +33,8 @@ import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { isGroupType, isSessionType } from 'lib/utils/guards'
-import { capitalizeFirstLetter, midEllipsis, pluralize } from 'lib/utils/strings'
+import { midEllipsis, pluralize } from 'lib/utils/strings'
 import { InsightErrorState, InsightValidationError } from 'scenes/insights/EmptyStates'
-import { isOtherBreakdown } from 'scenes/insights/utils'
 import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -42,7 +42,7 @@ import { isSharedView } from '~/exporter/exporterViewLogic'
 import { Noun } from '~/models/groupsModel'
 import { MAX_SELECT_RETURNED_ROWS } from '~/queries/nodes/DataTable/DataTableExport'
 import { extractValidationErrorCode } from '~/queries/nodes/InsightViz/utils'
-import { FunnelsActorsQuery, InsightActorsQuery, NodeKind } from '~/queries/schema/schema-general'
+import { InsightActorsQuery } from '~/queries/schema/schema-general'
 import {
     AccessControlLevel,
     AccessControlResourceType,
@@ -56,11 +56,13 @@ import { PersonDisplay } from 'products/persons/frontend/components/PersonDispla
 import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
 import {
-    cleanedInsightActorsQueryOptions,
-    funnelBreakdownSelectValue,
-    funnelStepBreakdownFromSelectValue,
+    actorsExportContext,
+    actorsQuerySelects,
+    actorsSearchPlaceholder,
+    personsModalTitle,
 } from './persons-modal-utils'
 import { PersonModalLogicProps, personsModalLogic } from './personsModalLogic'
+import { QuillPersonsModal } from './QuillPersonsModal'
 import { SaveCohortModal } from './SaveCohortModal'
 import { SessionActorDisplay } from './SessionActorDisplay'
 
@@ -127,26 +129,28 @@ export function PersonsModal({
         AccessControlLevel.Editor
     )
 
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
     const totalActorsCount = missingActorsCount + actors.length
-    type ActorsQuery = NonNullable<typeof query>
 
-    const asLemonSelectValue = (value: unknown): string | number | boolean | null =>
-        typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null
-
-    const getTitle = useCallback(() => {
-        if (typeof title === 'function') {
-            return title(capitalizeFirstLetter(actorLabel.plural))
-        }
-
-        if (isOtherBreakdown(title)) {
-            return 'Other'
-        }
-
-        return title
-    }, [title, actorLabel.plural])
+    const getTitle = useCallback(() => personsModalTitle(title, actorLabel), [title, actorLabel])
 
     const hasGroups = actors.some((actor) => isGroupType(actor))
     const hasSessions = actors.some((actor) => isSessionType(actor))
+
+    if (todayRailNav) {
+        return (
+            <QuillPersonsModal
+                urlsIndex={selectedUrlIndex}
+                urls={urls}
+                onUrlsIndexChange={setSelectedUrlIndex}
+                originalUrl={originalUrl}
+                title={getTitle()}
+                logicProps={{ url: originalUrl, query: _query, additionalSelect, orderBy }}
+                onAfterClose={onAfterClose}
+            />
+        )
+    }
 
     return (
         <>
@@ -170,13 +174,7 @@ export function PersonsModal({
 
                     <LemonInput
                         type="search"
-                        placeholder={
-                            hasGroups
-                                ? 'Search for groups by name or ID'
-                                : hasSessions
-                                  ? 'Search for sessions by person email or name'
-                                  : 'Search for persons by email, name, or ID'
-                        }
+                        placeholder={actorsSearchPlaceholder(hasGroups, hasSessions)}
                         fullWidth
                         value={searchTerm}
                         onChange={setSearchTerm}
@@ -201,81 +199,17 @@ export function PersonsModal({
                     ) : null}
 
                     {query &&
-                        cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).map(([key, options]) => {
-                            if (query.kind === NodeKind.FunnelsActorsQuery) {
-                                // Funnel actor queries use their own field names (funnelStepBreakdown),
-                                // and Baseline maps to "no breakdown filter".
-                                if (key === 'breakdown' && options.length > 1) {
-                                    return (
-                                        <div key={key}>
-                                            <LemonSelect
-                                                fullWidth
-                                                className="mb-2"
-                                                value={funnelBreakdownSelectValue(query.funnelStepBreakdown, options)}
-                                                onChange={(v) =>
-                                                    updateActorsQuery({
-                                                        funnelStepBreakdown: funnelStepBreakdownFromSelectValue(v),
-                                                    })
-                                                }
-                                                options={options}
-                                            />
-                                        </div>
-                                    )
-                                }
-                                if (key === 'compare' && options.length > 1) {
-                                    return (
-                                        <div key={key}>
-                                            <LemonSelect
-                                                fullWidth
-                                                className="mb-2"
-                                                value={query.compare ?? 'current'}
-                                                onChange={(v) =>
-                                                    v &&
-                                                    updateActorsQuery({
-                                                        compare: v as FunnelsActorsQuery['compare'],
-                                                    })
-                                                }
-                                                options={options}
-                                            />
-                                        </div>
-                                    )
-                                }
-                                // The step (and converted/dropped status) is fixed at click time.
-                                return null
-                            }
-                            return key === 'breakdowns'
-                                ? options.map(({ values }, index) => (
-                                      <div key={`${key}_${index}`}>
-                                          <LemonSelect
-                                              fullWidth
-                                              className="mb-2"
-                                              value={Array.isArray(query.breakdown) ? query.breakdown[index] : null}
-                                              onChange={(v) => {
-                                                  if (!v) {
-                                                      return
-                                                  }
-                                                  const breakdown = Array.isArray(query.breakdown)
-                                                      ? [...query.breakdown]
-                                                      : []
-                                                  breakdown[index] = v.toString()
-                                                  updateActorsQuery({ breakdown })
-                                              }}
-                                              options={values}
-                                          />
-                                      </div>
-                                  ))
-                                : options.length > 1 && (
-                                      <div key={key}>
-                                          <LemonSelect
-                                              fullWidth
-                                              className="mb-2"
-                                              value={asLemonSelectValue(query[key as keyof ActorsQuery])}
-                                              onChange={(v) => updateActorsQuery({ [key]: v })}
-                                              options={options}
-                                          />
-                                      </div>
-                                  )
-                        })}
+                        actorsQuerySelects(insightActorsQueryOptions, query, updateActorsQuery).map((select) => (
+                            <div key={select.key}>
+                                <LemonSelect
+                                    fullWidth
+                                    className="mb-2"
+                                    value={select.value}
+                                    onChange={select.onChange}
+                                    options={select.options}
+                                />
+                            </div>
+                        ))}
 
                     <div className="flex items-center justify-between gap-2 text-secondary">
                         <div className="flex items-center gap-2">
@@ -379,17 +313,7 @@ export function PersonsModal({
                                     onClick={() => {
                                         startExport({
                                             export_format: ExporterFormat.CSV,
-                                            export_context: query
-                                                ? {
-                                                      source: {
-                                                          ...actorsQuery,
-                                                          select: actorsQuery!.select?.filter(
-                                                              (c) => c !== 'matched_recordings'
-                                                          ),
-                                                          source: { ...actorsQuery!.source, includeRecordings: false },
-                                                      },
-                                                  }
-                                                : { path: originalUrl },
+                                            export_context: actorsExportContext(query, actorsQuery, originalUrl),
                                         })
                                     }}
                                     tooltip={`Up to ${MAX_SELECT_RETURNED_ROWS} persons will be exported`}

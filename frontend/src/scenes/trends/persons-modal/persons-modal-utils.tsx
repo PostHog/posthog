@@ -1,19 +1,22 @@
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { objectsEqual } from 'lib/utils/objects'
-import { pluralize } from 'lib/utils/strings'
-import { BREAKDOWN_BASELINE_STRING_LABEL } from 'scenes/insights/utils'
+import { capitalizeFirstLetter, pluralize } from 'lib/utils/strings'
+import { BREAKDOWN_BASELINE_STRING_LABEL, isOtherBreakdown } from 'scenes/insights/utils'
 
+import { Noun } from '~/models/groupsModel'
 import { isTrendsQuery } from '~/queries/schema/node-guards'
 import {
+    ActorsQuery,
     BreakdownItem,
     FunnelsActorsQuery,
     InsightActorsQuery,
     InsightActorsQueryOptionsResponse,
     insightActorsQueryOptionsResponseKeys,
+    NodeKind,
 } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
-import { StepOrderValue } from '~/types'
+import { ExportContext, StepOrderValue } from '~/types'
 
 export const funnelTitle = (props: {
     converted: boolean
@@ -158,3 +161,116 @@ export const cleanedInsightActorsQueryOptions = (
 
     return transformed
 }
+
+/** The modal's title: a caller's title function gets the plural actor label, and the "Other" breakdown gets its name. */
+export const personsModalTitle = (
+    title: React.ReactNode | ((actorLabel: string) => React.ReactNode),
+    actorLabel: Noun
+): React.ReactNode => {
+    if (typeof title === 'function') {
+        return title(capitalizeFirstLetter(actorLabel.plural))
+    }
+    if (isOtherBreakdown(title)) {
+        return 'Other'
+    }
+    return title
+}
+
+export const actorsSearchPlaceholder = (hasGroups: boolean, hasSessions: boolean): string =>
+    hasGroups
+        ? 'Search for groups by name or ID'
+        : hasSessions
+          ? 'Search for sessions by person email or name'
+          : 'Search for persons by email, name, or ID'
+
+/** What the CSV export runs: the actors query without its recordings column, or the legacy URL. */
+export const actorsExportContext = (
+    query: InsightActorsQuery | FunnelsActorsQuery | null,
+    actorsQuery: ActorsQuery | null,
+    originalUrl: string
+): ExportContext =>
+    query && actorsQuery
+        ? {
+              source: {
+                  ...actorsQuery,
+                  select: actorsQuery.select?.filter((c) => c !== 'matched_recordings'),
+                  source: { ...actorsQuery.source, includeRecordings: false },
+              },
+          }
+        : { path: originalUrl }
+
+export type ActorsQuerySelectValue = string | number
+
+export interface ActorsQuerySelect {
+    key: string
+    value: ActorsQuerySelectValue | null
+    options: { label: string | JSX.Element; value: ActorsQuerySelectValue }[]
+    onChange: (value: ActorsQuerySelectValue | null) => void
+}
+
+const asSelectValue = (value: unknown): ActorsQuerySelectValue | null =>
+    typeof value === 'string' || typeof value === 'number' ? value : null
+
+/** The selects that narrow the clicked data point (series, day, breakdown, compare), in display order. */
+export const actorsQuerySelects = (
+    insightActorsQueryOptions: InsightActorsQueryOptionsResponse | null,
+    query: InsightActorsQuery | FunnelsActorsQuery,
+    updateActorsQuery: (query: Partial<InsightActorsQuery> | Partial<FunnelsActorsQuery>) => void
+): ActorsQuerySelect[] =>
+    cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).flatMap(
+        ([key, options]): ActorsQuerySelect[] => {
+            if (query.kind === NodeKind.FunnelsActorsQuery) {
+                // Funnel actor queries use their own field names (funnelStepBreakdown),
+                // and Baseline maps to "no breakdown filter".
+                if (key === 'breakdown' && options.length > 1) {
+                    return [
+                        {
+                            key,
+                            value: funnelBreakdownSelectValue(query.funnelStepBreakdown, options),
+                            options,
+                            onChange: (v) =>
+                                updateActorsQuery({ funnelStepBreakdown: funnelStepBreakdownFromSelectValue(v) }),
+                        },
+                    ]
+                }
+                if (key === 'compare' && options.length > 1) {
+                    return [
+                        {
+                            key,
+                            value: query.compare ?? 'current',
+                            options,
+                            onChange: (v) => v && updateActorsQuery({ compare: v as FunnelsActorsQuery['compare'] }),
+                        },
+                    ]
+                }
+                // The step (and converted/dropped status) is fixed at click time.
+                return []
+            }
+            if (key === 'breakdowns') {
+                return options.map(({ values }, index) => ({
+                    key: `${key}_${index}`,
+                    value: Array.isArray(query.breakdown) ? (query.breakdown[index] ?? null) : null,
+                    options: values,
+                    onChange: (v) => {
+                        if (!v) {
+                            return
+                        }
+                        const breakdown = Array.isArray(query.breakdown) ? [...query.breakdown] : []
+                        breakdown[index] = v.toString()
+                        updateActorsQuery({ breakdown })
+                    },
+                }))
+            }
+            if (options.length <= 1) {
+                return []
+            }
+            return [
+                {
+                    key,
+                    value: asSelectValue(query[key as keyof InsightActorsQuery]),
+                    options,
+                    onChange: (v) => updateActorsQuery({ [key]: v }),
+                },
+            ]
+        }
+    )

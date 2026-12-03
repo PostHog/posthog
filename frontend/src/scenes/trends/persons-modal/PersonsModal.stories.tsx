@@ -1,6 +1,8 @@
 import { Meta, StoryObj } from '@storybook/react'
 import { delay, HttpResponse } from 'msw'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { useStorybookMocks } from '~/mocks/browser'
 import { InsightActorsQuery, NodeKind } from '~/queries/schema/schema-general'
 
@@ -107,6 +109,15 @@ export const WithResults: Story = {
                 />
             </div>
         )
+    },
+}
+
+export const QuillWithResults: Story = {
+    render: WithResults.render,
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
+        // The dialog opens with an animation, so the story renders and checks for errors but takes no snapshot.
+        testOptions: { snapshotBrowsers: [] },
     },
 }
 
