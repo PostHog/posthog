@@ -17,8 +17,8 @@ import {
 
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
-import { STARTER_MENU } from './emailMenu'
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
+import { STARTER_MENU } from './emailMenu'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 
 export interface EmailBlockOption {

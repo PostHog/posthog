@@ -14,8 +14,8 @@ import {
     safeBackgroundImage,
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
-import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
+import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
