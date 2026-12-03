@@ -3,13 +3,14 @@ import random
 import asyncio
 import threading
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Generator, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Generator, Iterable, Iterator
 from http import HTTPStatus
 
 from django.conf import settings
 from django.db import connections
 from django.http import HttpResponse, StreamingHttpResponse
 
+from asgiref.sync import sync_to_async
 from prometheus_client import Counter, Gauge, Histogram
 
 # What StreamingHttpResponse actually accepts: sync or async iterables of bytes or
@@ -281,6 +282,61 @@ def _release_request_connections() -> None:
     for conn in connections.all(initialized_only=True):
         if not conn.in_atomic_block:
             conn.close()
+
+
+# SyncIterableToAsync in ee/hogai/utils/asgi.py does the same job, but code outside ee/ must not
+# import from ee/, which is under a different license.
+async def iterate_in_thread(chunks: Iterator[bytes], *, close: Callable[[], None]) -> AsyncGenerator[bytes]:
+    """Hand a synchronous byte iterator to the ASGI server one chunk at a time.
+
+    Django consumes a synchronous iterator in full before an ASGI server sends anything -
+    StreamingHttpResponse.__aiter__ calls sync_to_async(list) on it - so a large body would
+    arrive all at once at the end. Pulling each chunk on a worker thread keeps the body
+    asynchronous. `close` runs when the consumer stops, which is also what happens when the
+    client cancels the download.
+
+    `close` also runs on a worker thread. A cancelled download can leave a worker inside `next()`,
+    and closing a buffered reader waits for that read to end, which would block the event loop.
+    """
+    iterator = iter(chunks)
+
+    def pull() -> bytes | None:
+        return next(iterator, None)
+
+    try:
+        while True:
+            chunk = await sync_to_async(pull, thread_sensitive=False)()
+            if chunk is None:
+                return
+            yield chunk
+    finally:
+        await sync_to_async(close, thread_sensitive=False)()
+
+
+class ClosableAsyncStream:
+    """Serves a synchronous byte iterator through `iterate_in_thread`, with a `close` that runs at most once.
+
+    `StreamingHttpResponse` calls the `close` of its streaming value when the response closes, but an
+    async generator has only `aclose`. Pass this object instead of the bare generator so that the
+    resource is closed also when the body is never iterated, for example when the client disconnects
+    before the first chunk. Both the generator and the response call `close`, so it is idempotent.
+    """
+
+    def __init__(self, chunks: Iterator[bytes], *, close: Callable[[], None]) -> None:
+        self._chunks = chunks
+        self._close = close
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return iterate_in_thread(self._chunks, close=self.close)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._close()
 
 
 def streaming_response(

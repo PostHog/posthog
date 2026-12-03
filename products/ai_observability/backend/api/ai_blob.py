@@ -1,7 +1,10 @@
+import re
+import threading
 from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
+from django.utils.cache import get_conditional_response
 
 from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets
@@ -10,7 +13,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.streaming import ClosableAsyncStream, streaming_response
 from posthog.storage import object_storage
+from posthog.storage.object_storage import ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
 from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
@@ -24,12 +29,87 @@ if TYPE_CHECKING:
     from posthog.models import User
 
 SCRIPTABLE_IMAGE_MIMES = {"image/svg+xml"}
+INLINE_MIME_PREFIXES = ("image/", "audio/", "video/")
+INLINE_MIMES = {"application/pdf"}
+SINGLE_BYTE_RANGE = re.compile(r"^bytes=(\d+-\d*|-\d+)$")
+CACHE_CONTROL = "private, max-age=86400, immutable"
+STREAM_RETRY_AFTER_SECONDS = "5"
 
 
-def _is_inline_image(content_type: str | None) -> bool:
-    if content_type is None:
-        return False
-    return content_type.startswith("image/") and content_type not in SCRIPTABLE_IMAGE_MIMES
+def _disposition(content_type: str | None) -> tuple[str, bool]:
+    base_type = (content_type or "").split(";")[0].strip().lower()
+    is_inline = base_type not in SCRIPTABLE_IMAGE_MIMES and (
+        base_type.startswith(INLINE_MIME_PREFIXES) or base_type in INLINE_MIMES
+    )
+    return (base_type, False) if is_inline else ("application/octet-stream", True)
+
+
+def _single_byte_range(header: str | None) -> str | None:
+    return header if header and SINGLE_BYTE_RANGE.match(header) else None
+
+
+def _without_content_type(response: HttpResponse) -> HttpResponse:
+    # Django defaults to text/html, which makes CSPMiddleware attach the app's HTML policy instead of
+    # `default-src 'none'`.
+    del response["Content-Type"]
+    return response
+
+
+def _bodiless_response(status: int, headers: dict[str, str] | None = None) -> HttpResponse:
+    return _without_content_type(HttpResponse(status=status, headers=headers))
+
+
+def _precondition_response(request: Request, etag: str) -> HttpResponse | None:
+    validators = HttpResponse(headers={"ETag": etag, "Cache-Control": CACHE_CONTROL})
+    response = get_conditional_response(request, etag=etag, response=validators)
+    if response is None or response is validators:
+        return None
+    return _without_content_type(response)
+
+
+def _blob_headers(stored_content_type: str | None, content_length: int | None, etag: str) -> tuple[str, dict[str, str]]:
+    content_type, is_attachment = _disposition(stored_content_type)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": CACHE_CONTROL,
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+    }
+    if content_length is not None:
+        headers["Content-Length"] = str(content_length)
+    if is_attachment:
+        # Bare attachment: a filename here would override the frontend's `download` attribute.
+        headers["Content-Disposition"] = "attachment"
+    return content_type, headers
+
+
+class _StreamSlots:
+    def __init__(self) -> None:
+        self.active = 0
+        self.lock = threading.Lock()
+
+    def try_reserve(self) -> "_StreamSlot | None":
+        with self.lock:
+            if self.active >= settings.AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS:
+                return None
+            self.active += 1
+        return _StreamSlot(self)
+
+
+class _StreamSlot:
+    def __init__(self, slots: _StreamSlots) -> None:
+        self._slots = slots
+        self._released = False
+
+    def release(self) -> None:
+        with self._slots.lock:
+            if self._released:
+                return
+            self._released = True
+            self._slots.active -= 1
+
+
+_stream_slots = _StreamSlots()
 
 
 class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -51,22 +131,68 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     @extend_schema(exclude=True)
     @action(detail=False, methods=["GET"], url_path=r"v1/sha256/(?P<hash>[0-9a-f]{64})")
-    def serve(self, request: Request, hash: str, **kwargs) -> HttpResponse:
+    def serve(self, request: Request, hash: str, **kwargs) -> HttpResponse | StreamingHttpResponse:
         if self._content_is_restricted(request):
             raise PermissionDenied("You do not have access to AI content properties.")
-        result = object_storage.read_object(
-            blob_key(self.team_id, hash), bucket=settings.AI_BLOB_S3_BUCKET, missing_ok=True
-        )
-        if result is None:
-            return HttpResponse(status=404)
-        body, content_type = result
-        if _is_inline_image(content_type):
-            response = HttpResponse(body, content_type=content_type)
-        else:
-            response = HttpResponse(body, content_type="application/octet-stream")
-            # Bare attachment: a filename here would override the frontend's `download` attribute.
-            response["Content-Disposition"] = "attachment"
-        response["Cache-Control"] = "private, max-age=86400, immutable"
-        response["ETag"] = f'"{hash}"'
-        response["X-Content-Type-Options"] = "nosniff"
+        etag = f'"{hash}"'
+        precondition = _precondition_response(request, etag)
+        if precondition is not None:
+            return precondition
+        key = blob_key(self.team_id, hash)
+        if request.method == "HEAD":
+            return self._head_response(key, etag)
+        slot = _stream_slots.try_reserve()
+        if slot is None:
+            return _bodiless_response(503, {"Retry-After": STREAM_RETRY_AFTER_SECONDS})
+        try:
+            response = self._get_response(request, key, etag, slot)
+        except BaseException:
+            slot.release()
+            raise
+        if not response.streaming:
+            slot.release()
         return response
+
+    def _get_response(
+        self, request: Request, key: str, etag: str, slot: _StreamSlot
+    ) -> HttpResponse | StreamingHttpResponse:
+        try:
+            stream = object_storage.open_object(
+                key,
+                bucket=settings.AI_BLOB_S3_BUCKET,
+                byte_range=_single_byte_range(request.headers.get("Range")),
+            )
+        except ObjectStorageRangeNotSatisfiable as e:
+            headers = {"Accept-Ranges": "bytes"}
+            if e.object_size is not None:
+                headers["Content-Range"] = f"bytes */{e.object_size}"
+            return _bodiless_response(416, headers)
+        if stream is None:
+            return _bodiless_response(404)
+
+        def close() -> None:
+            try:
+                stream.close()
+            finally:
+                slot.release()
+
+        body = ClosableAsyncStream(stream.chunks, close=close)
+        try:
+            return self._blob_response(stream, body, etag)
+        except BaseException:
+            body.close()
+            raise
+
+    def _head_response(self, key: str, etag: str) -> HttpResponse:
+        metadata = object_storage.head_object_strict(key, bucket=settings.AI_BLOB_S3_BUCKET)
+        if metadata is None:
+            return _bodiless_response(404)
+        content_type, headers = _blob_headers(metadata.get("ContentType"), metadata.get("ContentLength"), etag)
+        return HttpResponse(content_type=content_type, headers=headers)
+
+    def _blob_response(self, stream: StoredObjectStream, body: ClosableAsyncStream, etag: str) -> StreamingHttpResponse:
+        content_type, headers = _blob_headers(stream.content_type, stream.content_length, etag)
+        if stream.content_range:
+            headers["Content-Range"] = stream.content_range
+        status = 206 if stream.content_range else 200
+        return streaming_response(body, content_type=content_type, status=status, headers=headers)

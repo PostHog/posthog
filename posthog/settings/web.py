@@ -1727,5 +1727,11 @@ WEB_ANALYTICS_SESSION_ID_SET_TEAM_IDS: list[int] = [
 # header, so those consumers must reconnect from their onerror handler.
 # 0 rejects every stream (emergency lever).
 SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env("SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS", 500, type_cast=int)
+# The maximum number of AI blob downloads one worker process streams concurrently. Each chunk
+# read runs on the event loop's default thread pool, so the cap keeps blob streams from taking
+# every worker thread. Above the cap, the endpoint returns 503 with a Retry-After.
+AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env(
+    "AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS", 64, type_cast=int
+)
 
 CONTEXT_SELECTION_TIMEOUT_SECONDS = 8.0
