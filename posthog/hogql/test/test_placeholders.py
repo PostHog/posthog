@@ -99,6 +99,41 @@ class TestParser(SimpleTestCase):
             ast.Constant(value="bar"),
         )
 
+    @parameterized.expand(
+        [
+            ("sample_number", "select 1 from events sample {0.1}", ast.SAMPLE_RATIO_ERROR),
+            (
+                "sample_expression_with_two_operands",
+                "select 1 from events sample {sql(1 / 10)}",
+                ast.SAMPLE_RATIO_ERROR,
+            ),
+            (
+                "sample_ratio_with_a_text_operand",
+                "select 1 from events sample {{'__hx_ast': 'RatioExpr', 'left': {'__hx_ast': 'Constant', 'value': '1'}}}",
+                ast.SAMPLE_RATIO_ERROR,
+            ),
+            (
+                "node_with_a_missing_field",
+                "select {{'__hx_ast': 'Field'}}",
+                "Invalid value of type 'NoneType' for 'Field.chain'",
+            ),
+        ]
+    )
+    def test_replace_placeholders_reports_an_invalid_result_as_a_query_error(
+        self, _name: str, query: str, message: str
+    ) -> None:
+        with self.assertRaisesMessage(QueryError, message):
+            replace_placeholders(parse_select(query), {})
+
+    def test_replace_placeholders_keeps_null_inside_sql(self) -> None:
+        expr = replace_placeholders(parse_expr("{sql(a = NULL)}"), {})
+        self.assertEqual(
+            clear_locations(expr),
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["a"]), right=ast.Constant(value=None)
+            ),
+        )
+
     def test_replace_placeholders_error(self):
         expr = ast.Placeholder(expr=ast.Field(chain=["foo"]))
         with self.assertRaises(HogVMException) as context:

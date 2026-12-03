@@ -6,6 +6,8 @@ from collections.abc import Callable
 from functools import cached_property
 from urllib.parse import urlencode
 
+import structlog
+
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationRecord
 from posthog.models import OrganizationMembership, User
@@ -30,7 +32,11 @@ from products.slack_app.backend.services.slack_settings import (
     resolve_workspace_default_integration_id,
     set_workspace_default_integration,
 )
+from products.slack_app.backend.services.slack_user_info import is_slack_workspace_admin
+from products.slack_app.backend.services.slack_user_oauth import linked_slack_user_id
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, workspace_integrations
+
+logger = structlog.get_logger(__name__)
 
 SLACK_APP_REDIRECT_URL = "https://slack.com/app_redirect"
 CHANNELS_JOIN_SCOPE = "channels:join"
@@ -130,18 +136,39 @@ def _can_post_channel_welcome(slack_workspace_id: str) -> bool:
     return resolve_channel_welcome_mode(slack_workspace_id) == ChannelWelcomeMode.CHANNEL
 
 
-def _can_change_workspace_settings(integration: WorkspaceIntegration, user: User) -> bool:
-    # These settings change the Slack workspace for everyone in it.
+def is_installer_or_project_admin(integration: WorkspaceIntegration, user: User) -> bool:
+    # A reconnect writes the reconnecting person into created_by, so this is whoever connected Slack last.
     if integration.created_by_id == user.id:
         return True
     level = UserPermissions(user=user).team(integration.team).effective_membership_level
     return level is not None and level >= OrganizationMembership.Level.ADMIN
 
 
+def is_linked_slack_admin(integration: WorkspaceIntegration, user: User) -> bool:
+    """Whether the Slack account this person linked is an admin or owner of the Slack workspace.
+
+    This grants access, so it asks Slack each time: a demotion or deactivation in Slack applies at once.
+    """
+    slack_user_id = linked_slack_user_id(user=user, slack_team_id=integration.integration_id or "")
+    if slack_user_id is None:
+        return False
+    try:
+        return is_slack_workspace_admin(SlackIntegration(integration), integration, slack_user_id, refresh=True)
+    except Exception:
+        logger.warning("slack_app_workspace_settings_admin_check_failed", integration_id=integration.id, exc_info=True)
+        return False
+
+
+def can_change_workspace_settings(integration: WorkspaceIntegration, user: User) -> bool:
+    # These settings change the Slack workspace for everyone in it. The Slack check goes last: it can call Slack.
+    return is_installer_or_project_admin(integration, user) or is_linked_slack_admin(integration, user)
+
+
 def set_default_project(integration: WorkspaceIntegration, user: User, target_integration_id: int) -> None:
-    if not _can_change_workspace_settings(integration, user):
+    if not can_change_workspace_settings(integration, user):
         raise WorkspaceSettingsError(
-            "Only the person who installed Slack or a project admin can set the default project."
+            "Only the person who last connected Slack, a Slack admin or owner, or a project admin can set the "
+            "default project."
         )
     ctx = SetupContext(integration=integration, user=user, entry=SlackSetupEntry.OTHER)
     target = next((option for option in ctx.project_options if option.id == target_integration_id), None)
@@ -167,9 +194,10 @@ def join_channels(
         skip_channel_welcome,
     )
 
-    if not _can_change_workspace_settings(integration, user):
+    if not can_change_workspace_settings(integration, user):
         raise WorkspaceSettingsError(
-            "Only the person who installed Slack or a project admin can add PostHog to channels."
+            "Only the person who last connected Slack, a Slack admin or owner, or a project admin can add PostHog "
+            "to channels."
         )
     if not has_scopes(integration, [CHANNELS_JOIN_SCOPE]):
         raise WorkspaceSettingsError("This Slack install can't join channels. Invite PostHog with /invite @PostHog.")

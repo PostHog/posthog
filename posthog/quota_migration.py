@@ -1,6 +1,7 @@
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import field, replace
 from functools import partial
+from math import inf
 from time import monotonic, sleep, time
 
 from django.conf import settings
@@ -8,9 +9,20 @@ from django.utils import timezone
 
 import structlog
 from prometheus_client import Counter, Gauge
+from redis.exceptions import (
+    ConnectionError as RedisConnectionError,
+    RedisClusterException,
+    TimeoutError as RedisTimeoutError,
+)
 
 from posthog.dataclasses import frozen
-from posthog.quota_redis import QuotaRedisClient, get_secondary_quota_redis_client, reconcile_quota_set
+from posthog.quota_redis import (
+    ROWS_SYNCED_LIMIT_KEY,
+    QuotaRedisClient,
+    get_secondary_quota_redis_client,
+    reconcile_quota_set,
+    rows_synced_snapshot_cutoff,
+)
 from posthog.redis import get_client
 
 logger = structlog.get_logger(__name__)
@@ -21,6 +33,10 @@ QUOTA_SECONDARY_OPERATIONS = Counter(
 SECONDARY_RETRY_DELAY_SECONDS = 30
 # Covers the optional store's snapshot and reconcile in one quota run, not the time between them.
 QUOTA_SECONDARY_RUN_BUDGET_SECONDS = 300.0
+QUOTA_READ_PAGE_SIZE = 5_000
+QUOTA_READ_RETRY_DELAYS_SECONDS = (1.0, 2.0)
+# A cluster client that times out drops its only seed node, so redis-py raises RedisClusterException, not the timeout.
+_QUOTA_READ_RETRY_ERRORS = (RedisClusterException, RedisConnectionError, RedisTimeoutError)
 _retry_after: dict[str, float] = {}
 
 QUOTA_MIGRATION_ENABLED = Gauge(
@@ -76,11 +92,65 @@ def run_secondary_quota_operation[T](
     return result
 
 
+def _read_retries() -> Iterator[tuple[int, float]]:
+    return enumerate(QUOTA_READ_RETRY_DELAYS_SECONDS, start=1)
+
+
+def _retry_secondary_read[T](
+    client: QuotaRedisClient,
+    key: str,
+    deadline: float,
+    retries: Iterator[tuple[int, float]],
+    read: Callable[[QuotaRedisClient], T],
+) -> tuple[QuotaRedisClient, T]:
+    try:
+        return client, read(client)
+    except _QUOTA_READ_RETRY_ERRORS as error:
+        failure = error
+    for attempt, delay in retries:
+        if monotonic() + delay >= deadline:
+            break
+        logger.warning("quota_secondary_read_retry", key=key, attempt=attempt, error_type=type(failure).__name__)
+        sleep(delay)
+        try:
+            retry_client = get_secondary_quota_redis_client(maintenance=True)
+            if retry_client is None:
+                break
+            return retry_client, read(retry_client)
+        except _QUOTA_READ_RETRY_ERRORS as error:
+            failure = error
+    raise failure
+
+
+def _scan_page(client: QuotaRedisClient, key: str, cursor: int) -> tuple[int, list[tuple[bytes, float]]]:
+    return client.zscan(key, cursor, count=QUOTA_READ_PAGE_SIZE)
+
+
+def _read_quota_set(
+    client: QuotaRedisClient, key: str, retries: Iterator[tuple[int, float]], deadline: float = inf
+) -> tuple[QuotaRedisClient, dict[bytes, float]]:
+    # Concurrent web writes shift ZRANGE ranks between pages. ZSCAN returns every member that stays
+    # present for the whole scan and can return a member twice, so the dict keeps one score per member.
+    scores: dict[bytes, float] = {}
+    cursor = 0
+    while True:
+        if monotonic() >= deadline:
+            raise TimeoutError("Quota Redis run budget exceeded")
+        client, (cursor, page) = _retry_secondary_read(
+            client, key, deadline, retries, partial(_scan_page, key=key, cursor=cursor)
+        )
+        scores.update(page)
+        if cursor == 0:
+            return client, scores
+
+
 @frozen
 class QuotaReconciliationSnapshots:
     shared: Mapping[str, Sequence[str]] = field(repr=False)
     secondary: Mapping[str, Sequence[str]] | None = field(repr=False)
     secondary_budget_seconds_left: float
+    shared_rows_synced_cutoff: int | None = None
+    secondary_rows_synced_cutoff: int | None = None
 
     def without_tokens(self, protected_tokens: set[str]) -> "QuotaReconciliationSnapshots":
         def exclude(snapshot: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
@@ -88,10 +158,10 @@ class QuotaReconciliationSnapshots:
                 key: [token for token in tokens if token not in protected_tokens] for key, tokens in snapshot.items()
             }
 
-        return QuotaReconciliationSnapshots(
+        return replace(
+            self,
             shared=exclude(self.shared),
             secondary=None if self.secondary is None else exclude(self.secondary),
-            secondary_budget_seconds_left=self.secondary_budget_seconds_left,
         )
 
 
@@ -99,19 +169,32 @@ def snapshot_quota_stores(selected: Mapping[str, Sequence[str]]) -> QuotaReconci
     """Every store removes only tokens it contained before this quota run's decisions."""
     now = timezone.now().timestamp()
     deadline = monotonic() + QUOTA_SECONDARY_RUN_BUDGET_SECONDS
+    # One retry allowance for all keys, because the snapshot delays the shared writes that follow it.
+    retries = _read_retries()
 
-    def read(client: QuotaRedisClient) -> dict[str, list[str]]:
+    def read(client: QuotaRedisClient) -> tuple[dict[str, list[str]], int | None]:
+        started = monotonic()
+        client, cutoff = _retry_secondary_read(
+            client, ROWS_SYNCED_LIMIT_KEY, deadline, retries, lambda c: rows_synced_snapshot_cutoff(c, selected)
+        )
+        if cutoff is not None:
+            # A retried read returns a later Redis time. Move it back to the first attempt, so clears made
+            # during the retry delay still block this run's limits. An earlier cutoff only blocks more limits.
+            cutoff -= int((monotonic() - started) * 1_000_000)
         snapshot: dict[str, list[str]] = {}
         for key in selected:
-            if monotonic() >= deadline:
-                raise TimeoutError("Quota Redis run budget exceeded")
-            snapshot[key] = [token.decode("utf-8") for token in client.zrangebyscore(key, now, "+inf")]
-        return snapshot
+            client, scores = _read_quota_set(client, key, retries, deadline)
+            snapshot[key] = [token.decode("utf-8") for token, score in scores.items() if score >= now]
+        return snapshot, cutoff
 
+    shared_cutoff = rows_synced_snapshot_cutoff(get_client(), selected) if ROWS_SYNCED_LIMIT_KEY in selected else None
+    secondary = run_secondary_quota_operation("snapshot", read, resource="snapshot", maintenance=True)
     return QuotaReconciliationSnapshots(
         shared=selected,
-        secondary=run_secondary_quota_operation("snapshot", read, resource="snapshot", maintenance=True),
+        secondary=None if secondary is None else secondary[0],
         secondary_budget_seconds_left=max(deadline - monotonic(), 0.0),
+        shared_rows_synced_cutoff=shared_cutoff,
+        secondary_rows_synced_cutoff=None if secondary is None else secondary[1],
     )
 
 
@@ -139,6 +222,9 @@ def reconcile_secondary_quota_sets(
                 tokens=tokens,
                 now=now,
                 run_deadline=run_deadline,
+                rows_synced_cutoff=store_snapshots.secondary_rows_synced_cutoff
+                if key == ROWS_SYNCED_LIMIT_KEY
+                else None,
             ),
             resource=key,
             maintenance=True,
@@ -159,13 +245,16 @@ def compare_quota_stores(keys: Sequence[str]) -> bool:
         return False
     try:
         shared = get_client(settings.REDIS_READER_URL or settings.REDIS_URL)
-        secondary = get_secondary_quota_redis_client(maintenance=True)
-        if secondary is None:
+        configured_secondary = get_secondary_quota_redis_client(maintenance=True)
+        if configured_secondary is None:
             return False
+        secondary = configured_secondary
+        retries = _read_retries()
 
         def differences(key: str) -> dict[bytes, _QuotaScoreDifference]:
+            nonlocal secondary
             shared_scores = dict(shared.zrange(key, 0, -1, withscores=True))
-            secondary_scores = dict(secondary.zrange(key, 0, -1, withscores=True))
+            secondary, secondary_scores = _read_quota_set(secondary, key, retries)
             return {
                 token: _QuotaScoreDifference(shared=shared_scores.get(token), secondary=secondary_scores.get(token))
                 for token in shared_scores.keys() | secondary_scores.keys()

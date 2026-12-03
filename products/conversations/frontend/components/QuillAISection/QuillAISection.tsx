@@ -43,12 +43,15 @@ export function QuillAISection({
     aiSuggestionsLoading,
     aiDiagnosticsEnabled,
     aiDiagnosticsLoading,
+    aiRerunUntilTeamReply,
+    aiRerunModeLoading,
     aiAllChannels,
     aiResolutionChannels,
     aiReplyModes,
     isChannelActive,
     onAiSuggestionsEnabledChange,
     onAiDiagnosticsEnabledChange,
+    onAiRerunUntilTeamReplyChange,
     onResolutionChannelToggle,
     onReplyModeChange,
     onOpenChannelSettings,
@@ -57,12 +60,15 @@ export function QuillAISection({
     aiSuggestionsLoading: boolean
     aiDiagnosticsEnabled: boolean
     aiDiagnosticsLoading: boolean
+    aiRerunUntilTeamReply: boolean
+    aiRerunModeLoading: boolean
     aiAllChannels: TicketChannel[]
     aiResolutionChannels: TicketChannel[]
     aiReplyModes: Record<string, Record<string, ReplyMode>>
     isChannelActive: (channel: TicketChannel) => boolean
     onAiSuggestionsEnabledChange: (checked: boolean) => void
     onAiDiagnosticsEnabledChange: (checked: boolean) => void
+    onAiRerunUntilTeamReplyChange: (checked: boolean) => void
     onResolutionChannelToggle: (channel: TicketChannel, checked: boolean) => void
     onReplyModeChange: (channel: string, ticketType: string, mode: ReplyMode) => void
     onOpenChannelSettings: (channel: TicketChannel) => void
@@ -73,7 +79,7 @@ export function QuillAISection({
         <div className="flex flex-col gap-6">
             <QuillSettingsSubsection
                 title="AI agent"
-                description="When enabled, the AI agent automatically generates reply suggestions as private notes when new tickets arrive. Replies are grounded in your business knowledge sources."
+                description="When enabled, the AI agent drafts a reply when a new ticket arrives. Each draft is a private note for your team unless you set a channel to AI reply under Reply behavior. Replies are grounded in your business knowledge sources."
             >
                 <Card size="sm" className="max-w-200">
                     <CardContent>
@@ -87,28 +93,6 @@ export function QuillAISection({
                     </CardContent>
                 </Card>
             </QuillSettingsSubsection>
-
-            {aiSuggestionsEnabled && (
-                <QuillSettingsSubsection
-                    title="Investigate ticket data"
-                    description="When enabled, tickets that report something broken let the agent query your project's data — events, error tracking, session recordings, and logs — to investigate the issue instead of relying on documentation alone. The agent has read-only access scoped to your project."
-                >
-                    <Card size="sm" className="max-w-200">
-                        <CardContent>
-                            <QuillSettingsSwitchRow
-                                label="Allow the agent to investigate ticket data"
-                                description="Leave this off to keep the agent grounded only in documentation and your business knowledge."
-                                checked={aiDiagnosticsEnabled}
-                                onCheckedChange={onAiDiagnosticsEnabledChange}
-                                loading={aiDiagnosticsLoading}
-                            />
-                        </CardContent>
-                    </Card>
-                </QuillSettingsSubsection>
-            )}
-
-            {aiSuggestionsEnabled && <SupportPlaybookSection />}
-            {aiSuggestionsEnabled && <AIContextAccountPropertiesSection />}
 
             {aiSuggestionsEnabled && (
                 <QuillSettingsSubsection
@@ -235,6 +219,48 @@ export function QuillAISection({
                     </Card>
                 </QuillSettingsSubsection>
             )}
+
+            {aiSuggestionsEnabled && (
+                <QuillSettingsSubsection
+                    title="Investigate ticket data"
+                    description="When enabled, tickets that report something broken let the agent query your project's data — events, error tracking, session recordings, and logs — to investigate the issue instead of relying on documentation alone. The agent has read-only access scoped to your project."
+                >
+                    <Card size="sm" className="max-w-200">
+                        <CardContent>
+                            <QuillSettingsSwitchRow
+                                label="Allow the agent to investigate ticket data"
+                                description="Leave this off to keep the agent grounded only in documentation and your business knowledge."
+                                checked={aiDiagnosticsEnabled}
+                                onCheckedChange={onAiDiagnosticsEnabledChange}
+                                loading={aiDiagnosticsLoading}
+                            />
+                        </CardContent>
+                    </Card>
+                </QuillSettingsSubsection>
+            )}
+
+            {aiSuggestionsEnabled && (
+                <QuillSettingsSubsection
+                    title="Follow-up messages"
+                    description="By default the agent runs once per ticket, on the first customer message."
+                >
+                    <Card size="sm" className="max-w-200">
+                        <CardContent>
+                            <QuillSettingsSwitchRow
+                                label="Run again when the customer adds a message"
+                                description="The agent runs again on each new customer message until a teammate replies, up to 3 more runs per ticket."
+                                checked={aiRerunUntilTeamReply}
+                                onCheckedChange={onAiRerunUntilTeamReplyChange}
+                                loading={aiRerunModeLoading}
+                                dataAttr="support-ai-rerun-until-team-reply"
+                            />
+                        </CardContent>
+                    </Card>
+                </QuillSettingsSubsection>
+            )}
+
+            {aiSuggestionsEnabled && <SupportPlaybookSection />}
+            {aiSuggestionsEnabled && <AIContextAccountPropertiesSection />}
         </div>
     )
 }

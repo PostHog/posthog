@@ -1,13 +1,14 @@
 import { useActions, useValues } from 'kea'
 
 import { LemonInput } from 'lib/lemon-ui/LemonInput'
+import { LemonSegmentedButton, LemonSegmentedButtonOption } from 'lib/lemon-ui/LemonSegmentedButton'
 import { LemonSelect, LemonSelectOptions } from 'lib/lemon-ui/LemonSelect'
 
 import { SignalsAnomaliesSearchRetrieveInterval } from 'products/signals/frontend/generated/api.schemas'
 
 import { AnomaliesDashboardPicker } from './AnomaliesDashboardPicker'
 import { ANOMALIES_DATE_RANGES } from './anomaliesDateRanges'
-import { anomaliesTabLogic } from './anomaliesTabLogic'
+import { VIEWED_BY_ME_DAYS, anomaliesTabLogic } from './anomaliesTabLogic'
 
 const INTERVAL_OPTIONS: LemonSelectOptions<SignalsAnomaliesSearchRetrieveInterval | null> = [
     { value: null, label: 'All intervals' },
@@ -17,9 +18,27 @@ const INTERVAL_OPTIONS: LemonSelectOptions<SignalsAnomaliesSearchRetrieveInterva
     { value: SignalsAnomaliesSearchRetrieveInterval.Month, label: 'Monthly' },
 ]
 
+type ScopeOption = 'viewed' | 'project'
+
+const SCOPE_OPTIONS: LemonSegmentedButtonOption<ScopeOption>[] = [
+    {
+        value: 'viewed',
+        label: 'Viewed by me',
+        tooltip: `Insights you opened in the last ${VIEWED_BY_ME_DAYS} days, and the insights on dashboards you opened in that time.`,
+        'data-attr': 'anomalies-tab-scope-viewed',
+    },
+    {
+        value: 'project',
+        label: 'Whole project',
+        tooltip: 'Every insight in this project.',
+        'data-attr': 'anomalies-tab-scope-project',
+    },
+]
+
 export function AnomaliesFilters(): JSX.Element {
     const { filters } = useValues(anomaliesTabLogic)
     const { setFilters } = useActions(anomaliesTabLogic)
+    const scope: ScopeOption = filters.viewedWithinDays == null ? 'project' : 'viewed'
 
     return (
         <div className="flex flex-wrap items-center gap-2">
@@ -31,6 +50,16 @@ export function AnomaliesFilters(): JSX.Element {
                 onChange={(search) => setFilters({ search })}
                 className="w-60"
                 data-attr="anomalies-tab-search"
+            />
+            <LemonSegmentedButton<ScopeOption>
+                size="small"
+                value={scope}
+                options={SCOPE_OPTIONS}
+                onChange={(next) => {
+                    if (next !== scope) {
+                        setFilters({ viewedWithinDays: next === 'project' ? null : VIEWED_BY_ME_DAYS })
+                    }
+                }}
             />
             <LemonSelect
                 size="small"

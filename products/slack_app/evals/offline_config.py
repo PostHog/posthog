@@ -5,6 +5,15 @@ from products.posthog_ai.eval_harness.harness.requirements import SuiteKind
 from products.posthog_ai.eval_harness.offline_results import OfflineEvalSuite, OfflineScorer
 
 _SCORERS: dict[str, dict[str, OfflineScorer]] = {
+    "daily_focus_agent": {
+        "agent_covers": OfflineScorer(kind="numeric", version=UUID("01a217ea-3b2c-7d7b-983a-51ab9aa5f972")),
+        "agent_sections": OfflineScorer(kind="boolean", version=UUID("01a217ea-3b2c-7715-bf5f-2a244a6f5326")),
+        "agent_omits_known": OfflineScorer(kind="boolean", version=UUID("01a217ea-3b2c-78eb-a539-c70b8be82aa8")),
+        "agent_offer_recall": OfflineScorer(kind="numeric", version=UUID("01a217ea-3b2c-7ea1-97cd-8dbab295f179")),
+        "no_reacted_offer": OfflineScorer(kind="boolean", version=UUID("01a217ea-3b2c-7ce0-ba68-f7da6be83ad4")),
+        "summary_voice": OfflineScorer(kind="boolean", version=UUID("01a217ea-3b2c-7472-a2b6-25968d2bdf6b")),
+        "summary_faithful": OfflineScorer(kind="boolean", version=UUID("01a217ea-3b2c-7149-8f8c-e9a2d12a5d5d")),
+    },
     "feature_tip_picker": {
         "feature_tip": OfflineScorer(kind="boolean", version=UUID("01a1692e-3104-7138-a33c-ab37d915ac6e")),
         "no_forced_tip": OfflineScorer(kind="boolean", version=UUID("01a1692e-3589-7893-a06a-e0f1893d8a19")),
@@ -14,9 +23,16 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         "followup_routing": OfflineScorer(kind="boolean", version=UUID("01a1557c-d1ca-7c68-96eb-5406fd8dde02")),
         "no_unasked_wake": OfflineScorer(kind="boolean", version=UUID("01a1557c-dd52-78d0-a1f1-1854076c09ac")),
     },
-    "interview_sentiment": {
-        "interview_sentiment": OfflineScorer(kind="boolean", version=UUID("01a1783a-9ee4-73a5-bbdf-fe91e943eb96")),
-        "no_unasked_invite": OfflineScorer(kind="boolean", version=UUID("01a1783a-9ee4-73a5-bbdf-fe92235d3e9c")),
+    "message_sentiment": {
+        "message_sentiment": OfflineScorer(kind="boolean", version=UUID("01a2091d-1c56-7629-8b6a-d250303e4101")),
+        "happy_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-33f8-7924-9d9f-96eeed5131b6")),
+        "neutral_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-3a54-7d05-896a-d44e0c05da64")),
+        "confused_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-4133-7a6c-82fb-8eb9749ca846")),
+        "not_happy_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-47c7-7b59-963e-6fb3c63b8c92")),
+        "frustrated_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-4eee-72d7-a522-bc895ccbb508")),
+        "unhappy_detected": OfflineScorer(kind="boolean", version=UUID("01a2091d-2010-7932-927d-d6265b1f5ac7")),
+        "no_unasked_reaction": OfflineScorer(kind="boolean", version=UUID("01a2091d-26bf-73fe-b957-cb178c844481")),
+        "no_unasked_gif": OfflineScorer(kind="boolean", version=UUID("01a2091d-2d54-7f16-8a58-cee8d6f96b1f")),
     },
     "model_classifier": {
         "exit_code_zero": OfflineScorer(kind="boolean", version=UUID("01a1557c-e620-710d-82d2-de63990000f1")),

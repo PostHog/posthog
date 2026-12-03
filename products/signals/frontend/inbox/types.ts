@@ -295,6 +295,10 @@ export function linearTeamIdsFromConfig(config: Record<string, any> | null | und
     return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && id.length > 0) : []
 }
 
+export function sourceReadsLinearTeams(config: SignalSourceConfig): boolean {
+    return config.source_product === SignalSourceProduct.Linear && config.source_type === SignalSourceType.Issue
+}
+
 /** Product analytics source only: which firing insight alerts become signals. */
 export const SOURCE_ALERT_SCOPE_KEY = 'alert_scope'
 
@@ -347,7 +351,7 @@ export type InboxTabKey =
     | 'config'
 
 /** The page tabs the inbox renders. */
-export const INBOX_TAB_KEYS: InboxTabKey[] = ['reports', 'monitoring', 'scouts', 'sources', 'settings']
+export const INBOX_TAB_KEYS: InboxTabKey[] = ['reports', 'monitoring', 'scouts', 'sources']
 
 export const INBOX_TAB_LABEL: Record<InboxTabKey, string> = {
     reports: 'Reports',
@@ -440,12 +444,6 @@ export const INBOX_STAFF_ONLY_REPORT_SECTION_KEYS: InboxReportSectionKey[] = ['n
 export const INBOX_REPORT_SECTION_TAG: Partial<Record<InboxReportSectionKey, 'Staff'>> = {
     'not-actionable': 'Staff',
 }
-
-/**
- * The old Configuration tab segment. Links that still carry it redirect to the Settings tab (see
- * `inboxTabRedirectPath`).
- */
-export const INBOX_CONFIG_TAB_KEY: InboxTabKey = 'config'
 
 /**
  * `for-you` (suggested-reviewer reports), `needs-you` (reports waiting on the user's input or claimed by them),

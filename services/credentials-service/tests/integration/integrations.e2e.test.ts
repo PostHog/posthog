@@ -4,8 +4,10 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import type { Hono } from 'hono'
 import { SignJWT } from 'jose'
 import { type KeyObject, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Pool } from 'pg'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { IntegrationKeyLoader } from '@/auth/integration-keys'
 import { IntegrationVerifier, MAX_TOKEN_LIFETIME_SECONDS } from '@/auth/integrations'
@@ -24,6 +26,7 @@ import { insertIntegration } from '@/db/integrations'
 import { runMigrations } from '@/db/migrate'
 import { createApp } from '@/http/app'
 import { AuditQueue, insertAuditRows } from '@/integrations/audit'
+import { MirrorService } from '@/integrations/mirror'
 import { IntegrationsService } from '@/integrations/service'
 import { logger } from '@/lib/logging'
 import { register } from '@/metrics'
@@ -34,7 +37,8 @@ const CDP = 'cdp-api'
 const REVERSE_SYNC = 'posthog-integrations-reverse-sync'
 const BATCH_EXPORTS = 'temporal-worker-batch-exports'
 const TASKS_AGENT = 'temporal-worker-tasks-agent'
-const DEPLOYMENTS = [WEB, WORKER, CDP, REVERSE_SYNC, BATCH_EXPORTS, TASKS_AGENT]
+const CELERY = 'posthog-worker-django'
+const DEPLOYMENTS = [WEB, WORKER, CDP, REVERSE_SYNC, BATCH_EXPORTS, TASKS_AGENT, CELERY]
 const PAIRS: Record<string, { privateKey: KeyObject; publicKey: KeyObject }> = Object.fromEntries(
     DEPLOYMENTS.map((deployment) => [deployment, generateKeyPairSync('ed25519')])
 )
@@ -198,22 +202,31 @@ async function create(overrides: Record<string, unknown> = {}, opts: CallOptions
     return res.json
 }
 
-function buildApp(kms: Kms, replay?: ReplayStore, changesSettleSeconds = 0): Hono {
+function buildApp(
+    kms: Kms,
+    replay?: ReplayStore,
+    changesSettleSeconds = 0,
+    mirrorBeforeWrite?: (legacyId: number, attempt: number) => Promise<void>
+): Hono {
     const verifier = replay
         ? new IntegrationVerifier(integrationLoader, { replay })
         : new IntegrationVerifier(integrationLoader)
+    const envelope = new Envelope(kms)
     return createApp({
         verifier: new JwtVerifier(platformLoader),
         lifecycle: { ready: true, shuttingDown: false },
         secrets: () => null,
         integrations: {
             verifier,
-            service: new IntegrationsService({ pool, envelope: new Envelope(kms), audit, changesSettleSeconds }),
+            service: new IntegrationsService({ pool, envelope, audit, changesSettleSeconds }),
+            mirror: new MirrorService({ pool, envelope, beforeWrite: mirrorBeforeWrite }),
         },
     })
 }
 
-async function auditRows(): Promise<{ operation: string; outcome: string; owner_id: string; fields: string[] }[]> {
+async function auditRows(): Promise<
+    { operation: string; outcome: string; owner_id: string; fields: string[]; details: Record<string, unknown> }[]
+> {
     await audit.flush()
     const result = await pool.query(
         'SELECT operation, outcome, owner_id, fields, details FROM audit_log ORDER BY occurred_at'
@@ -1280,6 +1293,20 @@ describe('by external id', () => {
 
     it('patches the rows of every team, secrets included, and writes nothing for an identical patch', async () => {
         const rows = await seed()
+        // Move the clock between the rows of one patch, so a row that reads the clock itself gets a later time.
+        vi.useFakeTimers({ toFake: ['Date'] })
+        onTestFinished(() => {
+            vi.useRealTimers()
+        })
+        const applyPatch = (IntegrationsService.prototype as any).applyPatch
+        const spy = vi.spyOn(IntegrationsService.prototype as any, 'applyPatch').mockImplementation(function (
+            this: unknown,
+            ...args: unknown[]
+        ) {
+            vi.setSystemTime(Date.now() + 1_000)
+            return applyPatch.apply(this, args)
+        })
+        onTestFinished(() => spy.mockRestore())
         const patch = {
             config_patch: { refreshed_at: 1_800_000_500 },
             sensitive_config_patch: { access_token: 'fake-rotated-token' },
@@ -1313,8 +1340,8 @@ describe('by external id', () => {
 
         const audited = (
             await pool.query(
-                `SELECT outcome, owner_id, fields, user_id FROM audit_log
-             WHERE operation = 'write_by_external_id' ORDER BY occurred_at, owner_id`
+                `SELECT outcome, owner_id, fields, user_id, occurred_at FROM audit_log
+             WHERE operation = 'write_by_external_id' ORDER BY outcome, owner_id`
             )
         ).rows
         expect(audited.map((row) => [row.outcome, row.owner_id])).toEqual([
@@ -1323,6 +1350,8 @@ describe('by external id', () => {
             ['unchanged', String(TEAM_A)],
             ['unchanged', String(TEAM_B)],
         ])
+        expect(audited[0].occurred_at).toEqual(audited[1].occurred_at)
+        expect(audited[2].occurred_at).toEqual(audited[3].occurred_at)
         expect(audited[0].fields).toEqual(['access_token'])
         expect(audited[0].user_id).toBe('9')
     })
@@ -1648,5 +1677,793 @@ describe('reverse_sync', () => {
         }
         const res = await changes('', { target: buildApp(new DownKms()) })
         expect(res.status).toBe(503)
+    })
+})
+
+describe('mirror', () => {
+    const OLDER_ACCESS_TOKEN = 'fake-older-access-token-j0k1'
+
+    function mirrorRow(legacyId: number, sourceVersion: number, overrides: Record<string, unknown> = {}) {
+        return {
+            legacy_id: legacyId,
+            deleted: false,
+            source_version: sourceVersion,
+            kind: 'hubspot',
+            integration_id: `portal-${legacyId}`,
+            auth_type: 'oauth',
+            is_source_row: false,
+            config: { region: 'us' },
+            sensitive_config: { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN },
+            legacy_unreadable_keys: [],
+            errors: '',
+            created_by_id: 5,
+            created_at: '2024-01-01T00:00:00.123456+00:00',
+            ...overrides,
+        }
+    }
+
+    function deleteRow(legacyId: number, tombstone: boolean) {
+        return { legacy_id: legacyId, deleted: true, kind: 'hubspot', tombstone }
+    }
+
+    async function mirror(
+        rows: unknown[],
+        opts: CallOptions & { force?: boolean; origin?: string } = {}
+    ): Promise<CallResult> {
+        const { force = false, origin = 'write', ...callOpts } = opts
+        return call('PUT', '/mirror', {
+            deployment: CELERY,
+            ops: ['mirror'],
+            ...callOpts,
+            body: { origin, force, rows },
+        })
+    }
+
+    async function outcomes(rows: unknown[], opts: Parameters<typeof mirror>[1] = {}): Promise<string[]> {
+        const res = await mirror(rows, opts)
+        expect(res.status).toBe(200)
+        return res.json.results.map((result: { outcome: string }) => result.outcome)
+    }
+
+    async function stored(legacyId: number) {
+        const result = await pool.query(
+            `SELECT i.owner_id, i.source_version, i.deleted_at, i.version, i.kind, s.integration_id AS secret_id
+             FROM integrations i LEFT JOIN integration_secrets s ON s.integration_id = i.id
+             WHERE i.legacy_id = $1`,
+            [legacyId]
+        )
+        return result.rows[0]
+    }
+
+    async function resolveAccessToken(legacyId: number): Promise<unknown> {
+        const res = await call('POST', '/resolve', { body: { refs: [String(legacyId)] } })
+        expect(res.status).toBe(200)
+        return res.json.records[String(legacyId)]?.credentials.access_token ?? res.json.errors[String(legacyId)]
+    }
+
+    it('creates, updates, answers a resend with unchanged without KMS or audit, and replaces on force', async () => {
+        expect(await outcomes([mirrorRow(501, 1, { sensitive_config: { access_token: OLDER_ACCESS_TOKEN } })])).toEqual(
+            ['created']
+        )
+        expect(await outcomes([mirrorRow(501, 2)], { origin: 'retry' })).toEqual(['updated'])
+        const generateDataKey = vi.spyOn(kms, 'generateDataKey')
+        try {
+            expect(await outcomes([mirrorRow(501, 2)])).toEqual(['unchanged'])
+            expect(generateDataKey).not.toHaveBeenCalled()
+            expect(await outcomes([mirrorRow(501, 2)], { force: true, origin: 'repair' })).toEqual(['updated'])
+            expect(generateDataKey).toHaveBeenCalledTimes(1)
+        } finally {
+            generateDataKey.mockRestore()
+        }
+
+        expect(await stored(501)).toMatchObject({ owner_id: String(TEAM_A), source_version: '2', version: 3 })
+        expect(await resolveAccessToken(501)).toBe(ACCESS_TOKEN)
+        // Two requests can share an occurred_at millisecond, so compare the rows sorted by origin.
+        const rows = (await auditRows())
+            .filter((row) => row.operation === 'mirror')
+            .map((row: any) => [row.outcome, row.fields, row.details])
+            .sort((a, b) => a[2].origin.localeCompare(b[2].origin))
+        expect(rows).toEqual([
+            ['updated', ['access_token', 'refresh_token'], { origin: 'repair', legacy_id: 501, source_version: 2 }],
+            ['updated', ['access_token', 'refresh_token'], { origin: 'retry', legacy_id: 501, source_version: 2 }],
+            ['created', ['access_token'], { origin: 'write', legacy_id: 501, source_version: 1 }],
+        ])
+    })
+
+    it('refuses a lower version after a higher one and keeps the newer secret', async () => {
+        expect(await outcomes([mirrorRow(502, 5)])).toEqual(['created'])
+        expect(
+            await outcomes([mirrorRow(502, 4, { sensitive_config: { access_token: OLDER_ACCESS_TOKEN } })], {
+                force: true,
+            })
+        ).toEqual(['stale'])
+
+        expect(await resolveAccessToken(502)).toBe(ACCESS_TOKEN)
+        expect(await stored(502)).toMatchObject({ source_version: '5', version: 1 })
+    })
+
+    it('deletes, keeps the tombstone, and tombstones an unknown id only when asked', async () => {
+        expect(await outcomes([mirrorRow(503, 1)])).toEqual(['created'])
+        // A delete with an older version still wins, and the stored version does not go down.
+        expect(await outcomes([{ ...deleteRow(503, false), source_version: 0 }])).toEqual(['deleted'])
+        expect(await stored(503)).toMatchObject({ secret_id: null, version: 2, source_version: '1' })
+        expect((await stored(503)).deleted_at).not.toBeNull()
+        expect(await outcomes([mirrorRow(503, 9)])).toEqual(['stale'])
+        expect(await outcomes([deleteRow(503, true)])).toEqual(['unchanged'])
+
+        expect(await outcomes([deleteRow(504, true), deleteRow(505, false)])).toEqual(['deleted', 'absent'])
+        expect(await stored(504)).toMatchObject({ owner_id: String(TEAM_A), secret_id: null })
+        expect((await stored(504)).deleted_at).not.toBeNull()
+        expect(await stored(505)).toBeUndefined()
+        expect(await outcomes([mirrorRow(504, 1)])).toEqual(['stale'])
+
+        const rows = (await auditRows()).filter((row) => row.operation === 'mirror')
+        expect(rows.map((row) => row.outcome).sort()).toEqual(['created', 'deleted', 'deleted'])
+    })
+
+    it("answers owner_mismatch for another team's legacy id and writes nothing", async () => {
+        expect(await outcomes([mirrorRow(506, 1)])).toEqual(['created'])
+        const res = await mirror([mirrorRow(506, 2)], { team: TEAM_B })
+        expect(res.json.results).toEqual([{ legacy_id: 506, outcome: 'owner_mismatch' }])
+        expect(await outcomes([deleteRow(506, false)], { team: TEAM_B })).toEqual(['owner_mismatch'])
+
+        expect(await stored(506)).toMatchObject({ owner_id: String(TEAM_A), source_version: '1', version: 1 })
+        expect((await stored(506)).deleted_at).toBeNull()
+        const rows = (await auditRows()).filter((row) => row.operation === 'mirror')
+        expect(rows.map((row) => row.owner_id)).toEqual([String(TEAM_A)])
+    })
+
+    it('answers conflict with the legacy id that holds the same (kind, external id)', async () => {
+        expect(await outcomes([mirrorRow(507, 1, { integration_id: 'shared' })])).toEqual(['created'])
+        const res = await mirror([
+            mirrorRow(508, 1, { integration_id: 'shared' }),
+            mirrorRow(509, 1, { auth_type: 'magic' }),
+            mirrorRow(510, 1),
+        ])
+        expect(res.status).toBe(200)
+        expect(res.json.results).toEqual([
+            { legacy_id: 508, outcome: 'conflict', conflicting_legacy_id: 507 },
+            { legacy_id: 509, outcome: 'rejected', code: 'unsupported_auth_type' },
+            { legacy_id: 510, outcome: 'created', id: expect.any(String) },
+        ])
+        expect(await stored(508)).toBeUndefined()
+    })
+
+    it('stores legacy_unreadable_keys, so resolve answers unreadable_secret', async () => {
+        expect(
+            await outcomes([mirrorRow(511, 1, { sensitive_config: {}, legacy_unreadable_keys: ['access_token'] })])
+        ).toEqual(['created'])
+        expect(await resolveAccessToken(511)).toMatchObject({
+            code: 'unreadable_secret',
+            details: { keys: ['access_token'] },
+        })
+        const rows = (await auditRows()).filter((row) => row.operation === 'mirror')
+        expect(rows.map((row) => row.fields)).toEqual([['access_token']])
+    })
+
+    it('removes the old secret when a newer row has an empty secret', async () => {
+        expect(await outcomes([mirrorRow(515, 1)])).toEqual(['created'])
+        expect(await outcomes([mirrorRow(515, 2, { sensitive_config: {} })])).toEqual(['updated'])
+
+        expect(await stored(515)).toMatchObject({ secret_id: null, source_version: '2' })
+        const res = await call('POST', '/resolve', { body: { refs: ['515'] } })
+        expect(res.json.records['515'].credentials).toEqual({})
+        expect(res.text).not.toContain(ACCESS_TOKEN)
+    })
+
+    describe('a concurrent writer between the lookup and the write', () => {
+        // Commits on another connection, so the mirror's own INSERT or UPDATE hits a unique violation.
+        async function commitRow(legacyId: number, externalId: string): Promise<void> {
+            const inserted = await insertIntegration(pool, {
+                owner: { type: 'team', id: TEAM_A },
+                kind: 'hubspot',
+                externalId,
+                authType: 'oauth',
+                legacyId,
+            })
+            expect(inserted.status).toBe('ok')
+        }
+
+        it('retries once and writes over the row that won the first race', async () => {
+            const target = buildApp(kms, undefined, 0, async (legacyId, attempt) => {
+                if (attempt === 0) {
+                    await commitRow(legacyId, `portal-${legacyId}-concurrent`)
+                }
+            })
+
+            const res = await mirror([mirrorRow(516, 1)], { target })
+
+            expect(res.json.results).toEqual([{ legacy_id: 516, outcome: 'updated', id: expect.any(String) }])
+            expect(await stored(516)).toMatchObject({ source_version: '1', owner_id: String(TEAM_A) })
+            expect(await resolveAccessToken(516)).toBe(ACCESS_TOKEN)
+        })
+
+        it('answers a retryable conflict for a row that loses twice, and the other rows still write', async () => {
+            const target = buildApp(kms, undefined, 0, async (legacyId, attempt) => {
+                if (legacyId !== 517) {
+                    return
+                }
+                // The first attempt loses the legacy id, the retry loses the external id.
+                await (attempt === 0 ? commitRow(517, 'portal-517-concurrent') : commitRow(9517, 'portal-517'))
+            })
+
+            const res = await mirror([mirrorRow(517, 1), mirrorRow(518, 1)], { target })
+
+            expect(res.status).toBe(200)
+            expect(res.json.results).toEqual([
+                { legacy_id: 517, outcome: 'conflict', code: 'concurrent_write' },
+                { legacy_id: 518, outcome: 'created', id: expect.any(String) },
+            ])
+            expect(await stored(517)).toMatchObject({ source_version: null, secret_id: null })
+            const raced = logLines
+                .map((line) => JSON.parse(line))
+                .filter((line) => line.event === 'integrations:mirror_row_changed')
+                .map((line) => [line.fields.legacyId, line.fields.reason])
+            expect(raced).toEqual([
+                [517, 'legacy_id_taken'],
+                [517, 'key_taken'],
+            ])
+        })
+    })
+
+    it('stores no secret row for an empty blob with no unreadable keys', async () => {
+        expect(await outcomes([mirrorRow(512, 1, { sensitive_config: {} })])).toEqual(['created'])
+        expect(await stored(512)).toMatchObject({ secret_id: null })
+    })
+
+    it.each([
+        ['web', WEB],
+        ['cdp', CDP],
+    ])('refuses a %s token with forbidden_op', async (_name, deployment) => {
+        const res = await mirror([mirrorRow(513, 1)], { deployment })
+        expect(res.status).toBe(403)
+        expect(res.json.error.code).toBe('forbidden_op')
+        expect(await stored(513)).toBeUndefined()
+    })
+
+    it('answers kms_unavailable for the whole request when KMS is down', async () => {
+        const down: Kms = {
+            provider: 'local',
+            generateDataKey: () => Promise.reject(new KmsError('unavailable', 'KMS did not answer')),
+            decrypt: () => Promise.reject(new KmsError('unavailable', 'KMS did not answer')),
+            rewrap: () => Promise.reject(new KmsError('unavailable', 'KMS did not answer')),
+        }
+        const res = await mirror([mirrorRow(514, 1)], { target: buildApp(down) })
+        expect(res.status).toBe(503)
+        expect(res.json.error.code).toBe('kms_unavailable')
+    })
+
+    it('accepts the committed golden request as-is', async () => {
+        const fixture = readFileSync(join(import.meta.dirname, '../fixtures/mirror-request.json'), 'utf8')
+        const res = await call('PUT', '/mirror', { deployment: CELERY, ops: ['mirror'], body: fixture })
+        expect(res.status).toBe(200)
+        expect(res.json.results.map((result: { outcome: string }) => result.outcome)).toEqual([
+            'created',
+            'created',
+            'deleted',
+            'absent',
+        ])
+    })
+
+    describe('purge', () => {
+        async function purge(body: Record<string, unknown>, opts: CallOptions = {}): Promise<CallResult> {
+            return call('POST', '/mirror/purge', {
+                deployment: CELERY,
+                team: null,
+                ops: ['mirror_purge'],
+                kinds: ['hubspot'],
+                ...opts,
+                body: { kind: 'hubspot', ...body },
+            })
+        }
+
+        async function legacyIds(): Promise<number[]> {
+            const result = await pool.query('SELECT legacy_id FROM integrations WHERE legacy_id IS NOT NULL ORDER BY 1')
+            return result.rows.map((row) => Number(row.legacy_id))
+        }
+
+        async function purgeAudit() {
+            return (await auditRows()).filter((row) => row.operation === 'mirror_purge')
+        }
+
+        it('hard-deletes the mirrored rows and tombstones of the kind, and nothing else', async () => {
+            expect(
+                await outcomes([
+                    mirrorRow(601, 3),
+                    mirrorRow(602, 1, { kind: 'salesforce' }),
+                    deleteRow(603, true),
+                    mirrorRow(604, 1, { is_source_row: true }),
+                ])
+            ).toEqual(['created', 'created', 'deleted', 'created'])
+            expect(await outcomes([mirrorRow(605, 2)], { team: TEAM_B })).toEqual(['created'])
+            const serviceCreated = await create({ integration_id: 'service-made' })
+            // A legacy id without a source version: the service wrote it, not the mirror.
+            await insertIntegration(pool, {
+                owner: { type: 'team', id: TEAM_A },
+                kind: 'hubspot',
+                externalId: 'legacy-not-mirrored',
+                authType: 'oauth',
+                legacyId: 606,
+            })
+            await audit.flush()
+            const auditBefore = (await auditRows()).length
+
+            const res = await purge({})
+
+            expect(res.status).toBe(200)
+            expect(res.json).toEqual({ purged: 4, legacy_ids: [601, 603, 604, 605], next_after_legacy_id: null })
+            expect(await legacyIds()).toEqual([602, 606])
+            const kept = await pool.query('SELECT id FROM integrations ORDER BY legacy_id NULLS LAST')
+            expect(kept.rows.map((row) => row.id)).toEqual([expect.any(String), expect.any(String), serviceCreated.id])
+            const secretCount = await pool.query('SELECT count(*)::int AS n FROM integration_secrets')
+            // The secrets of the salesforce row and the service-created row. 606 has none.
+            expect(secretCount.rows[0].n).toBe(2)
+
+            // Every audit row from before the purge is still there, plus one per purged row.
+            const after = await auditRows()
+            expect(after.length).toBe(auditBefore + 4)
+            expect(await purgeAudit()).toEqual(
+                [
+                    [601, 3, TEAM_A],
+                    [603, 0, TEAM_A],
+                    [604, 1, TEAM_A],
+                    [605, 2, TEAM_B],
+                ].map(([legacyId, sourceVersion, team]) => ({
+                    operation: 'mirror_purge',
+                    outcome: 'purged',
+                    owner_id: String(team),
+                    fields: [],
+                    details: { legacy_id: legacyId, source_version: sourceVersion },
+                }))
+            )
+
+            // The tombstone is gone, so a new backfill starts clean.
+            expect(await outcomes([mirrorRow(603, 1), mirrorRow(601, 1)], { origin: 'backfill' })).toEqual([
+                'created',
+                'created',
+            ])
+        })
+
+        it('pages by legacy id, and a dry run lists the page without a change', async () => {
+            expect(await outcomes([mirrorRow(611, 1), mirrorRow(612, 1), mirrorRow(613, 1)])).toEqual([
+                'created',
+                'created',
+                'created',
+            ])
+
+            const first = await purge({ limit: 2, dry_run: true })
+            expect(first.json).toEqual({ purged: 0, legacy_ids: [611, 612], next_after_legacy_id: 612 })
+            const second = await purge({ limit: 2, dry_run: true, after_legacy_id: 612 })
+            expect(second.json).toEqual({ purged: 0, legacy_ids: [613], next_after_legacy_id: null })
+            expect(await legacyIds()).toEqual([611, 612, 613])
+            expect(await purgeAudit()).toEqual([
+                expect.objectContaining({ outcome: 'dry_run', details: expect.objectContaining({ matched: 2 }) }),
+                expect.objectContaining({ outcome: 'dry_run', details: expect.objectContaining({ matched: 1 }) }),
+            ])
+
+            expect((await purge({ limit: 2, after_legacy_id: 611 })).json).toEqual({
+                purged: 2,
+                legacy_ids: [612, 613],
+                next_after_legacy_id: 613,
+            })
+            expect(await legacyIds()).toEqual([611])
+        })
+
+        it('purges only the teams in team_ids', async () => {
+            expect(await outcomes([mirrorRow(621, 1)])).toEqual(['created'])
+            expect(await outcomes([mirrorRow(622, 1)], { team: TEAM_B })).toEqual(['created'])
+            expect(await outcomes([mirrorRow(623, 1)], { team: TEAM_C })).toEqual(['created'])
+
+            const res = await purge({ team_ids: [TEAM_B, TEAM_C] })
+
+            expect(res.json.legacy_ids).toEqual([622, 623])
+            expect(await legacyIds()).toEqual([621])
+        })
+
+        it.each([
+            ['web', { deployment: WEB }, 'forbidden_op'],
+            ['cdp', { deployment: CDP }, 'forbidden_op'],
+            ['a kind outside the claim', { kinds: ['salesforce'] }, 'forbidden_kind'],
+        ] as [string, CallOptions, string][])('refuses %s', async (_name, opts, code) => {
+            expect(await outcomes([mirrorRow(631, 1)])).toEqual(['created'])
+
+            const res = await purge({}, opts)
+
+            expect(res.status).toBe(403)
+            expect(res.json.error.code).toBe(code)
+            expect(await legacyIds()).toEqual([631])
+        })
+
+        it.each([
+            ['a limit over 500', { limit: 501 }],
+            ['more than 1000 team ids', { team_ids: Array.from({ length: 1001 }, (_, i) => i + 1) }],
+        ])('rejects %s', async (_name, body) => {
+            const res = await purge(body)
+            expect(res.status).toBe(400)
+            expect(res.json.error.code).toBe('validation')
+        })
+    })
+})
+
+describe('mirror digests', () => {
+    interface WireParts {
+        config: Record<string, unknown>
+        errors: string
+        external_id: string | null
+        sensitive_config: Record<string, unknown>
+        unreadable_keys: string[]
+    }
+    interface PartsVector {
+        name: string
+        parts: WireParts
+        salt_b64: string
+        digest: string
+    }
+
+    const VECTORS = (
+        JSON.parse(readFileSync(join(import.meta.dirname, '../fixtures/content-digest-vectors.json'), 'utf8')) as {
+            name: string
+            parts?: WireParts
+        }[]
+    ).filter((vector): vector is PartsVector => vector.parts !== undefined)
+
+    function vector(name: string): PartsVector {
+        const found = VECTORS.find((v) => v.name === name)
+        expect(found, name).toBeDefined()
+        return found!
+    }
+
+    const SALT = vector('parts full').salt_b64
+
+    function mirrorRow(legacyId: number, sourceVersion: number, overrides: Record<string, unknown> = {}) {
+        return {
+            legacy_id: legacyId,
+            deleted: false,
+            source_version: sourceVersion,
+            kind: 'hubspot',
+            integration_id: `portal-${legacyId}`,
+            auth_type: 'oauth',
+            is_source_row: false,
+            config: { region: 'us' },
+            sensitive_config: { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN },
+            legacy_unreadable_keys: [],
+            errors: '',
+            created_by_id: 5,
+            created_at: '2024-01-01T00:00:00.123456+00:00',
+            ...overrides,
+        }
+    }
+
+    function vectorRow(legacyId: number, parts: WireParts) {
+        return mirrorRow(legacyId, 1, {
+            config: parts.config,
+            errors: parts.errors,
+            integration_id: parts.external_id,
+            sensitive_config: parts.sensitive_config,
+            legacy_unreadable_keys: parts.unreadable_keys,
+        })
+    }
+
+    async function mirror(rows: unknown[], team = TEAM_A): Promise<void> {
+        const res = await call('PUT', '/mirror', {
+            deployment: CELERY,
+            ops: ['mirror'],
+            team,
+            body: { origin: 'backfill', force: false, rows },
+        })
+        expect(res.status).toBe(200)
+        for (const result of res.json.results) {
+            expect(['created', 'deleted']).toContain(result.outcome)
+        }
+    }
+
+    async function digests(body: Record<string, unknown>, opts: CallOptions = {}): Promise<CallResult> {
+        return call('POST', '/mirror/digests', {
+            deployment: CELERY,
+            team: null,
+            ops: ['reconcile'],
+            kinds: ['hubspot'],
+            ...opts,
+            body: { kind: 'hubspot', salt: SALT, ...body },
+        })
+    }
+
+    async function page(body: Record<string, unknown>, opts: CallOptions = {}): Promise<any> {
+        const res = await digests(body, opts)
+        expect(res.status).toBe(200)
+        return res.json
+    }
+
+    function ids(json: any): number[] {
+        return json.results.map((result: { legacy_id: number }) => result.legacy_id)
+    }
+
+    async function digestCount(outcome: string): Promise<number> {
+        const metric = await register.getSingleMetric('credentials_service_integration_mirror_digest_rows_total')?.get()
+        return metric?.values.find((v) => v.labels['outcome'] === outcome)?.value ?? 0
+    }
+
+    it('pages by legacy id across teams, only over mirrored rows of the kind', async () => {
+        await mirror([mirrorRow(601, 3), mirrorRow(603, 1), mirrorRow(605, 1)])
+        await mirror([mirrorRow(602, 1, { created_by_id: null }), mirrorRow(604, 7)], TEAM_B)
+        await mirror([mirrorRow(606, 1, { kind: 'slack' })])
+        // Not written by the mirror: no source version.
+        await insertIntegration(pool, {
+            owner: { type: 'team', id: TEAM_A },
+            kind: 'hubspot',
+            externalId: 'portal-600',
+            authType: 'oauth',
+            legacyId: 600,
+        })
+        await create({ integration_id: 'portal-native' })
+
+        const first = await page({ limit: 2 })
+        expect(ids(first)).toEqual([601, 602])
+        expect(first.next_after_legacy_id).toBe(602)
+        expect(first.results[0]).toEqual({
+            legacy_id: 601,
+            team_id: TEAM_A,
+            kind: 'hubspot',
+            deleted: false,
+            source_version: 3,
+            created_by_id: 5,
+            digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+            digest_error: null,
+        })
+        expect(first.results[1]).toMatchObject({ team_id: TEAM_B, created_by_id: null })
+
+        const second = await page({ limit: 2, after_legacy_id: 602 })
+        expect(ids(second)).toEqual([603, 604])
+        expect(second.next_after_legacy_id).toBe(604)
+        expect(second.results[1]).toMatchObject({ team_id: TEAM_B, source_version: 7 })
+
+        const last = await page({ limit: 2, after_legacy_id: 604 })
+        expect(ids(last)).toEqual([605])
+        expect(last.next_after_legacy_id).toBeNull()
+
+        // A page that ends exactly on the last row has no next page.
+        const exact = await page({ limit: 5 })
+        expect(ids(exact)).toEqual([601, 602, 603, 604, 605])
+        expect(exact.next_after_legacy_id).toBeNull()
+
+        expect(await page({ after_legacy_id: 605 })).toEqual({ results: [], next_after_legacy_id: null })
+    })
+
+    it('returns exactly the named rows in legacy_ids mode', async () => {
+        await mirror([mirrorRow(611, 1), mirrorRow(612, 1), mirrorRow(613, 1, { kind: 'slack' })])
+        await insertIntegration(pool, {
+            owner: { type: 'team', id: TEAM_A },
+            kind: 'hubspot',
+            externalId: 'portal-614',
+            authType: 'oauth',
+            legacyId: 614,
+        })
+
+        const json = await page({ legacy_ids: [612, 9999, 613, 614, 611], limit: 1 })
+
+        expect(ids(json)).toEqual([611, 612])
+        expect(json.next_after_legacy_id).toBeNull()
+        expect(json.results[0].digest).toBe((await page({})).results[0].digest)
+    })
+
+    it('keeps page order and cursors across digest batches', async () => {
+        const rowIds = Array.from({ length: 20 }, (_, i) => 801 + i)
+        await mirror(rowIds.map((id) => mirrorRow(id, 1)))
+        await pool.query(
+            `UPDATE integrations SET config = jsonb_build_object('large', repeat('x', 800000))
+             WHERE legacy_id = ANY($1::bigint[])`,
+            [rowIds.slice(0, 3)]
+        )
+
+        const first = await page({ limit: 19 })
+        expect(ids(first)).toEqual(rowIds.slice(0, 19))
+        expect(first.next_after_legacy_id).toBe(819)
+        expect(first.results.every((row: { digest: string | null }) => row.digest !== null)).toBe(true)
+        expect(ids(await page({ after_legacy_id: 819 }))).toEqual([820])
+        expect(ids(await page({ legacy_ids: rowIds.slice().reverse() }))).toEqual(rowIds)
+    })
+
+    it('includes tombstones and deleted rows with no digest', async () => {
+        await mirror([mirrorRow(621, 1), mirrorRow(622, 1)])
+        await mirror([
+            { legacy_id: 621, deleted: true, kind: 'hubspot', tombstone: false, source_version: 2 },
+            { legacy_id: 623, deleted: true, kind: 'hubspot', tombstone: true, source_version: 4 },
+            { legacy_id: 624, deleted: true, kind: 'hubspot', tombstone: true },
+        ])
+
+        const json = await page({})
+
+        expect(json.results).toEqual([
+            expect.objectContaining({ legacy_id: 621, deleted: true, source_version: 2, digest: null }),
+            expect.objectContaining({ legacy_id: 622, deleted: false, digest: expect.any(String) }),
+            {
+                legacy_id: 623,
+                team_id: TEAM_A,
+                kind: 'hubspot',
+                deleted: true,
+                source_version: 4,
+                created_by_id: null,
+                digest: null,
+                digest_error: null,
+            },
+            expect.objectContaining({ legacy_id: 624, deleted: true, source_version: 0, digest: null }),
+        ])
+        expect(json.results[0].digest_error).toBeNull()
+    })
+
+    it('answers unreadable_secret for a secret that does not decrypt, and digests the other rows', async () => {
+        await mirror([mirrorRow(631, 1), mirrorRow(632, 1)])
+        await pool.query(
+            `UPDATE integration_secrets SET ciphertext = '\\x00'::bytea
+             WHERE integration_id = (SELECT id FROM integrations WHERE legacy_id = 631)`
+        )
+        const before = { unreadable: await digestCount('unreadable_secret'), digest: await digestCount('digest') }
+
+        const json = await page({})
+
+        expect(json.results).toEqual([
+            expect.objectContaining({
+                legacy_id: 631,
+                deleted: false,
+                digest: null,
+                digest_error: 'unreadable_secret',
+            }),
+            expect.objectContaining({
+                legacy_id: 632,
+                digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+                digest_error: null,
+            }),
+        ])
+        expect(await digestCount('unreadable_secret')).toBe(before.unreadable + 1)
+        expect(await digestCount('digest')).toBe(before.digest + 1)
+    })
+
+    // Not 'parts unicode and astral keys': Postgres stores its lone-surrogate unreadable key as U+FFFD.
+    it.each(['parts full', 'parts minimal'])(
+        'equals the shared vector %j for a row with the same content',
+        async (name) => {
+            const v = vector(name)
+            await mirror([vectorRow(641, v.parts)])
+
+            const json = await page({ salt: v.salt_b64 })
+
+            expect(json.results).toEqual([expect.objectContaining({ legacy_id: 641, digest: v.digest })])
+        }
+    )
+
+    it('gives a different digest for a different salt', async () => {
+        const a = vector('parts salt a')
+        const b = vector('parts salt b')
+        await mirror([vectorRow(651, a.parts)])
+
+        const withA = (await page({ salt: a.salt_b64 })).results[0].digest
+        const withB = (await page({ salt: b.salt_b64 })).results[0].digest
+
+        expect(withA).toBe(a.digest)
+        expect(withB).toBe(b.digest)
+        expect(withA).not.toBe(withB)
+    })
+
+    it('returns no config or secret value', async () => {
+        await mirror([mirrorRow(661, 1, { config: { region: 'config-value-marker' }, errors: 'errors-value-marker' })])
+
+        const res = await digests({})
+
+        expect(res.status).toBe(200)
+        for (const marker of [
+            'config-value-marker',
+            'errors-value-marker',
+            'portal-661',
+            ACCESS_TOKEN,
+            REFRESH_TOKEN,
+        ]) {
+            expect(res.text).not.toContain(marker)
+        }
+    })
+
+    it.each([
+        ['web', { deployment: WEB }, 403, 'forbidden_op'],
+        ['cdp', { deployment: CDP }, 403, 'forbidden_op'],
+        ['the reverse sync', { deployment: REVERSE_SYNC }, 403, 'forbidden_op'],
+        ['a token without the op', { ops: ['list_across_teams'] as IntegrationOp[] }, 403, 'forbidden_op'],
+        ['a token for another kind', { kinds: ['slack'] }, 403, 'forbidden_kind'],
+        ['a token with no kinds', { kinds: undefined }, 401, 'unauthorized'],
+        ['a token with an owner', { team: TEAM_A }, 401, 'unauthorized'],
+    ] as [string, CallOptions, number, string][])('refuses %s', async (_label, opts, status, code) => {
+        await mirror([mirrorRow(671, 1)])
+        const res = await digests({}, opts)
+        expect(res.status).toBe(status)
+        expect(res.json.error.code).toBe(code)
+        expect((await auditRows()).filter((row) => row.operation === 'reconcile')).toEqual([])
+    })
+
+    it('returns a validation error for an invalid body', async () => {
+        const res = await digests({ limit: 0 })
+        expect(res.status).toBe(400)
+        expect(res.json.error.code).toBe('validation')
+    })
+
+    it('writes one audit row per page, with field names and no values', async () => {
+        await mirror([mirrorRow(681, 1), mirrorRow(682, 1, { legacy_unreadable_keys: ['client_secret'] })])
+        await mirror([mirrorRow(683, 1)], TEAM_B)
+
+        await page({ limit: 2 })
+        await page({ limit: 2, after_legacy_id: 682 })
+        await page({ legacy_ids: [683] })
+
+        // Two requests can share an occurred_at millisecond, so compare the rows sorted by content.
+        const rows = (await auditRows())
+            .filter((row) => row.operation === 'reconcile')
+            .map((row: any) => [row.outcome, row.owner_id, row.fields, row.details])
+            .sort((a, b) =>
+                `${a[3].mode}-${a[3].first_legacy_id}`.localeCompare(`${b[3].mode}-${b[3].first_legacy_id}`)
+            )
+        expect(rows).toEqual([
+            [
+                'ok',
+                null,
+                ['access_token', 'refresh_token'],
+                {
+                    kind: 'hubspot',
+                    mode: 'legacy_ids',
+                    rows: 1,
+                    first_legacy_id: 683,
+                    last_legacy_id: 683,
+                    legacy_ids: [683],
+                },
+            ],
+            [
+                'ok',
+                null,
+                ['access_token', 'client_secret', 'refresh_token'],
+                { kind: 'hubspot', mode: 'page', rows: 2, first_legacy_id: 681, last_legacy_id: 682 },
+            ],
+            [
+                'ok',
+                null,
+                ['access_token', 'refresh_token'],
+                { kind: 'hubspot', mode: 'page', rows: 1, first_legacy_id: 683, last_legacy_id: 683 },
+            ],
+        ])
+        const logged = logLines
+            .map((line) => JSON.parse(line))
+            .filter((line) => line.event === 'integrations:audited' && line.fields.operation === 'reconcile')
+        expect(logged).toHaveLength(3)
+        expect(logged[0].fields).toMatchObject({ deployment: CELERY, owner_id: null, kind: 'hubspot' })
+    })
+
+    it('answers kms_unavailable for the whole page when KMS is down', async () => {
+        await mirror([mirrorRow(691, 1)])
+        const unavailable = (): Promise<never> => Promise.reject(new KmsError('unavailable', 'KMS did not answer'))
+        const down: Kms = { provider: 'local', generateDataKey: unavailable, decrypt: unavailable, rewrap: unavailable }
+        const res = await digests({}, { target: buildApp(down) })
+        expect(res.status).toBe(503)
+        expect(res.json.error.code).toBe('kms_unavailable')
+        expect((await auditRows()).filter((row) => row.operation === 'reconcile')).toEqual([])
+    })
+
+    it('records the returned identities for exact selections with the same endpoints', async () => {
+        await mirror([mirrorRow(701, 1), mirrorRow(702, 1), mirrorRow(703, 1), mirrorRow(704, 1)])
+        await page({ legacy_ids: [701, 702, 704] })
+        await page({ legacy_ids: [701, 703, 704] })
+
+        const selections = (await auditRows())
+            .filter((row) => row.operation === 'reconcile')
+            .map((row) => row.details.legacy_ids)
+        expect(selections).toEqual(
+            expect.arrayContaining([
+                [701, 702, 704],
+                [701, 703, 704],
+            ])
+        )
+    })
+
+    it('digests warehouse source rows for the Celery worker', async () => {
+        await mirror([mirrorRow(695, 1, { is_source_row: true }), mirrorRow(696, 1)])
+
+        const json = await page({})
+
+        expect(ids(json)).toEqual([695, 696])
+        expect(json.results[0].digest).toMatch(/^[0-9a-f]{64}$/)
     })
 })

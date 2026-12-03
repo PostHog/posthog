@@ -178,6 +178,7 @@ Optional run telemetry (the logs pair must both be set, otherwise telemetry stay
 - `POSTHOG_AGENT_OTEL_TRACES_URL` — full OTLP traces URL, e.g. `https://us.i.posthog.com/i/v1/traces`; additionally enables one APM trace per run
 
 When set, `AgentServer` ships an allowlisted metadata subset of the session log (run/turn/tool lifecycle, usage, error provenance — never message content, tool arguments, or raw error text; see `src/otel-telemetry.ts`) to PostHog Logs, tagged with `service.name=posthog-code-agent` and `run_id`/`task_id`/`team_id`/`user_id`/`distinct_id` resource attributes so cloud runs are filterable per user. With the traces URL set, each run also produces an APM trace (`task_run` root span, a `turn` span per prompt, a `tool_call:<kind>` span per tool call; see `src/otel-trace-builder.ts`), and log records carry the matching trace/span ids so Logs and APM cross-link.
+Tool spans and tool log records also carry the tool name (MCP tools are reported as `mcp`) and, for a failed tool call, a failure reason from a fixed list (`hook_rejected_input`, `permission_denied`, or `tool_error`).
 
 The trace id is the run UUID without dashes.
 The backend starts the run's `process-task` workflow under the same trace id and stamps it on mirrored run logs, so all three share one trace.
@@ -200,7 +201,7 @@ import { Agent } from "@posthog/agent/agent"
 const agent = new Agent({
   posthog: {
     apiUrl: "https://app.posthog.com",
-    getApiKey: () => process.env.POSTHOG_PERSONAL_API_KEY!,
+    getApiKey: () => process.env.POSTHOG_OAUTH_ACCESS_TOKEN!,
     projectId: 12345,
   },
 })
@@ -228,7 +229,7 @@ Logs serve two purposes: real-time observability and session resume. Every ACP m
 
 ### Writing logs
 
-`SessionLogWriter` (`src/session-log-writer.ts`) is a per-session multiplexer that buffers raw ndJson lines. On flush (auto-scheduled 500ms after writes, or explicit), it POSTs batched `StoredNotification` entries to the Django API via `PostHogAPIClient.appendTaskRunLog()`; the API stores them in S3 as the task run's `log_url`. This S3 log is the source of truth for the full transcript and for session resume.
+`SessionLogWriter` (`src/session-log-writer.ts`) is a per-session multiplexer that buffers raw ndJson lines. On flush (auto-scheduled 500ms after writes, or explicit), it POSTs batched `StoredNotification` entries to the Django API via `PostHogAPIClient.appendTaskRunLog()`; the API stores them in S3. This S3 log is the source of truth for the full transcript and for session resume.
 
 Independently of that flush cycle, the writer tees every parsed non-chunk entry to optional `SessionLogSink`s at append time. In cloud, `OtelRunTelemetry` (`src/otel-telemetry.ts`) is wired as a sink and exports an allowlisted metadata subset (run/turn/tool lifecycle, usage, error provenance — never message content, tool arguments, or raw error text) to PostHog Logs, plus an APM trace per run when configured. See "Optional run telemetry" above for the env vars and behavior. Sink failures can never break S3 log persistence.
 
@@ -237,9 +238,8 @@ Independently of that flush cycle, the writer tees every parsed non-chunk entry 
 When a session needs to recover from a crash, `resumeFromLog()` in `src/resume.ts` reconstructs the agent's state from the persisted log. This is implemented as a `ResumeSaga` (`src/sagas/resume-saga.ts`) with the following steps:
 
 ```text
-1. fetch_task_run      → GET /api/.../runs/{runId}/ to find the log_url
-2. fetch_logs          → Download all StoredNotification entries
-3. rebuild_conversation → Walk log entries to reconstruct conversation turns
+1. fetch_logs          → GET /api/.../runs/{runId}/log_entries/ for all StoredNotification entries
+2. rebuild_conversation → Walk log entries to reconstruct conversation turns
 ```
 
 The conversation rebuild (`rebuildConversation`) walks the log entries and reassembles turns from ACP `session/update` notifications:

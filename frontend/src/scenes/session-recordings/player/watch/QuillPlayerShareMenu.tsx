@@ -70,7 +70,7 @@ export function QuillPlayerShareMenu({ filled = false }: { filled?: boolean }): 
                 }
             >
                 <IconShare />
-                {filled && 'Share'}
+                {filled && <span className="@max-[48rem]/title-bar:hidden">Share</span>}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" container={floatingContainer ?? undefined}>
                 <QuillMenuItems

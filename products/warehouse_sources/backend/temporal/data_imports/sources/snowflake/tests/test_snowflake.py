@@ -1020,6 +1020,24 @@ class TestSnowflakeSourceNonRetryableErrors:
         assert is_non_retryable, f"No-active-warehouse error should be non-retryable: {error_msg}"
 
     @pytest.mark.parametrize(
+        "error_msg",
+        [
+            "Hit non-retryable SSL error",
+            # The real shape from production: host, port, and request ids vary, but the connector's
+            # own stable phrase for a non-retryable SSLError (e.g. a certificate hostname mismatch)
+            # is not.
+            "250003: 250003: Hit non-retryable SSL error, HTTPSConnectionPool(host='example.snowflakecomputing.com', "
+            "port=443): Max retries exceeded with url: /session/v1/login-request?request_id=... "
+            "(Caused by SSLError(CertificateError(\"hostname 'example.snowflakecomputing.com' doesn't match "
+            "either of '*.snowflakecomputing.com'\"))).",
+        ],
+    )
+    def test_non_retryable_tls_error_is_non_retryable(self, source, error_msg):
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert is_non_retryable, f"Non-retryable TLS error should be non-retryable: {error_msg}"
+
+    @pytest.mark.parametrize(
         "error_msg,expected_quota",
         [
             (

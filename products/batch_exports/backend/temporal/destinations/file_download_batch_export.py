@@ -13,16 +13,13 @@ from botocore.exceptions import ClientError
 from temporalio import activity, exceptions, workflow
 from temporalio.common import RetryPolicy
 
+from posthog.storage.customer_s3 import AWSCredentials
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger, get_write_only_logger
 
 from products.batch_exports.backend.models.batch_export import BatchExportFileDownload, BatchExportRun
-from products.batch_exports.backend.service import (
-    AWSCredentials,
-    BatchExportInsertInputs,
-    FileDownloadBatchExportInputs,
-)
+from products.batch_exports.backend.service import BatchExportInsertInputs, FileDownloadBatchExportInputs
 from products.batch_exports.backend.temporal.batch_exports import (
     DataInterval,
     StartBatchExportRunInputs,
@@ -405,6 +402,7 @@ class FileDownloadBatchExportWorkflow(PostHogWorkflow):
                 team_id=inputs.team_id,
                 run_id=run_id,
                 batch_export_model=inputs.batch_export_model,
+                use_new_events_schema=inputs.use_new_events_schema,
                 batch_export_id=inputs.batch_export_id,
                 exclude_events=inputs.exclude_events,
                 include_events=inputs.include_events,

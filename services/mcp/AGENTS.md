@@ -9,9 +9,13 @@ Run these commands from the repository root:
 - Run `pnpm --filter=@posthog/mcp run lint:fix` to apply safe Oxlint fixes. It does not apply suggestion fixes that may change behavior.
 - Run `pnpm --filter=@posthog/mcp run fix` before committing JavaScript, TypeScript, JSON, YAML, CSS, or SCSS changes. It applies safe Oxlint fixes, always runs Oxfmt, and fails if either tool fails.
 
+## Guidance, descriptions and responses
+
+Read [the guidance guide](src/hono/guidance/AGENTS.md) before you add a guidance rule, or before you put advice or a result-scope fact in a tool description or a tool response. It says which of the three holds a fact.
+
 ## Product-specific agent text
 
-- **Text about one product lives in that product's files.** `[review]` Put a workflow in a skill under `products/<name>/skills/`. Put a note on a tool's result in `agent_note` in the product's `tools.yaml`. Every product shares `src/tools/exec.ts` and `src/templates/sections/`, so keep product text out of them.
+- **Text about one product lives in that product's files.** `[review]` Put a workflow in a skill under `products/<name>/skills/`. Put a note on a tool's result in `agent_note` in the product's `tools.yaml`. Put a section of the server instructions in `products/<name>/mcp/instructions/<section>.md`, and import it into `src/lib/instructions-formatter.ts` through the `products/*` alias. Read [Product instruction sections](CONTRIBUTING.md#product-instruction-sections) before you edit one: it covers snapshots, budgets and evals. Every product shares `src/tools/exec.ts` and `src/templates/sections/`, so keep product text out of them.
 - A redirect for a removed tool is the exception. It goes in `DEPRECATED_TOOL_REDIRECTS` in `src/tools/exec.ts`.
 
 ## Shared core: ask team-context-and-mcp first
@@ -24,18 +28,15 @@ and the `cli-*`, `exec-*`, `basic-functionality`, `compact-instructions`, `skill
 - Stamphog does not approve a core change from an author outside the team, so a human must approve it. Request [`PostHog/team-context-and-mcp`](https://github.com/orgs/PostHog/teams/team-context-and-mcp) as reviewers.
 - In the PR description, include a short **MCP core** note. Say what changes for every agent, and who agreed it, or that the author continued without agreement.
 
-## Unsolicited elicitation: high risk
+## Unsolicited elicitation
 
-> [!CAUTION]
-> **Elicitation can spam users and damage trust in the MCP.**
-> It can interrupt an agent mid-task and put advertising or research questions directly in front of the user.
-> The interview recruitment flow is a narrow exception. It does not establish permission to add more prompts.
+Unsolicited elicitation interrupts an agent mid-task and puts a question in front of the user.
+Used carelessly, it becomes spam and damages trust in the MCP.
 
-- **New unsolicited elicitation requires explicit approval from a human MCP owner before implementation.** `[review]` This includes surveys, recruitment, upsells, promotional questions, and reusing the interview flow for another purpose. A general request to improve the MCP does not authorize these interruptions.
-- **Expanding an existing prompt's reach or frequency, or weakening its opt-out behavior, requires the same approval.** `[review]` Review must justify the interruption's user value, audience, timing, frequency, reliable suppression, and measurement. A feature flag or client capability alone does not justify showing a prompt.
-- Read the [interview recruitment guide](../../docs/published/handbook/engineering/ai/implementing-mcp-tools.md#interview-recruitment-with-url-elicitation) before changing unsolicited elicitation. It documents the existing flow's capability checks, exclusions, warmup, suppression, and analytics. Preserve those protections when fixing or maintaining it.
+- Interview recruitment is the existing path for research invitations. Read the [interview recruitment guide](INTERVIEW_RECRUITMENT.md) before you add a study or change the flow. It documents the capability checks, exclusions, warmup, suppression, and analytics.
+- Check in with the MCP team before you add a new kind of unsolicited prompt (surveys, upsells, promotional questions), or before you widen reach or frequency or weaken suppression or opt-out behavior. `[review]`
 
-This policy covers unsolicited interruptions. Elicitation needed to complete the user's requested task, such as a necessary clarification or confirmation, remains a separate use case.
+Elicitation that the user's requested task needs, such as a clarification or confirmation, is a separate use case.
 
 ## MCP Analytics
 

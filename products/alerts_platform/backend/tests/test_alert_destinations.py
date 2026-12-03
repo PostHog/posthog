@@ -1,8 +1,10 @@
+from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.db import connection
 
@@ -25,9 +27,11 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     DestinationType,
     NewAlertDestination,
+    PlatformAlertKind,
     SourceDestination,
     SourceKind,
 )
+from products.alerts_platform.backend.logic import source_configs
 from products.alerts_platform.backend.models import PlatformAlertConfiguration
 
 WEBHOOK_URL = "https://example.com/hooks/secret-path"
@@ -117,6 +121,39 @@ class TestAlertDestinations(BaseTest):
 
         assert error.value.field == field
         assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == ()
+
+    def test_a_kind_without_incident_events_refuses_pagerduty_where_the_sources_other_kind_accepts_it(self) -> None:
+        threshold_spec = source_configs.spec(SourceKind.LOGS)
+        assert threshold_spec is not None
+        appearance = PlatformAlertConfiguration.objects.for_team(self.team.id).create(
+            team=self.team,
+            name="New patterns",
+            source_kind=SourceKind.LOGS,
+            alert_kind=PlatformAlertKind.APPEARANCE,
+            check_interval_minutes=1,
+        )
+        pagerduty = NewAlertDestination(
+            data={"type": DestinationType.PAGERDUTY, "pagerduty_routing_key": "fake-routing-key"},
+            event_kinds=FIRING,
+        )
+
+        def spec(source: SourceKind, alert_kind: str = PlatformAlertKind.THRESHOLD) -> Any:
+            if PlatformAlertKind(alert_kind) == PlatformAlertKind.APPEARANCE:
+                return replace(threshold_spec, incident_event_ids=None)
+            return threshold_spec
+
+        with patch("products.alerts_platform.backend.logic.source_configs.spec", side_effect=spec):
+            with pytest.raises(AlertDestinationValidationError) as error:
+                self._create(pagerduty, configuration=appearance)
+
+            assert error.value.field == "type"
+            assert list_alert_destinations(team_id=self.team.id, configuration_id=appearance.id) == ()
+
+            (webhook,) = self._create(NewAlertDestination(data=WEBHOOK, event_kinds=FIRING), configuration=appearance)
+            (threshold_pagerduty,) = self._create(pagerduty)
+
+        assert webhook.data == WEBHOOK
+        assert threshold_pagerduty.data["type"] == DestinationType.PAGERDUTY
 
     def test_subscribers_replace_only_the_destinations_that_name_users(self) -> None:
         addresses = cast(AlertDestinationData, {"type": DestinationType.EMAIL, "email_addresses": ["a@example.com"]})

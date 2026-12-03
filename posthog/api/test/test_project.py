@@ -19,6 +19,7 @@ from posthog.api.test.test_team import EnvironmentToProjectRewriteClient, team_a
 from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.instance_setting import override_instance_config
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.person.util import get_person_by_uuid
@@ -32,6 +33,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person, delete_person
 
+from products.access_control.backend.models.role import Role
 from products.customer_analytics.backend.facade.team_extension import TeamCustomerAnalyticsConfig
 from products.experiments.backend.facade.api import get_team_experiments_settings
 from products.experiments.backend.facade.testing import set_team_experiments_config
@@ -84,6 +86,162 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             {team_in_other_org.project.id},
             "Only the project belonging to the scoped organization should be listed, the other one should be excluded",
         )
+
+    @parameterized.expand(
+        [
+            ("personal_api_key",),
+            ("oauth",),
+        ]
+    )
+    def test_org_scoped_credential_accesses_root_project_routes_when_current_org_is_outside_scope(
+        self, credential_kind: str
+    ) -> None:
+        scoped_org, _, scoped_team = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        if credential_kind == "personal_api_key":
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Org-scoped key",
+                user=self.user,
+                secure_value=hash_key_value(token),
+                scoped_organizations=[str(scoped_org.id)],
+                scopes=["project:read", "project:write"],
+            )
+        else:
+            oauth_app = OAuthApplication.objects.create(
+                name="Test OAuth App",
+                client_id="test_root_project_org_scope_client_id",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                user=self.user,
+            )
+            access_token = OAuthAccessToken.objects.create(
+                application=oauth_app,
+                user=self.user,
+                token="pha_test_root_project_org_scope_token",
+                scope="project:read project:write",
+                expires=timezone.now() + timedelta(hours=1),
+                scoped_organizations=[str(scoped_org.id)],
+            )
+            token = access_token.token
+
+        self.client.logout()
+        headers = {"authorization": f"Bearer {token}"}
+
+        list_response = self.client.get("/api/projects/", headers=headers)
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK, list_response.content)
+        self.assertEqual({project["id"] for project in list_response.json()["results"]}, {scoped_team.project.id})
+
+        retrieve_response = self.client.get(f"/api/projects/{scoped_team.project.id}/", headers=headers)
+        self.assertEqual(retrieve_response.status_code, status.HTTP_200_OK, retrieve_response.content)
+        self.assertEqual(retrieve_response.json()["id"], scoped_team.project.id)
+
+        update_response = self.client.patch(
+            f"/api/projects/{scoped_team.project.id}/",
+            {"name": "Renamed scoped project"},
+            format="json",
+            headers=headers,
+        )
+        self.assertEqual(update_response.status_code, status.HTTP_200_OK, update_response.content)
+        self.assertEqual(update_response.json()["name"], "Renamed scoped project")
+
+        out_of_scope_response = self.client.get(f"/api/projects/{self.project.id}/", headers=headers)
+        self.assertEqual(out_of_scope_response.status_code, status.HTTP_404_NOT_FOUND, out_of_scope_response.content)
+
+        create_response = self.client.post(
+            "/api/projects/",
+            {"name": "Out of scope create"},
+            format="json",
+            headers=headers,
+        )
+        self.assertEqual(create_response.status_code, status.HTTP_403_FORBIDDEN, create_response.content)
+
+    def _setup_personal_api_key_policy_orgs(
+        self,
+        *,
+        restricted_org_level: OrganizationMembership.Level,
+        current_is_restricted: bool,
+    ) -> tuple[Organization, Team, dict[str, str]]:
+        restricted_org, restricted_membership, restricted_team = Organization.objects.bootstrap(self.user)
+        assert restricted_membership is not None
+        restricted_org.available_product_features = [
+            {"key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS, "name": "organization_security_settings"}
+        ]
+        restricted_org.members_can_use_personal_api_keys = False
+        restricted_org.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
+        restricted_membership.level = restricted_org_level
+        restricted_membership.save(update_fields=["level"])
+
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+
+        self.user.current_organization = restricted_org if current_is_restricted else self.organization
+        self.user.current_team = restricted_team if current_is_restricted else self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Member key",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["project:read"],
+        )
+        self.client.logout()
+        return restricted_org, restricted_team, {"authorization": f"Bearer {token}"}
+
+    @parameterized.expand(
+        [
+            ("current_org_restricted_target_allowed", True, False, status.HTTP_200_OK),
+            ("current_org_restricted_target_restricted", True, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_restricted", False, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_allowed", False, False, status.HTTP_200_OK),
+        ]
+    )
+    def test_root_project_retrieve_checks_target_org_personal_api_key_policy(
+        self, _name: str, current_is_restricted: bool, target_is_restricted: bool, expected_status: int
+    ) -> None:
+        _, restricted_team, headers = self._setup_personal_api_key_policy_orgs(
+            restricted_org_level=OrganizationMembership.Level.MEMBER,
+            current_is_restricted=current_is_restricted,
+        )
+        target_project = restricted_team.project if target_is_restricted else self.project
+        response = self.client.get(f"/api/projects/{target_project.id}/", headers=headers)
+        self.assertEqual(response.status_code, expected_status, response.content)
+
+    @parameterized.expand(
+        [
+            ("member_current_org_restricted", OrganizationMembership.Level.MEMBER, True, False),
+            ("member_current_org_allowed", OrganizationMembership.Level.MEMBER, False, False),
+            ("admin_current_org_restricted", OrganizationMembership.Level.ADMIN, True, True),
+        ]
+    )
+    def test_root_project_list_excludes_orgs_refusing_personal_api_keys(
+        self,
+        _name: str,
+        restricted_org_level: OrganizationMembership.Level,
+        current_is_restricted: bool,
+        includes_restricted_project: bool,
+    ) -> None:
+        restricted_org, restricted_team, headers = self._setup_personal_api_key_policy_orgs(
+            restricted_org_level=restricted_org_level,
+            current_is_restricted=current_is_restricted,
+        )
+
+        response = self.client.get("/api/projects/", headers=headers)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        expected_ids = (
+            {self.project.id, restricted_team.project.id} if includes_restricted_project else {self.project.id}
+        )
+        self.assertEqual({project["id"] for project in response.json()["results"]}, expected_ids)
+
+        org_list_response = self.client.get(f"/api/organizations/{restricted_org.id}/projects/", headers=headers)
+        expected_org_list_status = status.HTTP_200_OK if includes_restricted_project else status.HTTP_403_FORBIDDEN
+        self.assertEqual(org_list_response.status_code, expected_org_list_status, org_list_response.content)
 
     @parameterized.expand(
         [
@@ -210,6 +368,18 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["name"], "Hedgebox")
 
+    def test_create_project_drops_empty_mobile_masking_config(self):
+        self._set_unlimited_projects()
+
+        response = self.client.post(
+            "/api/projects/",
+            {"name": "Hedgebox", "session_recording_masking_config": {"maskAllInputs": True, "mobile": {}}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.json()["session_recording_masking_config"], {"maskAllInputs": True})
+
     def test_cannot_create_project_with_pending_duplicate_name(self):
         self._set_unlimited_projects()
         self.project.is_pending_deletion = True
@@ -312,20 +482,32 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
         )
 
-    def test_project_creation_without_feature(self):
+    @parameterized.expand(
+        [
+            (
+                "cloud",
+                True,
+                "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
+            ),
+            (
+                "self_hosted",
+                False,
+                "Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.",
+            ),
+        ]
+    )
+    def test_project_creation_without_feature(self, _name, cloud, expected_detail):
         # Organization without the ORGANIZATIONS_PROJECTS feature (has 1 project already)
         self.organization.available_product_features = []
         self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        response = self.client.post("/api/projects/", {"name": "New Project"})
+        with self.is_cloud(cloud):
+            response = self.client.post("/api/projects/", {"name": "New Project"})
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-        self.assertEqual(
-            response.json()["detail"],
-            "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects.",
-        )
+        self.assertEqual(response.json()["detail"], expected_detail)
 
     def test_project_creation_with_limited_feature(self):
         # Set project limit to 2
@@ -1463,6 +1645,55 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
 
         self.assertEqual(response.json()["flag_calls_only_in_flag_evaluations"], expected)
 
+    @parameterized.expand(
+        [
+            ("every_project_moved", True, FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY),
+            ("one_project_left_on_the_legacy_table", False, FlagEvaluationsMode.EVENTS),
+        ]
+    )
+    def test_flag_evaluations_mode_of_an_organization_on_the_native_events_table(
+        self, _name, other_project_moved, expected_mode
+    ):
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        listed = [self.team.id, other_team.id] if other_project_moved else [self.team.id]
+
+        with (
+            self.is_cloud(True),
+            override_instance_config("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", ",".join(map(str, listed))),
+        ):
+            response = self.client.get(f"/api/projects/{self.project.id}/")
+
+        self.assertEqual(response.json()["flag_evaluations_mode"], expected_mode)
+
+    @parameterized.expand(
+        [
+            ("events_writes_kept", True, False, FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY),
+            ("events_writes_kept_while_reads_are_forced_to_events", True, True, FlagEvaluationsMode.EVENTS),
+            (
+                "events_writes_stopped_while_reads_are_forced_to_events",
+                False,
+                True,
+                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+            ),
+        ]
+    )
+    def test_flag_evaluations_only_that_keeps_writing_flag_calls_to_events(
+        self, _name, keep_writing, force_events, expected_mode
+    ):
+        OrganizationFeatureFlagsConfig.objects.filter(organization=self.organization).update(
+            flag_evaluations_mode=FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+            keep_writing_flag_calls_to_events=keep_writing,
+        )
+
+        with (
+            self.settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False),
+            override_instance_config("FLAG_EVALUATIONS_READS_FORCE_EVENTS", force_events),
+        ):
+            body = self.client.get(f"/api/projects/{self.project.id}/").json()
+
+        self.assertEqual(body["flag_evaluations_mode"], expected_mode)
+        self.assertEqual(body["flag_calls_only_in_flag_evaluations"], not keep_writing)
+
     def test_retrieve_project_does_not_500_when_broker_unavailable(self):
         # Regression: get_product_intents used to call calculate_product_activation.delay()
         # on every retrieve, which 500s the whole endpoint when the broker is down. It now
@@ -1561,6 +1792,79 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertIn("duplicates", response.json()["detail"])
+
+    def test_customer_analytics_role_default_pins_drop_empty_roles_and_reject_foreign_roles(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        own_role = Role.objects.create(name="Customer success", organization=self.organization)
+        empty_role = Role.objects.create(name="Billing", organization=self.organization)
+        foreign_role = Role.objects.create(
+            name="Customer success", organization=Organization.objects.create(name="Other")
+        )
+        pins = [{"kind": "account_field", "id": "stripe_customer_id"}]
+
+        response = self.client.patch(
+            f"/api/projects/{self.project.id}/",
+            {
+                "customer_analytics_config": {
+                    "role_default_pinned_properties": [
+                        {"role_id": str(own_role.id), "pinned_properties": pins},
+                        {"role_id": str(empty_role.id), "pinned_properties": []},
+                    ]
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(
+            response.json()["customer_analytics_config"]["role_default_pinned_properties"],
+            [{"role_id": str(own_role.id), "pinned_properties": pins}],
+        )
+
+        rejected = self.client.patch(
+            f"/api/projects/{self.project.id}/",
+            {
+                "customer_analytics_config": {
+                    "role_default_pinned_properties": [{"role_id": str(foreign_role.id), "pinned_properties": pins}]
+                }
+            },
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, status.HTTP_400_BAD_REQUEST, rejected.json())
+        self.assertIn("Roles not found", rejected.json()["detail"])
+
+    def test_customer_analytics_role_default_pins_batch_definition_lookups(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        definition_response = self.client.post(
+            f"/api/projects/{self.project.id}/custom_property_definitions/",
+            {"name": "Annual recurring revenue", "display_type": "currency", "is_big_number": True},
+            format="json",
+        )
+        self.assertEqual(definition_response.status_code, status.HTTP_201_CREATED, definition_response.json())
+        pins = [{"kind": "custom_property", "id": definition_response.json()["id"]}]
+        roles = [Role.objects.create(name=f"Role {index}", organization=self.organization) for index in range(3)]
+
+        config = get_or_create_team_extension(self.team, TeamCustomerAnalyticsConfig)
+        with self.assertNumQueries(4):
+            serializer = TeamCustomerAnalyticsConfigSerializer(
+                config,
+                data={"role_default_pinned_properties": [{"role_id": str(roles[0].id), "pinned_properties": pins}]},
+                partial=True,
+            )
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+
+        with self.assertNumQueries(4):
+            serializer = TeamCustomerAnalyticsConfigSerializer(
+                config,
+                data={
+                    "role_default_pinned_properties": [
+                        {"role_id": str(role.id), "pinned_properties": pins} for role in roles
+                    ]
+                },
+                partial=True,
+            )
+            self.assertTrue(serializer.is_valid(), serializer.errors)
 
     def test_project_member_cannot_change_customer_analytics_default_pins(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
