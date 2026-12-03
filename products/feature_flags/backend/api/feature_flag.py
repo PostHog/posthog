@@ -2964,7 +2964,6 @@ class FeatureFlagSerializer(
         if not isinstance(request_data, dict):
             request_data = {}
 
-        validated_data["last_modified_by"] = request.user
         # These are not flag fields, so they never reach the model. They come from the data this serializer validates,
         # not from the request body, because a service caller can pass a request whose body is for another endpoint.
         initial_data = getattr(self, "initial_data", None)
@@ -3003,31 +3002,6 @@ class FeatureFlagSerializer(
             # here keeps the guard reading live state if the annotation ever widens.
             if teams_gating_replay_on_flag(instance, key=instance.key).exists():
                 raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
-
-            # If the flag is linked to any experiment, rename the key to free it up.
-            # Append ID to the key when soft-deleting to prevent key conflicts.
-            # Experiments reference the flag by FK, so referential integrity is preserved.
-            if instance.experiment_set.exists():
-                validated_data["key"] = instance.tombstoned_key()
-
-        if "deleted" in validated_data and validated_data["deleted"] is False:
-            # Restoring a soft-deleted flag — if the key was renamed during
-            # soft-delete, restore the original key. If the original key has
-            # been claimed by another flag, append a numeric suffix.
-            original_key = instance.key_without_tombstone()
-            if original_key != instance.key:
-                candidate = original_key
-                counter = 2
-                while (
-                    FeatureFlag.objects_including_soft_deleted.filter(
-                        key=candidate, team__project_id=self.context["project_id"]
-                    )
-                    .exclude(pk=instance.pk)
-                    .exists()
-                ):
-                    candidate = f"{original_key}-{counter}"
-                    counter += 1
-                validated_data["key"] = candidate
 
         # Check for dependency conflicts when disabling a flag
         if "active" in validated_data and validated_data["active"] is False and instance.active is True:
@@ -3105,6 +3079,19 @@ class FeatureFlagSerializer(
 
                 # Continue with the update
                 validated_data["version"] = locked_version + 1
+                # The server sets these fields after the stale-write check. The check treats a value that differs
+                # from `original_flag` as the client's change, so a server-set value there conflicts with every
+                # change another writer made to the field.
+                validated_data["last_modified_by"] = request.user
+                # A stale save drops `deleted` when it matches `original_flag`. Reading it here keeps an echoed
+                # `deleted: false` from restoring the key of a flag that another writer deleted.
+                deleted = validated_data.get("deleted")
+                # Deleting a flag that an experiment links renames its key, so a new flag can take the key.
+                # Experiments reference the flag by foreign key, so the rename keeps them linked.
+                if deleted is True and not locked_instance.deleted and locked_instance.experiment_set.exists():
+                    validated_data["key"] = locked_instance.tombstoned_key()
+                elif deleted is False and (restored_key := self._restored_key(locked_instance)) is not None:
+                    validated_data["key"] = restored_key
                 # Every read and the save below use the locked row, not the instance loaded
                 # before the lock. `save()` writes every field, so applying this request to the
                 # stale copy would restore whatever another writer changed in the meantime for
@@ -3254,6 +3241,28 @@ class FeatureFlagSerializer(
             context={FLAG_ID_CONTEXT_KEY: locked_instance.id, PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: True},
         )
         return structural.validated_data if structural.is_valid() else stored
+
+    def _restored_key(self, flag: FeatureFlag) -> str | None:
+        """The key to restore a soft-deleted flag with, or None when deleting it kept its key.
+
+        Deleting a flag that an experiment links renames its key. Restoring it brings back the original key, or the
+        original key with a numeric suffix when another flag has claimed it.
+        """
+        original_key = flag.key_without_tombstone()
+        if original_key == flag.key:
+            return None
+        candidate = original_key
+        counter = 2
+        while (
+            FeatureFlag.objects_including_soft_deleted.filter(
+                key=candidate, team__project_id=self.context["project_id"]
+            )
+            .exclude(pk=flag.pk)
+            .exists()
+        ):
+            candidate = f"{original_key}-{counter}"
+            counter += 1
+        return candidate
 
     def _discard_unchanged_stale_fields(self, validated_data: dict, original_flag: dict | None) -> dict:
         if not original_flag:
