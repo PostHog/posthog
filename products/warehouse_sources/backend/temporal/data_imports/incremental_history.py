@@ -6,7 +6,7 @@ Each version starts at the row's incremental field value, and the lane writes ve
 import functools
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import pyarrow as pa
 import deltalake
@@ -149,8 +149,13 @@ def attach_history_lanes(
             tracked_since=datetime.now(UTC),
         ),
     )
-    if is_schema_flag_enabled(schema, HISTORY_LOAD_LOOP_FLAG) and _prepare_history_projection(schema, naming):
-        source_response.projections = [SCD2_PROJECTION] if history_only else [IDENTITY_PROJECTION, SCD2_PROJECTION]
+    # A history-only run keeps its companion job, which guards the history table as the run's own table.
+    if (
+        not history_only
+        and is_schema_flag_enabled(schema, HISTORY_LOAD_LOOP_FLAG)
+        and _prepare_history_projection(schema, naming)
+    ):
+        source_response.projections = [IDENTITY_PROJECTION, SCD2_PROJECTION]
         return
     if history_only:
         source_response.lanes = [history_lane]
@@ -168,10 +173,10 @@ def _prepare_history_projection(schema: ExternalDataSchema, naming: HistoryNamin
         has_queued_batches,
     )
 
-    if naming != HISTORY_NAMING or schema.incremental_field is None:
+    if naming != HISTORY_NAMING:
         return False
     config = schema.sync_type_config or {}
-    wanted = {SCD2_VALID_FROM_COLUMN_KEY: schema.incremental_field}
+    wanted: dict[str, Any] = {SCD2_VALID_FROM_COLUMN_KEY: schema.incremental_field}
     pin_history_naming(wanted, naming)
     if all(config.get(key) == value for key, value in wanted.items()) and ROW_ORDER_COLUMNS_KEY not in config:
         return True

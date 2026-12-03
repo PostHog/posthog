@@ -1194,7 +1194,9 @@ def _promote_loaded_prefixes(
     """
     if not settings.DATA_WAREHOUSE_IMPORT_PREFIX_WATERMARK_ENABLED:
         return
-    if schema.keeps_history and schema.cdc_table_mode == "both":
+    if (schema.keeps_history and schema.cdc_table_mode == "both") or any(
+        SCD2_PROJECTION in signal.projections for signal in signals
+    ):
         # The history table loads apart from these batches, so only the run's completion moves the cursor.
         return
     completed = {signal.run_uuid for signal in finals}

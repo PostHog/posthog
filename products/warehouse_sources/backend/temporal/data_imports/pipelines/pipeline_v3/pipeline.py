@@ -181,7 +181,7 @@ MIN_RESUME_FLUSH_INTERVAL_SECONDS = 5 * 60
 
 
 def _writes_several_tables(response: SourceResponse) -> bool:
-    """Whether one read feeds more than one table: a laned run, or a run that also writes the history table."""
+    """Whether the run spans more than one write per batch: a laned run, or one that stages history to its end."""
     return bool(response.lanes) or SCD2_PROJECTION in (response.projections or ())
 
 
@@ -539,6 +539,10 @@ class PipelineV3(Generic[ResumableData]):
 
     async def _stage_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> int:
         """Write the batch and tell the queue. Returns the rows to count towards usage."""
+        if SCD2_PROJECTION in (self._resource.projections or ()):
+            # The loader stamps the versions, but a batch it can't stamp fails here, where the error disables
+            # the schema instead of retrying the batch.
+            await asyncio.to_thread(self._check_history_batch, pa_table)
         batch_result = await asyncio.to_thread(self._s3_batch_writer.write_batch, pa_table, batch_index)
         self._batch_results.append(batch_result)
 
@@ -655,6 +659,18 @@ class PipelineV3(Generic[ResumableData]):
         except Exception:
             await self._logger.aexception("V3 Pipeline: Failed to record the table rebuild")
 
+    def _check_history_batch(self, pa_table: pa.Table) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (  # noqa: PLC0415
+            stamp_history_versions,
+        )
+
+        stamp_history_versions(
+            pa_table,
+            schema_name=self._schema.name,
+            cursor=normalize_column_name(self._schema.incremental_field or ""),
+            tracked_since=datetime.datetime.now(datetime.UTC),
+        )
+
     def _keeps_table_on_reset(self) -> bool:
         return False
 
@@ -668,7 +684,7 @@ class PipelineV3(Generic[ResumableData]):
         )
 
         history = DeltaTableRef(
-            resource_name=await database_sync_to_async_pool(projected_history_resource_name)(self._schema),
+            resource_name=projected_history_resource_name(self._schema),
             job=self._job,
             logger=self._logger,
         )

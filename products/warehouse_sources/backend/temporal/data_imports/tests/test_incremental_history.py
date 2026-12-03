@@ -161,7 +161,8 @@ class TestAttachHistoryProjection:
     @parameterized.expand(
         [
             ("both", "both", [], False, [IDENTITY_PROJECTION, SCD2_PROJECTION]),
-            ("history_only", "cdc_only", [], False, [SCD2_PROJECTION]),
+            # Its companion job guards the history table as the run's own table until the loader can.
+            ("history_only_keeps_its_companion_job", "cdc_only", [], False, None),
             # The loader reads the settings when it loads a batch, so they wait for the queue to empty.
             ("settings_wait_for_the_queue", "both", [], True, None),
             (
@@ -200,11 +201,11 @@ class TestAttachHistoryProjection:
             _attach(schema, response)
 
         assert response.projections == expected
-        assert response.name == "orders"
         if expected is None:
             assert response.lanes is not None and not recorded
         else:
             assert response.lanes is None
+            assert response.name == "orders"
             assert schema.sync_type_config[SCD2_VALID_FROM_COLUMN_KEY] == "updatedAt"
 
 
