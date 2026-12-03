@@ -371,7 +371,7 @@ export const getMembersInOtherListUrl = (organizationId: string) => {
 }
 
 /**
- * Members of this organization who also belong to at least one other organization. Admins and owners only.
+ * Members of this organization who also belong to at least one other organization. Admins and owners only, on plans with member governance.
  */
 export const membersInOtherList = async (organizationId: string, options?: RequestInit): Promise<UserBasicApi[]> => {
     return apiMutator<UserBasicApi[]>(getMembersInOtherListUrl(organizationId), {

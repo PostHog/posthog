@@ -396,6 +396,7 @@ function InviteInvalid(): JSX.Element {
             ? 'This invite link is invalid or expired'
             : 'This invite link is no longer valid',
         [ErrorCodes.UserAlreadyMember]: "You're already a member",
+        [ErrorCodes.ExclusiveMembership]: "You can't join this organization",
         [ErrorCodes.InvalidRecipient]: "This invite link can't be used",
         [ErrorCodes.Unknown]: "We couldn't validate this invite link",
     }
@@ -425,6 +426,7 @@ function InviteInvalid(): JSX.Element {
                 different email address.
             </>
         ),
+        [ErrorCodes.ExclusiveMembership]: <>{error?.detail}</>,
         [ErrorCodes.InvalidRecipient]: (
             <>
                 {error?.detail}{' '}
