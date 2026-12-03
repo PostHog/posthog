@@ -424,7 +424,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
 
     useUndoShortcut(history, isAbleTo)
     const boardAnnotationSettings = props.dashboard.annotations
-    // A host turns annotations on by wrapping the view in a provider, such as `ProjectAnnotations`; the board adds its settings.
+    // A host turns annotations on by wrapping the view in a provider, such as `AnnotationsProvider`; the board adds its settings.
     const hostAnnotations = useAnnotationsContext()
     const annotationsValue = useMemo(
         () => (hostAnnotations ? { ...hostAnnotations, settings: boardAnnotationSettings ?? {} } : null),

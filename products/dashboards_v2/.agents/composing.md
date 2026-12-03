@@ -6,13 +6,13 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 
 ## The parts a host supplies
 
-| Part                | What it is                                                         | Where it comes from                                                                                |
-| ------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                                                   |
-| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content`                                       |
-| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`                                           |
-| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                                                         |
-| Annotations         | Badges on time-series charts, with add, edit and delete            | Wrap `DashboardView` in `<ProjectAnnotations timezone={…}>` (`annotations/ProjectAnnotations.tsx`) |
+| Part                | What it is                                                         | Where it comes from                                                           |
+| ------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| The document        | A `Dashboard` as JSON (`dashboard/document/dashboardSchema.ts`)    | Your own code, a fixture, a saved board or a URL                              |
+| The panel types     | `PanelType[]`, such as `createChartPanel(...)` and `markdownPanel` | Built in, or your own through `/adding-dashboard-v2-content`                  |
+| The query runner    | A `RunQuery` (`query/queryTypes.ts`) that returns `DataFrame`s     | Your product, passed to `createChartPanel({ runQuery })`                      |
+| State and callbacks | `onEdit`, `activeTabId`, `filters`, `history`                      | Leave out any of them that you do not need                                    |
+| PostHog setup       | The app's chart theme, the project's color themes and annotations  | Wrap the page in `<PostHogBoardProviders>` (`host/PostHogBoardProviders.tsx`) |
 
 Keep `dashboard`, `panels` and `filters` the same between renders, such as module constants or `useMemo` values.
 A new one re-renders every tile.
@@ -276,4 +276,5 @@ Use `setConfig` from the second argument for an entry that changes the chart. It
 ## Charts outside the app theme
 
 Charts take their theme from the nearest quill `ChartThemeProvider`, or else from the quill CSS variables.
-Wrap your page in `ChartThemeProvider` with the app theme (`useChartTheme` from `lib/charts/hooks`) to get the app's tooltip z-index above overlays.
+`PostHogBoardProviders` sets it to the app theme, which puts tooltips above app overlays.
+A page that skips the wrapper wraps itself in `ChartThemeProvider` with `useChartTheme` from `lib/charts/hooks`.

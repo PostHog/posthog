@@ -13,8 +13,8 @@ import { AnnotationScope, type AnnotationType } from '~/types'
 import { QuillAnnotationModal } from 'products/annotations/frontend/components/QuillAnnotationModal'
 import { annotationModalLogic } from 'products/annotations/frontend/logics/annotationModalLogic'
 
-import { type AnnotationActions, AnnotationsContext, type ChartAnnotations } from './annotationsContext'
-import type { ChartAnnotation } from './annotationSettings'
+import { type AnnotationActions, AnnotationsContext, type ChartAnnotations } from '../annotations/annotationsContext'
+import type { ChartAnnotation } from '../annotations/annotationSettings'
 
 // Insight and dashboard annotations belong to v1 objects a board doesn't show.
 const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
@@ -23,10 +23,10 @@ const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
 }
 
 /**
- * Gives the time-series charts inside the project's and organization's annotations, with add, edit and delete through
+ * Gives the time-series charts inside the annotations in `SHOWN_SCOPES`, with add, edit and delete through
  * the annotation modal. PostHog wiring for a host, like `createQueryBatchRunner`; no primitive imports it.
  */
-export function ProjectAnnotations({ timezone, children }: { timezone: string; children: ReactNode }): JSX.Element {
+export function AnnotationsProvider({ timezone, children }: { timezone: string; children: ReactNode }): JSX.Element {
     const { annotations: saved } = useValues(annotationsModel)
     const { deleteAnnotation } = useActions(annotationsModel)
     const { openModalToCreateAnnotation, openModalToEditAnnotation } = useActions(annotationModalLogic)
