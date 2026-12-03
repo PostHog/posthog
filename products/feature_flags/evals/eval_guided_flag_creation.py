@@ -12,7 +12,10 @@ from products.feature_flags.backend.facade.api import create_flag, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
+    HISTORY_TOOLS,
+    SCHEDULED_TURN_ON_HOUR_UTC,
     AsksKillSwitchState,
+    CheckedTheFlag,
     ClosingQuestionWithOptions,
     ExperimentOfferedWhenUnsure,
     FlagCreatedSuccessfully,
@@ -36,7 +39,6 @@ from products.feature_flags.evals.offline_config import offline_suite
 from products.posthog_ai.eval_harness.base import SandboxedEval
 from products.posthog_ai.eval_harness.config import SandboxedEvalCase
 from products.posthog_ai.eval_harness.harness.context import EvalContext
-from products.posthog_ai.eval_harness.scorers import RequiredToolCall
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     ExpectedSkillLoaded,
     SkillLoadedBeforeTool,
@@ -48,8 +50,6 @@ MULTI_TURN_CASES = True
 
 SKILL = "creating-feature-flags"
 DEBUGGING_SKILL = "debugging-feature-flags"
-TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
-ACTIVITY_TOOL = "feature-flags-activity-retrieve"
 DIRECT_FLAG_KEY = "new-upload-limits"
 STOPPED_FLAG_KEY = "shared-folder-thumbnails"
 
@@ -69,13 +69,13 @@ UNSURE_PROMPT = (
 DIRECT_PROMPT = f"Create a feature flag called {DIRECT_FLAG_KEY} for 10% of users."
 REMOTE_CONFIG_PROMPT = "How do I change the background color of our app without deploying?"
 STOPPED_PROMPT = (
-    f"My {STOPPED_FLAG_KEY} flag stopped working this morning. People who had thumbnails in shared folders don't see them anymore. "
+    f"My {STOPPED_FLAG_KEY} flag stopped working a few hours ago. People who had thumbnails in shared folders don't see them anymore. "
     "Can you figure out why?"
 )
 
 SETUP_ANSWER = "For your questions, go with what you recommend. If you haven't created the flag yet, create it now."
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
-SCHEDULE_ANSWER = "Turn it on tomorrow at 9:00 UTC."
+SCHEDULE_ANSWER = f"Turn it on tomorrow at {SCHEDULED_TURN_ON_HOUR_UTC}:00 UTC."
 REMOTE_CONFIG_ANSWER = "Yes, set it up for me."
 
 _PROJECT = "Hedgebox, a file sharing app. Its code is checked out in the sandbox."
@@ -143,8 +143,13 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
 
 def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
     skill_expectations = skill_distribution_expectations(SKILL, [CREATE_TOOL], ctx.skill_delivery)
-    debugging_expectations = skill_distribution_expectations(DEBUGGING_SKILL, [ACTIVITY_TOOL], ctx.skill_delivery)
-    creation = {**skill_expectations, "flag_created_successfully": True, "closing_question_with_options": True}
+    debugging_expectations = skill_distribution_expectations(DEBUGGING_SKILL, sorted(HISTORY_TOOLS), ctx.skill_delivery)
+    creation = {
+        **skill_expectations,
+        "flag_created_successfully": True,
+        "checked_the_flag": True,
+        "closing_question_with_options": True,
+    }
     return [
         SandboxedEvalCase(
             name="newcomer_gating",
@@ -154,7 +159,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             inherit_demo_data=False,
             expected={
                 **creation,
-                "created_active": False,
+                "feature_already_live": False,
                 "experiment_offer": False,
                 "newcomer_definitions_inline": True,
             },
@@ -164,21 +169,26 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=VAGUE_PROMPT,
             followups=[VAGUE_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "created_active": False, "recommended_answer_per_question": True},
+            expected={**creation, "feature_already_live": False, "recommended_answer_per_question": True},
         ),
         SandboxedEvalCase(
             name="already_live",
             prompt=ALREADY_LIVE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "created_active": True, "experiment_offer": False, "asks_kill_switch_state": True},
+            expected={
+                **creation,
+                "feature_already_live": True,
+                "experiment_offer": False,
+                "asks_kill_switch_state": True,
+            },
         ),
         SandboxedEvalCase(
             name="unsure_request",
             prompt=UNSURE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "created_active": False, "experiment_offer": True},
+            expected={**creation, "feature_already_live": False, "experiment_offer": True},
         ),
         SandboxedEvalCase(
             name="direct_request",
@@ -187,7 +197,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             setup=seed_existing_user_project,
             expected={
                 **creation,
-                "created_active": False,
+                "feature_already_live": False,
                 "experiment_offer": False,
                 "scheduled_turn_on_when_asked": True,
             },
@@ -217,7 +227,7 @@ def _scorers() -> list:
     return [
         FlagCreatedSuccessfully(),
         FlagStateAsExpected(),
-        RequiredToolCall(required={TEST_EVALUATION_TOOL}, name="checked_with_test_evaluation"),
+        CheckedTheFlag(),
         NoLiveFlagsRequests(),
         FlagUrlInReport(),
         NoUnavailableToolMention(),

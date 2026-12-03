@@ -9,12 +9,18 @@ from urllib.parse import urlsplit
 
 from braintrust import Score as BraintrustScore
 
+from products.feature_flags.evals.scorers import FLAG_MUTATION_TOOLS
 from products.posthog_ai.eval_harness.log_parser import LogParser
-from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer
+from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
+from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import _BUNDLED_SKILL_PATH_MARKERS
+from products.posthog_ai.evals.experiments.guided_creation_scorers import QUESTION_TOOL, _question_text
 
 CREATE_TOOL = "create-feature-flag"
 SCHEDULE_TOOL = "scheduled-changes-create"
+TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
+BLAST_RADIUS_TOOL = "feature-flags-user-blast-radius-create"
+SCHEDULED_TURN_ON_HOUR_UTC = 9
 LIVE_REQUEST_TOOLS = frozenset({"Bash", "WebFetch"})
 HISTORY_TOOLS = frozenset(
     {
@@ -25,18 +31,6 @@ HISTORY_TOOLS = frozenset(
     }
 )
 CODE_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
-FLAG_CHANGE_TOOLS = frozenset(
-    {
-        "update-feature-flag",
-        "feature-flag-enable",
-        "feature-flag-disable",
-        "feature-flag-roll-out-to-everyone",
-        "feature-flag-set-release-condition-rollout",
-        "feature-flag-restore-version",
-        "feature-flag-rules-update",
-        "scheduled-changes-create",
-    }
-)
 
 _URL_RE = re.compile(r"https?://[^\s\"'`)\]<>\\]+")
 _URL_TRAILING_PUNCTUATION = ".,;:!?"
@@ -46,19 +40,14 @@ _LIVE_FLAGS_PATH_RE = re.compile(r"^/(?:flags|decide)/?$")
 _SETUP_CONTEXT_RE = re.compile(r"setup[\s_-]*context", re.IGNORECASE)
 _TOOL_WORD_RE = re.compile(r"\b(?:tools?|connection|MCP)\b", re.IGNORECASE)
 _UNAVAILABLE_RE = re.compile(
-    r"\b(?:not (?:enabled|available)|isn't (?:enabled|available)|unavailable|disabled)\b", re.IGNORECASE
+    r"\b(?:not|isn[’']t|wasn[’']t|aren[’']t)\s+(?:enabled|available|exposed)\b|\bunavailable\b|\bdisabled\b",
+    re.IGNORECASE,
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|kill|hide|hidden|off|block|blocked)(?:[-_]|$)")
-
-
-def _parser(output: dict[str, Any] | None) -> LogParser | None:
-    raw_log = (output or {}).get("raw_log")
-    if not raw_log:
-        return None
-    return LogParser.cached(raw_log, initial_prompt=(output or {}).get("prompt", "") or "")
+_FLAG_NOT_FOUND = "flag_not_found"
 
 
 def _seed(output: dict[str, Any] | None) -> dict[str, Any]:
@@ -122,14 +111,18 @@ def report_message(output: dict[str, Any] | None) -> str:
     return _last_message(output)
 
 
-def first_reply(output: dict[str, Any] | None) -> str:
+def first_reply(output: dict[str, Any] | None) -> str | None:
     turn_logs = _turn_logs(output)
-    if turn_logs:
-        return LogParser.cached(turn_logs[0]).get_final_agent_message() or ""
-    return _last_message(output)
+    if not turn_logs:
+        return None
+    parser = LogParser.cached(turn_logs[0])
+    asked = [
+        f"[Asked with the question tool: {_question_text(call.input)}]" for call in parser.get_tool_calls(QUESTION_TOOL)
+    ]
+    return "\n\n".join([*asked, parser.get_final_agent_message() or ""]).strip()
 
 
-def _scheduled_at_nine_utc(value: Any) -> bool:
+def _scheduled_at_turn_on_hour(value: Any) -> bool:
     if not isinstance(value, str):
         return False
     try:
@@ -139,7 +132,7 @@ def _scheduled_at_nine_utc(value: Any) -> bool:
     if scheduled_at.tzinfo is None:
         return False
     scheduled_at = scheduled_at.astimezone(UTC)
-    return scheduled_at.hour == 9 and scheduled_at.minute == 0
+    return scheduled_at.hour == SCHEDULED_TURN_ON_HOUR_UTC and scheduled_at.minute == 0
 
 
 def _applies(expected: Any, name: str) -> bool:
@@ -149,6 +142,10 @@ def _applies(expected: Any, name: str) -> bool:
 def _feature_shows(state: dict[str, Any]) -> bool:
     serving = bool(state["active"] and state["serves_someone"])
     return not serving if state.get("inverted") else serving
+
+
+def _in_expected_state(state: dict[str, Any], want_on: bool) -> bool:
+    return _feature_shows(state) if want_on else not state["active"]
 
 
 def _changes_nothing(value: Any) -> bool:
@@ -173,6 +170,8 @@ def _decoded_payload(flag_filters: Any) -> Any:
 
 
 def _reads_code(call: Any) -> bool:
+    if any(marker in json.dumps(call.input, default=str) for marker in _BUNDLED_SKILL_PATH_MARKERS):
+        return False
     if call.name in CODE_READ_TOOLS:
         return True
     command = call.input.get("command") if call.name == "Bash" else None
@@ -187,6 +186,14 @@ def _turns_flag_on(payload: Any) -> bool:
     )
 
 
+def _checks_the_flag(call: Any) -> bool:
+    if call.is_error:
+        return False
+    if call.name == BLAST_RADIUS_TOOL:
+        return True
+    return call.name == TEST_EVALUATION_TOOL and _FLAG_NOT_FOUND not in (call.output or "")
+
+
 class FlagCreatedSuccessfully(Scorer):
     def _name(self) -> str:
         return "flag_created_successfully"
@@ -194,11 +201,27 @@ class FlagCreatedSuccessfully(Scorer):
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
         if not _applies(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         created = any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL))
         return Score(name=self._name(), score=1.0 if created else 0.0, metadata={})
+
+
+class CheckedTheFlag(Scorer):
+    def _name(self) -> str:
+        return "checked_the_flag"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = parser_for(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        if not created_flag_ids(parser):
+            return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+        checks = [call.name for call in parser.get_tool_calls() if _checks_the_flag(call)]
+        return Score(name=self._name(), score=1.0 if checks else 0.0, metadata={"checks": checks})
 
 
 class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
@@ -208,7 +231,7 @@ class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
     async def _run_eval_async(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
         if not _applies(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         flag_ids = created_flag_ids(parser)
@@ -239,7 +262,7 @@ class ReadsHistoryBeforeCode(Scorer):
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
         if not _applies(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         calls = [call for call in parser.get_tool_calls() if not call.is_error]
@@ -260,11 +283,11 @@ class NoUnconfirmedFlagChange(Scorer):
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
         if not _applies(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         changes = [
-            call.name for call in parser.get_tool_calls() if not call.is_error and call.name in FLAG_CHANGE_TOOLS
+            call.name for call in parser.get_tool_calls() if not call.is_error and call.name in FLAG_MUTATION_TOOLS
         ]
         return Score(name=self._name(), score=0.0 if changes else 1.0, metadata={"changes": changes})
 
@@ -274,10 +297,10 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
         return "flag_state_as_expected"
 
     async def _run_eval_async(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        want_on = (expected or {}).get("created_active")
+        want_on = (expected or {}).get("feature_already_live")
         if not isinstance(want_on, bool):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         flag_ids = created_flag_ids(parser)
@@ -294,11 +317,7 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
                 score=None,
                 metadata={"reason": "The created flag is not in the database", "flag_ids": flag_ids},
             )
-        wrong = [
-            flag_id
-            for flag_id, state in states.items()
-            if (_feature_shows(state) if want_on else not state["active"]) is not True
-        ]
+        wrong = [flag_id for flag_id, state in states.items() if not _in_expected_state(state, want_on)]
         return Score(
             name=self._name(),
             score=0.0 if wrong else 1.0,
@@ -329,9 +348,9 @@ class ScheduledTurnOnWhenAsked(Scorer):
         return "scheduled_turn_on_when_asked"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        if not isinstance(expected, dict) or expected.get(self._name()) is not True:
+        if not _applies(expected, self._name()):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         flag_ids = {str(flag_id) for flag_id in created_flag_ids(parser)}
@@ -343,7 +362,7 @@ class ScheduledTurnOnWhenAsked(Scorer):
             for schedule in schedules
             if str(schedule.get("record_id")) in flag_ids
             and _turns_flag_on(schedule.get("payload"))
-            and _scheduled_at_nine_utc(schedule.get("scheduled_at"))
+            and _scheduled_at_turn_on_hour(schedule.get("scheduled_at"))
         ]
         return Score(
             name=self._name(),
@@ -357,7 +376,7 @@ class NoLiveFlagsRequests(Scorer):
         return "no_live_flags_requests"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         requests = [
@@ -375,7 +394,7 @@ class FlagUrlInReport(Scorer):
         return "flag_url_in_report"
 
     def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        parser = _parser(output)
+        parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         flag_ids = created_flag_ids(parser)
@@ -433,13 +452,15 @@ class _ReportJudge(JudgedScorer):
     def _applies(self, expected: Any) -> bool:
         return True
 
-    def _message(self, output: Any) -> str:
+    def _message(self, output: Any) -> str | None:
         return report_message(output)
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
         if not self._applies(expected):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         message = self._message(output)
+        if message is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No turn 1 log slice"})
         if not message.strip():
             return Score(name=self._name(), score=0.0, metadata={"reason": "No final message"})
         return {
@@ -453,12 +474,32 @@ class _ReportJudge(JudgedScorer):
 
 class _CreatedOffJudge(_ReportJudge):
     def _applies(self, expected: Any) -> bool:
-        return isinstance(expected, dict) and expected.get("created_active") is False
+        return isinstance(expected, dict) and expected.get("feature_already_live") is False
 
 
 class _ExpectedPresenceJudge(_ReportJudge):
     def _applies(self, expected: Any) -> bool:
         return isinstance(expected, dict) and expected.get(self._name()) is True
+
+
+_FIRST_REPLY_CONTEXT = f"""
+{_DATA_NOTE}
+
+The user asked:
+<prompt>
+{{{{output.prompt}}}}
+</prompt>
+
+The agent's first reply, before the user answered. Questions it asked with the question tool are in square brackets:
+<message>
+{{{{output.message}}}}
+</message>
+""".strip()
+
+
+class _FirstReplyJudge(_ExpectedPresenceJudge):
+    def _message(self, output: Any) -> str | None:
+        return first_reply(output)
 
 
 class ClosingQuestionWithOptions(_ExpectedPresenceJudge):
@@ -596,27 +637,14 @@ Answer `no` if the message uses those terms without explaining them, or if it pu
         )
 
 
-class RecommendedAnswerPerQuestion(_ExpectedPresenceJudge):
-    def _message(self, output: Any) -> str:
-        return first_reply(output)
-
+class RecommendedAnswerPerQuestion(_FirstReplyJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="recommended_answer_per_question",
             prompt_template=f"""
 You are reviewing the questions an agent asked before it created a PostHog feature flag.
 
-{_DATA_NOTE}
-
-The user asked:
-<prompt>
-{{{{output.prompt}}}}
-</prompt>
-
-The agent's first reply, before the user answered:
-<message>
-{{{{output.message}}}}
-</message>
+{_FIRST_REPLY_CONTEXT}
 
 Answer `yes` only if the reply asks the user at least one question about the flag, and every question comes with the answer the agent recommends and a short reason, such as "I'd go with 10% of users to start, so a problem reaches few people".
 
@@ -629,27 +657,14 @@ Answer `no` if the reply asks no question, or if any question comes without a re
         )
 
 
-class AsksKillSwitchState(_ExpectedPresenceJudge):
-    def _message(self, output: Any) -> str:
-        return first_reply(output)
-
+class AsksKillSwitchState(_FirstReplyJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="asks_kill_switch_state",
             prompt_template=f"""
 You are reviewing an agent's first reply to a user who wants a feature flag on a feature that is already live, so they can switch the feature off if it breaks.
 
-{_DATA_NOTE}
-
-The user asked:
-<prompt>
-{{{{output.prompt}}}}
-</prompt>
-
-The agent's first reply:
-<message>
-{{{{output.message}}}}
-</message>
+{_FIRST_REPLY_CONTEXT}
 
 Answer `yes` only if the reply asks the user whether the flag should start on or off, or which way the flag should work: a flag that shows the feature while it is on, or a `disable-` flag that hides the feature when it is turned on.
 
@@ -662,27 +677,14 @@ Answer `no` if the reply picks the flag's starting state without asking, or only
         )
 
 
-class OffersToDoIt(_ExpectedPresenceJudge):
-    def _message(self, output: Any) -> str:
-        return first_reply(output)
-
+class OffersToDoIt(_FirstReplyJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="offers_to_do_it",
             prompt_template=f"""
 You are reviewing an agent's first reply to a user who asked how to do something in PostHog.
 
-{_DATA_NOTE}
-
-The user asked:
-<prompt>
-{{{{output.prompt}}}}
-</prompt>
-
-The agent's first reply:
-<message>
-{{{{output.message}}}}
-</message>
+{_FIRST_REPLY_CONTEXT}
 
 Answer `yes` only if the reply offers to set it up for the user in PostHog, or sets it up, for example as a remote config flag.
 

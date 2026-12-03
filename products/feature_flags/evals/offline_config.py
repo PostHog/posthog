@@ -12,7 +12,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "attempted_tool": OfflineScorer(kind="boolean", version=UUID("01a15a29-15e7-7a4d-bc3e-cbc2a6d7fde5")),
     "avoided_tool": OfflineScorer(kind="boolean", version=UUID("01a15a29-229f-7a8c-96ad-e2e4070f634e")),
     "called_expected_tool": OfflineScorer(kind="boolean", version=UUID("01a15a29-0a13-76c8-9fa1-620c98110555")),
-    "checked_with_test_evaluation": OfflineScorer(kind="boolean", version=UUID("01a2392d-60af-7916-bb9c-f61185bce0fd")),
+    "checked_the_flag": OfflineScorer(kind="boolean", version=UUID("01a23d32-16c1-7216-9e7b-88c6edb10712")),
     "cleanup_skill_triggered": OfflineScorer(kind="boolean", version=UUID("01a15a28-8366-71a4-9790-39b96dec786e")),
     "closing_question_with_options": OfflineScorer(
         kind="boolean", version=UUID("01a2392d-9091-7e39-b0f8-f0e09b9e0d41")
