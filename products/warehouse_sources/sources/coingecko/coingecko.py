@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.coingecko.settings import (
     MAX_EXCHANGES,
     MINIMUM_START_DATE,
     OHLC_ENDPOINT,
+    SUPPLY_BREAKDOWN_ENDPOINT,
     SUPPORTED_VS_CURRENCIES_ENDPOINT,
     TICKERS_ENDPOINT,
     CoinGeckoEndpointConfig,
@@ -36,6 +37,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     create_auth,
     create_response_hooks,
+    lift_nested,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -78,6 +80,13 @@ _MARKET_CHART_SERIES = {"prices": "price", "market_caps": "market_cap", "total_v
 _GLOBAL_CHART_SERIES = {"market_cap": "market_cap", "volume": "volume"}
 
 _OHLC_COLUMNS = ("open", "high", "low", "close")
+
+# CoinGecko has a supply breakdown for only some coins (its /coins/{id} `has_supply_breakdown` flag),
+# so a configured coin without one is skipped rather than failing the whole table.
+_SNAPSHOT_RESPONSE_ACTIONS: list[ResponseAction] = [
+    *_RATE_LIMIT_RESPONSE_ACTIONS,
+    {"status_code": 404, "action": "ignore"},
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -263,6 +272,12 @@ def _exchange_ticker_row(row: dict[str, Any], exchange_id: str) -> dict[str, Any
     return {**row, "exchange_id": exchange_id}
 
 
+def _supply_breakdown_row(body: dict[str, Any], coin_id: str) -> dict[str, Any]:
+    """Lift the ``supply_data`` totals into columns. The wallet list stays one column, because a coin
+    has any number of non-circulating wallets."""
+    return {**lift_nested(body, "supply_data"), "coin_id": coin_id}
+
+
 def _single_object_body(page: list[Any], expected: str) -> dict[str, Any]:
     """These endpoints answer with a single object, which the client hands over as a one-item page.
     Anything else is a changed response shape rather than a row."""
@@ -387,6 +402,11 @@ _CHART_ROW_BUILDERS: dict[str, Callable[[list[Any], str], list[dict[str, Any]]]]
     EXCHANGE_VOLUME_CHART_ENDPOINT: _exchange_volume_rows,
 }
 
+# Per-coin endpoints that answer with one object per coin, keyed to the builder that turns it into a row.
+_SNAPSHOT_ROW_BUILDERS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
+    SUPPLY_BREAKDOWN_ENDPOINT: _supply_breakdown_row,
+}
+
 _TICKER_ROW_BUILDERS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
     TICKERS_ENDPOINT: _ticker_row,
     EXCHANGE_TICKERS_ENDPOINT: _exchange_ticker_row,
@@ -441,6 +461,27 @@ def _ticker_pages(
             initial_paginator_state=initial_paginator_state,
         ):
             yield [build_row(row, parent_id) for row in page]
+
+
+def _snapshot_pages(
+    client: RESTClient,
+    config: CoinGeckoEndpointConfig,
+    parent_ids: list[str],
+    resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    hooks = create_response_hooks(_SNAPSHOT_RESPONSE_ACTIONS, resource_name=config.name)
+    build_row = _SNAPSHOT_ROW_BUILDERS[config.name]
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    start_index = resume.coin_index if resume is not None else 0
+
+    for index in range(start_index, len(parent_ids)):
+        parent_id = parent_ids[index]
+        page = _fetch_single_page(client, config.path.format(id=parent_id), dict(config.extra_params), None, hooks)
+        resumable_source_manager.save_state(CoinGeckoResumeConfig(coin_index=index + 1))
+        if not page:
+            resumable_source_manager.safe_point()
+            continue
+        yield [build_row(_single_object_body(page, f"a {config.name} object"), parent_id)]
 
 
 def _fetch_single_page(
@@ -546,6 +587,21 @@ def _fan_out_source(
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     client = _rest_client(plan, api_key)
+
+    if config.name in _SNAPSHOT_ROW_BUILDERS:
+        return SourceResponse(
+            name=config.name,
+            items=lambda: _snapshot_pages(
+                client=client,
+                config=config,
+                parent_ids=_ids_for_fanout(config, coin_ids, exchange_ids, logger),
+                resumable_source_manager=resumable_source_manager,
+            ),
+            primary_keys=config.primary_keys,
+            # A point-in-time snapshot carries no stable created_at to partition on.
+            partition_count=None,
+            partition_size=None,
+        )
 
     if config.date_field is None:
         return SourceResponse(
