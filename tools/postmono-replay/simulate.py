@@ -32,12 +32,15 @@ Each case is built by oracle.py on a scratch worktree, so both planners see the 
 evidence, for every stage and both full-pass values. A case names two commits: `source.base` is the commit the tree
 was built from, and `source.master` is its merge-base with origin/master, so a reader can check out where the base
 left master. The replay then compares them. A case that misses an old item or breaks the safety floor is written to
---failures as a permanent replay case. Every extra item is listed with the obligation that made PostMono run it.
+--failures as a permanent replay case. Those cases go to postmono/oracle/ in the private PostHog/devex-ci-corpus
+repo, not to this one. Every extra item is listed with the obligation that made PostMono run it.
 
 Run it with the repo's dependencies installed (node_modules for turbo, js-yaml and picomatch) and uv on PATH:
 
-    uv run --no-project tools/postmono-replay/simulate.py targeted --workdir ~/.cache/postmono-sim --sample 20
-    uv run --no-project tools/postmono-replay/simulate.py mixed --workdir ~/.cache/postmono-sim --seed 1 --budget 200
+    uv run --no-project tools/postmono-replay/simulate.py targeted --workdir ~/.cache/postmono-sim --sample 20 \
+        --failures ../devex-ci-corpus/postmono/oracle
+    uv run --no-project tools/postmono-replay/simulate.py mixed --workdir ~/.cache/postmono-sim --seed 1 --budget 200 \
+        --failures ../devex-ci-corpus/postmono/oracle
 
 Shards (`--shard k/n`) need a --workdir each, since each holds its own scratch worktree (about 1.5 GB). The full
 gate run, on a machine with cores to spare such as a devbox, from the repo root:
@@ -46,7 +49,7 @@ gate run, on a machine with cores to spare such as a devbox, from the repo root:
     for k in $(seq 0 15); do
       w=~/.cache/postmono-sim/$k
       uv run --no-project tools/postmono-replay/simulate.py mixed --seed 1 --budget 10000 --shard $k/16 \\
-        --workdir $w --report $w.jsonl > $w.out 2>&1 &
+        --workdir $w --report $w.jsonl --failures ../devex-ci-corpus/postmono/oracle > $w.out 2>&1 &
     done; wait
 
 The targeted set runs the same way with `targeted` and no --seed or --budget.
@@ -78,7 +81,6 @@ from oracle import (
 from record import GRAPH_SCRIPT, run
 from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
 
-DEFAULT_FAILURES = Path(__file__).resolve().parent / "cases" / "oracle"
 SIM_NAME = "postmono_sim_added"
 REPO_PACKAGES = ("products.", "posthog.", "ee.", "common.")
 PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
@@ -1560,7 +1562,12 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workdir", type=Path, required=True, help="holds the scratch worktree and caches")
     parser.add_argument("--base", default="HEAD", help="the commit every diff starts from (default: HEAD)")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "postmono.toml", help="the policy file")
-    parser.add_argument("--failures", type=Path, default=DEFAULT_FAILURES, help="where failing cases are written")
+    parser.add_argument(
+        "--failures",
+        type=Path,
+        required=True,
+        help="where failing cases are written, such as postmono/oracle/ in a devex-ci-corpus checkout",
+    )
     parser.add_argument("--report", type=Path, help="write every diff's spec and outcome as JSON lines")
     parser.add_argument("--shard", default="0/1", help="k/n: run every n-th diff starting at k")
     parser.add_argument("--seed", type=int, default=0, help="the seed for --sample and for generated diffs")

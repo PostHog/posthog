@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from replay import Case
+from replay import Case, load_cases
 from snapshots import GRAPH_FILE, CaseGraph, GraphSnapshots, SnapshotError
 
 CASES = Path(__file__).parent.parent / "cases"
@@ -68,3 +68,17 @@ def test_a_snapshot_reference_that_names_no_snapshot_file_is_refused(
         snapshot = digest
     with pytest.raises(SnapshotError, match=message):
         GraphSnapshots(snapshots).expand({"snapshot": snapshot, "watched": {}})
+
+
+def test_cases_outside_the_repo_read_the_snapshots_beside_their_folder(tmp_path: Path) -> None:
+    graph = inline_graph()
+    unit = next(iter(graph["units"]))
+    graph["units"][unit]["isolated"] ^= True
+    data = Case(CASES / "isolated_contract_queue.json").data
+    data = CaseGraph(GraphSnapshots(tmp_path / "snapshots")).packed(
+        {**data, "evidence": {**data["evidence"], GRAPH_FILE: graph}}
+    )
+    (tmp_path / "oracle").mkdir()
+    (tmp_path / "oracle" / "case.json").write_text(json.dumps(data))
+    [case] = load_cases([tmp_path / "oracle"])
+    assert case.data["evidence"][GRAPH_FILE] == graph

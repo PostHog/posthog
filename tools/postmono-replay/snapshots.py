@@ -19,9 +19,13 @@ A generated case's `source.base` is public master plus the PostMono tooling, and
 commit, so every case points at a commit in public history.
 
 Recorded cases keep their evidence inline. A case written by oracle.py, simulate.py or record.py embeds the graph too;
-pack it before it goes into the repo:
+pack a generated one into the snapshots folder beside its case folder before it is committed, which for the corpus
+repo is:
 
-    uv run --no-project tools/postmono-replay/snapshots.py pack tools/postmono-replay/cases/oracle/new_case.json
+    uv run --no-project tools/postmono-replay/snapshots.py pack --snapshots ../devex-ci-corpus/postmono/snapshots \
+        ../devex-ci-corpus/postmono/oracle/new_case.json
+
+replay.py reads a case folder's snapshots from the `snapshots/` folder beside it, so both must stay siblings.
 """
 
 import re
@@ -148,9 +152,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     pack = commands.add_parser("pack", help="move the graph evidence of each case file into a snapshot, in place")
+    pack.add_argument(
+        "--snapshots",
+        type=Path,
+        default=SNAPSHOT_DIR,
+        help="where the snapshots are written (default: this tool's snapshots/, for the hand-written cases)",
+    )
     pack.add_argument("cases", nargs="+", type=Path)
     args = parser.parse_args()
-    graph = CaseGraph()
+    graph = CaseGraph(GraphSnapshots(args.snapshots))
     for path in args.cases:
         data = json.loads(path.read_text())
         packed = graph.packed(data)

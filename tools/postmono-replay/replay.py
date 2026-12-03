@@ -33,12 +33,14 @@ it did not, `generated` cases from running turbo-discover.js on a generated diff
 are written by hand from reading turbo-discover.js. Only `original` cases come from real CI runs; `generated` cases
 compare every stage and both full-pass values, and `simulated` ones show rule coverage only.
 
-The repo keeps the generated cases in cases/oracle/ and the hand-written ones in cases/, with their shared graph
-evidence in snapshots (snapshots.py).
-The recorded CI runs (`original` and `rebuilt`) are kept outside the repo, so the full gate names both directories:
+The repo keeps only the hand-written cases, in cases/. The generated and recorded cases live in the private
+PostHog/devex-ci-corpus repo, under postmono/oracle/ and postmono/recorded/. A case's graph snapshot (snapshots.py)
+is read from the `snapshots/` folder beside its --cases folder, or from this tool's snapshots/ when there is none
+there. The full gate, with that repo cloned beside this one:
 
     uv run --no-project tools/postmono-replay/replay.py --config postmono.toml \
-        --cases tools/postmono-replay/cases --cases <recorded runs>
+        --cases tools/postmono-replay/cases \
+        --cases ../devex-ci-corpus/postmono/oracle --cases ../devex-ci-corpus/postmono/recorded
 """
 
 import sys
@@ -54,7 +56,7 @@ from typing import Any
 
 from case_paths import is_plain_name, is_repo_path
 from floor import SafetyFloor
-from snapshots import CaseGraph
+from snapshots import CaseGraph, GraphSnapshots
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CANDIDATE = [sys.executable, str(REPO_ROOT / "tools" / "postmono" / "run.py")]
@@ -145,9 +147,9 @@ class ExtraReason:
 
 
 class Case:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, snapshots: GraphSnapshots | None = None) -> None:
         self.path = path
-        self.data = CaseGraph().expanded(json.loads(path.read_text()), path.name)
+        self.data = CaseGraph(snapshots).expanded(json.loads(path.read_text()), path.name)
         self.id = self.data.get("id", path.stem)
         self.tier = self.data.get("tier", "")
         if self.tier not in TIERS:
@@ -416,13 +418,24 @@ class ReportPrinter:
         return lines
 
 
+def snapshots_beside(directory: Path) -> GraphSnapshots:
+    """The snapshots of the cases in `directory`: the `snapshots/` folder beside it, so a corpus checkout carries its
+    own, or this tool's snapshots/ when there is none."""
+    beside = directory.parent / "snapshots"
+    return GraphSnapshots(beside) if beside.is_dir() else GraphSnapshots()
+
+
 def load_cases(directories: list[Path]) -> list[Case]:
     """Every case file under the given directories. A directory that does not exist fails the run."""
     missing = [str(directory) for directory in directories if not directory.is_dir()]
     if missing:
         sys.stdout.write(f"FAILED: no case directory at {', '.join(missing)}\n")
         sys.exit(1)
-    return [Case(path) for directory in directories for path in sorted(directory.rglob("*.json"))]
+    cases = []
+    for directory in directories:
+        snapshots = snapshots_beside(directory)
+        cases.extend(Case(path, snapshots) for path in sorted(directory.rglob("*.json")))
+    return cases
 
 
 def main() -> None:
@@ -433,7 +446,7 @@ def main() -> None:
         type=Path,
         action="append",
         required=True,
-        help="a directory of case JSON files, searched recursively; repeat it to add the recorded runs",
+        help="a directory of case JSON files, searched recursively; repeat it to add the corpus folders",
     )
     parser.add_argument("--out", type=Path, help="write the full report as JSON")
     parser.add_argument("--candidate", nargs="+", help="the planner command (default: tools/postmono/run.py)")
