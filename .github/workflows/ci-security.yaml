@@ -936,7 +936,10 @@ jobs:
             - semgrep-desktop
         name: Semgrep Checks Pass
         # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
-        runs-on: depot-ubuntu-24.04
+        # Fork pull requests keep GitHub-hosted: the fork author controls the workflow's
+        # step script, and Depot injects cache credentials ambiently, so a step added on a
+        # fork could use them. See "Runners" in /authoring-ci-workflows.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

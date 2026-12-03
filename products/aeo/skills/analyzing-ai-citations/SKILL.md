@@ -2,7 +2,7 @@
 name: analyzing-ai-citations
 metadata:
   audience: customer
-  feature_flag: aeo-citation-tracking
+  feature_flag: web-analytics-content-autopilot
 description: >
   Answer AI citation and answer engine optimization (AEO) questions in PostHog: whether
   AI answer engines (ChatGPT, Claude, and an Exa retrieval baseline) cite the project's
@@ -45,9 +45,9 @@ papercuts that make the first query fail.
 
 ## Before you start
 
-- **The feature is flag-gated.** Every `aeo-prompts-*` tool and the API behind it require the
-  `web-analytics-content-autopilot` feature flag for the user. A 403 with the code
-  `feature_flag_required` means the flag is off, not a scope problem.
+- **Access is limited.** AI visibility is not available to every user yet. A 403 with the code
+  `feature_flag_required` from an `aeo-prompts-*` tool or its API means the user does not have
+  access, not a scope problem.
 - **Scopes.** Reads (`list`, `get`, `topics`, `checks`, `stats`, `versions`) need
   `web_analytics:read`; writes (`update`, `archive`, `import`) need `web_analytics:write`.
   A missing scope surfaces as `Missing PostHog API scope: 'web_analytics:read'` (the API says

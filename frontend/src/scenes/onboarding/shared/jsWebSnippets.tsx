@@ -1,8 +1,11 @@
-import { JSEventCapture, JSHtmlSnippet, JSInitSnippet } from '@posthog/shared-onboarding/product-analytics'
+import {
+    JSEventCapture,
+    JSHtmlSnippet,
+    JSInitSnippet,
+    SDK_DEFAULTS_DATE,
+} from '@posthog/shared-onboarding/product-analytics'
 
 import { useJsSnippetConfig } from 'lib/components/JSSnippet'
-
-import { SDK_DEFAULTS_DATE } from '~/loadPostHogJS'
 
 // In-app wrappers that inject Kea store values into the shared docs snippet components
 export const InAppJSHtmlSnippet = (): JSX.Element => {

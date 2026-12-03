@@ -113,32 +113,8 @@ class TestAuthorizeView:
             response = client.get(f"/complete/slack-link/start/?state={token}")
         self._assert_settings_redirect_error(response, "flag_off")
 
-    def test_flag_on_redirects_to_slack_oidc_authorize(self, logged_in_client, workspace_integration):
-        client, _ = logged_in_client
-        token = InviteToken(
-            slack_user_id=SLACK_USER_ID,
-            slack_team_id=SLACK_TEAM_ID,
-            posthog_team_id=workspace_integration.team_id,
-            channel="C001",
-            thread_ts="1.2",
-        ).encode()
-        with (
-            patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
-            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
-        ):
-            response = client.get(f"/complete/slack-link/start/?state={token}")
-        assert response.status_code == 302
-        location = response["Location"]
-        # The whole point: the OIDC authorize endpoint with the openid scope
-        # set — the legacy `/oauth/v2/authorize` + `user_scope=identity.*`
-        # shape is rejected by Slack Marketplace review.
-        assert location.startswith("https://slack.com/openid/connect/authorize?")
-        assert "scope=openid+email+profile" in location
-        assert "response_type=code" in location
-        assert "user_scope" not in location
-
     @pytest.mark.parametrize("slack_mcp", [True, False])
-    def test_search_scopes_flag_asks_for_user_scopes_on_the_invite_workspace(
+    def test_the_link_asks_for_user_scopes_on_the_invite_workspace(
         self, slack_mcp: bool, logged_in_client, workspace_integration
     ):
         client, _ = logged_in_client
@@ -147,17 +123,10 @@ class TestAuthorizeView:
         ).encode()
         with (
             patch("products.slack_app.backend.views.slack_user_link.is_slack_app_oauth_enabled", return_value=True),
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_link_search_scopes_enabled",
-                return_value=True,
-            ),
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_slack_mcp_enabled",
-                return_value=slack_mcp,
-            ),
+            # The team has the Slack MCP available, or not.
             patch(
                 "products.slack_app.backend.views.slack_user_link.slack_mcp_user_scopes",
-                return_value=("channels:history", "search:read.public"),
+                return_value=("channels:history", "search:read.public") if slack_mcp else (),
             ),
             override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
@@ -290,17 +259,17 @@ class TestCallbackView:
         self._assert_settings_redirect_error(response, "access_denied")
 
     @pytest.mark.parametrize(
-        "search_scopes, slack_mcp, project_access",
+        "search_scopes, project_access",
         [
-            (False, True, True),
-            (True, True, True),
-            (True, False, True),
+            # A link started before every link asked for the search scopes.
+            (False, True),
+            (True, True),
             # An organization member who cannot reach the invite's project gets the link and no installation in it.
-            (True, True, False),
+            (True, False),
         ],
     )
     def test_happy_path_creates_link_and_redirects_to_settings(
-        self, search_scopes: bool, slack_mcp: bool, project_access: bool, logged_in_client, workspace_integration
+        self, search_scopes: bool, project_access: bool, logged_in_client, workspace_integration
     ):
         client, user = logged_in_client
         state = self._state_for(user, workspace_integration.team_id, search_scopes=search_scopes)
@@ -329,10 +298,6 @@ class TestCallbackView:
                 "products.slack_app.backend.views.slack_user_link.connect_slack_mcp_from_slack_link",
                 return_value=True,
             ) as connect_slack_mcp,
-            patch(
-                "products.slack_app.backend.views.slack_user_link.is_slack_app_slack_mcp_enabled",
-                return_value=slack_mcp,
-            ),
             patch("posthog.models.integration.slack.WebClient"),
             patch("products.slack_app.backend.analytics.ph_background_capture") as mock_ph,
             patch("products.slack_app.backend.views.slack_user_link.request_onboarding") as mock_refresh_card,
@@ -345,7 +310,7 @@ class TestCallbackView:
         self._assert_settings_redirect_success(response)
         assert exchange.call_args.kwargs["search_scopes"] is search_scopes
         assert [call[0] for call in calls.mock_calls][-1] == "start_work_focus"
-        assert connect_slack_mcp.called is (search_scopes and slack_mcp and project_access)
+        assert connect_slack_mcp.called is (search_scopes and project_access)
         assert mock_refresh_card.call_args.args[1] == SLACK_USER_ID
         mock_ph.return_value.alias.assert_called_once_with(
             previous_id=user.distinct_id, distinct_id=f"slack:{SLACK_TEAM_ID}:{SLACK_USER_ID}"
