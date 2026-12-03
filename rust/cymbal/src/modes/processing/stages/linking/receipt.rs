@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{error::UnhandledError, types::operator::TeamId};
 
 // The sweep's inactivity cutoff must allow for the full interval between writes.
-pub(crate) const RECEIPT_INTERVAL: Duration = Duration::from_secs(3600);
+pub(crate) const RECEIPT_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 type ReceiptKey = (TeamId, Uuid);
 
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(writer.await.unwrap(), Some(42));
         assert_eq!(waiter.await.unwrap(), None);
         assert!(cache.contains(key).await);
-        assert_eq!(cache.ttl, Duration::from_secs(3600));
+        assert_eq!(cache.ttl, Duration::from_secs(12 * 60 * 60));
         assert_eq!(cache.entries.policy().time_to_idle(), None);
     }
 
@@ -135,14 +135,15 @@ mod tests {
         let cache = IssueReceiptCache::new(10);
         let key = (1, Uuid::nil());
         let checked_since = Instant::now() - Duration::from_secs(60);
+        let interval_ms = RECEIPT_INTERVAL.as_millis() as i64;
         assert!(
             !cache
-                .remember(key, cache.deadline(checked_since, 3_550_000))
+                .remember(key, cache.deadline(checked_since, interval_ms - 50_000))
                 .await
         );
         assert!(
             cache
-                .remember(key, cache.deadline(checked_since, 3_500_000))
+                .remember(key, cache.deadline(checked_since, interval_ms - 100_000))
                 .await
         );
     }

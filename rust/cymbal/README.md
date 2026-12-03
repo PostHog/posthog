@@ -135,7 +135,7 @@ Shadow mode measures every `/process` call, so slow overflow-lane batches count 
 
 ## Issue receipts (processing mode)
 
-Set `CYMBAL_ISSUE_RECEIPTS_ENABLED=true` to track the last received exception for every project handled by the worker. The switch defaults to `false` for rollout. Postgres limits receipt writes to once per issue per hour across workers.
+Set `CYMBAL_ISSUE_RECEIPTS_ENABLED=true` to track the last received exception for every project handled by the worker. The switch defaults to `false` for rollout. Postgres limits receipt writes to once per issue every 12 hours across workers.
 
 Enable receipts on every processing worker before enabling `error-tracking-auto-resolve`. Watch receipt writes and connection wait during rollout. If you need to turn receipts off, disable auto-resolve and let any running sweep finish first.
 
