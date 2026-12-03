@@ -10,6 +10,8 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade import api
 from products.data_modeling.backend.facade.contracts import SavedQueryDefinition, UpstreamTableRef
 from products.data_modeling.backend.logic.saved_query_reads import POSTHOG_TABLE_ORIGIN
@@ -53,7 +55,7 @@ class TestSavedQueryReads(BaseTest):
         DataWarehouseSavedQuery.objects.create(team=self.team, name="deleted", deleted=True, created_by=member)
         other_team = Team.objects.create(organization=self.organization, name="other")
         DataWarehouseSavedQuery.objects.create(team=other_team, name="other", created_by=member)
-        for saved_query, level in [(readable, "viewer"), (editable, "editor")]:
+        for saved_query, level in [(readable, "viewer"), (editable, "editor"), (ungranted, "none")]:
             AccessControl.objects.create(
                 team=self.team,
                 resource="warehouse_view",
@@ -63,8 +65,14 @@ class TestSavedQueryReads(BaseTest):
             )
 
         access = UserAccessControl(member, team=self.team)
+        subject = Subject(user_id=member.id)
+        action = Action.VIEW if required_level == "viewer" else Action.EDIT
         expected = frozenset({editable.id, owned.id} | ({readable.id} if required_level == "viewer" else set()))
         assert api.allowed_saved_query_ids(self.team.id, access, required_level=required_level) == expected
+        assert api.allowed_saved_query_ids_for(self.team.id, subject, action=action) == expected
+        assert api.allowed_saved_query_ids_for(
+            self.team.id, subject, action=action, ids=[owned.id, ungranted.id]
+        ) == frozenset({owned.id})
         with self.assertNumQueries(0):
             assert api.allowed_saved_query_ids(self.team.id, access, required_level=required_level) == expected
 
@@ -80,9 +88,9 @@ class TestSavedQueryReads(BaseTest):
         membership.level = OrganizationMembership.Level.ADMIN
         membership.save(update_fields=["level"])
         admin = UserAccessControl(member, team=self.team)
-        assert api.allowed_saved_query_ids(self.team.id, admin, required_level=required_level) == frozenset(
-            {readable.id, editable.id, ungranted.id, owned.id}
-        )
+        everything = frozenset({readable.id, editable.id, ungranted.id, owned.id})
+        assert api.allowed_saved_query_ids(self.team.id, admin, required_level=required_level) == everything
+        assert api.allowed_saved_query_ids_for(self.team.id, subject, action=action) == everything
 
     def test_saved_query_definitions_lists_live_views_with_their_node_type(self) -> None:
         dag = DAG.objects.create(team=self.team, name="Default")
