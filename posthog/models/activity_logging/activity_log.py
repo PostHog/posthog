@@ -445,6 +445,7 @@ field_name_overrides: dict[AuditableScope, dict[str, str]] = {
         "members_can_create_projects": "member project creation permissions",
         "members_can_use_personal_api_keys": "personal API key permissions",
         "allow_publicly_shared_resources": "public sharing permissions",
+        "allow_impersonation": "support impersonation permissions",
         "is_member_join_email_enabled": "member join email notifications",
         "session_cookie_age": "session cookie age",
         "is_ai_data_processing_approved": "third-party AI services",

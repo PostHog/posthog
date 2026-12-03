@@ -120,6 +120,6 @@ class Impersonation:
             return "This user is staff. Nobody can log in as a staff account"
         if user.is_service_account:
             return "Service accounts cannot use browser sessions"
-        if user.allow_impersonation is False:
-            return "This user turned off log in as user"
+        if user.refuses_impersonation:
+            return "This user or one of their organizations turned off log in as user"
         return None

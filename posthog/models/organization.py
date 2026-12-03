@@ -326,6 +326,11 @@ class Organization(ModelActivityMixin, UUIDTModel):
         help_text="When True, access controls resolve with the most specific matching rule. When False, the legacy resolution order applies.",
     )
     allow_publicly_shared_resources = models.BooleanField(default=True)
+    allow_impersonation = models.BooleanField(
+        default=True,
+        db_default=True,
+        help_text="When False, PostHog support staff cannot log in as any member of this organization, whatever the member's own setting.",
+    )
     member_notice = models.JSONField(
         null=True,
         blank=True,

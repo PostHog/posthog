@@ -427,8 +427,8 @@ CAN_LOGIN_AS = lambda request, target_user: (
     # cannot impersonate other staff
     and not target_user.is_staff
     and target_user.is_human
-    # target user must not have opted out of impersonation (None treated as allowed)
-    and target_user.allow_impersonation is not False
+    # neither the target user nor any of their organizations opted out of impersonation
+    and not target_user.refuses_impersonation
 )
 # Require a reason when logging in as another user
 LOGINAS_LOGIN_REASON_REQUIRED = True

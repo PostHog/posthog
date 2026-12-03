@@ -85,6 +85,7 @@ class OrganizationAdmin(admin.ModelAdmin):
         "members_can_invite",
         "members_can_create_projects",
         "uses_most_specific_access_resolution",
+        "allow_impersonation",
         "is_ai_data_processing_approved",
         "is_ai_data_processing_locked",
         "is_ai_training_opted_in",
@@ -115,6 +116,7 @@ class OrganizationAdmin(admin.ModelAdmin):
         "customer_trust_scores",
         "bulk_delete_data_display",
         "sync_to_billing_display",
+        "allow_impersonation",
         "ai_training_opt_in_history_display",
         "trigger_deletion_display",
     ]

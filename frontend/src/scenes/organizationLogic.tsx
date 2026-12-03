@@ -77,6 +77,7 @@ export type OrganizationUpdatePayload = Partial<
         | 'is_ai_data_processing_approved'
         | 'is_ai_training_opted_in'
         | 'allow_publicly_shared_resources'
+        | 'allow_impersonation'
         | 'default_role_id'
         | 'default_anonymize_ips'
         | 'ip_restrictions'
