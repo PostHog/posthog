@@ -17,6 +17,7 @@ import logging
 from dataclasses import field as dataclass_field
 from typing import Literal
 
+from django.db import transaction
 from django.db.models import F, Q
 
 from prometheus_client import Counter
@@ -68,6 +69,16 @@ from products.conversations.backend.services.identity import (
     identity_claim_has_expired,
     verify_identity_claim_hash,
     verify_identity_hash,
+)
+from products.conversations.backend.services.widget_attachments import (
+    StagedWidgetAttachment,
+    WidgetAttachmentUnavailable,
+    activate_staged_attachments,
+    build_widget_message,
+    resolve_staged_attachments,
+    widget_attachments_context,
+    widget_message_body,
+    widget_uploader,
 )
 
 logger = logging.getLogger(__name__)
@@ -378,6 +389,57 @@ class WidgetTicketsTeamThrottle(WidgetTeamPollThrottle):
         return False
 
 
+@frozen
+class _WidgetSender:
+    verified_distinct_id: str | None
+    widget_session_id: str
+    identity_secrets: list[_IdentitySecret] | None = dataclass_field(repr=False)
+
+
+def _widget_team(request: Request) -> Team | Response:
+    """The team of a widget write request, or the response that refuses the request."""
+    team = request.auth
+    if not isinstance(team, Team):
+        return Response({"error": "Authentication required"}, status=status.HTTP_403_FORBIDDEN)
+
+    # Check honeypot field (bots fill this)
+    if request.data.get("_hp"):
+        return Response({"error": "Invalid request"}, status=status.HTTP_400_BAD_REQUEST)
+
+    if not validate_origin(request, team):
+        return Response({"error": "Origin not allowed"}, status=status.HTTP_403_FORBIDDEN)
+    return team
+
+
+def _widget_sender(data: dict, team: Team) -> _WidgetSender | Response:
+    """Who sent a widget write request, or the response that refuses the request."""
+    try:
+        identity_secrets = _request_identity_secrets(data, team)
+        verified_distinct_id = _verify_identity(data, team, identity_secrets)
+    except IdentityVerificationFailed as e:
+        return Response({"error": e.public_error}, status=status.HTTP_403_FORBIDDEN)
+
+    if verified_distinct_id is not None:
+        # Deterministic widget_session_id from the HMAC (for DB storage)
+        widget_session_id = str(uuid.UUID(data["identity_hash"][:32]))
+    elif "widget_session_id" in data:
+        widget_session_id = str(data["widget_session_id"])
+    else:
+        return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+    return _WidgetSender(
+        verified_distinct_id=verified_distinct_id,
+        widget_session_id=widget_session_id,
+        identity_secrets=identity_secrets,
+    )
+
+
+def _attachment_unavailable_response() -> Response:
+    return Response(
+        {"error": "An attachment was not found, has expired, or is already on a message. Upload it again."},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
 class WidgetMessageView(APIView):
     """
     POST /api/conversations/v1/widget/message
@@ -393,17 +455,9 @@ class WidgetMessageView(APIView):
     def post(self, request: Request) -> Response:
         """Handle incoming message from widget."""
 
-        team: Team | None = request.auth  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
-        if not team:
-            return Response({"error": "Authentication required"}, status=status.HTTP_403_FORBIDDEN)
-
-        # Check honeypot field (bots fill this)
-        if request.data.get("_hp"):
-            return Response({"error": "Invalid request"}, status=status.HTTP_400_BAD_REQUEST)
-
-        # Validate origin
-        if not validate_origin(request, team):
-            return Response({"error": "Origin not allowed"}, status=status.HTTP_403_FORBIDDEN)
+        team = _widget_team(request)
+        if isinstance(team, Response):
+            return team
 
         # Validate and extract data
         serializer = WidgetMessageSerializer(data=request.data)
@@ -441,23 +495,26 @@ class WidgetMessageView(APIView):
                 {"error": "Invalid request data", "details": serializer.errors}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            identity_secrets = _request_identity_secrets(serializer.validated_data, team)
-            verified_distinct_id = _verify_identity(serializer.validated_data, team, identity_secrets)
-        except IdentityVerificationFailed as e:
-            return Response({"error": e.public_error}, status=status.HTTP_403_FORBIDDEN)
+        sender = _widget_sender(serializer.validated_data, team)
+        if isinstance(sender, Response):
+            return sender
+        verified_distinct_id = sender.verified_distinct_id
+        widget_session_id = sender.widget_session_id
+        identity_secrets = sender.identity_secrets
+        distinct_id = (
+            verified_distinct_id if verified_distinct_id is not None else serializer.validated_data["distinct_id"]
+        )
 
-        if verified_distinct_id is not None:
-            distinct_id = verified_distinct_id
-            # Deterministic widget_session_id from the HMAC (for DB storage)
-            widget_session_id = str(uuid.UUID(serializer.validated_data["identity_hash"][:32]))
-        elif "widget_session_id" in serializer.validated_data:
-            widget_session_id = str(serializer.validated_data["widget_session_id"])
-            distinct_id = serializer.validated_data["distinct_id"]
-        else:
-            return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
-
-        message_content = serializer.validated_data["message"]
+        message_text = serializer.validated_data.get("message", "")
+        staged_attachments: list[StagedWidgetAttachment] = []
+        attachment_ids = serializer.validated_data.get("attachment_ids")
+        if attachment_ids:
+            uploader = widget_uploader(widget_session_id=widget_session_id, verified_distinct_id=verified_distinct_id)
+            # Checked before the ticket is created, so a bad ID does not leave an empty ticket behind.
+            try:
+                staged_attachments = resolve_staged_attachments(team, uploader, attachment_ids)
+            except WidgetAttachmentUnavailable:
+                return _attachment_unavailable_response()
         traits = serializer.validated_data.get("traits", {})
         session_id = serializer.validated_data.get("session_id")
         session_context = serializer.validated_data.get("session_context", {})
@@ -471,86 +528,113 @@ class WidgetMessageView(APIView):
             except ValidationError:
                 return Response({"error": "Invalid ticket_id format"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Find or create ticket
-        if ticket_id:
-            # Adding to existing ticket
-            try:
-                ticket = Ticket.objects.get(id=ticket_id, team=team)
+        ticket_created = False
+        try:
+            # One transaction for the ticket and the message. An upload that another message takes
+            # first then leaves no empty ticket and no unread count behind.
+            with transaction.atomic():
+                # Find or create ticket
+                if ticket_id:
+                    # Adding to existing ticket
+                    try:
+                        ticket = Ticket.objects.get(id=ticket_id, team=team)
 
-                ownership_match: TicketOwnershipMatch | None = None
-                if verified_distinct_id is not None:
-                    verified_email = _verify_identity_claim(
-                        serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
-                    )
-                    ownership_match = _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email)
-                    if ownership_match is None:
-                        return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+                        ownership_match: TicketOwnershipMatch | None = None
+                        if verified_distinct_id is not None:
+                            verified_email = _verify_identity_claim(
+                                serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
+                            )
+                            ownership_match = _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email)
+                            if ownership_match is None:
+                                return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+                        else:
+                            # CRITICAL: Verify ticket belongs to this widget_session_id (NOT distinct_id)
+                            if ticket.widget_session_id != widget_session_id:
+                                return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
+                        # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
+                        # Anonymous → identified continuity is still handled by person merging.
+                        if ownership_match == "distinct_id" and ticket.distinct_id != distinct_id:
+                            ticket.distinct_id = distinct_id
+
+                        # Other channels set traits from the attested sender, and the email bridge lets a
+                        # viewer post to those tickets, so only a widget ticket takes traits from the request.
+                        if traits and ticket.channel_source == Channel.WIDGET:
+                            ticket.anonymous_traits.update(traits)
+
+                        # Update session data if provided
+                        if session_id:
+                            ticket.session_id = session_id
+                        if session_context:
+                            ticket.session_context.update(session_context)
+
+                        # The HMAC attests only the distinct ID. On other channels identity_verified attests the
+                        # sender's address or platform account, and this request proves neither.
+                        if ownership_match == "distinct_id" and ticket.channel_source == Channel.WIDGET:
+                            ticket.identity_verified = True
+
+                        # Increment unread count for team (customer sent a message)
+                        ticket.unread_team_count = F("unread_team_count") + 1
+                        ticket.save(
+                            update_fields=[
+                                "distinct_id",
+                                "anonymous_traits",
+                                "session_id",
+                                "session_context",
+                                "unread_team_count",
+                                "identity_verified",
+                                "updated_at",
+                            ]
+                        )
+                        ticket.refresh_from_db()
+
+                    except Ticket.DoesNotExist:
+                        return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
                 else:
-                    # CRITICAL: Verify ticket belongs to this widget_session_id (NOT distinct_id)
-                    if ticket.widget_session_id != widget_session_id:
-                        return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+                    # No ticket_id provided - always create a new ticket
+                    conversations_settings = team.conversations_settings or {}
+                    widget_channel_detail = (
+                        ChannelDetail.WIDGET_EMBEDDED
+                        if conversations_settings.get("widget_enabled")
+                        else ChannelDetail.WIDGET_API
+                    )
+                    ticket = Ticket.objects.create_with_number(
+                        team=team,
+                        widget_session_id=widget_session_id,
+                        distinct_id=distinct_id,
+                        channel_source="widget",
+                        channel_detail=widget_channel_detail,
+                        status="new",
+                        anonymous_traits=traits,
+                        unread_team_count=1,
+                        session_id=session_id,
+                        session_context=session_context,
+                        identity_verified=verified_distinct_id is not None,
+                    )
+                    ticket_created = True
 
-                # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
-                # Anonymous → identified continuity is still handled by person merging.
-                if ownership_match == "distinct_id" and ticket.distinct_id != distinct_id:
-                    ticket.distinct_id = distinct_id
-
-                # Other channels set traits from the attested sender, and the email bridge lets a
-                # viewer post to those tickets, so only a widget ticket takes traits from the request.
-                if traits and ticket.channel_source == Channel.WIDGET:
-                    ticket.anonymous_traits.update(traits)
-
-                # Update session data if provided
-                if session_id:
-                    ticket.session_id = session_id
-                if session_context:
-                    ticket.session_context.update(session_context)
-
-                # The HMAC attests only the distinct ID. On other channels identity_verified attests the
-                # sender's address or platform account, and this request proves neither.
-                if ownership_match == "distinct_id" and ticket.channel_source == Channel.WIDGET:
-                    ticket.identity_verified = True
-
-                # Increment unread count for team (customer sent a message)
-                ticket.unread_team_count = F("unread_team_count") + 1
-                ticket.save(
-                    update_fields=[
-                        "distinct_id",
-                        "anonymous_traits",
-                        "session_id",
-                        "session_context",
-                        "unread_team_count",
-                        "identity_verified",
-                        "updated_at",
-                    ]
+                # Create message
+                attachments = activate_staged_attachments(team, staged_attachments)
+                message_content, message_rich_content = build_widget_message(message_text, attachments)
+                comment = Comment.objects.create(
+                    team=team,
+                    scope="conversations_ticket",
+                    item_id=str(ticket.id),
+                    content=message_content,
+                    rich_content=message_rich_content,
+                    item_context={
+                        "author_type": "customer",
+                        "distinct_id": distinct_id,
+                        "distinct_id_verified": verified_distinct_id is not None,
+                        "is_private": False,
+                        **widget_attachments_context(attachments),
+                    },
                 )
-                ticket.refresh_from_db()
+        except WidgetAttachmentUnavailable:
+            return _attachment_unavailable_response()
 
-            except Ticket.DoesNotExist:
-                return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
-        else:
-            # No ticket_id provided - always create a new ticket
-            conversations_settings = team.conversations_settings or {}
-            widget_channel_detail = (
-                ChannelDetail.WIDGET_EMBEDDED
-                if conversations_settings.get("widget_enabled")
-                else ChannelDetail.WIDGET_API
-            )
-            ticket = Ticket.objects.create_with_number(
-                team=team,
-                widget_session_id=widget_session_id,
-                distinct_id=distinct_id,
-                channel_source="widget",
-                channel_detail=widget_channel_detail,
-                status="new",
-                anonymous_traits=traits,
-                unread_team_count=1,
-                session_id=session_id,
-                session_context=session_context,
-                identity_verified=verified_distinct_id is not None,
-            )
+        if ticket_created:
             set_cached_session_has_tickets(team.id, widget_session_id)
-
             try:
                 report_team_action(
                     team,
@@ -563,20 +647,6 @@ class WidgetMessageView(APIView):
                 )
             except Exception as e:
                 capture_exception(e, {"ticket_id": str(ticket.id)})
-
-        # Create message
-        comment = Comment.objects.create(
-            team=team,
-            scope="conversations_ticket",
-            item_id=str(ticket.id),
-            content=message_content,
-            item_context={
-                "author_type": "customer",
-                "distinct_id": distinct_id,
-                "distinct_id_verified": verified_distinct_id is not None,
-                "is_private": False,
-            },
-        )
 
         # tickets + messages caches are invalidated by the post_save signal
         # via transaction.on_commit (see signals.py). Only unread_count needs
@@ -657,6 +727,10 @@ class WidgetMessagesView(APIView):
         else:
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
+        # A widget session is a value the client picks, so only a signed identity gets the URLs
+        # of the files that a signed identity uploaded.
+        viewer_verified = verified_distinct_id is not None
+
         ticket_fields = {
             "ticket_id": str(ticket.id),
             "ticket_status": ticket.status,
@@ -668,7 +742,13 @@ class WidgetMessagesView(APIView):
         last_message_at_str = ticket.last_message_at.isoformat() if ticket.last_message_at else None
         use_cache = limit == 50  # Only cache the limit used by widget polling
         if use_cache:
-            cached = get_cached_messages(team.id, ticket_id, last_message_at=last_message_at_str, after=after_str)
+            cached = get_cached_messages(
+                team.id,
+                ticket_id,
+                last_message_at=last_message_at_str,
+                after=after_str,
+                viewer_verified=viewer_verified,
+            )
             if cached is not None:
                 response_data = {**ticket_fields, **cached}
                 return Response(response_data)
@@ -712,11 +792,21 @@ class WidgetMessagesView(APIView):
             else:
                 author_name = "Support"
 
+            # A session can file a ticket under any distinct ID, and that ticket then shows in the
+            # history of the verified owner of the ID. A file from such a message stays a name.
+            uploader_verified = isinstance(m.item_context, dict) and m.item_context.get("distinct_id_verified") is True
+            body = widget_message_body(
+                m.content,
+                m.rich_content,
+                m.item_context,
+                show_attachment_urls=viewer_verified and uploader_verified,
+            )
             message_list.append(
                 {
                     "id": str(m.id),
-                    "content": m.content,
-                    "rich_content": m.rich_content,
+                    "content": body.content,
+                    "rich_content": body.rich_content,
+                    "attachments": body.attachments,
                     "author_type": author_type,
                     "author_name": author_name,
                     "created_at": m.created_at.isoformat(),
@@ -730,7 +820,14 @@ class WidgetMessagesView(APIView):
 
         # Cache the response
         if use_cache:
-            set_cached_messages(team.id, ticket_id, messages_page, last_message_at=last_message_at_str, after=after_str)
+            set_cached_messages(
+                team.id,
+                ticket_id,
+                messages_page,
+                last_message_at=last_message_at_str,
+                after=after_str,
+                viewer_verified=viewer_verified,
+            )
 
         response_data = {**ticket_fields, **messages_page}
         return Response(response_data)
