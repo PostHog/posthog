@@ -7,10 +7,13 @@ from posthog.schema import HogQLQuery
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.constants import AvailableFeature
 from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.models import OrganizationMembership, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
+from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -60,6 +63,9 @@ class TestMetalytics(NonAtomicBaseTest):
             "insight secret by short id": f"Insight:{self.insights['secret'].short_id}",
             "recording": "Replay:0190-session",
             "cohort": "Cohort:7",
+            # A shared metric's page records its views under the experiment type.
+            "shared metric": "Experiment:987654",
+            "unknown type": "Imaginary:1",
         }
         for instance_id in self.instance_ids.values():
             _view(self.team.pk, instance_id, self.other_user.pk)
@@ -77,22 +83,27 @@ class TestMetalytics(NonAtomicBaseTest):
 
     @parameterized.expand(
         [
-            ("no rules", [], []),
+            ("no rules", [], ["unknown type"]),
             (
                 "objects denied",
-                [("dashboard", "secret", "none"), ("dashboard", "own", "none"), ("insight", "secret", "none")],
+                [
+                    ("dashboard", "secret", "none"),
+                    ("dashboard", "own", "none"),
+                    ("insight", "secret", "none"),
+                    ("experiment_saved_metric", "987654", "none"),
+                ],
                 # The creator keeps their own dashboard, as the dashboards API lets them.
-                ["dashboard secret", "insight secret", "insight secret by short id"],
+                ["dashboard secret", "insight secret", "insight secret by short id", "shared metric", "unknown type"],
             ),
             (
                 "only granted objects",
                 [("dashboard", None, "none"), ("dashboard", "shared", "viewer"), ("session_recording", None, "none")],
-                ["dashboard secret", "recording"],
+                ["dashboard secret", "recording", "unknown type"],
             ),
             (
                 "no dashboard access",
                 [("dashboard", None, "none")],
-                ["dashboard shared", "dashboard secret", "dashboard own"],
+                ["dashboard shared", "dashboard secret", "dashboard own", "unknown type"],
             ),
         ]
     )
@@ -100,11 +111,12 @@ class TestMetalytics(NonAtomicBaseTest):
         self, _name: str, rules: list[tuple[str, str | None, str]], hidden: list[str]
     ) -> None:
         object_ids = {
-            **{("dashboard", name): dashboard.id for name, dashboard in self.dashboards.items()},
-            **{("insight", name): insight.id for name, insight in self.insights.items()},
+            **{("dashboard", name): str(dashboard.id) for name, dashboard in self.dashboards.items()},
+            **{("insight", name): str(insight.id) for name, insight in self.insights.items()},
+            ("experiment_saved_metric", "987654"): "987654",
         }
         for resource, name, access_level in rules:
-            self._rule(resource, str(object_ids[resource, name]) if name else None, access_level)
+            self._rule(resource, object_ids[resource, name] if name else None, access_level)
 
         response = execute_hogql_query(
             "SELECT instance_id, user_id, views FROM system.metalytics", team=self.team, user=self.user
@@ -113,6 +125,27 @@ class TestMetalytics(NonAtomicBaseTest):
         assert sorted(response.results) == sorted(
             (instance_id, self.other_user.pk, 1) for key, instance_id in self.instance_ids.items() if key not in hidden
         )
+
+    @parameterized.expand(
+        [
+            ("without the dashboard scope", ["query:read", "activity_log:read"], []),
+            (
+                "with the dashboard scope",
+                ["query:read", "activity_log:read", "dashboard:read"],
+                ["dashboard shared", "dashboard secret", "dashboard own"],
+            ),
+        ]
+    )
+    def test_metalytics_for_a_secret_key_follows_its_scopes(self, _name: str, scopes: list[str], visible: list[str]):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="metalytics", secure_value="sha256$" + "a" * 64, scopes=scopes
+        )
+
+        response = execute_hogql_query(
+            "SELECT instance_id FROM system.metalytics", team=self.team, user=ProjectSecretAPIKeyUser(key)
+        )
+
+        assert sorted(row[0] for row in response.results) == sorted(self.instance_ids[key] for key in visible)
 
     @parameterized.expand(
         [
@@ -130,4 +163,25 @@ class TestMetalytics(NonAtomicBaseTest):
             HogQLQuery(query="SELECT sum(views) FROM system.metalytics"), self.team
         )
 
-        assert resources is not None and {"activity_log", "dashboard", "insight", "session_recording"} <= resources
+        assert (
+            resources is not None
+            and {
+                "activity_log",
+                "dashboard",
+                "experiment_saved_metric",
+                "insight",
+                "session_recording",
+            }
+            <= resources
+        )
+
+    @parameterized.expand(
+        [
+            ("reads app_metrics", "SELECT count() FROM app_metrics", True),
+            ("reads another table", "SELECT count() FROM events", False),
+        ]
+    )
+    def test_app_metrics_results_are_cached_under_the_hidden_sources(self, _name: str, query: str, expected: bool):
+        payload = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user).get_cache_payload()
+
+        assert ("app_metrics_hidden_sources" in payload) == expected

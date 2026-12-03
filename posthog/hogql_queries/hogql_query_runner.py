@@ -21,6 +21,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.database.schema.activity_log_visibility import activity_log_visibility_policy_version
+from posthog.hogql.database.schema.app_metrics2 import APP_METRICS_HIDDEN_SOURCES
 from posthog.hogql.direct_connection import (
     INVALID_CONNECTION_ID_ERROR,
     get_direct_connection_source,
@@ -66,6 +67,7 @@ from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLM
 
 _INFORMATION_SCHEMA_PREFIX = "system.information_schema."
 _ACTIVITY_LOGS_TABLE = "system.activity_logs"
+_APP_METRICS_TABLES = frozenset({"app_metrics", "posthog.app_metrics"})
 API_SQL_WINDOW_CACHE_AGE_FLAG = "api-sql-window-cache-age"
 
 _range_freshness: ContextVar[bool] = ContextVar("hogql_range_freshness", default=False)
@@ -301,6 +303,11 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
             floor = get_activity_log_lookback_restriction(self.team.organization)
             if floor is not None:
                 payload["activity_log_retention_floor_hour"] = floor.strftime("%Y-%m-%dT%H")
+
+        # A result stored before `app_metrics` hid a source still holds that source's rows, and a cache hit returns
+        # before the table's predicate prints.
+        if self._queried_table_names & _APP_METRICS_TABLES:
+            payload["app_metrics_hidden_sources"] = list(APP_METRICS_HIDDEN_SOURCES)
 
         return payload
 
