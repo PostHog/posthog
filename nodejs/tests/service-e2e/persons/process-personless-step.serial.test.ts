@@ -1,106 +1,59 @@
-import { mockProducer } from '~/tests/helpers/mocks/producer.mock'
-
 import { DateTime } from 'luxon'
 
-import { KAFKA_PERSON, KAFKA_PERSON_DISTINCT_ID, KAFKA_PERSON_MERGE_EVENTS } from '~/common/config/kafka-topics'
-import { INGESTION_WARNINGS_OUTPUT } from '~/common/outputs'
-import { PERSONS_OUTPUT, PERSON_DISTINCT_IDS_OUTPUT, PERSON_MERGE_EVENTS_OUTPUT } from '~/common/outputs'
-import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
-import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
+import { defaultConfig } from '~/common/config/config'
 import { UUIDT } from '~/common/utils/utils'
-import { BatchWritingPersonsStore } from '~/ingestion/common/persons/batch-writing-person-store'
+import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
+import { createNormalizeEventStep } from '~/ingestion/common/steps/event-processing/normalize-event-step'
+import { createNormalizeProcessPersonFlagStep } from '~/ingestion/common/steps/event-processing/normalize-process-person-flag-step'
+import {
+    ProcessPersonlessInput,
+    createProcessPersonlessStep,
+} from '~/ingestion/common/steps/event-processing/process-personless-step'
 import { PipelineResultType, isOkResult } from '~/ingestion/framework/results'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
-import { createTestEventHeaders } from '~/tests/helpers/event-headers'
-import { IngestionTestInfra, createIngestionTestInfra } from '~/tests/helpers/ingestion-e2e'
-import { createOrganization, createTeam, getTeam } from '~/tests/helpers/sql'
 import { EventHeaders, InternalPerson, Team } from '~/types'
 
-import { createNormalizeEventStep } from './normalize-event-step'
-import { createNormalizeProcessPersonFlagStep } from './normalize-process-person-flag-step'
-import { ProcessPersonlessInput, createProcessPersonlessStep } from './process-personless-step'
+import { createTestEventHeaders } from '../../helpers/event-headers'
+import { IngestionTestInfra, createIngestionTestInfra } from '../../helpers/ingestion-e2e'
+import { PersonhogTestStores, createPersonhogTestStores } from '../../helpers/personhog-persons'
+import { PersonhogTestStack, startPersonhogTestStack } from '../../helpers/personhog-stack'
+import { createOrganization, createTeam, getTeam } from '../../helpers/sql'
 
-function createPersonOutputs(_infra: IngestionTestInfra) {
-    return new IngestionOutputs({
-        [PERSONS_OUTPUT]: new SingleIngestionOutput(PERSONS_OUTPUT, KAFKA_PERSON, mockProducer, 'test'),
-        [PERSON_DISTINCT_IDS_OUTPUT]: new SingleIngestionOutput(
-            PERSON_DISTINCT_IDS_OUTPUT,
-            KAFKA_PERSON_DISTINCT_ID,
-            mockProducer,
-            'test'
-        ),
-    })
-}
-
-async function createPerson(
-    infra: IngestionTestInfra,
-    createdAt: DateTime,
-    properties: Properties,
-    teamId: number,
-    isUserId: number | null,
-    isIdentified: boolean,
-    uuid: string,
-    primaryDistinctId: { distinctId: string; version?: number },
-    extraDistinctIds?: { distinctId: string; version?: number }[]
-): Promise<InternalPerson> {
-    const personRepository = new PostgresPersonRepository(infra.postgres)
-    const result = await personRepository.createPerson(
-        createdAt,
-        properties,
-        teamId,
-        isUserId,
-        isIdentified,
-        uuid,
-        primaryDistinctId,
-        extraDistinctIds
-    )
-    if (!result.success) {
-        throw new Error('Failed to create person')
-    }
-    const personOutputs = createPersonOutputs(infra)
-    await Promise.all(result.messages.map((msg) => personOutputs.produce(msg.output, { value: msg.value, key: null })))
-    return result.person
-}
+jest.setTimeout(300_000)
 
 describe('createProcessPersonlessStep', () => {
+    let stack: PersonhogTestStack
     let infra: IngestionTestInfra
     let teamId: number
     let team: Team
     let pluginEvent: PluginEvent
     let timestamp: DateTime
-    let personsStore: BatchWritingPersonsStore
+    let personsStore: PersonhogPersonsStore
+    let stores: PersonhogTestStores
+
+    const createPerson = (createdAt: DateTime, properties: Properties): Promise<InternalPerson> =>
+        stores.seedPerson({ teamId, distinctId: pluginEvent.distinct_id, properties, createdAt })
+
+    beforeAll(async () => {
+        stack = await startPersonhogTestStack({
+            personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
+            kafkaHosts: defaultConfig.KAFKA_HOSTS,
+        })
+    })
+
+    afterAll(async () => {
+        await stack?.stop()
+    })
 
     beforeEach(async () => {
+        stack.assertRunning()
         infra = await createIngestionTestInfra()
         const organizationId = await createOrganization(infra.postgres)
         teamId = await createTeam(infra.postgres, organizationId)
         team = (await getTeam(infra.postgres, teamId))!
-
-        const personRepository = new PostgresPersonRepository(infra.postgres)
-        const storeOutputs = new IngestionOutputs({
-            [PERSONS_OUTPUT]: new SingleIngestionOutput(PERSONS_OUTPUT, KAFKA_PERSON, mockProducer, 'test'),
-            [PERSON_DISTINCT_IDS_OUTPUT]: new SingleIngestionOutput(
-                PERSON_DISTINCT_IDS_OUTPUT,
-                KAFKA_PERSON_DISTINCT_ID,
-                mockProducer,
-                'test'
-            ),
-            [INGESTION_WARNINGS_OUTPUT]: new SingleIngestionOutput(
-                INGESTION_WARNINGS_OUTPUT,
-                'ingestion_warnings_test',
-                mockProducer,
-                'test'
-            ),
-            [PERSON_MERGE_EVENTS_OUTPUT]: new SingleIngestionOutput(
-                PERSON_MERGE_EVENTS_OUTPUT,
-                KAFKA_PERSON_MERGE_EVENTS,
-                mockProducer,
-                'test'
-            ),
-        })
-        personsStore = new BatchWritingPersonsStore(personRepository, storeOutputs)
+        stores = createPersonhogTestStores({ ...infra.config, ...stack.config })
+        personsStore = stores.openStore()
 
         pluginEvent = {
             distinct_id: 'test-user-123',
@@ -117,7 +70,8 @@ describe('createProcessPersonlessStep', () => {
     })
 
     afterEach(async () => {
-        await infra.close()
+        stores?.close()
+        await infra?.close()
     })
 
     const createInput = (overrides: Partial<ProcessPersonlessInput> = {}): ProcessPersonlessInput => ({
@@ -155,11 +109,7 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('keeps the event personful when a person already exists', async () => {
-            const personUuid = new UUIDT().toString()
-
-            await createPerson(infra, timestamp, { name: 'John' }, teamId, null, false, personUuid, {
-                distinctId: pluginEvent.distinct_id,
-            })
+            await createPerson(timestamp, { name: 'John' })
 
             const step = buildStep()
             const result = await step(createInput({ processPerson: true, normalizedEvent: flagCalledEvent() }))
@@ -381,11 +331,10 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('returns existing person with empty properties when person exists', async () => {
-            const personUuid = new UUIDT().toString()
-
-            await createPerson(infra, timestamp, { name: 'John' }, teamId, null, false, personUuid, {
-                distinctId: pluginEvent.distinct_id,
-            })
+            const seeded = await createPerson(timestamp, { name: 'John' })
+            // A person the store has cached reaches the checking read with its properties.
+            const cached = await personsStore.fetchForUpdate(teamId, pluginEvent.distinct_id, 0)
+            expect(cached?.properties).toEqual({ name: 'John' })
 
             const step = buildStep()
             const result = await step(createInput())
@@ -393,7 +342,7 @@ describe('createProcessPersonlessStep', () => {
             expect(result.type).toBe(PipelineResultType.OK)
             if (isOkResult(result)) {
                 const person = result.value.personlessPerson!
-                expect(person.uuid).toBe(personUuid)
+                expect(person.uuid).toBe(seeded.uuid)
                 expect(person.properties).toEqual({})
                 expect(person.force_upgrade).toBeUndefined()
             }
@@ -402,12 +351,9 @@ describe('createProcessPersonlessStep', () => {
 
     describe('force_upgrade logic', () => {
         it('sets force_upgrade=true when event timestamp > person.created_at + 1 minute', async () => {
-            const personUuid = new UUIDT().toString()
             const personCreatedAt = DateTime.fromISO('2020-02-23T02:00:00Z')
 
-            await createPerson(infra, personCreatedAt, {}, teamId, null, false, personUuid, {
-                distinctId: pluginEvent.distinct_id,
-            })
+            const seeded = await createPerson(personCreatedAt, {})
 
             const step = buildStep()
             const result = await step(createInput())
@@ -415,18 +361,15 @@ describe('createProcessPersonlessStep', () => {
             expect(result.type).toBe(PipelineResultType.OK)
             if (isOkResult(result)) {
                 const person = result.value.personlessPerson!
-                expect(person.uuid).toBe(personUuid)
+                expect(person.uuid).toBe(seeded.uuid)
                 expect(person.force_upgrade).toBe(true)
             }
         })
 
         it('does NOT set force_upgrade when within 1-minute grace period', async () => {
-            const personUuid = new UUIDT().toString()
             const personCreatedAt = DateTime.fromISO('2020-02-23T02:14:30Z')
 
-            await createPerson(infra, personCreatedAt, {}, teamId, null, false, personUuid, {
-                distinctId: pluginEvent.distinct_id,
-            })
+            const seeded = await createPerson(personCreatedAt, {})
 
             const step = buildStep()
             const result = await step(createInput())
@@ -434,7 +377,7 @@ describe('createProcessPersonlessStep', () => {
             expect(result.type).toBe(PipelineResultType.OK)
             if (isOkResult(result)) {
                 const person = result.value.personlessPerson!
-                expect(person.uuid).toBe(personUuid)
+                expect(person.uuid).toBe(seeded.uuid)
                 expect(person.force_upgrade).toBeUndefined()
             }
         })
@@ -442,12 +385,9 @@ describe('createProcessPersonlessStep', () => {
         it('ignores force_upgrade when team.person_processing_opt_out=true', async () => {
             team.person_processing_opt_out = true
 
-            const personUuid = new UUIDT().toString()
             const personCreatedAt = DateTime.fromISO('2020-02-23T02:00:00Z')
 
-            await createPerson(infra, personCreatedAt, {}, teamId, null, false, personUuid, {
-                distinctId: pluginEvent.distinct_id,
-            })
+            const seeded = await createPerson(personCreatedAt, {})
 
             const step = buildStep()
             const result = await step(createInput())
@@ -455,7 +395,7 @@ describe('createProcessPersonlessStep', () => {
             expect(result.type).toBe(PipelineResultType.OK)
             if (isOkResult(result)) {
                 const person = result.value.personlessPerson!
-                expect(person.uuid).toBe(personUuid)
+                expect(person.uuid).toBe(seeded.uuid)
                 expect(person.force_upgrade).toBeUndefined()
             }
         })
