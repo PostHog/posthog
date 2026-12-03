@@ -39,13 +39,14 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
-from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.contracts import AssetRenderRequest, SourceAccess
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,
 )
+from products.exports.backend.source_access import export_source_accesses
 from products.exports.backend.source_authentication import (
     get_export_source_authentication,
     required_scopes_for_export_target,
@@ -313,24 +314,25 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise PermissionDenied("You do not have access to logs.")
 
     def _assert_may_export_session_recording(self, validated_data: dict) -> None:
-        """Rendering a recording export must need the access that viewing the recording needs."""
-        session_recording_id = (validated_data.get("export_context") or {}).get("session_recording_id")
+        """Rendering a source must need the access that viewing it needs, as the source's product decides."""
         user_access_control = self.user_access_control
-        if not session_recording_id or user_access_control is None:
+        if user_access_control is None:
             return
-
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(
-            team_id=validated_data["team_id"], session_id=session_recording_id
-        ).first()
-        if recording is not None:
-            allowed = user_access_control.check_access_level_for_object(recording, required_level="viewer")
-        else:
-            allowed = user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
-
-        if not allowed:
-            raise PermissionDenied("You do not have access to this session recording.")
+        export_context = validated_data.get("export_context") or {}
+        for registration in export_source_accesses():
+            source_id = export_context.get(registration.context_key)
+            if not source_id:
+                continue
+            key = (validated_data["team_id"], str(source_id))
+            access = registration.resolve([key], user_access_control).get(key, SourceAccess.UNKNOWN)
+            if access == SourceAccess.UNKNOWN:
+                allowed = user_access_control.check_access_level_for_resource(
+                    registration.resource, required_level="viewer"
+                )
+            else:
+                allowed = access == SourceAccess.ALLOWED
+            if not allowed:
+                raise PermissionDenied(registration.denied_message)
 
     def _create_asset(
         self,

@@ -1,18 +1,17 @@
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, cast
-
-from django.db.models import Model
+from typing import TYPE_CHECKING
 
 from posthog.models import User
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.exports.backend.facade.contracts import SourceAccess
+from products.exports.backend.facade.exporters import is_product_export
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.source_access import ExportSourceAccess, export_source_accesses
 
 if TYPE_CHECKING:
-    from posthog.session_recordings.models.session_recording import SessionRecording
-
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
@@ -45,12 +44,12 @@ def can_user_view_exported_asset(
     *,
     user_id: int | None,
     user_access_control: "UserAccessControl",
-    recordings: Mapping[tuple[int, str], "SessionRecording"] | None = None,
+    source_access: Mapping[tuple[str, int, str], SourceAccess] | None = None,
 ) -> bool:
     """Whether a user may read an asset's content. Product exports are not covered: their owner authorizes them.
 
-    `recordings` maps (team_id, session_id) to the SessionRecording rows already loaded by the caller. When it is
-    given, a session id missing from it means no row exists, and no query is made.
+    `source_access` maps (context key, team_id, source id) to the access already resolved by the caller. When it
+    is given, no resolver is called.
     """
     export_context = asset.export_context or {}
 
@@ -73,31 +72,44 @@ def can_user_view_exported_asset(
     if is_logs_query(export_context.get("source")) and not can_view_logs(user_access_control):
         return False
 
-    session_recording_id = export_context.get("session_recording_id")
-    if not session_recording_id:
-        return True
-
     # Reached even when a dashboard or insight authorized above: an asset carrying both renders
-    # the recording too, so a viewable dashboard must not stand in for access to it.
-    if recordings is not None:
-        recording = recordings.get((asset.team_id, session_recording_id))
-    else:
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(team_id=asset.team_id, session_id=session_recording_id).first()
-    if recording is not None:
-        return user_access_control.check_access_level_for_object(recording, required_level="viewer")
-    if asset.created_by_id != user_id:
-        # No SessionRecording row — cannot run object-level RBAC; still enforce the team's
-        # session_recording resource default for other users so detail/content are not fail-open.
-        # The creator is exempt from this fallback only, because _assert_may_export_session_recording
-        # ran the same check when they created the export, so retrieval must not be stricter than
-        # creation — otherwise a session_recording default below viewer 404s the very user who just
-        # took the screenshot, surfacing as an "Export complete!" toast followed by a blank error
-        # page. Explicit object-level denies (the branch above) still apply to the creator once a
-        # SessionRecording row exists.
-        return user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
+    # the source too, so a viewable dashboard must not stand in for access to it.
+    for registration in export_source_accesses():
+        source_id = export_context.get(registration.context_key)
+        if not source_id:
+            continue
+        key = (asset.team_id, str(source_id))
+        if source_access is not None:
+            access = source_access.get((registration.context_key, *key), SourceAccess.UNKNOWN)
+        else:
+            access = registration.resolve([key], user_access_control).get(key, SourceAccess.UNKNOWN)
+        if not _source_viewable(
+            registration, access, asset=asset, user_id=user_id, user_access_control=user_access_control
+        ):
+            return False
     return True
+
+
+def _source_viewable(
+    registration: ExportSourceAccess,
+    access: SourceAccess,
+    *,
+    asset: ExportedAsset,
+    user_id: int | None,
+    user_access_control: "UserAccessControl",
+) -> bool:
+    if access == SourceAccess.ALLOWED:
+        return True
+    if access == SourceAccess.DENIED:
+        return False
+    # No record to run object-level access against: still enforce the team's resource default for other
+    # users, so detail and content are not fail-open. The creator is exempt from this fallback only, because
+    # creating the export ran the same check, so retrieval must not be stricter than creation. Otherwise a
+    # resource default below viewer 404s the very user who just took the screenshot, surfacing as an
+    # "Export complete!" toast followed by a blank error page.
+    if asset.created_by_id == user_id:
+        return True
+    return user_access_control.check_access_level_for_resource(registration.resource, required_level="viewer")
 
 
 def viewable_assets(
@@ -105,39 +117,29 @@ def viewable_assets(
 ) -> set[int]:
     """Ids of the assets a user may read, under the rules of can_user_view_exported_asset.
 
-    Use this instead of calling can_user_view_exported_asset in a loop: it loads the session recordings and their
-    access controls once for all assets, so the cost does not grow with the number of assets. Product exports are
+    Use this instead of calling can_user_view_exported_asset in a loop: it resolves each registered source once for all
+    assets, so the cost does not grow with the number of assets. Product exports are
     never included, because their owning product authorizes them on its own endpoints.
     """
-    from posthog.session_recordings.models.session_recording import SessionRecording
-
-    from products.exports.backend.facade.exporters import is_product_export
-
     candidates = [
         asset for asset in assets if not is_product_export(export_format=asset.export_format, kind=asset.export_kind)
     ]
 
-    wanted: set[tuple[int, str]] = set()
-    for asset in candidates:
-        session_id = (asset.export_context or {}).get("session_recording_id")
-        if session_id:
-            wanted.add((asset.team_id, session_id))
-
-    recordings: dict[tuple[int, str], SessionRecording] = {}
-    if wanted:
-        rows = list(
-            SessionRecording.objects.filter(
-                team_id__in={team_id for team_id, _ in wanted},
-                session_id__in={session_id for _, session_id in wanted},
-            )
-        )
-        user_access_control.preload_object_access_controls(cast(list[Model], rows))
-        recordings = {(row.team_id, row.session_id): row for row in rows}
+    source_access: dict[tuple[str, int, str], SourceAccess] = {}
+    for registration in export_source_accesses():
+        wanted = {
+            (asset.team_id, str(source_id))
+            for asset in candidates
+            if (source_id := (asset.export_context or {}).get(registration.context_key))
+        }
+        if wanted:
+            resolved = registration.resolve(wanted, user_access_control)
+            source_access.update({(registration.context_key, *key): access for key, access in resolved.items()})
 
     return {
         asset.id
         for asset in candidates
         if can_user_view_exported_asset(
-            asset, user_id=user_id, user_access_control=user_access_control, recordings=recordings
+            asset, user_id=user_id, user_access_control=user_access_control, source_access=source_access
         )
     }
