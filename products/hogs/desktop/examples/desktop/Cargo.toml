@@ -1,0 +1,26 @@
+[package]
+name = "hogs-examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hogs-workflows = { path = "../../crates/hogs-render/hogs-workflows" }
+hogs-posthog = { path = "../../crates/hogs-posthog", features = ["mcp", "tasks", "workflows"] }
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+hogs-render = { path = "../../crates/hogs-render" }
+hogs-shell = { path = "../../crates/hogs-shell" }
+hogs-ui = { path = "../../../packages/hogs-script/hogs-ui" }
+hogs-store = { path = "../../crates/hogs-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "macros"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[dev-dependencies]
+hogs-notifications = { path = "../../crates/hogs-notifications" }

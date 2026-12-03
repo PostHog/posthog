@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*", "examples/desktop"]
+
+# macOS keeps every codegen object beside an unpacked debug binary, and incremental
+# builds never delete the old ones, so target/debug/deps grew past a million files and
+# every test process stalled while macOS listed that directory. Packed debug info
+# leaves no objects behind; line tables keep file:line backtraces and fast links.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+[profile.dev.package]
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-pre = { opt-level = 3 }
+taffy = { opt-level = 3 }
+rquickjs-sys = { opt-level = 3 }

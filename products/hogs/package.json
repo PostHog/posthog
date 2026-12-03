@@ -3,6 +3,7 @@
     "private": true,
     "scripts": {
         "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short",
+        "desktop:check": "cd desktop && sh scripts/check.sh",
         "domain:build": "cargo build --locked --manifest-path domain/Cargo.toml --target-dir domain/target",
         "domain:test": "cargo test --locked --workspace --no-default-features --features hogs-script/native --target-dir domain/target"
     },

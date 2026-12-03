@@ -17,3 +17,22 @@ bin/hogli wait
 ```
 
 Open Hogs in the Today navigation at `http://localhost:8010`. The Django API invokes `hogs-domain` to apply topic and view commands. To run the backend tests, build the helper first and run `pytest products/hogs/backend/tests`.
+
+## Desktop
+
+Sign in with the same PostHog account and project to open your Hogs on macOS. The app stores its credentials in Keychain and its offline edits in a local SQLite replica. Reopening the app resumes synchronization.
+
+With PostHog running locally, launch the desktop app from the repository root.
+
+```sh
+sh products/hogs/desktop/scripts/local.sh
+```
+
+Open a bundled app once to register `hogs://` links with macOS. **Copy link** in a page toolbar or item menu gives you a link to that destination. File and folder links use the workspace path, so moving a file changes its link.
+
+```sh
+sh products/hogs/desktop/scripts/bundle.sh
+pnpm --filter=@posthog/products-hogs desktop:check
+```
+
+The [desktop guide](desktop/README.md) covers the gallery and native libraries. The [view scripting guide](packages/hogs-script/agent/SCRIPT.md#hogs-workspace-data) describes how views read replica data and request changes.

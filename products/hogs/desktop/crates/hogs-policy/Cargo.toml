@@ -1,0 +1,13 @@
+[package]
+name = "hogs-policy"
+version = "0.1.0"
+edition = "2024"
+description = "Action approval, inbox skip rules and run limits for topics"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+hogs-topic = { path = "../../../packages/hogs-topic" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
