@@ -345,13 +345,15 @@ pub async fn run(args: GateArgs) -> Result<()> {
                     extra_leader_env: args.leader_env.clone(),
                     extra_router_env: router_env,
                     recovery_pool_size: args.recovery_pool_size,
+                    etcd_prefix: None,
                     leader_lease_ttl: args.leader_lease_ttl,
                     spawn_identity: create_via_identity,
                     publish: args.publish.then_some(PublishConfig {
                         publishers: args.publishers,
                         rows_per_pass: args.publish_rows_per_pass,
+                        topics: None,
                     }),
-                    monitor: None,
+                    relay: None,
                 })
                 .await?,
             )
