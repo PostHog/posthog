@@ -113,9 +113,9 @@
       matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
       datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
     },
-    // The next three managers give each image and script pin the dependency name of the workflow pin it repeats,
+    // The next two managers give each image and script pin the dependency name of the workflow pin it repeats,
     // so that Renovate updates every copy of a toolchain in one PR.
-    // The images use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
+    // They use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
     {
       customType: 'regex',
       description: 'Update the golang images in the same PR as the Go version that the workflows pin',
@@ -127,20 +127,19 @@
     },
     {
       customType: 'regex',
-      description: 'Update the uv images in the same PR as the uv version that the workflows pin',
-      managerFilePatterns: ['/(^|/)Dockerfile[^/]*$/', '/^products/tasks/backend/logic/services/modal_sandbox\\.py$/'],
-      matchStrings: ['ghcr\\.io/astral-sh/uv:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'],
+      description: 'Update the uv images and installs in the same PR as the uv version that the workflows pin',
+      managerFilePatterns: [
+        '/(^|/)Dockerfile[^/]*$/',
+        '/^products/tasks/backend/logic/services/modal_sandbox\\.py$/',
+        '/^nodejs/tests/scenarios/cloud/host-bootstrap\\.sh$/',
+      ],
+      matchStrings: [
+        'ghcr\\.io/astral-sh/uv:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?',
+        'UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
       depNameTemplate: 'astral-sh/uv',
       packageNameTemplate: 'ghcr.io/astral-sh/uv',
       datasourceTemplate: 'docker',
-    },
-    {
-      customType: 'regex',
-      description: 'Update the uv that the cloud scenario host installs in the same PR as the uv version that the workflows pin',
-      managerFilePatterns: ['/^nodejs/tests/scenarios/cloud/host-bootstrap\\.sh$/'],
-      matchStrings: ['UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)'],
-      depNameTemplate: 'astral-sh/uv',
-      datasourceTemplate: 'github-releases',
     },
   ],
   customDatasources: {
@@ -710,25 +709,18 @@
       matchDepNames: ['go'],
       allowedVersions: '/^1\\.27\\./',
     },
+    // An image gets a digest only where its Dockerfile already pins one
     {
-      matchManagers: ['github-actions', 'custom.regex'],
-      matchDepNames: ['go', 'astral-sh/uv'],
-      // Renovate gets no release dates for the images: GHCR publishes none, and Docker Hub refuses anonymous requests
-      // for tag pages after the tenth, which golang has more than. The other copies skip the release age too,
-      // so that all of them reach the PR in the same week
-      minimumReleaseAge: null,
-      // An image gets a digest only where its Dockerfile already pins one
+      matchDatasources: ['docker'],
       pinDigests: false,
     },
-    // The Go and uv copies open in their own PR, apart from the actions in `ci non-major`, because the images build production code
+    // Every Go and uv copy moves in one PR. Renovate gets no release dates for the images, so the release age rule
+    // does not cover them, and the PR waits for approval
     {
       matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go', 'astral-sh/uv'],
-      matchUpdateTypes: ['minor', 'patch'],
       groupName: 'toolchain',
-      dependencyDashboardApproval: false,
-      // Shares the window of the CI group, because one run has time for both
-      schedule: ['* 12-23 * * 2'],
+      dependencyDashboardApproval: true,
     },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
     // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release
