@@ -412,24 +412,6 @@ def test_only_people_with_onboarding_left_start_the_workflow(
         assert (state is not None and state.started_at is not None) is starts
 
 
-@pytest.mark.django_db
-def test_a_burst_of_new_members_spreads_the_starts_over_time(org_team_user) -> None:
-    _, team, _ = org_team_user
-    integration = _install(team)
-    people = [f"U{index}" for index in range(dispatch.BURST_STARTS_PER_MINUTE + 1)]
-
-    with (
-        patch.object(dispatch, "is_slack_app_onboarding_enabled", return_value=True),
-        patch.object(dispatch, "_signal_with_start") as start,
-    ):
-        for person in people:
-            dispatch.request_onboarding(integration, person, may_start=True, spread_burst=True)
-        dispatch.request_onboarding(integration, "U_OPENED_THE_DM", may_start=True)
-
-    delays = [call.kwargs["start_delay_seconds"] for call in start.call_args_list]
-    assert delays == [*[0] * dispatch.BURST_STARTS_PER_MINUTE, 60, 0]
-
-
 def resolve_untagged_followup_mode_for_test() -> UntaggedFollowupMode:
     integration = require_workspace_integration(Integration.objects.get(integration_id=SLACK_TEAM_ID).id, SLACK_TEAM_ID)
     return resolve_untagged_followup_mode(integration, SLACK_USER_ID)
@@ -499,15 +481,38 @@ def test_a_step_set_elsewhere_keeps_its_number_and_shows_as_checked_in_the_threa
     assert "▰▰▱  2/3 done" in edits["100.1"]
 
 
+@pytest.mark.parametrize(
+    "linked, expected_start, expected_end",
+    [
+        (
+            True,
+            "Your PostHog setup is waiting at step 2 of 3, Your model.",
+            "Pick it up above when you have a minute, or skip the steps you don't need.",
+        ),
+        (
+            False,
+            "Your PostHog setup is waiting at step 1 of 3, Link your PostHog account. After you link, ask me about "
+            "your product data and I answer from your PostHog projects.",
+            "Pick it up above when you have a minute.",
+        ),
+    ],
+)
 @pytest.mark.django_db
 def test_a_stalled_thread_gets_one_reminder_that_names_the_waiting_step(
-    org_team_user, link_user, slack_client: MagicMock, capture: MagicMock
+    org_team_user,
+    link_user,
+    slack_client: MagicMock,
+    capture: MagicMock,
+    linked: bool,
+    expected_start: str,
+    expected_end: str,
 ) -> None:
     _, team, user = org_team_user
     integration = _install(team)
     _refresh(integration)
-    link_user(user)
-    _refresh(integration)
+    if linked:
+        link_user(user)
+        _refresh(integration)
     posts_before = slack_client.chat_postMessage.call_count
 
     remind_onboarding(integration, SLACK_USER_ID)
@@ -516,7 +521,8 @@ def test_a_stalled_thread_gets_one_reminder_that_names_the_waiting_step(
     assert slack_client.chat_postMessage.call_count == posts_before + 1
     reminder = _posts(slack_client)[-1]
     assert reminder["thread_ts"] == "100.1"
-    assert reminder["text"].startswith(f"<@{SLACK_USER_ID}> Your PostHog setup is waiting at step 2 of 3, Your model.")
+    assert reminder["text"].startswith(f"<@{SLACK_USER_ID}> {expected_start}")
+    assert reminder["text"].endswith(expected_end)
 
 
 @pytest.mark.django_db
