@@ -299,13 +299,13 @@ class TestSummary(SimpleTestCase):
         )
 
 
-def _report_json(scenario_id: str) -> str:
+def _report_json(scenario_id: str, scenario: Scenario = SCENARIO) -> str:
     trials = (
         _trial((_exec("call --json feature-flag-get-all {}"),), scenario_id=scenario_id),
         _trial(outcome="turn_limit", scenario_id=scenario_id),
     )
     return AgentRunReport(
-        server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(SCENARIO,), model="m",
+        server_origin="http://x", header_names=(), tool_names=("exec",), scenarios=(scenario,), model="m",
         effort="low", system_prompt="s", trials_per_scenario=1, max_turns=3, max_tokens=10, started_at="t0",
         finished_at="t1", trials=trials,
     ).to_json()  # fmt: skip
@@ -351,6 +351,7 @@ class TestGradeCommand(SimpleTestCase):
             ("unknown_grader", _report_json(SCENARIO.id), "expected_tools,bogus", "graded.json", "unknown graders: bogus"),
             ("not_a_report", '{"trials": []}', "expected_tools", "graded.json", "is not a run_mcp_evals report"),
             ("out_overwrites_report", _report_json(SCENARIO.id), "expected_tools", "run.json", "--out would overwrite the report"),
+            ("jev_on_scenarios_drafted_from_recorded_usage", _report_json(SCENARIO.id, SCENARIO.model_copy(update={"source": "recorded"})), "expected_tools,jev", "graded.json", "jev cannot grade flags-list-active"),
         ]
     )  # fmt: skip
     def test_bad_input_fails_before_grading(
