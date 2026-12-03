@@ -15,6 +15,9 @@ from rest_framework import status
 from rest_framework.throttling import BaseThrottle
 
 from posthog.constants import AvailableFeature
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.user import User
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import AIBlobBurstThrottle, AIBlobSustainedThrottle
 from posthog.storage.object_storage import ObjectStorageError, ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
@@ -117,6 +120,18 @@ class TestAIBlobEndpoint(APIBaseTest):
             organization_member=reader.organization_memberships.get(organization=self.organization),
             access_level=PropertyAccessLevel.NONE.value,
         )
+
+    def _use_api_key(self, scopes: list[str], scoped_teams: list[int] | None = None, user: User | None = None) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="ai-blob",
+            user=user or self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=scopes,
+            scoped_teams=scoped_teams,
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
 
     @parameterized.expand(
         [
@@ -450,3 +465,32 @@ class TestAIBlobEndpoint(APIBaseTest):
         self.client.logout()
         response = self.client.get(self._url())
         assert response.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN)
+
+    @patch_open_object
+    def test_api_key_with_llm_analytics_read_is_served(self, mock_open) -> None:
+        mock_open.return_value = _stream("image/png")
+        self._use_api_key(["llm_analytics:read"])
+        assert self.client.get(self._url()).status_code == status.HTTP_200_OK
+        assert mock_open.call_args.args[0] == f"aio/{self.team.pk}/sha256/{HASH}"
+
+    @patch_open_object
+    def test_api_key_without_scope_is_denied(self, mock_open) -> None:
+        self._use_api_key(["insight:read"])
+        assert self.client.get(self._url()).status_code == status.HTTP_403_FORBIDDEN
+        mock_open.assert_not_called()
+
+    @patch_open_object
+    def test_api_key_scoped_to_other_team_is_denied(self, mock_open) -> None:
+        other_team = self.create_team_with_organization(organization=self.organization)
+        self._use_api_key(["llm_analytics:read"], scoped_teams=[other_team.pk])
+        response = self.client.get(self._url())
+        assert response.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
+        mock_open.assert_not_called()
+
+    @patch_open_object
+    def test_api_key_user_with_restricted_content_is_denied(self, mock_open) -> None:
+        self._restrict("$ai_input")
+        reader = User.objects.get(email="restricted-reader@example.com")
+        self._use_api_key(["llm_analytics:read"], user=reader)
+        assert self.client.get(self._url()).status_code == status.HTTP_403_FORBIDDEN
+        mock_open.assert_not_called()
