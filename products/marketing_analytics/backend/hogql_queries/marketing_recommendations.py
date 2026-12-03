@@ -2014,6 +2014,11 @@ class _Recommender:
         for search in converting:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
+        # Ad group negatives are skipped: landing campaigns carry no ad group id, and variants let the user pick one.
+        campaign_negatives: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
+        for negative in self.inputs.negative_keywords:
+            if negative.ad_group_id is None and (blocking := _match_words(negative.text)):
+                campaign_negatives[negative.campaign_id].append((blocking, negative.match_type))
         recommendations = []
         for query in self.organic.values():
             if (
@@ -2055,6 +2060,11 @@ class _Recommender:
                     f'It is a variant of the search "{proof.term}", which converts at or below its CPA benchmark.'
                 )
                 ad_group = "an ad group of the campaign"
+            if campaign and any(
+                _negative_blocks(blocking, match_type, _match_words(query.query))
+                for blocking, match_type in campaign_negatives.get(campaign.id, ())
+            ):
+                continue
             if has_search:
                 steps: tuple[Step, ...] = (
                     self._open_campaign(

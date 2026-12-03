@@ -1125,8 +1125,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 )
             )
         keyword_table = source.keywordTable
-        if not negatives or not keyword_table or not self._readable(keyword_table):
+        if not negatives:
             return (), ()
+        if not keyword_table or not self._readable(keyword_table):
+            return (), tuple(negatives)
         rows = self._select(
             """
             SELECT DISTINCT toString(campaign_id), toString(ad_group_id), lower(trim(ad_group_criterion_keyword_text))
