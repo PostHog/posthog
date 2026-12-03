@@ -251,6 +251,38 @@ describe('EmailStatusService', () => {
         ])
     })
 
+    it('drops and counts a refused send while the refused sends in flight are at their cap', async () => {
+        const recipientsProduced: string[] = []
+        const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
+            recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
+            return new Promise<void>(() => {})
+        }
+        const service = new EmailStatusService(
+            { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+            { EMAIL_STATUS_ENABLED: true },
+            10,
+            1
+        )
+        const refuse = (recipient: string): void =>
+            service.queueRefusedSend({
+                teamId: 2,
+                messageId: new UUIDT().toString(),
+                recipient,
+                functionId: 'flow-1',
+                reason: 'transactional_email_paused',
+                messageCreatedAt: undefined,
+            })
+        const failedBefore = await failedWrites('failed')
+
+        refuse('first@example.com')
+        await service.flush()
+        refuse('second@example.com')
+        await service.flush()
+
+        expect(recipientsProduced).toEqual(['first@example.com'])
+        expect(await failedWrites('failed')).toBe(failedBefore + 1)
+    })
+
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
         const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
         const service = new EmailStatusService(kafka.outputs, { EMAIL_STATUS_ENABLED: true })

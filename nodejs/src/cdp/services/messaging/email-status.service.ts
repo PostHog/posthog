@@ -102,6 +102,10 @@ const STATUS_AT_BITS = 48n
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
 
+// The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
+// pile refusal rows into the producer queue that every status row on the pod shares. 25 full batches of 200.
+const MAX_REFUSED_SENDS_IN_FLIGHT = 5000
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface EmailStatusRow {
@@ -232,12 +236,14 @@ const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
  * a status row that cannot be written is logged and counted, and the send it describes goes on.
  */
 export class EmailStatusService {
-    private queuedMessages: EmailStatusRow[][] = []
+    private queuedMessages: { rows: EmailStatusRow[]; refused: boolean }[] = []
+    private refusedSendsInFlight = 0
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
         private config: { EMAIL_STATUS_ENABLED: boolean },
-        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS
+        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS,
+        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT
     ) {}
 
     queue(update: EmailStatusUpdate): void {
@@ -246,7 +252,7 @@ export class EmailStatusService {
         }
         const row = this.build(update)
         if (row) {
-            this.queuedMessages.push([row])
+            this.queuedMessages.push({ rows: [row], refused: false })
         }
     }
 
@@ -295,12 +301,21 @@ export class EmailStatusService {
         if (!this.config.EMAIL_STATUS_ENABLED) {
             return
         }
+        if (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight) {
+            counterEmailStatusWriteFailed.inc({ status: 'failed' })
+            logger.warn('⚠️', 'dropped the rows of a refused send while too many are in flight', {
+                team_id: send.teamId,
+                reason: send.reason,
+            })
+            return
+        }
         const { reason, ...fields } = send
         const update = { ...fields, statusAt: new Date() }
         const failed = this.build({ ...update, status: 'failed', reason })
         const queued = failed && this.build({ ...update, status: 'queued' })
         if (failed && queued) {
-            this.queuedMessages.push([failed, queued])
+            this.queuedMessages.push({ rows: [failed, queued], refused: true })
+            this.refusedSendsInFlight++
         }
     }
 
@@ -368,7 +383,17 @@ export class EmailStatusService {
         const messages = this.queuedMessages
         this.queuedMessages = []
         await Promise.race([
-            Promise.all(messages.map((rows) => this.produce(rows))),
+            Promise.all(
+                messages.map(async ({ rows, refused }) => {
+                    try {
+                        await this.produce(rows)
+                    } finally {
+                        if (refused) {
+                            this.refusedSendsInFlight--
+                        }
+                    }
+                })
+            ),
             delay(this.maxFlushWaitMs, undefined, { ref: false }),
         ])
     }
