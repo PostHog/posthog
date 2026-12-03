@@ -105,6 +105,15 @@ describe('replayObservationLogic', () => {
                 labeled: 'true',
             },
         },
+        {
+            params: { watch_group: 'group-1', watch_category: 'failure' },
+            expected: {
+                highlight_group: 'group-1',
+                highlight_category: 'failure',
+                watch_group: 'group-1',
+                watch_category: 'failure',
+            },
+        },
     ])('preserves detail request semantics for $params', async ({ params, expected }) => {
         router.actions.push('/replay-vision/observations/obs-1', params)
         const logic = replayObservationLogic({ id: 'obs-1' })
@@ -174,12 +183,16 @@ describe('replayObservationLogic', () => {
 
     // The list view rides along in the observation URL, so the back crumb restores the tab, filters,
     // sort, and page the reader opened the observation from rather than the scanner overview.
-    it('back returns to the filtered observations list the reader came from', async () => {
+    it.each([
+        ['current', { highlight_group: 'group-1' }],
+        ['pre-rename', { watch_group: 'group-1' }],
+    ])('back returns to the filtered observations list the reader came from, with a %s link', async (_, group) => {
         router.actions.push(urls.replayVisionObservation('obs-1'), {
             tab: 'observations',
             verdict: 'yes',
             sort: 'score',
             page: 2,
+            ...group,
         })
         const logic = replayObservationLogic({ id: 'obs-1' })
         logic.mount()
@@ -187,7 +200,7 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             const { breadcrumbs } = sceneLogic.values
             expect(breadcrumbs[breadcrumbs.length - 2].path).toBe(
-                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes'
+                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes&highlight_group=group-1'
             )
         } finally {
             logic.unmount()

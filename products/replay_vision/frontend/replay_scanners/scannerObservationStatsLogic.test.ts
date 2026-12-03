@@ -55,6 +55,7 @@ describe('scannerObservationStatsLogic', () => {
             expect(Object.fromEntries(statsRequests[0].searchParams.entries())).toEqual({
                 status: 'failed',
                 recording_subject: 'acme',
+                recent_days: '14',
             })
 
             statsRequests = []
@@ -63,6 +64,7 @@ describe('scannerObservationStatsLogic', () => {
             expect(statsRequests).toHaveLength(1)
             expect(Object.fromEntries(statsRequests[0].searchParams.entries())).toEqual({
                 recording_subject: 'acme',
+                recent_days: '14',
             })
 
             statsRequests = []

@@ -85,7 +85,7 @@ export const replayScannersStoryConfig: Pick<Meta, 'parameters' | 'decorators'> 
                                 },
                                 viewed: false,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'failure', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'failure', similar_count: 0 },
                         },
                         {
                             observation: observation({
@@ -117,7 +117,7 @@ export const replayScannersStoryConfig: Pick<Meta, 'parameters' | 'decorators'> 
                                 },
                                 viewed: false,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'revenue', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'revenue', similar_count: 0 },
                         },
                         {
                             observation: observation({

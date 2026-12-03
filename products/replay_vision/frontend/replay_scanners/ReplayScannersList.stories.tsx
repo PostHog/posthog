@@ -188,7 +188,7 @@ export const HomeHighlightFeed: StoryObj = {
                             }),
                             reason: {
                                 kind: 'embedding_pick',
-                                watch_category: 'failure',
+                                highlight_category: 'failure',
                                 similar_count: 7,
                                 affected_people: 6,
                             },
@@ -230,7 +230,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 })),
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'revenue', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'revenue', similar_count: 0 },
                         },
                         {
                             observation: observation({
@@ -263,7 +263,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 },
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'struggle', similar_count: 3 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'struggle', similar_count: 3 },
                         },
                         {
                             observation: observation({
@@ -293,7 +293,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 },
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'revenue', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'revenue', similar_count: 0 },
                         },
                     ],
                 },

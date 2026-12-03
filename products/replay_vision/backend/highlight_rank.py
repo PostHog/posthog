@@ -509,7 +509,7 @@ def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[Highlig
     for group, (score, row) in best_in_group.items():
         reason = {
             "kind": EMBEDDING_PICK,
-            "watch_category": row["highlight_category"],
+            "highlight_category": row["highlight_category"],
             "similar_count": max(len(group_members[group]), row.get("highlight_group_size") or 0) - 1,
             "affected_people": row.get("highlight_group_people") or 1,
         }
