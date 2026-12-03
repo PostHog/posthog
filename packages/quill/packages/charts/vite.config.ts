@@ -16,7 +16,7 @@ export default defineConfig({
     plugins: [
         react(),
         dts({
-            tsconfigPath: resolve(__dirname, 'tsconfig.build.json'),
+            tsconfigPath: resolve(import.meta.dirname, 'tsconfig.build.json'),
             exclude: [
                 'src/**/*.test.ts',
                 'src/**/*.test.tsx',
@@ -29,13 +29,13 @@ export default defineConfig({
     build: {
         lib: {
             entry: {
-                index: resolve(__dirname, 'src/index.ts'),
-                testing: resolve(__dirname, 'src/testing/index.ts'),
+                index: resolve(import.meta.dirname, 'src/index.ts'),
+                testing: resolve(import.meta.dirname, 'src/testing/index.ts'),
             },
             formats: ['es', 'cjs'],
             fileName: (format, entryName) => `${entryName}.${format === 'es' ? 'js' : 'cjs'}`,
         },
-        rollupOptions: {
+        rolldownOptions: {
             external: [
                 'react',
                 'react-dom',

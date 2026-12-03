@@ -6,12 +6,12 @@ export default defineConfig({
     plugins: [
         dts({
             exclude: ['src/build.ts'],
-            tsconfigPath: resolve(__dirname, 'tsconfig.build.json'),
+            tsconfigPath: resolve(import.meta.dirname, 'tsconfig.build.json'),
         }),
     ],
     build: {
         lib: {
-            entry: resolve(__dirname, 'src/index.ts'),
+            entry: resolve(import.meta.dirname, 'src/index.ts'),
             formats: ['es', 'cjs'],
             fileName: (format) => `index.${format === 'es' ? 'js' : 'cjs'}`,
         },

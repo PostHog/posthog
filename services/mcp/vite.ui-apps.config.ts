@@ -20,7 +20,7 @@ const ALL_APPS = discoverApps()
 /**
  * Vite config for building UI apps.
  *
- * Each app is built separately (via UI_APP env var) with inlineDynamicImports
+ * Each app is built separately (via UI_APP env var) with code splitting off
  * to produce a single JS bundle + CSS file. Output goes to public/ui-apps/{app}/
  * for Workers Static Assets to serve.
  *
@@ -73,13 +73,13 @@ export default defineConfig({
         emptyOutDir: false, // Handled by build script
         cssCodeSplit: false,
         chunkSizeWarningLimit: 1000, // Suppress warnings because each bundle includes React
-        rollupOptions: {
+        rolldownOptions: {
             input: appName
                 ? resolve(APPS_DIR, `${appName}.tsx`)
                 : Object.fromEntries(ALL_APPS.map((name) => [name, resolve(APPS_DIR, `${name}.tsx`)])),
             output: appName
                 ? {
-                      inlineDynamicImports: true,
+                      codeSplitting: false,
                       // IIFE format avoids CORS issues when loading scripts cross-origin from sandboxed iframes
                       format: 'iife' as const,
                       // Predictable filenames so stub HTML can reference them without a manifest

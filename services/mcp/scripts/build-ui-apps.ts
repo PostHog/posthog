@@ -5,7 +5,7 @@
  * Auto-discovers UI apps from src/ui-apps/apps/ and builds each one
  * as separate JS + CSS files served via Workers Static Assets.
  * Apps are built in parallel for speed, each in its own Vite process
- * with inlineDynamicImports to prevent shared chunks.
+ * with code splitting off to prevent shared chunks.
  *
  * Usage:
  *   pnpm run build:ui-apps         # Build all apps
