@@ -32,6 +32,8 @@ export type FilterSpec<Config = unknown> = {
     pinned?: boolean
     /** A dashboard input, such as a variable: it shows on the bar until unpinned, where other filters need pinning. */
     input?: boolean
+    /** The heading the add menu lists this kind under, apart from the filters that narrow panels, such as `Time`. */
+    addMenuGroup?: string
     /** Splits the panels rather than narrowing them, such as a breakdown, so lists group it apart. */
     splits?: boolean
 }

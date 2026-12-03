@@ -68,7 +68,9 @@ class AdminOAuth2Middleware:
         if self._is_oauth2_verified(request):
             return self.get_response(request)
 
-        if request.path.startswith("/admin/api/"):
+        # Starting a sign-in replaces the state and nonce in the session, which breaks a sign-in already
+        # running in a popup. Status checks must answer without starting one.
+        if request.path.startswith("/admin/api/") or request.path == "/admin/auth_check":
             return JsonResponse({"detail": "Admin OAuth2 verification required"}, status=403)
 
         request.session[self.SESSION_ORIGINAL_PATH_KEY] = request.get_full_path()
