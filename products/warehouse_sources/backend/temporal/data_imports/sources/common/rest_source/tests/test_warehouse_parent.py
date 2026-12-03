@@ -400,6 +400,25 @@ def test_reader_raises_when_requested_columns_missing(tmp_path: Path) -> None:
         _patched_reader(uri, columns=["id", "definitely_missing"], page_size=10)
 
 
+def test_reader_reports_a_lost_file_of_the_pinned_version_without_its_object_key(tmp_path: Path) -> None:
+    uri = _write_multi_fragment_table(tmp_path, fragments=3, rows_per_fragment=1)
+    version = deltalake.DeltaTable(uri).version()
+    lost = sorted(deltalake.DeltaTable(uri).file_uris())[1]
+    Path(lost).unlink()
+
+    with patch.object(warehouse_parent, "logger") as mock_logger:
+        with pytest.raises(warehouse_parent.WarehouseParentSnapshotFileMissingError) as exc_info:
+            _patched_positioned_reader(uri, columns=["id"], page_size=10)
+
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)
+    assert Path(lost).name not in str(exc_info.value)
+    logged = mock_logger.warning.call_args
+    assert logged.args[0] == "data_imports.fanout_parent_scan_file_missing"
+    assert logged.kwargs["version"] == version
+    assert logged.kwargs["fragment_index"] == 1
+    assert logged.kwargs["resumed"] is False
+
+
 def test_reader_streams_multiple_fragments(tmp_path: Path) -> None:
     uri = str(tmp_path / "issues")
     # Two separate Delta commits produce multiple parquet fragments — the streamed scan
@@ -685,6 +704,16 @@ def test_pin_parent_table_version_refuses_a_version_it_cannot_vouch_for(
         patch.object(warehouse_parent, "RESUMED_SWEEP_BUDGET", sweep_budget),
     ):
         assert pin_parent_table_version(newest, checkpointed + version_offset) is None
+
+
+def test_pin_parent_table_version_refuses_a_version_whose_log_is_gone(tmp_path: Path) -> None:
+    uri, checkpointed, newest = _table_with_a_later_commit(tmp_path)
+    deltalake.DeltaTable(uri).create_checkpoint()
+    # The commit after the checkpointed version stays, so the history check still passes.
+    (Path(uri) / "_delta_log" / f"{checkpointed:020d}.json").unlink()
+
+    with patch.object(warehouse_parent, "delta_storage_options", return_value={}):
+        assert pin_parent_table_version(newest, checkpointed) is None
 
 
 def test_parent_table_id_survives_writes_but_not_a_rebuild(tmp_path: Path) -> None:
