@@ -13,6 +13,7 @@ import { EmailStepTitle } from '../components/EmailStepTitle'
 import { EmailTakenNotice } from '../components/EmailTakenNotice'
 import { JoinOrganizationHint } from '../components/JoinOrganizationHint'
 import { LoginErrorBanner } from '../components/LoginErrorBanner'
+import { LoginHelpLink } from '../components/LoginHelpLink'
 import { LoginPasswordField } from '../components/LoginPasswordField'
 import { LoginSignupLink } from '../components/LoginSignupLink'
 import { LoginSingleSignOnButtons } from '../components/LoginSingleSignOnButtons'
@@ -28,13 +29,19 @@ import { signupLogic } from '../signupLogic'
  */
 export function EmailStep(): JSX.Element {
     const { login, generalError } = useValues(loginLogic)
-    const { step } = useValues(authLogic)
+    const { step, entry } = useValues(authLogic)
     const { submitEmailStep } = useActions(authLogic)
     const { signupEmail } = useValues(signupLogic)
 
     return (
         <AuthSceneCard
-            footer={step === 'signup_credentials' ? <CreateAccountTerms /> : undefined}
+            footer={
+                step === 'signup_credentials' ? (
+                    <CreateAccountTerms />
+                ) : step === 'login' || entry === 'login' ? (
+                    <LoginHelpLink />
+                ) : undefined
+            }
             showPendingConnection
         >
             <EmailStepTitle />
