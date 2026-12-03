@@ -1,10 +1,14 @@
+"""Signals' consumers on the customer-facing GitHub App endpoint.
+
+The registry imports this module on the first delivery, so it stays cheap: each handler defers
+its own product import.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
 
 from posthog.ingress.contracts import WebhookConsumer, WebhookDelivery
-
-from products.signals.backend.facade.github_identity import enqueue_github_identity_webhook
 
 _TEAM_ACTIONS = frozenset({"created", "edited", "deleted"})
 _MEMBERSHIP_ACTIONS = frozenset({"added", "removed"})
@@ -35,6 +39,8 @@ def _extract_nonempty_str(mapping: Mapping[str, object], key: str) -> str | None
 
 
 def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
+    from products.signals.backend.facade.github_identity import enqueue_github_identity_webhook  # noqa: PLC0415
+
     payload = delivery.payload
     installation_id = _resolve_webhook_installation_id(delivery)
     action = payload.get("action")
@@ -69,7 +75,20 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
     )
 
 
+def _run_pull_request_comment(delivery: WebhookDelivery) -> None:
+    from products.signals.backend.facade.github import accept_github_issue_comment  # noqa: PLC0415
+
+    accept_github_issue_comment(delivery)
+
+
 WEBHOOK_CONSUMERS = (
+    WebhookConsumer(
+        name="signals_pull_request_comments",
+        provider="github",
+        app="posthog",
+        event_types=frozenset({"issue_comment"}),
+        handler=_run_pull_request_comment,
+    ),
     WebhookConsumer(
         name="signals_github_identity",
         provider="github",

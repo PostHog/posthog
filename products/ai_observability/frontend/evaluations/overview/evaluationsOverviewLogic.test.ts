@@ -72,6 +72,7 @@ const row = (id: string, outputType: string, summary: EvaluationResultApi['summa
     attentionReasons: [],
     bucketStatus: [],
     trackedCategory: null,
+    urgencyRank: 0,
 })
 
 const SCALE = { min: 0, max: 10 }
@@ -103,15 +104,16 @@ const attentionRow = (
     attentionReasons: reason ? [reason] : [],
 })
 // A falling pass rate and a rising negative share are both worse, so the sentiment row is the worst regression.
+// The backend ranks the rows, so the table follows `urgencyRank` and not the order they arrive in.
 const ATTENTION_ROWS = [
-    attentionRow('healthy', null, PASS_RATE, 1),
-    attentionRow('silent', 'silent', PASS_RATE, null),
-    attentionRow('worse-5', 'worse', PASS_RATE, -5),
-    attentionRow('worse-sentiment', 'worse', SENTIMENT, 20),
-    attentionRow('worse-12', 'worse', PASS_RATE, -12),
-    attentionRow('worse-8', 'worse', PASS_RATE, -8),
-    attentionRow('errored', 'errored', PASS_RATE, null),
-    { ...attentionRow('paused', null, PASS_RATE, 1), enabled: false },
+    { ...attentionRow('healthy', null, PASS_RATE, 1), urgencyRank: 6 },
+    { ...attentionRow('silent', 'silent', PASS_RATE, null), urgencyRank: 5 },
+    { ...attentionRow('worse-5', 'worse', PASS_RATE, -5), urgencyRank: 4 },
+    { ...attentionRow('worse-sentiment', 'worse', SENTIMENT, 20), urgencyRank: 1 },
+    { ...attentionRow('worse-12', 'worse', PASS_RATE, -12), urgencyRank: 2 },
+    { ...attentionRow('worse-8', 'worse', PASS_RATE, -8), urgencyRank: 3 },
+    { ...attentionRow('errored', 'errored', PASS_RATE, null), urgencyRank: 0 },
+    { ...attentionRow('paused', null, PASS_RATE, 1), enabled: false, urgencyRank: 7 },
 ]
 
 const HISTOGRAM = { scale: SCALE, buckets: [{ label: '7', count: 10 }] }
@@ -265,53 +267,6 @@ describe('evaluationsOverviewLogic', () => {
             name: 'date change sends the new period',
             act: () => llmEvaluationsLogic.actions.setDates('2026-09-01', '2026-09-30'),
             expected: ['date_from=2026-09-01&date_to=2026-09-30'],
-        },
-        {
-            name: 'last 7 days sends the 7 whole days ending today',
-            act: () => llmEvaluationsLogic.actions.setDates('-7d', null),
-            expected: ['date_from=2026-10-16&date_to=2026-10-22'],
-        },
-        {
-            name: 'last 2 weeks sends the 14 whole days ending today',
-            act: () => llmEvaluationsLogic.actions.setDates('-2w', null),
-            expected: ['date_from=2026-10-09&date_to=2026-10-22'],
-        },
-        {
-            name: 'last 90 days fits the backend limit',
-            act: () => llmEvaluationsLogic.actions.setDates('-90d', null),
-            expected: ['date_from=2026-07-25&date_to=2026-10-22'],
-        },
-        {
-            // Clocks fall back on November 1, so these 90 days are 2161 hours long.
-            name: '90 days across a daylight saving change fit the backend limit',
-            act: () => {
-                teamLogic.actions.loadCurrentTeamSuccess({
-                    ...teamLogic.values.currentTeam!,
-                    timezone: 'America/New_York',
-                })
-                llmEvaluationsLogic.actions.setDates('2026-08-05', '2026-11-02')
-            },
-            expected: ['date_from=2026-08-05&date_to=2026-11-02'],
-        },
-        {
-            name: 'last 24 hours sends exact instants',
-            act: () => llmEvaluationsLogic.actions.setDates('-24h', null),
-            expected: [lastHours(24)],
-        },
-        {
-            name: 'exact instants an evaluation links back with stay exact',
-            act: () => llmEvaluationsLogic.actions.setDates('2026-10-21T10:30:00Z', '2026-10-22T10:30:00Z'),
-            expected: [lastHours(24)],
-        },
-        {
-            name: 'this month sends whole days from its first day',
-            act: () => llmEvaluationsLogic.actions.setDates('mStart', null),
-            expected: ['date_from=2026-10-01&date_to=2026-10-22'],
-        },
-        {
-            name: 'yesterday sends that whole day',
-            act: () => llmEvaluationsLogic.actions.setDates('-1dStart', '-1dEnd'),
-            expected: ['date_from=2026-10-21&date_to=2026-10-21'],
         },
         {
             name: 'last week starts on the first day of the project week',

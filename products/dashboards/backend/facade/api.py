@@ -30,6 +30,7 @@ from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from pydantic import JsonValue
 
 from posthog.caching.insight_result import InsightResult
+from posthog.constants import UserType
 from posthog.helpers.full_text_search import to_search_results
 from posthog.models.user import User
 from posthog.models.user_home_settings import UserHomeSettings
@@ -138,18 +139,17 @@ def _dashboard_insights(
     insight_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__isnull=False, insight__deleted=False)
     if short_id is not None:
         insight_tiles = insight_tiles.filter(insight__short_id=short_id)
-    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.select_related("insight"))
+    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.only("id", "layouts", "filters_overrides"))[:limit]
+    short_ids = dict(insight_tiles.filter(pk__in=[tile.pk for tile in tiles]).values_list("pk", "insight__short_id"))
     return DashboardInsights(
         dashboard_id=dashboard.id,
         name=dashboard.name,
         filters=dashboard.filters or {},
         variables=dashboard.variables or None,
         tiles=tuple(
-            DashboardInsightTile(
-                insight_short_id=tile.insight.short_id, filters_overrides=tile.filters_overrides or None
-            )
-            for tile in tiles[:limit]
-            if tile.insight is not None
+            DashboardInsightTile(insight_short_id=short_ids[tile.pk], filters_overrides=tile.filters_overrides or None)
+            for tile in tiles
+            if tile.pk in short_ids
         ),
     )
 
@@ -1193,6 +1193,7 @@ def _to_template_creator(user: User | None) -> contracts.DashboardTemplateCreato
     if user is None:
         return None
     return contracts.DashboardTemplateCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -1622,3 +1623,16 @@ def restore_board(
 def delete_board(team_id: int, uid: str, user_id: int) -> None:
     """Soft-delete a native board, which frees its uid. Raises `BoardReadOnly` for any other board."""
     v2_boards.delete_board(team_id, uid, user_id)
+
+
+def get_deleted_board(team_id: int, uid: str) -> contracts.BoardDetail:
+    """Read the most recently deleted board with this uid. Raises `BoardNotFound` when there is none."""
+    return v2_boards.get_deleted_board(team_id, uid)
+
+
+def undelete_board(team_id: int, uid: str, board_id: UUID, user_id: int) -> contracts.BoardDetail:
+    """Bring back the deleted board `board_id`, the row the caller's permissions were checked on.
+
+    Raises `BoardNotFound` when it is no longer deleted, and `BoardUidTaken` when a live board already holds the uid.
+    """
+    return v2_boards.undelete_board(team_id, uid, board_id, user_id)

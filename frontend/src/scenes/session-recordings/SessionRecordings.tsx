@@ -39,7 +39,7 @@ import { ScenePanel, ScenePanelActionsSection } from '~/layout/scenes/SceneLayou
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, AvailableFeature, ReplayTab, ReplayTabs } from '~/types'
 
-import { sessionReplayEmptyState } from 'products/replay/frontend/emptyState/sessionReplayEmptyState'
+import { sessionReplayEmptyState } from 'products/session_replay/frontend/emptyState/sessionReplayEmptyState'
 
 import { SessionRecordingCollections } from './collections/SessionRecordingCollections'
 import { useNewCollection } from './collections/useNewCollection'
@@ -72,7 +72,7 @@ function Header(): JSX.Element {
     const { createCollection: handleNewPlaylist, creating: loading } = useNewCollection()
 
     return (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 @max-2xl/main-content:contents">
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
                     <span className="flex">

@@ -82,7 +82,7 @@ from products.signals.backend.scout_harness.limits import (
     STALE_RUN_CUTOFF_S,
 )
 from products.signals.backend.scout_harness.note_targets import PIPELINE_AUDIENCE_REPORT_RESEARCH as PIPELINE_AUDIENCE
-from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX
+from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX, MEMORY_UPKEEP_SCOUT
 from products.signals.backend.scout_harness.serializers import (
     SearchMemoryQuerySerializer,
     SignalScoutConfigUpdateSerializer,
@@ -2860,6 +2860,24 @@ class TestScoutHarnessScratchpadAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"deleted": False}
 
+    @parameterized.expand(
+        [
+            ("memory_upkeep_scout", MEMORY_UPKEEP_SCOUT, status.HTTP_403_FORBIDDEN),
+            ("other_scout", "signals-scout-errors", status.HTTP_200_OK),
+        ]
+    )
+    def test_forget_refuses_a_memory_upkeep_sandbox_run(self, _name: str, skill_name: str, expected: int) -> None:
+        SignalScratchpad.objects.create(team=self.team, key="k1", content="v")
+        sandbox_run = _make_run(self.team, skill_name=skill_name)
+        _authenticate_as_scout(self, sandbox_task_id=sandbox_run.task_run.task_id)
+
+        response = self.client.post(self._forget_url(), data={"key": "k1"}, format="json")
+
+        assert response.status_code == expected, response.json()
+        refused = expected == status.HTTP_403_FORBIDDEN
+        assert ("expires_at" in response.json().get("detail", "")) is refused
+        assert SignalScratchpad.objects.filter(team=self.team, key="k1").exists() is refused
+
     def test_remember_accepts_run_id_belonging_to_same_team(self) -> None:
         run = _make_run(self.team)
         response = self.client.post(
@@ -4061,27 +4079,57 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # Both names are real on-disk canonical scouts, one of each role.
+            # Every name is a real on-disk canonical scout, of both roles.
             (
                 "operational_canonical",
-                "signals-scout-inbox-validation",
+                "signals-scout-dreaming",
                 {"seeded_by": HARNESS_SEEDED_BY},
+                False,
                 "operational",
+                "included",
             ),
-            ("specialist_canonical", "signals-scout-general", {"seeded_by": HARNESS_SEEDED_BY}, "specialist"),
-            ("hand_authored_lookalike", "signals-scout-inbox-validation", {}, "specialist"),
+            # The role reads seed metadata only, but run billing checks the content: an edited copy is charged.
+            (
+                "operational_edited",
+                "signals-scout-dreaming",
+                {"seeded_by": HARNESS_SEEDED_BY},
+                True,
+                "operational",
+                "billed",
+            ),
+            (
+                "specialist_canonical",
+                "signals-scout-general",
+                {"seeded_by": HARNESS_SEEDED_BY},
+                False,
+                "specialist",
+                "billed",
+            ),
+            ("hand_authored_lookalike", "signals-scout-inbox-validation", {}, False, "specialist", "billed"),
         ]
     )
-    def test_list_classifies_role_from_the_canonical_fleet(
-        self, _name: str, skill_name: str, metadata: dict, expected_role: str
+    def test_list_classifies_role_and_run_billing_from_the_canonical_fleet(
+        self,
+        _name: str,
+        skill_name: str,
+        metadata: dict,
+        edited: bool,
+        expected_role: str,
+        expected_run_billing: str,
     ) -> None:
         SignalScoutConfig.objects.create(team=self.team, skill_name=skill_name)
-        LLMSkill.objects.create(team=self.team, name=skill_name, description="d", body="...", metadata=metadata)
+        skill = LLMSkill.objects.create(team=self.team, name=skill_name, description="d", body="...", metadata=metadata)
+        skill.metadata["canonical_hash"] = _compute_row_hash(skill, [])
+        if edited:
+            skill.body = "team-edited body"
+        skill.save(update_fields=["metadata", "body"])
 
         response = self.client.get(self._list_url())
 
         assert response.status_code == status.HTTP_200_OK
-        assert response.json()[0]["scout_role"] == expected_role
+        row = response.json()[0]
+        assert row["scout_role"] == expected_role
+        assert row["run_billing"] == expected_run_billing
 
     @parameterized.expand(["list", "partial_update", "sync"])
     def test_config_responses_carry_the_skills_owners(self, action: str) -> None:

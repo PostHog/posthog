@@ -228,10 +228,10 @@ export interface githubRoleMappingsLogicActions {
         roles: RoleApi[]
         payload?: any
     }
-    reloadAll: () => {
+    pollBackgroundSync: () => {
         value: true
     }
-    pollBackgroundSync: () => {
+    reloadAll: () => {
         value: true
     }
     setBackgroundSyncActive: (active: boolean) => {

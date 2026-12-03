@@ -1,11 +1,13 @@
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
+from urllib.parse import quote
 
 from products.warehouse_sources.sources.cast_ai.settings import (
     CASTAI_BASE_URL,
     CASTAI_ENDPOINTS,
+    CASTAI_FANOUT_PARENTS,
     DEFAULT_LOOKBACK_DAYS,
     CastAiEndpointConfig,
 )
@@ -22,6 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     build_dependent_resource,
     coerce_datetime_to_utc,
+    format_datetime,
     make_tracked_session,
     rest_api_resource,
 )
@@ -44,6 +47,14 @@ def _format_time_value(value: Any) -> str:
     if normalized is None:
         return str(value)
     return normalized.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _format_date_value(value: Any) -> str:
+    return format_datetime(value, "date")
+
+
+def _window_formatter(window_format: Literal["datetime", "date"]) -> Callable[[Any], str]:
+    return _format_date_value if window_format == "date" else _format_time_value
 
 
 def _default_lookback_start() -> str:
@@ -100,7 +111,13 @@ def get_resource(endpoint: str) -> EndpointResource:
     }
 
 
-def _report_incremental_config_factory(start_param: str, end_param: str, initial_value: str, end_value: str) -> Any:
+def _report_incremental_config_factory(
+    start_param: str,
+    end_param: str,
+    initial_value: str,
+    end_value: str,
+    convert: Callable[[Any], str] = _format_time_value,
+) -> Any:
     def factory(field: str) -> IncrementalConfig:
         return {
             "cursor_path": field,
@@ -108,10 +125,42 @@ def _report_incremental_config_factory(start_param: str, end_param: str, initial
             "end_param": end_param,
             "initial_value": initial_value,
             "end_value": end_value,
-            "convert": _format_time_value,
+            "convert": convert,
         }
 
     return factory
+
+
+def _explode_event_series(series: dict[str, Any]) -> list[dict[str, Any]]:
+    series_fields = {key: value for key, value in series.items() if key != "items"}
+    return [{**series_fields, **bucket} for bucket in series.get("items") or []]
+
+
+def _explode_feature_usage(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    feature_fields = {key: detail.get(key) for key in ("feature", "displayName", "unit")}
+    rows: list[dict[str, Any]] = []
+    for entity in detail.get("entities") or []:
+        entity_fields = {key: entity.get(key) for key in ("entityId", "entityName", "entityType")}
+        for daily in entity.get("dailyUsages") or []:
+            rows.append({**feature_fields, **entity_fields, "day": daily.get("day"), "usage": daily.get("value")})
+    return rows
+
+
+# The report responses nest the rows a table needs, so these split each response item into rows.
+ROW_EXPLODERS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "workload_event_metrics": _explode_event_series,
+    "platform_usage_details": _explode_feature_usage,
+}
+
+
+def _quote_feature(row: dict[str, Any]) -> dict[str, Any]:
+    # The feature name is bound into the query string with str.format, which does not escape it.
+    return {**row, "feature": quote(str(row["feature"]), safe="")}
+
+
+PARENT_DATA_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "platform_usage_features": _quote_feature,
+}
 
 
 def _make_source_response(endpoint_config: CastAiEndpointConfig, items_fn: Any) -> SourceResponse:
@@ -158,16 +207,25 @@ def cast_ai_source(
             )
 
     if endpoint_config.fanout:
-        if endpoint_config.window_params is None:
-            raise ValueError(f"Fan-out endpoint '{endpoint}' must declare its report window params")
-        start_param, end_param = endpoint_config.window_params
-        # These reports require a time window on every request (full refresh included) so the
-        # literal defaults below are always present; when incremental sync is enabled the
-        # framework's incremental config overwrites them with the real last-synced watermark.
-        child_params_extra: dict[str, Any] = {
-            start_param: window_start,
-            end_param: window_end,
-        }
+        fanout = endpoint_config.fanout
+        parent_config = CASTAI_FANOUT_PARENTS.get(fanout.parent_name) or CASTAI_ENDPOINTS[fanout.parent_name]
+        child_params_extra: dict[str, Any] = {}
+        incremental_config_factory: Callable[[str], IncrementalConfig] | None = None
+        if endpoint_config.window_params is not None:
+            start_param, end_param = endpoint_config.window_params
+            format_window = _window_formatter(endpoint_config.window_format)
+            # These reports require a time window on every request (full refresh included) so the
+            # literal defaults below are always present; when incremental sync is enabled the
+            # framework's incremental config overwrites them with the real last-synced watermark.
+            child_params_extra[start_param] = format_window(window_start)
+            child_params_extra[end_param] = format_window(window_end)
+            incremental_config_factory = _report_incremental_config_factory(
+                start_param,
+                end_param,
+                child_params_extra[start_param],
+                child_params_extra[end_param],
+                convert=format_window,
+            )
         if endpoint_config.step_seconds is not None:
             child_params_extra["stepSeconds"] = endpoint_config.step_seconds
         child_paginator: BasePaginator = (
@@ -181,9 +239,9 @@ def cast_ai_source(
         dependent_resource = cast(
             Iterable[Any],
             build_dependent_resource(
-                endpoint_configs=CASTAI_ENDPOINTS,
+                endpoint_configs={**CASTAI_FANOUT_PARENTS, **CASTAI_ENDPOINTS},
                 child_endpoint=endpoint,
-                fanout=endpoint_config.fanout,
+                fanout=fanout,
                 client_config=_client_config(api_key),
                 path_format_values={},
                 team_id=team_id,
@@ -191,17 +249,22 @@ def cast_ai_source(
                 db_incremental_field_last_value=db_incremental_field_last_value,
                 should_use_incremental_field=should_use_incremental_field,
                 incremental_field=incremental_field,
-                incremental_config_factory=_report_incremental_config_factory(
-                    start_param, end_param, window_start, window_end
-                ),
+                incremental_config_factory=incremental_config_factory,
                 page_size_param=None,
-                parent_endpoint_extra={"paginator": SinglePagePaginator(), "data_selector": "items"},
-                child_endpoint_extra={"paginator": child_paginator, "data_selector": "items"},
+                parent_endpoint_extra={
+                    "paginator": SinglePagePaginator(),
+                    "data_selector": parent_config.data_selector,
+                },
+                child_endpoint_extra={"paginator": child_paginator, "data_selector": endpoint_config.data_selector},
                 child_params_extra=child_params_extra,
+                parent_data_map=PARENT_DATA_MAPS.get(fanout.parent_name),
                 resume_hook=save_checkpoint,
                 initial_paginator_state=initial_paginator_state,
             ),
         )
+        exploder = ROW_EXPLODERS.get(endpoint)
+        if exploder is not None:
+            dependent_resource = cast(Any, dependent_resource).add_map(exploder)
         return _make_source_response(endpoint_config, lambda: dependent_resource)
 
     config: RESTAPIConfig = {

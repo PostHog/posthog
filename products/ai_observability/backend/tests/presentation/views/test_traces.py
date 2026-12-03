@@ -21,6 +21,7 @@ from posthog.models.event.util import bulk_create_events
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 
 from products.ai_observability.backend.logic.traces import trace_queries
+from products.ai_observability.backend.presentation.views.list_filters import MAX_SCOPE_TEXT_LENGTH
 
 from .trace_fixtures import (
     GENERATION,
@@ -296,7 +297,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
         assert first.status_code == 200
         body = first.json()
         assert [item["id"] for item in body["items"]] == ["trace-2"]
-        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0}
+        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0, "slow": 0, "needsReview": 0}
         assert body["nextCursor"] is not None
         page = second.json()
         assert ([item["id"] for item in page["items"]], page["counts"], page["nextCursor"]) == (["trace-1"], None, None)
@@ -337,6 +338,48 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
         else:
             assert [item["id"] for item in response.json()["items"]] == ["chosen"]
 
+    def test_list_passes_error_tool_and_failed_tool_to_the_selection(self) -> None:
+        long_error = " Timed out: " + "x" * (MAX_SCOPE_TEXT_LENGTH - 13) + " "
+        long_tool = "t" * MAX_SCOPE_TEXT_LENGTH
+        with patch(
+            "products.ai_observability.backend.presentation.views.traces.api.load_trace_list",
+            return_value=lambda: SimpleNamespace(model_dump=lambda **_: {}),
+        ) as load:
+            response = self._get(
+                {
+                    "error": long_error,
+                    "tool": long_tool,
+                    "failed_tool": "fetch",
+                    "group_key": long_tool,
+                    "group_type_index": 0,
+                }
+            )
+
+        assert response.status_code == 200, response.content
+        selection = load.call_args.args[2]
+        assert (selection.error, selection.tool, selection.failed_tool) == (long_error, long_tool, "fetch")
+        assert selection.group is not None and selection.group.key == long_tool
+
+    @parameterized.expand(
+        [
+            ("whitespace-only error message", {"error": "   "}, ("   ", None, None)),
+            ("tool name after a tab", {"tool": "\tfetch_page"}, (None, "\tfetch_page", None)),
+            ("failed tool name that is a tab", {"failed_tool": "\t"}, (None, None, "\t")),
+        ]
+    )
+    def test_list_keeps_scope_text_other_than_space_trimming_would_lose(
+        self, _name: str, params: dict[str, str | int], expected: tuple[str | None, str | None, str | None]
+    ) -> None:
+        with patch(
+            "products.ai_observability.backend.presentation.views.traces.api.load_trace_list",
+            return_value=lambda: SimpleNamespace(model_dump=lambda **_: {}),
+        ) as load:
+            response = self._get(params)
+
+        assert response.status_code == 200, response.content
+        selection = load.call_args.args[2]
+        assert (selection.error, selection.tool, selection.failed_tool) == expected
+
     @parameterized.expand(
         [
             ("bad cursor", {"cursor": "%%%"}),
@@ -349,8 +392,15 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
             ("group type out of range", {"group_key": "acme", "group_type_index": 5}),
             ("limit too large", {"limit": 101}),
             ("limit too small", {"limit": 0}),
-            ("unknown view", {"view": "slow"}),
+            ("unknown view", {"view": "sluggish"}),
             ("person id that is not a uuid", {"person_id": "not-a-uuid"}),
+            ("empty error scope", {"error": ""}),
+            ("empty tool scope", {"tool": ""}),
+            ("whitespace-only failed tool scope", {"failed_tool": " "}),
+            ("error scope too long", {"error": "x" * (MAX_SCOPE_TEXT_LENGTH + 1)}),
+            ("tool scope too long", {"tool": "t" * (MAX_SCOPE_TEXT_LENGTH + 1)}),
+            ("failed tool scope too long", {"failed_tool": "t" * (MAX_SCOPE_TEXT_LENGTH + 1)}),
+            ("group key too long", {"group_key": "g" * (MAX_SCOPE_TEXT_LENGTH + 1), "group_type_index": 0}),
             (
                 "custom expression that fails in clickhouse",
                 {"properties": json.dumps([{"type": "hogql", "key": "toDateTime('not a date') > now()"}])},
@@ -404,8 +454,10 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("quick filter", {"view": "errors"}, ["errored"]),
+            ("slow quick filter", {"view": "slow"}, ["sluggish"]),
+            ("needs review quick filter", {"view": "needs_review"}, ["sluggish", "errored"]),
             ("search", {"search": "  invoice  "}, ["searched"]),
-            ("blank search", {"search": "  "}, ["grouped", "searched", "errored", "personal"]),
+            ("blank search", {"search": "  "}, ["sluggish", "grouped", "searched", "errored", "personal"]),
             ("person", {"person_id": "00000000-0000-4000-8000-0000000000aa"}, ["personal"]),
             ("group", {"group_key": "acme", "group_type_index": 1}, ["grouped"]),
             (
@@ -417,6 +469,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
     )
     def test_each_param_narrows_the_list(self, _name: str, params: dict[str, str | int], expected: list[str]) -> None:
         self.events.add("personal", person_id="00000000-0000-4000-8000-0000000000aa")
+        self.events.add("sluggish", minutes=4, properties={"$ai_latency": 10})
         self.events.add("errored", minutes=1, properties={"$ai_is_error": True, "plan": "pro"})
         self.events.add("searched", minutes=2, properties={"$ai_input": [{"role": "user", "content": "My invoice"}]})
         self.events.add("grouped", minutes=3, properties={"$group_1": "acme"})

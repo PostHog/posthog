@@ -10,6 +10,7 @@ from posthog.constants import AvailableFeature
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -26,7 +27,6 @@ from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     snapshot_for as _snapshot_for,
 )
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
 
 class TestClusterViewSets(_VisionAPITestCase):

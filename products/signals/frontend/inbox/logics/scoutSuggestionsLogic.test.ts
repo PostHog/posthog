@@ -92,6 +92,7 @@ const CONFIG: SignalScoutConfigApi = {
     description: 'Watches web vitals.',
     scout_origin: 'canonical',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: false,
     status: 'active',

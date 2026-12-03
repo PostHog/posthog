@@ -74,7 +74,7 @@ class ContactList:
     invalid_skipped: int = 0
 
 
-def new_people_step(provider_label: str, feature_flag: str | None = None) -> ImportStepSpec:
+def new_people_step(provider_label: str) -> ImportStepSpec:
     return ImportStepSpec(
         key=NEW_PEOPLE_STEP,
         label="New people from contacts",
@@ -85,7 +85,6 @@ def new_people_step(provider_label: str, feature_flag: str | None = None) -> Imp
         ),
         needs=("contacts",),
         counts_as_events=True,
-        feature_flag=feature_flag,
     )
 
 
@@ -153,7 +152,7 @@ def _add_properties(row: dict[str, str], properties: Mapping[str, Any]) -> int:
             or name in row
             or len(name) > MAX_PROPERTY_NAME_LENGTH
             or name.startswith("$")
-            or _loose_name(name) in _IDENTITY_NAMES
+            or loose_name(name) in _IDENTITY_NAMES
         ):
             continue
         row[name] = text
@@ -357,5 +356,5 @@ def _property_text(value: Any) -> str:
     return ""
 
 
-def _loose_name(name: str) -> str:
+def loose_name(name: str) -> str:
     return _NAME_SEPARATORS.sub("_", name.lower()).strip("_")

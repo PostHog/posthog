@@ -1,7 +1,7 @@
 import { useValues } from 'kea'
 import { useCallback, useMemo } from 'react'
 
-import { LemonCollapse, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
+import { LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { groupsModel } from '~/models/groupsModel'
 import { ActorType, Group, GroupActorType } from '~/types'
@@ -11,6 +11,7 @@ import { relatedGroupsLogic } from 'products/groups/frontend/logics/relatedGroup
 import { GroupActorDisplay } from 'products/persons/frontend/components/GroupActorDisplay'
 
 import { GroupRevenue } from '../../components/GroupRevenue/GroupRevenue'
+import { TicketSidebarPanel } from '../../components/TicketSidebarWidgets/TicketSidebarPanel'
 import { creationGroupLogic } from './creationGroupLogic'
 import { resolveGroupRevenue } from './groupRevenue'
 import { groupRevenueLogic } from './groupRevenueLogic'
@@ -209,16 +210,8 @@ export function RelatedGroupsPanel({
     }
 
     return (
-        <LemonCollapse
-            className="bg-surface-primary"
-            defaultActiveKey="related-groups"
-            panels={[
-                {
-                    key: 'related-groups',
-                    header: 'Related groups',
-                    content,
-                },
-            ]}
-        />
+        <TicketSidebarPanel title="Related groups" defaultOpen>
+            {content}
+        </TicketSidebarPanel>
     )
 }

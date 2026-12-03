@@ -24,6 +24,7 @@ function makeReference(overrides: Partial<RoleExternalReferenceApi> = {}): RoleE
         last_synced_at: '2026-06-15T03:23:00Z',
         created_at: '2026-06-01T00:00:00Z',
         created_by: {
+            type: 'human',
             id: 1,
             uuid: '018f0000-0000-7000-8000-000000000001',
             distinct_id: 'user-1',

@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 
-import { IconCalendar, IconFlag, IconList, IconPlus } from '@posthog/icons'
+import { IconFlag, IconList } from '@posthog/icons'
 
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
@@ -10,11 +10,11 @@ import { urls } from 'scenes/urls'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { escapePath } from '~/layout/panel-layout/ProjectTree/utils'
 import { SidebarPinButton } from '~/layout/today/sidebar/SidebarPinButton'
-import { sidebarPinsLogic } from '~/layout/today/sidebar/sidebarPinsLogic'
+import { pinKey, sidebarPinsLogic } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { SidebarRow } from '~/layout/today/sidebar/SidebarRow'
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
-import { SidebarSection } from '~/layout/today/sidebar/SidebarSection'
 import { newestByName } from '~/layout/today/todayNewestByName'
+import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
 import { todayRecentsLogic } from '~/layout/today/todayRecentsLogic'
 import { recentItemsModel } from '~/models/recentItemsModel'
 import { FileSystemEntry, FileSystemIconType } from '~/queries/schema/schema-general'
@@ -50,23 +50,16 @@ export function ReleaseSidebar(): JSX.Element {
             to: urls.releases(),
             active: path === urls.releases(),
         },
-        {
-            key: 'calendar',
-            label: 'Calendar',
-            icon: <IconCalendar />,
-            to: urls.releaseCalendar(),
-            active: path === urls.releaseCalendar(),
-        },
-    ].filter((item) => (item.key !== 'calendar' || releasesEnabled) && matches(item.label))
+    ].filter((item) => matches(item.label))
 
     const products = [
         {
             key: 'releases',
             label: 'Releases',
             icon: <IconFlag />,
-            to: urls.releaseList(),
+            to: urls.releaseCalendar(),
             count: dataLoading && !rows.length ? undefined : rows.length,
-            active: path === urls.releaseList(),
+            active: path === urls.releaseList() || path === urls.releaseCalendar(),
         },
         {
             key: 'flags',
@@ -150,7 +143,7 @@ export function ReleaseSidebar(): JSX.Element {
                             target={{
                                 type: entry.type ?? '',
                                 ref: entry.ref,
-                                name: entry.type === 'release' ? 'Release' : entryName(entry),
+                                name: entryName(entry),
                                 href: entry.href,
                             }}
                             dataAttr={`release-sidebar-${kind}-pin`}
@@ -203,40 +196,16 @@ export function ReleaseSidebar(): JSX.Element {
                         ))}
                     </div>
                 )}
-                <SidebarSection
-                    label="Pinned"
-                    open={!closed.pinned}
-                    count={pinned.length}
-                    showCount={false}
-                    onToggle={() => toggle('pinned')}
-                    divider
-                    dataAttr="release-section-pinned"
-                >
-                    {pinned.length ? (
-                        pinned.map((entry) => entryRow(entry, 'pinned'))
-                    ) : (
-                        <SidebarRow
-                            value="pinned:add"
-                            label="Add a pinned item"
-                            icon={<IconPlus />}
-                            to={urls.releases()}
-                            dataAttr="release-sidebar-pinned-add"
-                        />
-                    )}
-                </SidebarSection>
-                {recent.length > 0 && (
-                    <SidebarSection
-                        label="Recents"
-                        open={!closed.recents}
-                        count={recent.length}
-                        showCount={false}
-                        onToggle={() => toggle('recents')}
-                        divider
-                        dataAttr="release-section-recents"
-                    >
-                        {recent.map((entry) => entryRow(entry, 'recent'))}
-                    </SidebarSection>
-                )}
+                <TodayPinnedRecentSections
+                    pins={pinned.map((entry) => ({ key: pinKey(entry.type, entry.ref ?? ''), entry }))}
+                    recents={recent.map((entry) => ({ href: entry.href ?? entry.id, entry }))}
+                    renderPin={({ entry }) => entryRow(entry, 'pinned')}
+                    renderRecent={({ entry }) => entryRow(entry, 'recent')}
+                    isSectionOpen={(section) => !!search || !closed[section]}
+                    onToggleSection={toggle}
+                    searching={!!search}
+                    dataAttrPrefix="release"
+                />
             </SidebarSearchList>
         </div>
     )

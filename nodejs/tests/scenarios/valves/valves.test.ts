@@ -998,7 +998,13 @@ describe('valves', () => {
                     [200, undefined],
                 ],
             ],
-            [false, [[200, undefined]]],
+            [
+                false,
+                [
+                    [0, 'ses.ambiguous'],
+                    [200, undefined],
+                ],
+            ],
         ])(
             'drops the connection of the next SES send with ses.ambiguous accepted %s, recording only what SES took',
             async (accepted, sends) => {

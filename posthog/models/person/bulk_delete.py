@@ -41,9 +41,9 @@ from posthog.models.person.util import (
 )
 from posthog.models.user import User
 from posthog.temporal.common.client import sync_connect
-from posthog.temporal.session_replay.delete_recordings.types import DeletionConfig, RecordingsWithPersonInput
 
 from products.ai_training.backend.facade.api import queue_person_training_deletion
+from products.session_replay.backend.facade.contracts import DeletionConfig, RecordingsWithPersonInput
 
 logger = structlog.get_logger(__name__)
 

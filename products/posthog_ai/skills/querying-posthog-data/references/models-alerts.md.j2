@@ -25,3 +25,36 @@ Alerts monitor insight values and notify subscribed users when thresholds are br
 - `every_15_minutes` requires a Boost, Scale, or Enterprise add-on
 - Creating or updating alerts through MCP requires the `alert:write` scope. Reconnect the MCP connection if these tools are unavailable
 - Alerts have a per-team limit (2 on the free tier, higher on paid plans)
+
+## Check history (`system.alert_checks`)
+
+One row per check of an insight alert that the alerts platform evaluates.
+Use it to find state changes between two reads, instead of reading each alert one at a time.
+
+### Columns
+
+{{ schema_columns('system.alert_checks') }}
+
+### Key Relationships
+
+- `alert_id` joins to `system.alerts.id`
+
+### Important Notes
+
+- An alert that its own stack still evaluates has no rows in this table
+- Checks are kept for 90 days. Always bound `checked_at` with a constant range in the top-level `WHERE`, such as `checked_at > now() - INTERVAL 1 DAY`. Without that bound, or with the bound inside an `OR`, the query reads every check from the last 90 days
+- `state` and `previous_state` use the platform's values (`firing`, `not_firing`, `errored`, `snoozed`, `broken`), not the labels in `system.alerts.state`
+- A check changed the alert's state when `previous_state != state`
+- An alert that groups by breakdown writes one row per group on each check. `group_id` tells the groups apart, and is NULL on a row about the whole alert
+- You only see the checks of alerts whose insight you can view
+
+```sql
+-- Alerts that started firing in the last day
+SELECT c.alert_id, a.name, c.checked_at, c.value
+FROM system.alert_checks AS c
+INNER JOIN system.alerts AS a ON a.id = c.alert_id
+WHERE c.checked_at > now() - INTERVAL 1 DAY
+  AND c.state = 'firing'
+  AND c.previous_state != 'firing'
+ORDER BY c.checked_at DESC
+```

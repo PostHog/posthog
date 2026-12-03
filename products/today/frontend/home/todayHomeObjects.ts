@@ -1,6 +1,7 @@
+import { fileSystemBaseType, isAnalyticsType } from 'scenes/analytics/analyticsUtils'
+
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { pinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
-import { StoredAutomateRecent } from '~/layout/today/todayAutomateRecents'
 import { TodayRecordType, todayRecordType } from '~/layout/today/todayRecordTypes'
 import { FileSystemEntry } from '~/queries/schema/schema-general'
 
@@ -44,6 +45,11 @@ export function homeObjectRows(entries: FileSystemEntry[]): HomeObjectRow[] {
     return [...rows.values()]
 }
 
+/** Home pins only what a person reads or watches. Every other pin shows in its own pane and in the Pinned pane. */
+export function homePinnedRows(shortcuts: FileSystemEntry[]): HomeObjectRow[] {
+    return homeObjectRows(shortcuts).filter((row) => isAnalyticsType(fileSystemBaseType(row.type)))
+}
+
 function viewedAt(entry: Pick<FileSystemEntry, 'last_viewed_at'>): number {
     return Date.parse(entry.last_viewed_at ?? '') || 0
 }
@@ -56,7 +62,7 @@ function viewedAt(entry: Pick<FileSystemEntry, 'last_viewed_at'>): number {
 export function homeRecentEntries(
     serverEntries: FileSystemEntry[],
     serverHasMore: boolean,
-    automateRecents: StoredAutomateRecent[]
+    automateRecents: { type: string; name: string; href: string; viewedAt?: number }[]
 ): FileSystemEntry[] {
     // The server sends its newest views only. A recent older than all of them can be behind views it did not send.
     const oldestServerView = serverHasMore ? Math.min(...serverEntries.map(viewedAt)) : 0

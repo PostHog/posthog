@@ -211,6 +211,7 @@ class Pipeline:
     effective_agent_reasoning_effort: str | None
     training_phase: str
     next_research_at: datetime | None
+    research_backoff_failed_runs: int | None
     not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
@@ -304,6 +305,16 @@ class TrainingRunSummary:
 
 
 @dataclass(frozen=True)
+class ResearchEvidence:
+    """Facts the backend computed about the pipeline's research when the run completed."""
+
+    research_runs_since_gain: int
+    champion_validated_dates: int
+    first_outcome_due: date | None
+    consecutive_failed_runs: int
+
+
+@dataclass(frozen=True)
 class TrainingRun:
     """One bounded training session backed by a Task/TaskRun sandbox."""
 
@@ -325,6 +336,10 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
+    research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -538,6 +553,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

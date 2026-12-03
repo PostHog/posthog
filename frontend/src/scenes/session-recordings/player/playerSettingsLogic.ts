@@ -373,7 +373,7 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
             { persist: true },
             { setWatchPanelLayout: (_, { layout }) => layout },
         ],
-        watchPanelCollapsed: [false, { persist: true }, { setWatchPanelCollapsed: (_, { collapsed }) => collapsed }],
+        watchPanelCollapsed: [true, { persist: true }, { setWatchPanelCollapsed: (_, { collapsed }) => collapsed }],
     })),
 
     selectors({
