@@ -4262,9 +4262,8 @@ def _refuse_copy_without_experiment_access(
         action=Action.VIEW,
         subject=Subject(user_id=user.pk),
     ):
-        raise serializers.ValidationError(
-            {"config": {"experiment_id": "You don't have access to this test's experiment. Ask for access to copy it."}}
-        )
+        # The same answer as a missing experiment, so a copy can't tell which ids exist.
+        raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
 
 
 class HogFlowSerializer(HogFlowMinimalSerializer):

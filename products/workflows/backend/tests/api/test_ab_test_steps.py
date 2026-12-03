@@ -751,7 +751,9 @@ class TestABTestSteps(APIBaseTest):
             )
 
         assert response.status_code == 400, response.json()
-        assert ("experiment:read" if missing == "key" else "access to this test's experiment") in str(response.json())
+        assert ("experiment:read" if missing == "key" else "This project has no such experiment.") in str(
+            response.json()
+        )
 
     def test_a_running_holdout_refuses_a_send_added_to_its_arm(self):
         flow_id, _ = self._publish(_with(lambda g, c: c["arms"][1].update(holdout=True)))
@@ -785,6 +787,7 @@ class TestABTestSteps(APIBaseTest):
                 "click tracking off",
             ),
             ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
+            ("test_sender_email", lambda g, c: g["actions"][3].update(type="email_sandbox"), "click tracking off"),
             (
                 "untracked_email_in_a_conversion_test",
                 lambda g, c: (
@@ -806,9 +809,14 @@ class TestABTestSteps(APIBaseTest):
             change(graph, graph["actions"][1]["config"])
 
         def launch():
-            return launch_ab_tests(
-                team_id=self.team.id, user_id=self.user.id, workflow_id="01a2390d-d9e6", workflow_name="Flow", **graph
-            )
+            with _flag(True):
+                return launch_ab_tests(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    workflow_id="01a2390d-d9e6",
+                    workflow_name="Flow",
+                    **graph,
+                )
 
         if error is None:
             assert "experiment_id" in launch()[1]["config"]

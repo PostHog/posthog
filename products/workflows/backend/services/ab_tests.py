@@ -19,6 +19,7 @@ from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
+from products.workflows.backend.services.workflow_classification import SANDBOX_EMAIL_ACTION_TYPE
 from products.workflows.backend.utils.durations import duration_minutes
 
 AB_TEST_ACTION_TYPE: Final = "ab_test"
@@ -426,8 +427,11 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
         arm_actions = _arm_actions(actions, edges, step, index)
         if arm.get("holdout"):
             _refuse_holdout_sends(arm_actions, step)
+        # The PostHog test sender adds no click tracking.
         if config["metric"] == "clicks" and any(
-            action.get("type") == "function_email" and not _tracks_clicks(action) for action in arm_actions
+            action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
+            or (action.get("type") == "function_email" and not _tracks_clicks(action))
+            for action in arm_actions
         ):
             raise serializers.ValidationError(
                 {
