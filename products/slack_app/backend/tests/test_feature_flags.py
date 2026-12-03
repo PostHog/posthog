@@ -41,6 +41,7 @@ USER_KEYED_GATES = [
     feature_flags.is_slack_app_agent_design_enabled,
     feature_flags.is_slack_app_onboarding_enabled,
     feature_flags.is_slack_app_daily_focus_enabled,
+    feature_flags.is_slack_app_daily_focus_debug_rerun_enabled,
 ]
 
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at,\n                f.first_seen AS fingerprint_first_seen,\n                ceil(extract(epoch FROM (clock_timestamp() - i.last_received_at)) * 1000)::bigint AS receipt_age_ms\n            FROM posthog_errortrackingissue i\n            JOIN posthog_errortrackingissuefingerprintv2 f ON i.id = f.issue_id\n            WHERE f.team_id = $1 AND f.fingerprint = $2\n            ",
+  "query": "\n            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at, i.resolved_until, i.latest_release_id, i.latest_release_created_at, f.first_seen as fingerprint_first_seen\n            FROM posthog_errortrackingissue i\n            JOIN posthog_errortrackingissuefingerprintv2 f ON i.id = f.issue_id\n            WHERE f.team_id = $1 AND f.fingerprint = $2\n            ",
   "describe": {
     "columns": [
       {
@@ -40,13 +40,23 @@
       },
       {
         "ordinal": 7,
-        "name": "fingerprint_first_seen",
-        "type_info": "Timestamptz"
+        "name": "resolved_until",
+        "type_info": "Text"
       },
       {
         "ordinal": 8,
-        "name": "receipt_age_ms",
-        "type_info": "Int8"
+        "name": "latest_release_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "latest_release_created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "fingerprint_first_seen",
+        "type_info": "Timestamptz"
       }
     ],
     "parameters": {
@@ -64,8 +74,10 @@
       true,
       false,
       true,
-      null
+      true,
+      true,
+      true
     ]
   },
-  "hash": "9e5d3925083849f261ff5e30b9fa8c8e11e9951472b2fcb7e89d1dfc09523a67"
+  "hash": "b06cccfe0de959cfc7b5873969baaf322be58099582daa98154e2cab16269645"
 }

@@ -520,12 +520,12 @@ shape    = "registration"
 
 # Public modules of core packages, fitted to how code uses them. core-package-surface holds
 # code outside the package to them; tests may import any module. egress: each vendor's package
-# init, transport and clients, GitHub's pacing, and the shared limiter's policies and outbound
-# facade.
+# init, transport and clients, its limiter (the gate, pacing and admission-interval helpers the
+# egress README tells callers to use), and the shared limiter's policies and outbound facade.
 [exports.egress]
 within   = "posthog/egress"
 paths    = [
-  "*/__init__.py", "*/transport.py", "*/client.py", "*/async_client.py", "github/limiter.py",
+  "*/__init__.py", "*/transport.py", "*/client.py", "*/async_client.py", "*/limiter.py",
   "limiter/policies.py", "limiter/outbound.py",
 ]
 audience = "*"
@@ -647,7 +647,7 @@ primitive      = "entrypoint"
 doc            = "Other packages import posthog.egress and posthog.ingress only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
 why            = "The module is inside posthog.egress or posthog.ingress and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
 ways           = [
-  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, posthog.egress.github.limiter, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
+  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
   { safety = "person", text = "If the name you need is not there, ask the package's owners to add it." },
 ]
 example        = { finding = "from posthog.egress.slack.observability import record_slack_api_response", fixed = "from posthog.egress.slack import SlackWebClient" }
