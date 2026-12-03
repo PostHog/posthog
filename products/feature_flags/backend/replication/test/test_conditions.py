@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -42,12 +43,26 @@ class TestAssignConditionIds(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("an edited value keeps the ID", _group("email", "b@example.com"), True),
-            ("another property is a new condition", _group("plan", "pro"), False),
+            ("an edited value keeps the ID", EMAIL, _group("email", "b@example.com"), True),
+            ("another property is a new condition", EMAIL, _group("plan", "pro"), False),
+            (
+                "a shared variant keeps the ID",
+                _group("email", "a@example.com", variant="test"),
+                _group("plan", "pro", variant="test"),
+                True,
+            ),
+            (
+                "an empty variant on both sides is a new condition",
+                {**EMAIL, "variant": ""},
+                {**PLAN, "variant": ""},
+                False,
+            ),
         ]
     )
-    def test_single_unmatched_condition(self, _name: str, edited: dict[str, Any], keeps_id: bool) -> None:
-        ids = assign_condition_ids([edited, COUNTRY], stored_groups=[EMAIL, COUNTRY], stored_ids=["a", "b"])
+    def test_single_unmatched_condition(
+        self, _name: str, stored: dict[str, Any], edited: dict[str, Any], keeps_id: bool
+    ) -> None:
+        ids = assign_condition_ids([edited, COUNTRY], stored_groups=[stored, COUNTRY], stored_ids=["a", "b"])
 
         assert ids[1] == "b"
         assert (ids[0] == "a") is keeps_id
@@ -71,13 +86,32 @@ class TestAssignConditionIds(SimpleTestCase):
         assert ids[0] == "b"
         assert ids[1] not in ("b",)
 
-    def test_rejects_several_edits_at_once(self) -> None:
+    @parameterized.expand(
+        [
+            ("several edits at once", [_group("email", "x"), _group("country", "US")], [EMAIL, COUNTRY]),
+            ("one of two identical conditions removed", [EMAIL], [EMAIL, {**EMAIL, "rollout_percentage": 0}]),
+        ]
+    )
+    def test_rejects_ambiguous_saves(
+        self, _name: str, groups: list[dict[str, Any]], stored_groups: list[dict[str, Any]]
+    ) -> None:
         with pytest.raises(AmbiguousConditionsError):
-            assign_condition_ids(
-                [_group("email", "x"), _group("country", "US")],
-                stored_groups=[EMAIL, COUNTRY],
-                stored_ids=["a", "b"],
-            )
+            assign_condition_ids(groups, stored_groups=stored_groups, stored_ids=["a", "b"])
+
+    def test_identical_conditions_keep_their_ids_in_order(self) -> None:
+        ids = assign_condition_ids([EMAIL, EMAIL, PLAN], stored_groups=[EMAIL, EMAIL], stored_ids=["a", "b"])
+
+        assert ids[:2] == ["a", "b"]
+
+    @parameterized.expand(
+        [
+            ("assign", lambda: assign_condition_ids([EMAIL], stored_groups=[EMAIL, COUNTRY], stored_ids=["b"])),
+            ("adopt", lambda: adopt_condition_ids([EMAIL], source_groups=[EMAIL, COUNTRY], source_ids=["b"])),
+        ]
+    )
+    def test_rejects_ids_that_do_not_match_the_conditions(self, _name: str, call: Callable[[], object]) -> None:
+        with pytest.raises(ValueError):
+            call()
 
     def test_sent_ids_win_and_unknown_ones_become_new(self) -> None:
         ids = assign_condition_ids(
@@ -113,8 +147,13 @@ class TestBuildReplicaFilters(SimpleTestCase):
             "groups": [_group("email", "edited", rollout=100), PLAN],
             "multivariate": {"variants": [{"key": "a", "rollout_percentage": 100}]},
             "payloads": {"a": '"x"'},
+            "early_exit": True,
         }
-        replica = {"groups": [_group("email", "old", rollout=10), COUNTRY], "holdout": None}
+        replica = {
+            "groups": [_group("email", "old", rollout=10), COUNTRY],
+            "holdout": None,
+            "aggregation_group_type_index": 0,
+        }
 
         result = build_replica_filters(
             source, ["a", "new"], replica_filters=replica, replica_ids=["a", "removed"], parts=ALL_REPLICATED_PARTS
@@ -125,6 +164,8 @@ class TestBuildReplicaFilters(SimpleTestCase):
         assert result.filters["multivariate"] == source["multivariate"]
         assert result.filters["payloads"] == source["payloads"]
         assert "holdout" in result.filters
+        assert result.filters["early_exit"] is True
+        assert result.filters["aggregation_group_type_index"] is None
         assert result.condition_ids == ["a", "new"]
 
     def test_rejects_ids_that_do_not_match_the_conditions(self) -> None:
@@ -196,15 +237,17 @@ class TestReplicatedDefinition(SimpleTestCase):
         [
             ("conditions", FeatureFlagReplicatedPart.CONDITIONS, {"groups": [COUNTRY]}),
             ("payloads", FeatureFlagReplicatedPart.PAYLOADS, {"payloads": {"true": '"other"'}}),
+            ("early exit", FeatureFlagReplicatedPart.CONDITIONS, {"early_exit": True}),
         ]
     )
-    def test_a_part_left_out_is_not_part_of_the_definition(
+    def test_a_part_is_part_of_the_definition_only_when_it_replicates(
         self, _name: str, part: FeatureFlagReplicatedPart, change: dict[str, Any]
     ) -> None:
         before = {"groups": [EMAIL], "payloads": {"true": '"x"'}}
-        parts = ALL_REPLICATED_PARTS - {part}
 
-        def definition(filters: dict[str, Any]) -> dict[str, Any]:
+        def definition(filters: dict[str, Any], parts: frozenset[str]) -> dict[str, Any]:
             return replicated_definition(key="k", name="n", bucketing_identifier=None, filters=filters, parts=parts)
 
-        assert definition(before) == definition({**before, **change})
+        assert definition(before, ALL_REPLICATED_PARTS) != definition({**before, **change}, ALL_REPLICATED_PARTS)
+        parts_left = ALL_REPLICATED_PARTS - {part}
+        assert definition(before, parts_left) == definition({**before, **change}, parts_left)

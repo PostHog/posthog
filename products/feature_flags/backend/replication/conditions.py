@@ -9,6 +9,7 @@ condition.
 import copy
 import json
 import uuid
+from collections import Counter, defaultdict, deque
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -56,7 +57,26 @@ def _property_keys(group: Mapping[str, Any]) -> set[str]:
 def _looks_like_an_edit(new: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
     if _property_keys(new) & _property_keys(stored):
         return True
-    return new.get("variant") is not None and new.get("variant") == stored.get("variant")
+    variant = new.get("variant") or None
+    return variant is not None and variant == (stored.get("variant") or None)
+
+
+def _match_by_definition(
+    groups: Sequence[Mapping[str, Any]], candidate_ids: Sequence[str], candidate_groups: Sequence[Mapping[str, Any]]
+) -> tuple[list[str | None], list[tuple[str, Mapping[str, Any]]]]:
+    """The ID of the first unclaimed candidate with the same properties and variant as each group, ``None`` when
+    there is none, and the candidates left unclaimed, in order."""
+    if len(candidate_ids) != len(candidate_groups):
+        raise ValueError("Each release condition needs one condition ID.")
+    waiting: defaultdict[tuple[str, Any], deque[int]] = defaultdict(deque)
+    for index, group in enumerate(candidate_groups):
+        waiting[_definition(group)].append(index)
+    ids: list[str | None] = []
+    for group in groups:
+        indexes = waiting.get(_definition(group))
+        ids.append(candidate_ids[indexes.popleft()] if indexes else None)
+    unclaimed = sorted(index for indexes in waiting.values() for index in indexes)
+    return ids, [(candidate_ids[index], candidate_groups[index]) for index in unclaimed]
 
 
 def assign_condition_ids(
@@ -71,8 +91,9 @@ def assign_condition_ids(
     ``sent_ids`` are the IDs a client sent with the conditions, ``None`` for a new one. Without them, a condition
     takes the ID of the stored condition with the same properties and variant. When one condition is left on each
     side, it keeps the stored ID only if both share a property key or a variant, because then it is an edit.
-    Raises AmbiguousConditionsError when more than that is left to match, because every per-project rollout of
-    those conditions could drop to 0%.
+    Raises AmbiguousConditionsError when more than that is left to match, or when a save removes some of the stored
+    conditions that have the same properties and variant, because every per-project rollout of those conditions
+    could drop to 0% or move to another of them.
     """
     if sent_ids is not None:
         if len(sent_ids) != len(groups):
@@ -86,13 +107,13 @@ def assign_condition_ids(
             raise ValueError("Each release condition needs its own condition ID.")
         return chosen
 
-    stored = list(zip(stored_ids or [], stored_groups))
-    ids: list[str | None] = [None] * len(groups)
-    for index, group in enumerate(groups):
-        match = next((pair for pair in stored if _definition(pair[1]) == _definition(group)), None)
-        if match is not None:
-            ids[index] = match[0]
-            stored.remove(match)
+    if stored_ids is None:
+        return [new_condition_id() for _ in groups]
+    new_counts = Counter(_definition(group) for group in groups)
+    stored_counts = Counter(_definition(group) for group in stored_groups)
+    if any(0 < new_counts[definition] < count for definition, count in stored_counts.items()):
+        raise AmbiguousConditionsError()
+    ids, stored = _match_by_definition(groups, stored_ids, stored_groups)
 
     unmatched = [index for index, condition_id in enumerate(ids) if condition_id is None]
     if unmatched and stored:
@@ -116,16 +137,8 @@ def adopt_condition_ids(
     Any other condition gets an ID the source doesn't have, so the sync removes it, and the source conditions
     without a match arrive at 0%.
     """
-    unclaimed = list(zip(source_ids, source_groups))
-    ids = []
-    for group in replica_groups:
-        match = next((pair for pair in unclaimed if _definition(pair[1]) == _definition(group)), None)
-        if match is None:
-            ids.append(new_condition_id())
-        else:
-            ids.append(match[0])
-            unclaimed.remove(match)
-    return ids
+    ids, _ = _match_by_definition(replica_groups, source_ids, source_groups)
+    return [condition_id or new_condition_id() for condition_id in ids]
 
 
 @frozen
