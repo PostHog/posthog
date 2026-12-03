@@ -22,7 +22,7 @@ export function OrgCombobox({ allowCreate = true }: { allowCreate?: boolean }): 
     const { preflight } = useValues(preflightLogic)
     const { showCreateOrganizationModal } = useActions(globalModalsLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { otherOrganizations } = useValues(userLogic)
+    const { otherOrganizations, user } = useValues(userLogic)
     const { updateCurrentOrganization } = useActions(userLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
 
@@ -104,7 +104,7 @@ export function OrgCombobox({ allowCreate = true }: { allowCreate?: boolean }): 
                     <Combobox.Empty>No other organizations found</Combobox.Empty>
                 )}
 
-                {preflight?.can_create_org && allowCreate && (
+                {preflight?.can_create_org && user?.can_create_organization !== false && allowCreate && (
                     <>
                         <DropdownMenuSeparator />
                         <Combobox.Item asChild>

@@ -64,6 +64,7 @@ import type {
     RolesListParams,
     RolesRoleMembershipsListParams,
     SendCommentToSlackApi,
+    UserBasicApi,
     UserFacetSettingsApi,
     UserFacetSettingsPartialUpdateParams,
     UserFacetSettingsRetrieveParams,
@@ -360,6 +361,20 @@ export const membersScopedApiKeysRetrieve = async (
     options?: RequestInit
 ): Promise<MemberScopedApiKeysApi> => {
     return apiMutator<MemberScopedApiKeysApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getMembersInOtherListUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/members/in_other_organizations/`
+}
+
+/**
+ * Members of this organization who also belong to at least one other organization. Admins and owners only.
+ */
+export const membersInOtherList = async (organizationId: string, options?: RequestInit): Promise<UserBasicApi[]> => {
+    return apiMutator<UserBasicApi[]>(getMembersInOtherListUrl(organizationId), {
         ...options,
         method: 'GET',
     })

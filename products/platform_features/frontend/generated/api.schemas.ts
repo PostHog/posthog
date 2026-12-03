@@ -136,6 +136,8 @@ export interface OrganizationApi {
      * @nullable
      */
     enforce_verified_domains?: boolean | null
+    /** When True and the organization has member governance, its members can't belong to any other organization. */
+    enforce_exclusive_membership?: boolean
     /** @nullable */
     members_can_invite?: boolean | null
     /**
@@ -272,6 +274,8 @@ export interface PatchedOrganizationApi {
      * @nullable
      */
     enforce_verified_domains?: boolean | null
+    /** When True and the organization has member governance, its members can't belong to any other organization. */
+    enforce_exclusive_membership?: boolean
     /** @nullable */
     members_can_invite?: boolean | null
     /**

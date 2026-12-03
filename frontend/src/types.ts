@@ -467,6 +467,8 @@ export interface UserType extends UserBaseType {
     onboarding_delegated_to_organization_id?: string | null
     onboarding_delegation_accepted_at?: string | null
     is_organization_first_user?: boolean
+    /** Null unless the user is the requesting user. */
+    can_create_organization?: boolean | null
     /** How many personal API keys this user may hold, from the `personal_api_keys` entitlement. */
     personal_api_keys_limit?: number
     pending_invites?: PendingInviteForCurrentUser[]
@@ -658,6 +660,7 @@ export interface OrganizationType extends OrganizationBasicType {
     customer_id: string | null
     enforce_2fa: boolean | null
     enforce_verified_domains: boolean | null
+    enforce_exclusive_membership?: boolean
     is_ai_data_processing_approved?: boolean
     is_ai_data_processing_locked?: boolean
     is_ai_training_opted_in?: boolean

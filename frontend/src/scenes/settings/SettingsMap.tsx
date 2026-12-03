@@ -193,6 +193,7 @@ import { AIHipaaDisclaimer, getExternalAIProvidersTooltipTitle } from './organiz
 import { ApprovalPolicies } from './organization/Approvals/ApprovalPolicies'
 import { ChangeRequestsList } from './organization/Approvals/ChangeRequestsList'
 import { CIMDVerificationTokens } from './organization/CIMDVerificationTokens'
+import { ExclusiveMembershipSetting } from './organization/ExclusiveMembershipSetting'
 import { IdentityProviderFeatureSection } from './organization/IdentityProviderConfig/IdentityProviderFeatureSection'
 import { Invites } from './organization/Invites'
 import { Members } from './organization/Members'
@@ -2779,6 +2780,15 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <NotificationGovernanceSetting />,
                 organizationAdminOnly: true,
                 keywords: ['notification', 'email', 'member', 'lock', 'digest', 'pipeline'],
+            },
+            {
+                id: 'exclusive-membership',
+                title: 'Exclusive membership',
+                description:
+                    'Stop members from joining or creating other organizations, and stop people who belong to another organization from joining this one.',
+                component: <ExclusiveMembershipSetting />,
+                organizationAdminOnly: true,
+                keywords: ['exclusive', 'membership', 'member', 'other organizations', 'single organization', 'lock'],
             },
         ],
     },

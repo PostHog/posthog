@@ -964,6 +964,7 @@ class OrganizationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _capture_organization_setting_events(self, request: Request) -> None:
         setting_events = [
             ("enforce_2fa", "organization 2fa enforcement toggled"),
+            ("enforce_exclusive_membership", "organization exclusive membership toggled"),
             ("is_ai_data_processing_approved", "organization ai data processing consent toggled"),
             ("is_ai_training_opted_in", "organization ai training opt-in toggled"),
         ]
