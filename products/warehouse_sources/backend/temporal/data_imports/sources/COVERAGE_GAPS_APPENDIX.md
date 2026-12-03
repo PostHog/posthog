@@ -1455,9 +1455,10 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/
 - [x] `Config rule evaluation status (DescribeConfigRuleEvaluationStatus, POST /)` — gives last successful and failed evaluation times and error codes per rule, for rule health (medium)
 - [x] `Compliance by resource (DescribeComplianceByResource, POST /)` — gives one compliance verdict per resource, with the count of non-compliant rules, without walking each rule (medium)
 - [x] `Aggregate compliance by config rule (DescribeAggregateComplianceByConfigRules, POST /)` — gives per-rule compliance across accounts and regions for the aggregators we already read (medium)
-- [ ] `Remediation exceptions (DescribeRemediationExceptions, POST /)` — lists resources excluded from remediation and why (low)
-- [ ] `Organization config rules (DescribeOrganizationConfigRules, POST /)` — lists rules deployed across an AWS Organization, with their deployment status (low)
-- [ ] `Discovered resource counts (GetDiscoveredResourceCounts, POST /)` — gives resource counts by type for inventory trend dashboards (low)
+- [x] `Remediation exceptions (DescribeRemediationExceptions, POST /)` — lists resources excluded from remediation and why (low)
+- [x] `Organization config rules (DescribeOrganizationConfigRules, POST /)` — lists rules deployed across an AWS Organization, with their deployment status (low)
+- [x] `Discovered resource counts (GetDiscoveredResourceCounts, POST /)` — gives resource counts by type for inventory trend dashboards (low)
+- [ ] `Organization config rule statuses (DescribeOrganizationConfigRuleStatuses, POST /)` — gives the deployment status of each organization rule; organization_config_rules holds only the rule definitions (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocore model and removed items already built. All reads use POST /. Remediation configurations, remediation exceptions and evaluation status need ConfigRuleNames, so fan out over config_rules (DescribeRemediationConfigurations takes up to 25 names per call). Aggregate calls need an aggregator name from DescribeConfigurationAggregators. Recorder, delivery channel, stored query and retention reads were excluded as setup.
 
@@ -7626,8 +7627,8 @@ Diffed against: <https://api-docs.hyros.com/ai-context/rest-api.txt>
 - ~~`Ads Attribution Report (GET /api/v1.0/attribution)` — produce vendor attribution metrics and ad spend across attribution models and reporting levels (high)~~ — skipped: a parameterized report, not a list. Each call needs explicit ids at one platform-specific level, an attribution model, a metric list and a date window, and with an ad account id it can't group rows by day
 - ~~`ROAS (GET /api/v1.0/attribution/roas)` — measure collected revenue against ad spend using the vendor's fixed return calculation (high)~~ — skipped: a preset over `GET /attribution` that reports one entity id over one date window per call, so there is no list to sync
 - [x] `Conversion Paths (GET /api/v1.0/conversion-paths)` — analyze ordered source touches for each conversion and calculate custom attribution models (high)
-- [ ] `Lead Clicks (GET /api/v1.0/leads/clicks)` — analyze click histories behind attributed sales instead of only first and last touches (medium)
-- [ ] `Leads Journey (GET /api/v1.0/leads/journey)` — measure stage changes, opt-ins, email activity, and other events across each lead's timeline (medium)
+- [x] `Lead Clicks (GET /api/v1.0/leads/clicks)` — analyze click histories behind attributed sales instead of only first and last touches (medium)
+- [x] `Leads Journey (GET /api/v1.0/leads/journey)` — measure stage changes, opt-ins, email activity, and other events across each lead's timeline (medium)
 - [x] `Custom Costs (GET /api/v1.0/custom-costs)` — include recurring and one-time business costs in campaign profitability calculations (medium)
 - [x] `Carts (GET /api/v1.0/carts)` — measure cart abandonment and connect purchase intent with attributed sales (medium)
 

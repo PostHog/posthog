@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
@@ -18,10 +19,6 @@ from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.errors import wrap_clickhouse_query_error
 from posthog.models import Organization, User
 from posthog.redis import get_client
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    STUCK_SESSION_THRESHOLD,
-    _stuck_key,
-)
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
@@ -99,6 +96,8 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
     update_experiment,
 )
+from products.session_replay.backend.facade.api import bump_stuck_counter
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
 # Every scanner built below runs on this model, so its price sets what one observation draws.
 _OBSERVATION_CREDITS = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH)
@@ -431,9 +430,9 @@ class TestFindScannerCandidatesActivity:
             session_id="sess-stuck", session_end=dt.datetime(2026, 5, 1, 10, 5, 0, tzinfo=dt.UTC)
         )
 
-        redis_client = get_client()
-        for _ in range(STUCK_SESSION_THRESHOLD):
-            redis_client.incr(_stuck_key(scanner.team_id, "sess-stuck"))
+        async_to_sync(bump_stuck_counter)(
+            BumpStuckCounterInput(team_id=scanner.team_id, session_id="sess-stuck", killed_worker=True)
+        )
 
         with patch(
             "products.replay_vision.backend.temporal.activities.find_scanner_candidates.ScannerCandidateQuery"
