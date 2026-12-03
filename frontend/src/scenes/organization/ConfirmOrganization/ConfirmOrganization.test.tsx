@@ -90,7 +90,7 @@ describe('ConfirmOrganization', () => {
 
         await userEvent.click(screen.getByText('Create organization'))
 
-        expect(await screen.findByText(/this page stopped waiting for it/)).toBeInTheDocument()
+        expect(await screen.findByText(/There was a problem creating your organization/)).toBeInTheDocument()
         const href = screen.getByText('Continue with Google').closest('a')?.getAttribute('href') ?? ''
         expect(href).toContain('/login/google-oauth2/')
         expect(new URLSearchParams(href.split('?')[1]).get('next')).toEqual('/oauth/authorize?client_id=example')

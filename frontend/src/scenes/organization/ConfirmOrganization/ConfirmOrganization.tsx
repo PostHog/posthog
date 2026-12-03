@@ -66,7 +66,7 @@ export function ConfirmOrganization(): JSX.Element {
                     <AuthBanner variant="warning" className="mb-4">
                         <p className="m-0 mb-3">
                             {submitRecovery.reason === 'timed_out'
-                                ? 'Your account may already be set up, but this page stopped waiting for it. Log in again to pick up where you left off.'
+                                ? 'There was a problem creating your organization. Log in again to finish signing up.'
                                 : 'Your login session expired. Log in again to finish signing up.'}
                         </p>
                         {submitRecovery.provider ? (
