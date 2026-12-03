@@ -128,22 +128,23 @@ class JsonScalar(pa.ExtensionScalar):
     """Represents a JSON binary string."""
 
     def as_py(self, *, maps_as_pydicts: typing.Literal["lossy", "strict"] | None = None) -> dict | None:
-        """Try to convert value to Python representation.
+        """Decode the value as JSON, repairing values that are not valid JSON.
 
-        We attempt to decode the value returned by `as_py` as JSON. However, to do so safely we must
-        ensure the value is a valid UTF-8 string. We try to take care of the following scenarios:
-        * Unescaped whitespace characters (e.g. \n).
-        * Unescaped surrogates without a pair.
-        * Escaped surrogates without a pair.
-        * Not a JSON document (we assume it's a string and quote it).
+        The value is parsed as it is first. Valid JSON returns from that parse, including a document with
+        whitespace between its tokens, such as a pretty-printed object.
 
-        If all else fails, we will log the offending value and re-raise the decoding error.
+        When that parse fails, these repairs are tried in order:
+        * Raw whitespace characters, such as a newline, are escaped. This repairs a raw newline inside a string,
+          which JSON does not allow.
+        * Surrogates without a pair, escaped or not, are replaced with `?`.
+        * A value that is not a JSON document is quoted and decoded as a string.
+
+        The whitespace escape applies to the whole value, so a value that has whitespace between its tokens and
+        also a raw newline inside a string still fails. If every attempt fails, the value is logged and the
+        decoding error is raised.
         """
         if self.value:
             value = self.value.as_py()
-
-            if re.search("([\t\n\r\f\v])", value):
-                value = value.encode("unicode-escape").decode("utf-8")
 
             if not value:
                 return None
@@ -154,6 +155,15 @@ class JsonScalar(pa.ExtensionScalar):
                 return orjson.loads(json_bytes)
             except orjson.JSONDecodeError:
                 pass
+
+            if re.search("([\t\n\r\f\v])", value):
+                value = value.encode("unicode-escape").decode("utf-8")
+                json_bytes = value.encode("utf-8", "replace")
+
+                try:
+                    return orjson.loads(json_bytes)
+                except orjson.JSONDecodeError:
+                    pass
 
             json_bytes = json_bytes.decode("raw-unicode-escape").encode("utf-8", "replace")
 
