@@ -27,6 +27,7 @@ from products.knowledge_writer.backend.temporal import (
     docs_queue_workflow,
 )
 from products.knowledge_writer.backend.temporal.docs_queue_workflow import (
+    DocsQueueBacklog,
     DocsQueueWorkflow,
     QueuedRequest,
     docs_queue_workflow_id,
@@ -53,10 +54,11 @@ def _queued(dedupe_id: str) -> QueuedRequest:
     return QueuedRequest(dedupe_id=request.dedupe_id, request_json=request_json.dump_json(request).decode())
 
 
-async def test_the_docs_queue_batches_up_to_max_batch_requests_into_one_run_and_a_recheck_frees_only_an_ended_run(
+async def test_the_docs_queue_batches_up_to_max_batch_requests_and_a_recheck_frees_an_ended_run_or_reports_a_backlog(
     monkeypatch,
 ) -> None:
     launched_batches: list[list[str]] = []
+    backlog_reports: list[dict[str, object]] = []
     database_outage = [ConnectionError()] * docs_queue_workflow.IN_FLIGHT_CHECK_ATTEMPTS
     scripted_answers: list[bool | ConnectionError] = [True, *database_outage, False, False]
     in_flight_answers = iter(scripted_answers)
@@ -76,6 +78,10 @@ async def test_the_docs_queue_batches_up_to_max_batch_requests_into_one_run_and_
         task_id = uuid.UUID(int=len(launched_batches))
         return BatchLaunch(outcome=IntakeOutcome(status="started", task_id=task_id))
 
+    def capture_exception(error: Exception, additional_properties: dict[str, object]) -> None:
+        if isinstance(error, DocsQueueBacklog):
+            backlog_reports.append(additional_properties)
+
     def is_run_in_flight(task_id: uuid.UUID) -> bool:
         answer = next(in_flight_answers)
         if isinstance(answer, ConnectionError):
@@ -87,6 +93,7 @@ async def test_the_docs_queue_batches_up_to_max_batch_requests_into_one_run_and_
     ended = WriterRunTask(task_id=uuid.UUID(int=1), docs_repository="posthog/posthog.com")
     monkeypatch.setattr(docs_queue_workflow, "writer_task_of_run", lambda task_run_id, *, team_id: ended)
     monkeypatch.setattr(docs_queue_workflow, "is_run_in_flight", is_run_in_flight)
+    monkeypatch.setattr(docs_queue_workflow, "capture_exception", capture_exception)
     monkeypatch.setattr(docs_queue_workflow, "LAUNCH_RETRY_INTERVAL", timedelta(milliseconds=1))
     monkeypatch.setattr(docs_queue_workflow, "MAX_BATCH_REQUESTS", 2)
     async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -124,6 +131,7 @@ async def test_the_docs_queue_batches_up_to_max_batch_requests_into_one_run_and_
 
     assert (launched_before_the_run_ended, launched_after_a_recheck_in_flight) == ([["first"]], [["first"]])
     assert launched_batches == [["first"], ["second", "third"], ["fourth"]]
+    assert backlog_reports == [{"task_id": str(uuid.UUID(int=1)), "waiting_count": 3}] * 2
 
 
 @pytest.mark.django_db

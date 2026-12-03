@@ -46,6 +46,10 @@ START_TIMEOUT_SECONDS = 2
 MAX_BATCH_REQUESTS = 20
 
 
+class DocsQueueBacklog(Exception):
+    pass
+
+
 @frozen
 class QueuedRequest:
     dedupe_id: str
@@ -70,6 +74,12 @@ class LaunchQueuedInputs:
 class LaunchedBatch:
     task_id: str | None = None
     held_back_dedupe_ids: list[str] = field(default_factory=list)
+
+
+@frozen
+class QueueHold:
+    task_id: str
+    waiting_count: int
 
 
 def docs_queue_workflow_id(docs_repository: str) -> str:
@@ -110,10 +120,28 @@ def is_run_in_flight(task_id: UUID) -> bool:
     return writer is None or task_id in in_flight_task_ids(writer)
 
 
+def alert_backlog_behind(hold: QueueHold) -> None:
+    if hold.waiting_count <= MAX_BATCH_REQUESTS:
+        return
+    logger.warning("knowledge_writer_docs_queue_backlog", task_id=hold.task_id, waiting_count=hold.waiting_count)
+    capture_exception(
+        DocsQueueBacklog("a writer run still holds the docs queue and more requests wait than one run takes"),
+        {"task_id": hold.task_id, "waiting_count": hold.waiting_count},
+    )
+
+
 @activity.defn(name="knowledge-writer-is-run-in-flight")
 @close_db_connections
-async def is_run_in_flight_activity(task_id: str) -> bool:
-    return await database_sync_to_async(is_run_in_flight, thread_sensitive=False)(UUID(task_id))
+async def is_run_in_flight_activity(hold: QueueHold) -> bool:
+    try:
+        is_in_flight = await database_sync_to_async(is_run_in_flight, thread_sensitive=False)(UUID(hold.task_id))
+    except Exception:
+        if activity.info().attempt >= IN_FLIGHT_CHECK_ATTEMPTS:
+            alert_backlog_behind(hold)
+        raise
+    if is_in_flight:
+        alert_backlog_behind(hold)
+    return is_in_flight
 
 
 @workflow.defn(name="knowledge-writer-docs-queue")
@@ -179,7 +207,7 @@ class DocsQueueWorkflow:
         try:
             return await workflow.execute_activity(
                 is_run_in_flight_activity,
-                task_id,
+                QueueHold(task_id=task_id, waiting_count=len(self.waiting)),
                 start_to_close_timeout=IN_FLIGHT_CHECK_TIMEOUT,
                 retry_policy=RetryPolicy(maximum_attempts=IN_FLIGHT_CHECK_ATTEMPTS),
             )
