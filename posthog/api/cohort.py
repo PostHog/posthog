@@ -117,12 +117,13 @@ from posthog.utils import format_query_params_absolute_url, safe_int, str_to_boo
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.filters import build_behavioral_event_expr
 from products.cohorts.backend.cohort_enablement import (
     RealtimeLimitReached,
     RealtimeTurnOnRefused,
+    backfill_refusal,
     flag_calls_table_refusal,
     prepare_again,
     refuse_edit_over_plan_limits,
@@ -155,7 +156,7 @@ from products.cohorts.backend.models.util import (
     validate_actors_query_for_cohort,
 )
 from products.cohorts.backend.models.validation import CohortTypeValidationSerializer
-from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit
+from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit, structural_exclusion
 from products.cohorts.backend.parity.tzdates import day_of_instant, resolve_zoneinfo
 from products.cohorts.backend.realtime_state import (
     CohortHistoryBuildPhase,
@@ -164,6 +165,7 @@ from products.cohorts.backend.realtime_state import (
     CohortRealtimeUnavailableReason,
     cohorts_with_realtime_state,
     has_event_criteria,
+    realtime_unavailable_reason,
     resolve_realtime_readiness,
 )
 from products.experiments.backend.facade.cohorts import experiments_using_cohort
@@ -320,6 +322,11 @@ def _experiments_block(
 
 COHORT_USED_BY_WORKFLOWS_ERROR_CODE = "cohort_used_by_workflows"
 REALTIME_LIMIT_REACHED_ERROR_CODE = "realtime_limit_reached"
+REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE = "realtime_criteria_unsupported"
+REALTIME_CRITERIA_UNSUPPORTED_MESSAGE = (
+    "Real-time is on for this cohort, and PostHog can't prepare one of its criteria in real time. "
+    "Change that criterion, or turn real-time off first."
+)
 
 
 class CohortPersonsResponseSerializer(serializers.Serializer):
@@ -587,23 +594,27 @@ def _single_value_operator_value(operator: str | None, value: Any) -> Any:
 
 
 _COMPUTED_FILTER_KEYS = frozenset({"bytecode", "bytecode_error", "conditionHash"})
+_FALSE_MEANS_ABSENT_KEYS = frozenset({"negation", "filterTestAccounts"})
 
 
 def _canonical_criteria(node: Any) -> Any:
-    """The criteria with server-computed keys and a false negation removed, and single-child groups collapsed.
+    """The criteria with server-computed keys and false flags removed, and single-child groups collapsed.
 
     The editor wraps conditions in an extra group and the server recompiles bytecode on every save,
     so comparing raw filters would count a save that touched no criteria as a change. The validator
     adds `negation: false` to every criterion, and a criterion without the key means the same thing.
+    The editor drops `filterTestAccounts` when it loads a cohort, so a rename sends no key where the
+    stored filters can hold `false`.
     """
     if isinstance(node, list):
         return [_canonical_criteria(item) for item in node]
     if not isinstance(node, dict):
         return node
+    # A criterion's value is a literal, so a key inside it is part of the criteria even when it shares a computed key's name.
     canonical = {
-        key: _canonical_criteria(value)
+        key: value if key == "value" else _canonical_criteria(value)
         for key, value in node.items()
-        if key not in _COMPUTED_FILTER_KEYS and not (key == "negation" and value is False)
+        if key not in _COMPUTED_FILTER_KEYS and not (key in _FALSE_MEANS_ABSENT_KEYS and value is False)
     }
     values = canonical.get("values")
     if (
@@ -636,6 +647,7 @@ def _criteria_edit_queues_behavioral_run(cohort: Cohort, previous_filters: Any) 
         current.behavioral != previous.behavioral
         or (stored_behavioral is not None and current.behavioral != stored_behavioral)
         or "behavioral" in current.composition_repair_kinds(previous, cohort.filters)
+        or (structural_exclusion(previous_filters) is not None and structural_exclusion(cohort.filters) is None)
     )
 
 
@@ -835,11 +847,11 @@ class AddPersonsToStaticCohortRequestSerializer(serializers.Serializer):
 
 class CohortRealtimeRequestSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(
-        help_text="True turns realtime on for the cohort and for every realtime cohort it includes as criteria, and "
+        help_text="True turns real-time on for the cohort and for every real-time cohort it includes as criteria, and "
         "starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts "
-        "with realtime on, or when the criteria look back further than the plan allows. True for a cohort that is "
-        "already on, and that nothing is preparing, asks PostHog to prepare it again. False turns realtime off. "
-        "PostHog refuses that while a feature flag, an active workflow, or another cohort with realtime on reads the "
+        "with real-time on, or when the criteria look back further than the plan allows. True for a cohort that is "
+        "already on, and that nothing is preparing, asks PostHog to prepare it again. False turns real-time off. "
+        "PostHog refuses that while a feature flag, an active workflow, or another cohort with real-time on reads the "
         "cohort.",
     )
 
@@ -1441,6 +1453,46 @@ def _report_realtime_limit_reached(
     )
 
 
+_REALTIME_EDIT_REFUSAL_REASONS: dict[str, str] = {
+    CohortRealtimeUnavailableReason.TEST_ACCOUNT_FILTER: 'Realtime cohorts can\'t apply "Filter out internal and test users".',
+    CohortRealtimeUnavailableReason.ACTION_CRITERIA: "One of the criteria is an action, which realtime cohorts can't match on.",
+    CohortRealtimeUnavailableReason.UNSUPPORTED_CRITERIA: "One of the criteria can't be matched in realtime.",
+    CohortRealtimeUnavailableReason.INCLUDES_NON_REALTIME_COHORT: "The criteria include a cohort that isn't realtime.",
+    CohortRealtimeUnavailableReason.HISTORY_OVER_LIMIT: "The criteria look back further than realtime cohorts can.",
+}
+
+
+_BACKFILL_REFUSAL_MESSAGES: dict[CohortRealtimeUnavailableReason | None, str] = {
+    CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE: (
+        "Realtime is on for this cohort, and one of its event criteria uses a time range realtime cohorts "
+        "don't support. Use a range of whole days back from today, such as the last 7 days, or turn realtime "
+        "off first."
+    ),
+    CohortRealtimeUnavailableReason.NEGATED_CRITERIA: (
+        "Realtime is on for this cohort, and some people would match it only through negated criteria, such as "
+        '"Did not complete event". Put each negated criterion in a group that matches all criteria and includes one '
+        "that isn't negated, or turn realtime off first."
+    ),
+}
+
+
+def _backfill_refusal_message(reason: CohortRealtimeUnavailableReason | None) -> str:
+    return _BACKFILL_REFUSAL_MESSAGES.get(reason, REALTIME_CRITERIA_UNSUPPORTED_MESSAGE)
+
+
+def _typed_off_realtime_message(reason: CohortRealtimeUnavailableReason | None) -> str:
+    sentence = _REALTIME_EDIT_REFUSAL_REASONS.get(reason) if reason is not None else None
+    if sentence is None:
+        return (
+            "Realtime is on for this cohort, and it can't stay on with this change. "
+            "Undo the change, or turn realtime off for this cohort first."
+        )
+    return (
+        f"Realtime is on for this cohort, and it can't stay on with this change. {sentence} "
+        "Change that, or turn realtime off for this cohort first."
+    )
+
+
 def _turn_realtime_on_after_save(
     turn_on: Callable[..., list[int]],
     cohort: Cohort,
@@ -1486,8 +1538,8 @@ class CohortRealtimeReadinessSerializer(serializers.Serializer):
         "see membership changes within about a minute. `building` / `rebuilding`: PostHog is "
         "preparing the cohort from past events, and flags cannot target it yet. "
         "`needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and "
-        "realtime is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, "
-        "it can't be turned on, and `reason` says why. `daily`: the cohort can't be realtime, so its membership only comes from the "
+        "real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, "
+        "it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the "
         "once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read "
         "directly, so they can always target it. `static`: it is a fixed list of people.",
     )
@@ -1503,22 +1555,24 @@ class CohortRealtimeReadinessSerializer(serializers.Serializer):
         choices=CohortRealtimeUnavailableReason.choices,
         allow_null=True,
         help_text="Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off "
-        "realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of "
+        "real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of "
         "events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. "
-        "`includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. "
-        "`history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it "
-        "matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test "
+        "`includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. "
+        "`history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it "
+        "matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test "
         "users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, "
-        "one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria "
+        "one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people "
+        "match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria "
         "look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: "
         "`too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. "
-        "`unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so "
-        "PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't "
+        "`unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so "
+        "PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog "
+        "can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't "
         "show why.",
     )
     history_limit_days = serializers.IntegerField(
         allow_null=True,
-        help_text="The most days realtime cohort criteria can look back on the project's plan. Null unless the reason "
+        help_text="The most days real-time cohort criteria can look back on the project's plan. Null unless the reason "
         "is `history_over_limit`.",
     )
 
@@ -1543,6 +1597,115 @@ class CohortListSerializer(serializers.ListSerializer):
 def _completed_calculations_newest_first(cohort: Any) -> QuerySet[CohortCalculationHistory]:
     return CohortCalculationHistory.objects.filter(cohort=cohort, finished_at__isnull=False).order_by(
         "-started_at", "-id"
+    )
+
+
+def _effective_filters(filters: dict | None, groups: list | None) -> dict | None:
+    # Mirrors Cohort.properties precedence: filters win over the legacy groups field, so clearing
+    # filters re-activates preserved groups.
+    if filters:
+        return filters
+    return legacy_groups_to_filters(groups) if groups else None
+
+
+def _referenced_cohort_ids(filters: dict) -> list[Any]:
+    return [
+        prop.value
+        for prop in parse_property_group_data(filters.get("properties")).flat
+        if prop.type in ("cohort", "static-cohort", "precalculated-cohort", "dynamic-cohort")
+    ]
+
+
+def _viewable_cohort_ids(cohorts: list[Cohort], subject: Optional[Subject]) -> set[int]:
+    if not cohorts:
+        return set()
+    viewable = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.COHORT,
+                    id=str(cohort.pk),
+                    project_id=cohort.team_id,
+                    created_by_id=cohort.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for cohort in cohorts
+        ]
+    )
+    return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
+
+
+def _cohort_label(cohort: Cohort, viewable: bool) -> str:
+    # An error message names a cohort only when the member can view it.
+    if viewable and cohort.name:
+        return f"'{cohort.name}' (ID {cohort.pk})"
+    return f"with id {cohort.pk}"
+
+
+def _validate_referenced_cohorts(
+    team: Team,
+    referenced_ids: list[Any],
+    subject: Optional[Subject],
+    *,
+    restoring: bool,
+    check_view: bool,
+    restored_with_it: frozenset[int] = frozenset(),
+) -> None:
+    # The lookup includes deleted cohorts so that the error can name the cohort.
+    cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
+        {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
+    )
+    viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject) if check_view else set()
+    # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
+    for value in referenced_ids:
+        cohort = cohorts_by_id.get(safe_int(value))
+        if cohort is None:
+            detail = (
+                f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
+                if restoring
+                else f"Cohort with id {value} does not exist. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_does_not_exist")
+        if check_view and cohort.pk not in viewable_ids:
+            detail = (
+                f"This cohort can't be restored because it includes cohort with id {cohort.pk}, which you don't have access to."
+                if restoring
+                else f"You don't have access to cohort with id {cohort.pk}. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_access_denied")
+        if cohort.deleted and cohort.pk not in restored_with_it:
+            # When check_view is set, the loop has already raised for a cohort the subject can't view.
+            label = _cohort_label(cohort, check_view or bool(_viewable_cohort_ids([cohort], subject)))
+            detail = (
+                f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
+                if restoring
+                else f"Cohort {label} has been deleted. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_does_not_exist")
+
+
+def validate_cohort_restorable(cohort: Cohort, subject: Optional[Subject], *, restored_with_it: frozenset[int]) -> None:
+    """Refuse to restore a cohort whose criteria include a cohort that is missing, deleted, or hidden from the subject.
+
+    Undoing a delete from the project tree restores the cohort without the cohort API, so it calls this.
+    It applies the rules that the cohort API applies to a restore.
+    A cohort in `restored_with_it` is deleted now but the same undo request restores it, so it does not count as deleted.
+    """
+    # Static criteria run once, when the cohort is created, so a restore does not calculate them.
+    if cohort.is_static:
+        return
+    filters = _effective_filters(cohort.filters, cohort.groups)
+    if not filters:
+        return
+    _validate_referenced_cohorts(
+        cohort.team,
+        _referenced_cohort_ids(filters),
+        subject,
+        restoring=True,
+        check_view=True,
+        restored_with_it=restored_with_it,
     )
 
 
@@ -1575,9 +1738,9 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
     realtime = serializers.SerializerMethodField()
     realtime_enabled = serializers.BooleanField(
         required=False,
-        help_text="Whether realtime is on for this cohort, so PostHog keeps its membership current for feature flags "
-        "and workflows. Send true when you create a cohort to turn realtime on for it. It stays false when the project "
-        "has no realtime cohorts or the cohort's criteria can't be realtime. For an existing cohort, use the `realtime` "
+        help_text="Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags "
+        "and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project "
+        "has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` "
         "endpoint to turn it on or off.",
     )
 
@@ -1655,7 +1818,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         CohortRealtimeReadinessSerializer(
             allow_null=True,
             help_text="Whether feature flags can target this cohort, and the progress of the build "
-            "that gets it there. Null outside the realtime cohort flag targeting rollout, on projects "
+            "that gets it there. Null outside the real-time cohort flag targeting rollout, on projects "
             "the realtime pipeline does not cover, and for cohorts that match on neither events nor "
             "person properties, which nothing in the flag API decides on.",
         )
@@ -1700,7 +1863,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             and value != cast(Cohort, self.instance).realtime_enabled
         ):
             raise ValidationError(
-                "To turn realtime on or off for an existing cohort, send `enabled` to the cohort's `realtime` endpoint.",
+                "To turn real-time on or off for an existing cohort, send `enabled` to the cohort's `realtime` endpoint.",
                 code="realtime_enabled_read_only",
             )
         return value
@@ -2056,18 +2219,11 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         return instance is not None and instance.is_static and attrs.get("is_static") is False
 
     def _effective_filters_after_update(self, attrs: dict) -> dict | None:
-        # Derive the properties that survive the save, mirroring Cohort.properties precedence: filters
-        # win over the legacy groups field, so clearing filters re-activates preserved groups.
         instance = cast(Optional[Cohort], self.instance)
-        filters = attrs.get("filters", instance.filters if instance else None)
-        if filters:
-            return filters
-
-        groups = attrs.get("groups", instance.groups if instance else None)
-        if not groups:
-            return None
-
-        return legacy_groups_to_filters(groups)
+        return _effective_filters(
+            attrs.get("filters", instance.filters if instance else None),
+            attrs.get("groups", instance.groups if instance else None),
+        )
 
     def validate_filters(self, raw: dict):
         """
@@ -2155,20 +2311,22 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             return
 
     def _validate_cohort_references(self, attrs: dict) -> None:
-        """Reject criteria that include a cohort that is deleted or does not exist.
+        """Reject criteria that include a cohort that is deleted, does not exist, or that the caller can't view.
 
         The flag evaluator loads only non-deleted cohorts. A flag on a cohort that includes a
-        deleted one therefore fails on every request. This check covers only this cohort's own
-        references. Each included cohort's own save checks its references. A deeper check here
-        would block this save because of a fault in another cohort.
+        deleted one therefore fails on every request. A cohort that includes another cohort lists
+        the other cohort's members, so the caller must be able to view every cohort it includes.
+
+        This check covers only this cohort's own references. Each included cohort's own save checks
+        its references. A deeper check here would block this save because of a fault in another
+        cohort. A caller who can view an included cohort can already list its members, nested
+        cohorts included, so the view check also stops at direct references.
         """
         instance = cast(Optional[Cohort], self.instance)
-        # The delete call sends the whole cohort, criteria included. Checking it would block
-        # deleting a cohort that includes a deleted cohort.
-        if instance is not None and attrs.get("deleted"):
-            return
+        deleting = instance is not None and bool(attrs.get("deleted"))
         restoring = instance is not None and instance.deleted and attrs.get("deleted") is False
-        if not (restoring or self._reactivates_static_cohort(attrs) or "filters" in attrs or "groups" in attrs):
+        reactivating = self._reactivates_static_cohort(attrs)
+        if not (restoring or reactivating or "filters" in attrs or "groups" in attrs):
             return
         # Static criteria run once, when the cohort is created. The editor resends them on every save.
         if instance is not None and self._cohort_will_be_static():
@@ -2180,34 +2338,43 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         effective = self._effective_filters_after_update(attrs)
         if not effective:
             return
-        referenced_ids = [
-            prop.value for prop in parse_property_group_data(effective.get("properties")).flat if prop.type == "cohort"
-        ]
+        referenced_ids = _referenced_cohort_ids(effective)
         if not referenced_ids:
             return
-
-        # The lookup includes deleted cohorts so that the error can name the cohort.
-        cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
-            {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
+        # A save that resends the stored criteria adds no reference, so it skips the view check.
+        # Restoring a cohort or making a static cohort dynamic starts to calculate the stored
+        # criteria. A save of a static cohort skips this check, and stored criteria can predate this
+        # check. Both cases therefore get the full check.
+        criteria_unchanged = (
+            instance is not None
+            and not restoring
+            and not reactivating
+            and _criteria_key(effective) == self._stored_criteria_key()
         )
-        # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
-        for value in referenced_ids:
-            cohort = cohorts_by_id.get(safe_int(value))
-            if cohort is None:
-                detail = (
-                    f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
-                    if restoring
-                    else f"Cohort with id {value} does not exist. Choose another cohort or remove this criterion."
-                )
-                raise ValidationError(detail=detail, code="cohort_does_not_exist")
-            if cohort.deleted:
-                label = f"'{cohort.name}' (ID {cohort.pk})" if cohort.name else f"with id {cohort.pk}"
-                detail = (
-                    f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
-                    if restoring
-                    else f"Cohort {label} has been deleted. Choose another cohort or remove this criterion."
-                )
-                raise ValidationError(detail=detail, code="cohort_does_not_exist")
+        # The delete call sends the whole cohort, criteria included. Checking it would block
+        # deleting a cohort that includes a deleted cohort. A delete that changes the criteria
+        # still saves them, so it gets the full check.
+        if deleting and criteria_unchanged:
+            return
+
+        _validate_referenced_cohorts(
+            team,
+            referenced_ids,
+            request_subject(self.context["request"]),
+            restoring=restoring,
+            check_view=not criteria_unchanged,
+        )
+
+    def _stored_criteria_key(self) -> str:
+        # Incoming criteria pass through validate_filters, which turns a legacy string cohort ID
+        # into an int. The stored criteria go through the same model, so that a save that resends
+        # them compares equal. No team context is passed, so validation skips the bytecode that the key drops.
+        stored = _coerce_stored_filter_values(self._effective_filters_after_update({}))
+        try:
+            stored = CohortFilters.model_validate(stored).model_dump(exclude_none=True)
+        except PydanticValidationError:
+            pass
+        return _criteria_key(stored)
 
     def validate(self, attrs: dict) -> dict:
         # Field-level validate_filters only runs when the PATCH body includes `filters`. This
@@ -2357,9 +2524,12 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if dependency_cohort.is_static:
                 continue
             if any(p.type == "behavioral" for p in dependency_cohort.properties.flat):
+                # This check runs before _validate_cohort_references refuses a cohort the member can't view.
+                visible = _viewable_cohort_ids([dependency_cohort], request_subject(self.context["request"]))
+                label = _cohort_label(dependency_cohort, bool(visible))
                 raise self._flag_lock_error(
                     flags,
-                    f"It includes cohort '{dependency_cohort.name}', which has event criteria, "
+                    f"It includes cohort {label}, which has event criteria, "
                     "so this cohort's criteria can't change while these flags use it.",
                 )
 
@@ -2378,6 +2548,63 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             request=request,
         )
         raise ValidationError(message, code=code)
+
+    def _refuse_edit_out_of_realtime(
+        self,
+        cohort: Cohort,
+        *,
+        message: str,
+        on_filters: bool,
+        reason: CohortRealtimeUnavailableReason | None,
+        backfill_reason: str | None = None,
+    ) -> NoReturn:
+        """Refuse an edit that would leave a cohort with realtime on that the pipeline never prepares.
+
+        Like `_reject_delete`, it records the refusal, because a 400 is not an event otherwise.
+        """
+        request = self.context["request"]
+        logger.info(
+            "cohort_realtime_edit_refused",
+            cohort_id=cohort.pk,
+            team_id=cohort.team_id,
+            reason=reason.value if reason is not None else None,
+            backfill_reason=backfill_reason,
+        )
+        # The criteria in the metadata are the refused ones, and criteria can hold personal data.
+        metadata = {key: value for key, value in cohort.get_analytics_metadata().items() if key != "filters"}
+        report_user_action(
+            request.user,
+            "cohort realtime edit blocked",
+            {**metadata, "cohort_id": cohort.pk, "reason": reason.value if reason is not None else backfill_reason},
+            team=cohort.team,
+            request=request,
+        )
+        raise ValidationError(
+            {"filters": message} if on_filters else message, code=REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE
+        )
+
+    def _refuse_criteria_the_backfill_refuses(self, cohort: Cohort, *, judged: bool) -> None:
+        if not judged or cohort.cohort_type != CohortType.REALTIME:
+            return
+        # The behavioral backfill predicate reads `condition_type`, and `save()` computes it only later.
+        cohort.condition_type = Cohort.compute_condition_type(cohort.filters)
+        backfill_reason = backfill_refusal(cohort)
+        if backfill_reason is not None and _realtime_targeting_enabled(self.context):
+            reason = realtime_unavailable_reason(cohort)
+            self._refuse_edit_out_of_realtime(
+                cohort,
+                message=_backfill_refusal_message(reason),
+                on_filters=True,
+                reason=reason,
+                backfill_reason=backfill_reason,
+            )
+
+    def _refuse_edit_that_types_it_off_realtime(self, cohort: Cohort, *, judged: bool, filters_changed: bool) -> None:
+        if judged and cohort.cohort_type != CohortType.REALTIME and _realtime_targeting_enabled(self.context):
+            reason = realtime_unavailable_reason(cohort)
+            self._refuse_edit_out_of_realtime(
+                cohort, message=_typed_off_realtime_message(reason), on_filters=filters_changed, reason=reason
+            )
 
     def _user_access_control(self) -> Optional[UserAccessControl]:
         return getattr(self.context.get("view"), "user_access_control", None)
@@ -2466,6 +2693,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
         # A criteria edit that moves a behavioral leaf of a cohort with realtime on queues a behavioral backfill.
         # The backfill refuses a cohort whose flag calls it can't read. The cohort would then never be ready.
+        # Unlike the refusals after the workflows check, it also judges a cohort that was daily or deleted, and a user
+        # outside the realtime rollout, so it can't share their `judged` condition or their rollout gate.
         if (
             filters_changed
             and cohort.realtime_enabled
@@ -2482,11 +2711,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                     reason=refusal,
                 )
                 raise ValidationError(
-                    {
-                        "filters": "Realtime is on for this cohort, and PostHog can't prepare one of its criteria in "
-                        "realtime. Change that criterion, or turn realtime off first."
-                    },
-                    code="realtime_criteria_unsupported",
+                    {"filters": REALTIME_CRITERIA_UNSUPPORTED_MESSAGE}, code=REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE
                 )
 
         # A cohort that stops being realtime stops emitting membership changes, so its workflows would
@@ -2514,6 +2739,19 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                     "Please remove the cohort from these workflows before changing its criteria.",
                     code=COHORT_USED_BY_WORKFLOWS_ERROR_CODE,
                 )
+
+        # Both checks run after the workflows check, so a cohort an active workflow relies on keeps the refusal that
+        # names the workflows. Each asks for the rollout gate last, only for an edit it would refuse, because the flag
+        # lookup can make a remote call. A user outside the rollout can't see or turn off realtime for the cohort.
+        judged = (
+            was_realtime
+            and cohort.realtime_enabled
+            and not cohort.is_static
+            and not cohort.deleted
+            and (filters_changed or not validated_data.get("deleted"))
+        )
+        self._refuse_criteria_the_backfill_refuses(cohort, judged=judged and filters_changed)
+        self._refuse_edit_that_types_it_off_realtime(cohort, judged=judged, filters_changed=filters_changed)
 
         deleted_state = cast(bool | None, validated_data.get("deleted"))
 
@@ -3454,7 +3692,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
     @validated_request(
         request_serializer=CohortRealtimeRequestSerializer,
         responses={200: CohortSerializer},
-        description="Turn realtime on or off for a cohort. Turning it on also turns it on for every realtime cohort "
+        description="Turn real-time on or off for a cohort. Turning it on also turns it on for every real-time cohort "
         "it includes as criteria, and PostHog prepares them from past events before feature flags can target them. "
         "Turning it on for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again.",
     )
@@ -3462,7 +3700,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
     def realtime(self, request: ValidatedRequest, **kwargs) -> Response:
         cohort: Cohort = self.get_object()
         if not is_realtime_cohort_flag_targeting_enabled(request, team=self.team):
-            raise ValidationError("Realtime cohorts aren't available for this project.", code="realtime_unavailable")
+            raise ValidationError("Real-time cohorts aren't available for this project.", code="realtime_unavailable")
 
         enabled: bool = request.validated_data["enabled"]
         before = cohort.to_dict()
@@ -3525,7 +3763,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
                     cohort,
                     "feature_flags",
                     f"This cohort is used in {len(flags)} feature flag(s){names}. Remove the cohort from these flags, "
-                    "or archive the flags, before turning realtime off.",
+                    "or archive the flags, before turning real-time off.",
                 )
 
         workflows = _workflows_relying_on_cohort(cohort)
@@ -3536,7 +3774,7 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
                 cohort,
                 "workflows",
                 f"This cohort is used in {len(workflows)} active workflow(s){names}. Remove the cohort from these "
-                "workflows before turning realtime off.",
+                "workflows before turning real-time off.",
                 code=COHORT_USED_BY_WORKFLOWS_ERROR_CODE,
             )
 
@@ -3553,8 +3791,8 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
                 request,
                 cohort,
                 "cohorts",
-                f"Realtime is on for {count} cohort(s) that include this cohort as criteria{names}. "
-                "Turn realtime off for those cohorts first.",
+                f"Real-time is on for {count} cohort(s) that include this cohort as criteria{names}. "
+                "Turn real-time off for those cohorts first.",
             )
 
     def _refuse_turning_off(

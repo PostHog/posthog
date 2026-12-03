@@ -51,6 +51,7 @@ import type {
     TeamFeatureFlagPolicyConfigApi,
     TeamRealtimeCohortsApi,
     TeamWorkflowsConfigApi,
+    UserTypeEnumApi,
 } from '~/generated/core/api.schemas'
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
@@ -111,6 +112,7 @@ import type {
     SyncFrequencyBoundsApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
+import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
@@ -378,7 +380,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
-    readonly type?: 'human' | 'service_account'
+    readonly type?: UserTypeEnumApi
     uuid: string
     distinct_id: string
     first_name: string
@@ -705,15 +707,6 @@ export interface OrganizationMemberType extends BaseMemberType {
     /** Level at which the user is in the organization. */
     level: OrganizationMembershipLevel
     is_2fa_enabled: boolean
-}
-
-export interface OrganizationMemberScopedApiKeysResponse {
-    has_keys: boolean
-    has_keys_active_last_week: boolean
-    keys: {
-        name: string
-        last_used_at: string | null
-    }[]
 }
 
 /**
@@ -4722,6 +4715,8 @@ export interface EventDefinition {
     media_preview_urls?: string[]
     /** Name of a single property on this event to display alongside it in PostHog UI surfaces. */
     primary_property?: string | null
+    /** Only set when the request asked for `include=query_usage`. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface EventDefinitionMetrics {
@@ -4798,6 +4793,10 @@ export interface PropertyDefinition {
     virtual?: boolean
     // Provenance when a person property is populated from a data warehouse source. Read-only.
     warehouse_origin?: WarehousePropertyOrigin | null
+    /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
+    query_usage?: QueryUsageApi | null
+    /** Up to three recent values, only set on the list when the request asked for `include=example_values`. */
+    example_values?: string[] | null
 }
 
 export interface WarehousePropertyOrigin {
@@ -5495,6 +5494,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -7224,6 +7224,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'
@@ -7295,6 +7296,8 @@ export interface CyclotronJobFiltersType {
     actions?: CyclotronJobFilterActions[]
     properties?: CyclotronJobFilterPropertyFilter[]
     filter_test_accounts?: boolean
+    /** Log transformations only: wrapped as `{type, values: [innerGroup]}`. */
+    filter_group?: UniversalFiltersGroup
     bytecode?: any[]
     bytecode_error?: string
 }
@@ -7350,6 +7353,8 @@ export type HogFunctionType = {
     /** Config staged for review by an agent, not live until published. Null when nothing is staged. */
     draft?: HogFunctionDraftType | null
     draft_updated_at?: string | null
+    /** Incremented every time the live config changes. */
+    version?: number
 }
 
 export type HogFunctionDraftType = Partial<

@@ -51,6 +51,9 @@ POSTHOG_CODE_SLACK_PICKER_TIMEOUT_MINUTES = 15
 # A person who ignores the connect offer still gets the answer, without the tool.
 SLACK_APP_CONNECT_TOOL_WAIT = timedelta(minutes=10)
 CONNECT_TOOL_FROM_CHAT_PATCH = "slack-app-connect-tool-from-chat-2026-11"
+# Executions from before this marker hold the task until the person connects the tool or the wait ends.
+# Executions with it start the task at once, so an offer the person does not see costs no time.
+CONNECT_TOOL_NO_WAIT_PATCH = "slack-app-connect-tool-no-wait-2026-12"
 # Executions from before this marker scheduled the needs-repo classifier activity, which no longer exists.
 CASCADE_CLASSIFIES_NEEDS_REPO_PATCH = "slack-app-cascade-classifies-needs-repo-2026-11"
 
@@ -248,7 +251,7 @@ class SlackAppMentionProcessingWorkflow(PostHogWorkflow):
                     user_id,
                     workflow.info().workflow_id,
                 )
-                if offered:
+                if offered and not workflow.patched(CONNECT_TOOL_NO_WAIT_PATCH):
                     try:
                         await workflow.wait_condition(
                             lambda: self._tool_connection_resolved, timeout=SLACK_APP_CONNECT_TOOL_WAIT

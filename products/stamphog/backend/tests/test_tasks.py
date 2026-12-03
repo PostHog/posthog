@@ -302,6 +302,20 @@ def _renovate_pr(**overrides: Any) -> dict[str, Any]:
             False,
             id="entry-with-a-key-the-engine-refuses",
         ),
+        pytest.param(
+            _renovate_pr(),
+            f"bot_authors:\n  - {{name: renovate, login: 'renovate[bot]', id: {_RENOVATE_ID}, attestations: [x]}}\n",
+            ReviewMode.ALL,
+            True,
+            id="entry-limited-to-some-attestations",
+        ),
+        pytest.param(
+            _renovate_pr(),
+            f"bot_authors:\n  - {{name: renovate, login: 'renovate[bot]', id: {_RENOVATE_ID}, attestations: []}}\n",
+            ReviewMode.ALL,
+            False,
+            id="entry-limited-to-no-attestation",
+        ),
         pytest.param(_renovate_pr(), "bot_authors: 'renovate[bot]'\n", ReviewMode.ALL, False, id="entries-not-a-list"),
         pytest.param(_renovate_pr(), "bot_authors: [\n", ReviewMode.ALL, False, id="unreadable-policy"),
         pytest.param(
@@ -565,7 +579,7 @@ def test_labeled_rereview_cooldown_skips_rapid_retrigger(
         return
     mock_execute.github.remove_pr_label.assert_called_once_with(REPO, 42, "stamphog")
     _, _, body = mock_execute.github.upsert_sticky_comment.call_args.args
-    assert "14:11 UTC (in about 8 minutes)" in body
+    assert "To request another review, ask through the PostHog MCP or comment `@posthog stamp`." in body
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)

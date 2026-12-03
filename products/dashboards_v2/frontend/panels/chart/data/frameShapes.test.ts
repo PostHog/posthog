@@ -92,10 +92,14 @@ describe('frameShapes', () => {
         expect(root.children?.[0].children?.map((child) => child.name)).toEqual(['render', 'fetch'])
     })
 
-    it('keeps a gap at a slope end the series has no value for', () => {
-        const { series: slopes } = slopeFromFrames([series('a', [null, 10, 20])])
+    it('starts a slope at the first date any series was measured, keeping a gap for a series missing there', () => {
+        const { labels, series: slopes } = slopeFromFrames([series('a', [null, 10, 20]), series('b', [null, null, 5])])
 
-        expect(slopes[0].data).toEqual([NaN, 20])
+        expect(labels).toEqual(['2026-11-02', '2026-11-03'])
+        expect(slopes.map((one) => one.data)).toEqual([
+            [10, 20],
+            [NaN, 5],
+        ])
     })
 
     it('keeps the root of a fallback flow apart from a category named like it', () => {

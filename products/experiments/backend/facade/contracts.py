@@ -15,6 +15,7 @@ from pydantic import JsonValue
 
 from posthog.hogql.property_access_types import RestrictedProperty
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
@@ -306,6 +307,7 @@ class ExperimentHealthFindingActionKind(LabeledStrEnum):
     END_EXPERIMENT = "end_experiment"
     FREEZE_EXPOSURE = "freeze_exposure"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentHealthCheckKey(LabeledStrEnum):
@@ -1507,6 +1509,7 @@ class ExperimentCreator:
     """The user who created an experiment, with the fields that core's `UserBasicSerializer` renders. A caller
     serializes it through that serializer, so the response keeps the `UserBasic` shape."""
 
+    type: UserType
     id: int
     uuid: "UUID"
     distinct_id: str | None
@@ -1752,7 +1755,7 @@ class ExperimentBasic:
     running_time_calculation: dict[str, Any] | None
     excluded_variants: tuple[str, ...] | None
     archived: bool
-    deleted: bool | None
+    deleted: bool
     created_by_id: int | None
     created_by: ExperimentCreator | None
     created_at: datetime
@@ -1835,7 +1838,7 @@ class ExperimentUpdate:
     saved_metrics_ids: list[JsonValue] | None = None
     filters: JsonValue = None
     archived: bool = False
-    deleted: bool | None = None
+    deleted: bool = False
     type: str | None = None
     exposure_criteria: dict[str, JsonValue] | None = None
     metrics: list[JsonValue] | None = None

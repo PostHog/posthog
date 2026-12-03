@@ -1,23 +1,14 @@
 version = 1
 revision = 5
-requires-python = "==3.14.7"
+requires-python = "==3.14.10"
 resolution-markers = [
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine != 's390x' and sys_platform == 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_machine == 's390x' and sys_platform == 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
+    "platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
     "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
 ]
 conflicts = [[
     { package = "posthog", group = "inbox-ranking" },
@@ -44,6 +35,7 @@ posthog-hogland = false
 posthoganalytics = false
 pydantic = false
 pydantic-core = false
+pypdf = "2026-11-27T00:00:00Z"
 
 [manifest]
 members = [
@@ -1482,7 +1474,7 @@ name = "cuda-bindings"
 version = "12.9.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
+    { name = "cuda-pathfinder" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/b5/96a6696e20c4ffd2b327f54c7d0fde2259bdb998d045c25d5dedbbe30290/cuda_bindings-12.9.4-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1f53a7f453d4b2643d8663d036bafe29b5ba89eb904c133180f295df6dc151e5", size = 11624530, upload-time = "2025-10-21T14:52:01.539Z" },
@@ -1957,16 +1949,16 @@ pyarrow = [
 
 [[package]]
 name = "deltalite"
-version = "0.1.16"
+version = "0.1.19"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/43/41/5d2f943a3d3ad88acb09b997601570c4db39879dfe63d2d5cf5143a3f061/deltalite-0.1.16.tar.gz", hash = "sha256:586f2819330db8284f33e0586afab55f07f0c2acb758b7c7169d67081270ce41", size = 371957, upload-time = "2026-11-05T13:08:09.807Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/69/d4109db2aa6d0ad7bb2a6f7a2a0bb383821e72aa8f9b3695bd6403eb769d/deltalite-0.1.19.tar.gz", hash = "sha256:ead3b104800facc14c46c935f0661ba4173eac78a1a5fb38b0cb82fe1fe78de4", size = 403909, upload-time = "2026-12-02T11:57:06.803Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1a/be/e9967e1f1f65f0b7b2ac1fa618415ac8b9745dfb6db70904d2e607d96663/deltalite-0.1.16-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:228846717f56d12d0a643a6fec41e89bf49741125a12c488d98e55c3f36bdb40", size = 19293254, upload-time = "2026-11-05T13:07:49.201Z" },
-    { url = "https://files.pythonhosted.org/packages/f1/69/303c2a7b5f1556c7c77d90e3fce029b00ec30b44cb677adc4a97540820ee/deltalite-0.1.16-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:681b22ce4b05234c6e7140b714c53912205f7f12f6936138f1cfef730ee16b66", size = 18670493, upload-time = "2026-11-05T13:07:51.931Z" },
-    { url = "https://files.pythonhosted.org/packages/48/17/644345e5082f0535b94675b3e4b9355f369228217465167b504982c707ac/deltalite-0.1.16-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:3e0ba889e093f486a5f826ffbe582a98af19382887fb687eb9c04e19e08e5ba4", size = 66522316, upload-time = "2026-11-05T13:07:54.952Z" },
-    { url = "https://files.pythonhosted.org/packages/ab/ce/2ca86a71b00e8b46f65f8a8a68954dfa8fa38e9f7f0216506d89cf9967d0/deltalite-0.1.16-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:678ebb84db6cb19125a3b5334ec34c6f4d407b91c7809c5b7852142820ea7cad", size = 69400226, upload-time = "2026-11-05T13:07:59.185Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/35/64577c6e1de7056342e8dd5fd0211d238658bfe083534f55696c3eb07d16/deltalite-0.1.16-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:88d41fdc3347dd688adacbdc403c14f741427ad5b835e551758b6a6cb2234ebc", size = 66692379, upload-time = "2026-11-05T13:08:03.201Z" },
-    { url = "https://files.pythonhosted.org/packages/75/e2/0297ae4c25d67a9fb1c05e8b1842afe3e72e102555fbe9fe687cc0284226/deltalite-0.1.16-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:aa0f657ab02f9832b9760c3ce7641f53a56b5b018b7b70020ecae7ab71c4c8c5", size = 67705844, upload-time = "2026-11-05T13:08:06.756Z" },
+    { url = "https://files.pythonhosted.org/packages/06/8b/0c8420c10dd64ccca173f10fac98a28dd6580fec7b0167e2afaac04ef636/deltalite-0.1.19-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6993b09e5f21eef8ea771013b08fc5c433d69d0697433a2506408a316526df62", size = 19628567, upload-time = "2026-12-02T11:56:44.777Z" },
+    { url = "https://files.pythonhosted.org/packages/80/07/a0c7077369c435271a51df76e2ae467ba9d023a12e24b3dd66cadceb7654/deltalite-0.1.19-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:2eb3b5c0cedad05afbd03d4bbf99fb866e4751531a75ccda88eabe7fe6ba6dc6", size = 19004619, upload-time = "2026-12-02T11:56:47.206Z" },
+    { url = "https://files.pythonhosted.org/packages/65/14/147c490031ca617b917a123103f8cee8befa66976413f9e1490766e059ac/deltalite-0.1.19-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:33ac3ca874e1517966eda89b65e9f562cf0556bae4d273bf6428ba90562e312d", size = 67511833, upload-time = "2026-12-02T11:56:49.949Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/52/a5b7cf467cdfa10c12817a6364f665893fce00a469f584a5c0468db98f65/deltalite-0.1.19-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:e23f0ceccade3a0df4f41c2db3eccb812ecdeefadb511ed535b44206b2dabfac", size = 70343347, upload-time = "2026-12-02T11:56:56.816Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/bc/4efd645d384bb061c8eacba0aeb39919ad8bcfdcf4b1a172ed9764782c54/deltalite-0.1.19-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:02cf84f4bc011925402eb087bb9632927afe08c198a5887c1c32fb8e6e32372b", size = 67645923, upload-time = "2026-12-02T11:57:00.851Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/66/dbe0da8fb0a1c2e8f76f859d4a44adfa644b0b36dfe0a035f72036f1a5ce/deltalite-0.1.19-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:af34c6a6a2912de237fd69f16981e826d105aa3bf077e66c396a32f0065722b9", size = 68061869, upload-time = "2026-12-02T11:57:04.102Z" },
 ]
 
 [[package]]
@@ -2022,16 +2014,16 @@ wheels = [
 
 [[package]]
 name = "django"
-version = "6.1.3"
+version = "6.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "sqlparse" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/79/49a609ea76ec51404b482932e33f1e6858946b920232c11b11a25bea3032/django-6.1.3.tar.gz", hash = "sha256:b5d2d9e35295065d13b1927b3f19a59bd119f737aa6299def14ccca1ae3c8c0d", size = 11306257, upload-time = "2026-11-03T15:21:26.142Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/24/ee/343918ea09635e6971a2ade48e3d5faf44a2fc26d5b2afc83aa818b66ecd/django-6.1.4.tar.gz", hash = "sha256:15426d60693e8d1cdeb73cbbb776a2222a6953cf9e16de32e303bd9581e3cbef", size = 11335413, upload-time = "2026-12-02T12:54:18.173Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/f2/adbe0352c6673f7b608724be5f69962c80ba1d06f8ed60fa4bfbec258b08/django-6.1.3-py3-none-any.whl", hash = "sha256:a0530e3fdac55d34ccc5893c36f6c57d7a7083064f3d414537e51473648b3290", size = 8424610, upload-time = "2026-11-03T15:21:19.64Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/fa/9d178231a76bcfbf70335e39dabdb7ab78ab31ed8b88592c2e984fc7f506/django-6.1.4-py3-none-any.whl", hash = "sha256:941282c664a01ab88c5d895c53ddcd30bb171df880a8f21cae526823ee6ce57b", size = 8440762, upload-time = "2026-12-02T12:54:11.868Z" },
 ]
 
 [[package]]
@@ -3396,17 +3388,17 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "hoglint"
-version = "0.2.6"
+version = "0.2.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "orjson" },
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/7b/68df71b6ab1768c761413dcd233c78ee368ac4c853800b1b93cc47888cbc/hoglint-0.2.6-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:23b05d04be023d9026561a0089259f7dee316debd7d9bfb9aee8a5cd7838d078", size = 6250631, upload-time = "2026-11-30T08:51:20.319Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/89/ea028463e31a8aa574995d5cb4fd14a8fbd49912b16c2168781a37cf37a1/hoglint-0.2.6-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:4db0caae6f1483602fd575b2b6b47280631b7fa73a0174a711a9aaa4cef75c7d", size = 5979634, upload-time = "2026-11-30T08:51:22.06Z" },
-    { url = "https://files.pythonhosted.org/packages/1d/81/0f70b2c10724433fe4cd97fa2d2d44ebe853365668aab0efcd9d5ab31fce/hoglint-0.2.6-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:89e16b1dfdd0c39628256bbad46e6528507238d6f740db0be547db069fd36511", size = 6063400, upload-time = "2026-11-30T08:51:24.351Z" },
-    { url = "https://files.pythonhosted.org/packages/26/ff/c7a1ea48aa85cf50aae167fca24563986949542969c77d226db77503d7bb/hoglint-0.2.6-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1d7f170ef49881631b5b4113e9d2411b7f768db25f5c86c464d99620da4f7343", size = 6448725, upload-time = "2026-11-30T08:51:26.271Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/a3/2294a64ef4350fc372908b13a03c5b9057ecb5929ee83ff810e7dd4a4c5e/hoglint-0.2.7-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:094bb7381dbc0360a3bc7dfc81579c545451608f4558c146936cb03022506b42", size = 6264579, upload-time = "2026-11-30T15:27:51.436Z" },
+    { url = "https://files.pythonhosted.org/packages/af/98/e10111509f26e37e2bd00a7280827ebbaf12e3eacecb925c0e1f83691179/hoglint-0.2.7-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:8b0e74d3c8021a3b7ef28c1c28f41b3a250778673a24441bc8fe4f978b77f416", size = 5995467, upload-time = "2026-11-30T15:27:53.204Z" },
+    { url = "https://files.pythonhosted.org/packages/76/53/7fc6dbee79c4f21af1d2a4727c1268d4b75e860e300fc1327da9b24a8a64/hoglint-0.2.7-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:bb5060231edee5fff61c6ed29273890c936578cbeaaf41c88c8687b392183731", size = 6076740, upload-time = "2026-11-30T15:27:55.268Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/cf/b372f63e28939ebfcd1bd5da94ce8a7473350d4d49ff69f81003cb64af05/hoglint-0.2.7-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:28c394fb54adea24a224e2c0a07e93f67519f36c9885f813ecb388507a862b30", size = 6463740, upload-time = "2026-11-30T15:27:57.333Z" },
 ]
 
 [[package]]
@@ -5041,7 +5033,7 @@ name = "nvidia-cudnn-cu12"
 version = "9.10.2.21"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
+    { name = "nvidia-cublas-cu12" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fa/41/e79269ce215c857c935fd86bcfe91a451a584dfc27f1e068f568b9ad1ab7/nvidia_cudnn_cu12-9.10.2.21-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:c9132cc3f8958447b4910a1720036d9eff5928cc3179b0a51fb6d167c6cc87d8", size = 705026878, upload-time = "2025-06-06T21:52:51.348Z" },
@@ -5054,7 +5046,7 @@ name = "nvidia-cufft-cu12"
 version = "11.3.3.83"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
+    { name = "nvidia-nvjitlink-cu12" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/bc/7771846d3a0272026c416fbb7e5f4c1f146d6d80704534d0b187dd6f4800/nvidia_cufft_cu12-11.3.3.83-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:848ef7224d6305cdb2a4df928759dca7b1201874787083b6e7550dd6765ce69a", size = 193109211, upload-time = "2025-03-07T01:44:56.873Z" },
@@ -5086,9 +5078,9 @@ name = "nvidia-cusolver-cu12"
 version = "11.7.3.90"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
-    { name = "nvidia-cusparse-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
-    { name = "nvidia-nvjitlink-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
+    { name = "nvidia-cublas-cu12" },
+    { name = "nvidia-cusparse-cu12" },
+    { name = "nvidia-nvjitlink-cu12" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c8/32/f7cd6ce8a7690544d084ea21c26e910a97e077c9b7f07bf5de623ee19981/nvidia_cusolver_cu12-11.7.3.90-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:db9ed69dbef9715071232caa9b69c52ac7de3a95773c2db65bdba85916e4e5c0", size = 267229841, upload-time = "2025-03-07T01:46:54.356Z" },
@@ -5101,7 +5093,7 @@ name = "nvidia-cusparse-cu12"
 version = "12.5.8.93"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink-cu12", marker = "platform_machine != 's390x' and sys_platform != 'emscripten'" },
+    { name = "nvidia-nvjitlink-cu12" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bc/f7/cd777c4109681367721b00a106f491e0d0d15cfa1fd59672ce580ce42a97/nvidia_cusparse_cu12-12.5.8.93-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:9b6c161cb130be1a07a27ea6923df8141f3c295852f4b260c65f18f3e0a091dc", size = 288117129, upload-time = "2025-03-07T01:47:40.407Z" },
@@ -6232,6 +6224,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+aeo-sentiment = [
+    { name = "sentencepiece" },
+]
 dev = [
     { name = "aioresponses" },
     { name = "autoevals" },
@@ -6311,8 +6306,8 @@ hogql-parser-parity = [
 inbox-ranking = [
     { name = "onnx" },
     { name = "onnxruntime" },
-    { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
-    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'group-7-posthog-inbox-ranking') or (platform_python_implementation == 'PyPy' and extra == 'group-7-posthog-inbox-ranking') or (sys_platform != 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
+    { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
+    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' or sys_platform != 'darwin') and extra == 'group-7-posthog-inbox-ranking' or extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'" },
 ]
 proto-codegen = [
     { name = "grpcio-tools" },
@@ -6371,10 +6366,10 @@ requires-dist = [
     { name = "databricks-sql-connector", specifier = "~=4.8.0" },
     { name = "defusedxml", specifier = "~=0.7.1" },
     { name = "deltalake", extras = ["pyarrow"], specifier = "==1.6.3" },
-    { name = "deltalite", specifier = "==0.1.16" },
+    { name = "deltalite", specifier = "==0.1.19" },
     { name = "disposable-email-domains", specifier = "~=0.0.289" },
     { name = "dj-database-url", specifier = "~=3.1.2" },
-    { name = "django", specifier = "~=6.1.3" },
+    { name = "django", specifier = "~=6.1.4" },
     { name = "django-admin-inline-paginator", specifier = "===0.4.0" },
     { name = "django-axes", extras = ["ipware"], specifier = "==9.0.0" },
     { name = "django-cors-headers", specifier = "~=4.9.0" },
@@ -6470,7 +6465,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.6.0" },
+    { name = "posthoganalytics", specifier = "==8.10.1" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6485,7 +6480,7 @@ requires-dist = [
     { name = "pymysql", specifier = "==1.1.1" },
     { name = "pynacl", specifier = "==1.6.2" },
     { name = "pyod", specifier = "==3.6.7" },
-    { name = "pypdf", specifier = "==6.12.2" },
+    { name = "pypdf", specifier = "==7.2.0" },
     { name = "pyroscope-io", specifier = "~=1.2.5" },
     { name = "python-dateutil", specifier = "~=2.9.0" },
     { name = "python-docx", specifier = "==1.2.0" },
@@ -6529,12 +6524,13 @@ requires-dist = [
     { name = "whitenoise", specifier = "~=6.12.0" },
     { name = "wrapt", specifier = "==1.17.3" },
     { name = "xgboost", specifier = "==3.2.0" },
-    { name = "xmlsec", specifier = "==1.3.17" },
+    { name = "xmlsec", specifier = "==1.3.18" },
     { name = "zstd", specifier = "==1.5.7.2" },
     { name = "zxcvbn", specifier = "==4.5.0" },
 ]
 
 [package.metadata.requires-dev]
+aeo-sentiment = [{ name = "sentencepiece", specifier = "==0.2.0" }]
 dev = [
     { name = "aioresponses", specifier = "==0.7.9" },
     { name = "autoevals", specifier = "==0.2.0" },
@@ -6555,7 +6551,7 @@ dev = [
     { name = "flameprof", specifier = "~=0.4" },
     { name = "grpcio-tools", specifier = "~=1.75.1" },
     { name = "hogli", editable = "tools/hogli" },
-    { name = "hoglint", specifier = "==0.2.6" },
+    { name = "hoglint", specifier = "==0.2.7" },
     { name = "hypothesis", specifier = "~=6.151.14" },
     { name = "libcst", specifier = ">=1.9.0,<2.0.0" },
     { name = "mypy", specifier = "~=2.4.1" },
@@ -6639,16 +6635,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.6.0"
+version = "8.10.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/c1/db4ee59141a91cac48f609edb44b050ba13950f898ec66cc2c1313ce1100/posthoganalytics-8.6.0.tar.gz", hash = "sha256:4c2e2d163c96b00f94650e3e35354bb29779236b44f2194b0fd964c19cc8215a", size = 540719, upload-time = "2026-11-30T20:42:47.652Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f9/d5/eef8aae35e38c1659590d2515fc438135a3318d9b63b710e5b3187ec9824/posthoganalytics-8.10.1.tar.gz", hash = "sha256:8d8df6a7d007c6344852e9a086e5fccd6bf883b947620e0aadf3558c19504e45", size = 571653, upload-time = "2026-12-02T20:21:53.851Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/66/88c760353c7a5c390d4d52b50671a11d37232b4209451458d4598e82ed38/posthoganalytics-8.6.0-py3-none-any.whl", hash = "sha256:058103068020287a62c7c779324c849ed555160b3eb8928359b802b023c4f852", size = 622840, upload-time = "2026-11-30T20:42:45.975Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/db/eb6ff68c56b37aeb95f3daae89b5ca43448ace2f01786fc33583170e1204/posthoganalytics-8.10.1-py3-none-any.whl", hash = "sha256:79690c7b713c3d621d40b6618e5bc9302372e90a43a3b1cc5c1d19c61602d9b0", size = 655281, upload-time = "2026-12-02T20:21:52.136Z" },
 ]
 
 [[package]]
@@ -7275,11 +7271,11 @@ wheels = [
 
 [[package]]
 name = "pypdf"
-version = "6.12.2"
+version = "7.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/0a/6d/20879428577c1e57ecd41b69dc86beabf43db9287ad2e702207f8b48c751/pypdf-6.12.2.tar.gz", hash = "sha256:111669eb6680c04495ae0c113a1476e3bf93a95761d23c7406b591c80a6490b1", size = 6468184, upload-time = "2026-05-26T13:31:26.911Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz", hash = "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110", size = 7253070, upload-time = "2026-11-26T15:38:53.825Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/44/fee070a16639d9869bb6a7e0f3a1b3946da1d66f32b9260b4d19cb90d7b2/pypdf-6.12.2-py3-none-any.whl", hash = "sha256:67b2699357a1f3f4c945940ea80826349ee507c9e2577724a14b4941982c104d", size = 343865, upload-time = "2026-05-26T13:31:25.068Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl", hash = "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1", size = 428449, upload-time = "2026-11-26T15:38:52.262Z" },
 ]
 
 [[package]]
@@ -8190,6 +8186,12 @@ wheels = [
 ]
 
 [[package]]
+name = "sentencepiece"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/d2/b9c7ca067c26d8ff085d252c89b5f69609ca93fb85a00ede95f4857865d4/sentencepiece-0.2.0.tar.gz", hash = "sha256:a52c19171daaf2e697dc6cbe67684e0fa341b1248966f6aebb541de654d15843", size = 2632106, upload-time = "2024-02-19T17:06:47.428Z" }
+
+[[package]]
 name = "setproctitle"
 version = "1.3.7"
 source = { registry = "https://pypi.org/simple" }
@@ -8961,16 +8963,16 @@ name = "torch"
 version = "2.10.0"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
+    "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "fsspec", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "jinja2", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "networkx", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "setuptools", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "sympy", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
-    { name = "typing-extensions", marker = "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "filelock", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "fsspec", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "jinja2", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "networkx", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "setuptools", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "sympy", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "typing-extensions", marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.10.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:c88b1129fd4e14f0f882963c6728315caae35d2f47374d17edeed1edc7697497", upload-time = "2026-01-23T15:09:59Z" },
@@ -8982,12 +8984,8 @@ name = "torch"
 version = "2.10.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine != 's390x' and sys_platform == 'emscripten'",
-    "platform_machine == 's390x' and sys_platform == 'emscripten'",
+    "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
+    "platform_python_implementation == 'PyPy' or sys_platform == 'emscripten'",
 ]
 dependencies = [
     { name = "cuda-bindings", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -9033,21 +9031,17 @@ name = "torch"
 version = "2.10.0+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
-    "platform_machine != 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten'",
-    "platform_machine == 's390x' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine != 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine == 's390x' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
-    "platform_machine != 's390x' and sys_platform == 'emscripten'",
-    "platform_machine == 's390x' and sys_platform == 'emscripten'",
+    "platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten'",
+    "platform_python_implementation == 'PyPy' or sys_platform == 'emscripten'",
 ]
 dependencies = [
-    { name = "filelock", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "fsspec", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "jinja2", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "networkx", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "setuptools", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "sympy", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
-    { name = "typing-extensions", marker = "platform_machine == 's390x' or platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "filelock", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "fsspec", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "jinja2", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "networkx", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "setuptools", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "sympy", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
+    { name = "typing-extensions", marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp314-cp314-linux_aarch64.whl", hash = "sha256:ea2bcc9d1fca66974a71d4bf9a502539283f35d61fcab5a799b4e120846f1e02", upload-time = "2026-01-23T15:10:53Z" },
@@ -9146,7 +9140,7 @@ version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
-    { name = "cffi", marker = "(implementation_name != 'pypy' and os_name == 'nt' and platform_machine == 's390x') or (implementation_name != 'pypy' and os_name == 'nt' and platform_python_implementation == 'PyPy') or (implementation_name != 'pypy' and os_name == 'nt' and sys_platform != 'darwin') or (implementation_name != 'pypy' and os_name == 'nt' and extra != 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
+    { name = "cffi", marker = "implementation_name != 'pypy' and os_name == 'nt'" },
     { name = "idna" },
     { name = "outcome" },
     { name = "sniffio" },
@@ -9976,22 +9970,22 @@ wheels = [
 
 [[package]]
 name = "xmlsec"
-version = "1.3.17"
+version = "1.3.18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/14/538b75379e6ab8f688f14d8663e2ab138d9c778bac4999d155b5f33c71c1/xmlsec-1.3.17.tar.gz", hash = "sha256:f3fac9ae679f66585925cc00c5f6839ae36c1d03157619571dee18acc05b9c01", size = 115637, upload-time = "2025-11-11T16:20:46.019Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4a/f9/034d0a8aeec12e68599583b992b88bb9a734861fd883665a38efc23a8118/xmlsec-1.3.18.tar.gz", hash = "sha256:84e29528b98b623ca3cf0495e46a6973513c0e7a525d23ae642277d6f29890cb", size = 75224, upload-time = "2026-10-29T11:01:30.721Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/2c/0169a383769d563f6582d5b3a2ccf7f612f4bf98cbd417a27287443b63c5/xmlsec-1.3.17-cp314-cp314-macosx_10_13_x86_64.whl", hash = "sha256:5d0e69291f90b28e9442d8e0e69d3e06cede8a3c44e856413fd284de81ce2888", size = 3450932, upload-time = "2025-11-11T16:20:14.334Z" },
-    { url = "https://files.pythonhosted.org/packages/71/ed/be65923c5aa3097f422af3d917ffda15590ab0f4c9a5a5d78d520ae7fc9a/xmlsec-1.3.17-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5616ad5016794b0dd41d03eef5b721e31bb306353226b25fc88fedb7d4f7c37e", size = 3847248, upload-time = "2025-11-11T16:20:15.71Z" },
-    { url = "https://files.pythonhosted.org/packages/1b/58/24e047e6a5f0c266e949c7c03c2770163038e7abd322c95bfbae021f9477/xmlsec-1.3.17-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:b4be73fbde421d6188300e02ad92d2d5435c708a35ede8124ebdf6b00330d7cb", size = 4428590, upload-time = "2025-11-11T16:20:18.012Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/23/e5212147d227da638311287045c90a47bb560b0552cc7daca0919a870220/xmlsec-1.3.17-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a3961102a6ba8250670814bd1086139fb918e03bf146ef85dc8b6084a9b027d1", size = 4169645, upload-time = "2025-11-11T16:20:19.646Z" },
-    { url = "https://files.pythonhosted.org/packages/68/5d/ed1f6d18f7c10dc61f791aade218b2271b4fc3092dd499036bc391a32945/xmlsec-1.3.17-cp314-cp314-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:728058a1623a620811a3cdf2dd4894b5d9413ede20c8ddddf98fdea5eafe9529", size = 3878531, upload-time = "2025-11-11T16:20:20.964Z" },
-    { url = "https://files.pythonhosted.org/packages/dd/eb/09050fd1dc109ebe5bfefd0eab0829cab4fae51b3a244949e31dccf144e1/xmlsec-1.3.17-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:593264c192d1836162d75478c8b1cb5874f3b69dcc5bdfac642a0933abefa93a", size = 4464490, upload-time = "2025-11-11T16:20:22.369Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/2e/52e9ef2b5c8ef2470e1e3ae3ef89f7ac45eecd267c7b3bab8a7ad7d68af1/xmlsec-1.3.17-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:3d1fc1fbe2e8585a3f468cf4154d0ec36cd95a15e68429ad8cc8ccd7c04e84ae", size = 4214358, upload-time = "2025-11-11T16:20:24.073Z" },
-    { url = "https://files.pythonhosted.org/packages/ab/cd/5e9061027a203fd083b6058c2948ee1a16bd909d3a0e331e054362ca550e/xmlsec-1.3.17-cp314-cp314-win_amd64.whl", hash = "sha256:e2bf1d07c4f97afeb957f626b8c3ebb8cef300efa0cb95599e936c69a66a1b17", size = 2513252, upload-time = "2025-11-11T16:20:25.738Z" },
-    { url = "https://files.pythonhosted.org/packages/93/e9/b2f4b9092434b854bcae0d901c10a7e96d2a12d03cc35dbf7a7b2c91502b/xmlsec-1.3.17-cp314-cp314-win_arm64.whl", hash = "sha256:3a6ced8c7744e896cb5a9fd0156d204df3143a62bae11be91cab8e9743d40eec", size = 2328451, upload-time = "2025-11-11T16:20:27.247Z" },
+    { url = "https://files.pythonhosted.org/packages/be/7b/573f000ab04351cca2647ce5f7cc223aa649f64ff26c7a4164d4e441b0b3/xmlsec-1.3.18-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:0d8b17406e1754f2fa4981410d4b1c380880d657e1b95c233f152e67061d2f9b", size = 3498133, upload-time = "2026-10-29T11:01:04.514Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/b7/717a912d0fcf41c0512ff66e1c8f6621ae4e377b990d3f96d35b9992015b/xmlsec-1.3.18-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:7a1e68c81c0522e1c77a2716262919e4d6ea124886686d02af4745d0fc8155ae", size = 3887974, upload-time = "2026-10-29T11:01:06.103Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/a1/2f81af8e5b6503233d62bc6b2900a25ada45ee1f23cffc63d214d02c26f7/xmlsec-1.3.18-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:68e7020ecbe1459a86a1d4de1e848d89880af0c4cca591ea69469084bed1a432", size = 4488793, upload-time = "2026-10-29T11:01:07.815Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/86/6bd77dee5c480a9b5e9322219f7e8df41b01ed191cc9a89228e6e4398bb1/xmlsec-1.3.18-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ec83d264975a4173ce852de4d2ea0daac68e03e7ed711b36c1f6f63020f90fb4", size = 4237675, upload-time = "2026-10-29T11:01:09.273Z" },
+    { url = "https://files.pythonhosted.org/packages/df/de/cf3f5589b8091f36a5c4d922d9ba81ff3822c7c0a0a6370760f9d8bb6c2b/xmlsec-1.3.18-cp314-cp314-manylinux_2_38_riscv64.manylinux_2_39_riscv64.whl", hash = "sha256:4313cfb85d4b6123620ecca1ff45fe39566e68553997cf2f5a473642ac91e0a2", size = 3946047, upload-time = "2026-10-29T11:01:10.59Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/17/bbcd5cedd95e61775053dd0f04ed7a5e98c9ba74ea2d73d570bfad51bb34/xmlsec-1.3.18-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:a06a4169d979bd590740f673a784522a8db9a59939684b3e1217f209d4232815", size = 4522800, upload-time = "2026-10-29T11:01:12.123Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/4a/486b4ad27ef73b134cef1da541e98d1830fd59397c5ad13944db1752a864/xmlsec-1.3.18-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:086e19180a7a2c78bf7f8706b2a711673fbd73daeb2ef8917b569bbf7be76ef1", size = 4278774, upload-time = "2026-10-29T11:01:13.861Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/77/7cc985dffd6a90edf315e1eead41af848174804937a4198d9bcfadf71bbe/xmlsec-1.3.18-cp314-cp314-win_amd64.whl", hash = "sha256:d8347a1bb005230bfe5f519f164bf5d70a0b6fdfd438811e6bd6930bee85a19c", size = 2728209, upload-time = "2026-10-29T11:01:15.123Z" },
+    { url = "https://files.pythonhosted.org/packages/42/c4/5404daf99377182f316efbf16c8e3c294dd1e0caebb43d6f9eda9e635a6a/xmlsec-1.3.18-cp314-cp314-win_arm64.whl", hash = "sha256:31f6ddd48f72969f322076c4cf5f079eb6cede118354bd89771fc085f7312c5f", size = 2547393, upload-time = "2026-10-29T11:01:16.461Z" },
 ]
 
 [[package]]

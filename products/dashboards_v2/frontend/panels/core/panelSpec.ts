@@ -36,6 +36,8 @@ export type PanelSpec<Config, Type extends string = string> = {
     movable?(panel: ContentPanel<Config>): boolean
     /** False takes Duplicate off the tile's menu. Left out, every tile can be duplicated. */
     duplicable?(panel: ContentPanel<Config>): boolean
+    /** True adds Refresh to the tile's menu, which runs only this tile's queries again. Left out, there is none. */
+    refreshable?(panel: ContentPanel<Config>): boolean
     /**
      * True keeps the panel mounted after it scrolls out of view, so state it holds itself, such as a picked tab or a
      * draft, is still there when a person scrolls back. Each such panel stays in memory, so leave it out for charts.
@@ -61,12 +63,22 @@ export type PanelTypeSpec<Type extends string = string> = {
     showOnInteractiveOnly(panel: SavedPanel): boolean
     movable(panel: SavedPanel): boolean
     duplicable(panel: SavedPanel): boolean
+    refreshable(panel: SavedPanel): boolean
     keepMounted(panel: SavedPanel): boolean
     savedFilters(config: SavedPanel['config']): SavedPanelFilter[]
 }
 
 export function definePanelSpec<Config, const Type extends string>(spec: PanelSpec<Config, Type>): PanelTypeSpec<Type> {
-    const { configSchema, sizeFor, showOnInteractiveOnly, movable, duplicable, keepMounted, savedFilters } = spec
+    const {
+        configSchema,
+        sizeFor,
+        showOnInteractiveOnly,
+        movable,
+        duplicable,
+        refreshable,
+        keepMounted,
+        savedFilters,
+    } = spec
     const checkParsed = (check: ((panel: ContentPanel<Config>) => boolean) | undefined, panel: SavedPanel): boolean => {
         const config = parseOnce(configSchema, panel.config)
         return !!check && config.success && check({ ...panel, config: config.data })
@@ -93,6 +105,7 @@ export function definePanelSpec<Config, const Type extends string>(spec: PanelSp
         allowedCustomizations: spec.allowedCustomizations,
         showOnInteractiveOnly: (panel) => checkParsed(showOnInteractiveOnly, panel),
         keepMounted: (panel) => checkParsed(keepMounted, panel),
+        refreshable: (panel) => checkParsed(refreshable, panel),
         movable: (panel) => unlessRefused(movable, panel),
         duplicable: (panel) => unlessRefused(duplicable, panel),
         savedFilters: (config) => {

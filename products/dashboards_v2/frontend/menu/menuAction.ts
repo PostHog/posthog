@@ -19,7 +19,8 @@ type MenuActionBase = {
     choice?: boolean
     /**
      * Where the action sits in the menu: `dashboard` for where the tile sits, `view` for looking at it or taking it
-     * elsewhere, and `display` for how it looks. Left out, it sits with the other actions, first. A `destructive` action
+     * elsewhere, `display` for how it looks, `filters` for the filter bar, and `import` for bringing in another
+     * tool's board. Left out, it sits with the other actions, first. A `destructive` action
      * always sits last, on its own.
      */
     group?: MenuGroup
@@ -51,6 +52,8 @@ export const MENU_GROUPS = [
     { group: 'dashboard', label: 'Tile' },
     { group: 'view', label: 'View & share' },
     { group: 'display', label: 'Display' },
+    { group: 'filters', label: 'Filters' },
+    { group: 'import', label: 'Import' },
 ] as const
 
 export type MenuGroup = (typeof MENU_GROUPS)[number]['group']

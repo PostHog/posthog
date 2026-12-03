@@ -21,8 +21,9 @@ from posthog.models.integration import (
     RedshiftServerlessWorkgroup,
     parse_redshift_host,
 )
+from posthog.storage.customer_s3 import AWSCredentials
 
-from products.batch_exports.backend.service import AWSCredentials, BatchExportEventsModel, BatchExportInsertInputs
+from products.batch_exports.backend.service import BatchExportEventsModel, BatchExportInsertInputs
 from products.batch_exports.backend.temporal.destinations.redshift_batch_export import (
     ClientErrorGroup,
     CopyParameters,
