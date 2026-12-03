@@ -80,6 +80,7 @@ jobs:
                           - 'products/posthog_ai/frontend/generated/api.schemas.ts'
                           - 'products/signals/frontend/generated/api.schemas.ts'
                           - 'products/error_tracking/frontend/generated/api.schemas.ts'
+                          - 'products/experiments/frontend/generated/api.schemas.ts'
                       # Only these can change what ships, so only they must match the source.
                       replay_bundle:
                           - 'products/mobile/src/features/replay/web/phonePlayer.generated.replay'
@@ -122,6 +123,7 @@ jobs:
                       products/posthog_ai/frontend/generated/api.schemas.ts
                       products/signals/frontend/generated/api.schemas.ts
                       products/error_tracking/frontend/generated/api.schemas.ts
+                      products/experiments/frontend/generated/api.schemas.ts
                   sparse-checkout-cone-mode: false
 
             # Reads packageManager from the app's package.json, not the repo root's,

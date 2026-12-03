@@ -23,25 +23,30 @@ export async function minifySeparately(files, { inputDir, outdir, target }) {
     const realInputDir = fs.realpathSync(inputDir)
     const realOutdir = fs.realpathSync(outdir)
     const outputPathOf = (file) => path.join(realOutdir, path.relative(realInputDir, fs.realpathSync(file)))
-    const { outputFiles } = await build({
-        entryPoints: files.map((file) => fs.realpathSync(file)),
-        outbase: realInputDir,
-        outdir: realOutdir,
-        bundle: false,
-        format: 'esm',
-        minify: true,
-        target,
-        sourcemap: 'external',
-        write: false,
-        // The bundling build already warned about the source. Here every file is compiled output, so a
-        // warning would point at third-party code that the bundling build treats as a dependency.
-        logLevel: 'error',
-    })
-    const textByPath = new Map(outputFiles.map((file) => [file.path, file.text]))
-    return new Map(
-        files.map((file) => {
-            const outputPath = outputPathOf(file)
-            return [file, { code: textByPath.get(outputPath), map: textByPath.get(`${outputPath}.map`) }]
+    const minified = new Map()
+    // One build holds all its outputs and maps in memory until it returns, so batches cap the peak.
+    for (let start = 0; start < files.length; start += MINIFY_BATCH_SIZE) {
+        const batch = files.slice(start, start + MINIFY_BATCH_SIZE)
+        const { outputFiles } = await build({
+            entryPoints: batch.map((file) => fs.realpathSync(file)),
+            outbase: realInputDir,
+            outdir: realOutdir,
+            bundle: false,
+            format: 'esm',
+            minify: true,
+            target,
+            sourcemap: 'external',
+            write: false,
+            // The bundling build already warned about the source, and these inputs are its compiled output.
+            logLevel: 'error',
         })
-    )
+        const textByPath = new Map(outputFiles.map((file) => [file.path, file.text]))
+        for (const file of batch) {
+            const outputPath = outputPathOf(file)
+            minified.set(file, { code: textByPath.get(outputPath), map: textByPath.get(`${outputPath}.map`) })
+        }
+    }
+    return minified
 }
+
+const MINIFY_BATCH_SIZE = 256

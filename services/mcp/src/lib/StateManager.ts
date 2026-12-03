@@ -35,6 +35,7 @@ import type {
     CredentialDefaultsState,
     DefaultContextState,
     MetricCatalogContent,
+    OrgDataFreshness,
     PinnedActiveContext,
     SessionScopedState,
     State,
@@ -52,6 +53,9 @@ const AVAILABILITY_RETRY_AFTER_FAILURE_MS = 60 * 1000 // 1 minute
 const INTEGRATION_KINDS_TIMEOUT_MS = 10 * 1000
 const BUSINESS_KNOWLEDGE_CONTENT_TIMEOUT_MS = 3 * 1000
 const METRIC_CATALOG_TIMEOUT_MS = 1000
+const ORG_DATA_FRESHNESS_TIMEOUT_MS = 3 * 1000
+// An organization's first data changes the answer, so an answer without data is read again sooner.
+const ORG_WITHOUT_DATA_TTL_MS = 60 * 1000 // 1 minute
 // The check only decides whether to keep a frozen default, and a timeout keeps it, so a slow
 // response must not hold the request for the full default request deadline.
 const DEFAULT_PROJECT_CHECK_TIMEOUT_MS = 5 * 1000
@@ -841,12 +845,60 @@ export class StateManager {
         })
     }
 
+    /** Undefined when the credential cannot read the organization or the read fails. */
+    async getOrFetchOrgDataFreshness(): Promise<OrgDataFreshness | undefined> {
+        const apiKey = await this.getApiKey()
+        // Organization endpoints reject project-scoped tokens, as in `getCachedOrFetchOrg`.
+        if (apiKey.scoped_teams.length > 0 || !hasScope(apiKey.scopes, 'organization:read')) {
+            return undefined
+        }
+        const orgId = await this._resolveOrganizationId()
+        if (!orgId) {
+            return undefined
+        }
+        const hasData = (freshness: OrgDataFreshness | undefined): boolean =>
+            freshness?.some((project) => project.freshness !== 'never') ?? false
+        return this.getOrFetchCached({
+            name: 'org_data_freshness',
+            cacheKey: `orgDataFreshness:${orgId}` as const,
+            fetchedAtKey: `orgDataFreshnessFetchedAt:${orgId}` as const,
+            fetcher: async () => {
+                const freshness = await this._api.request<Schemas.OrganizationDataFreshness>({
+                    method: 'GET',
+                    path: `/api/organizations/${encodeURIComponent(orgId)}/teams/data_freshness/`,
+                    timeoutMs: ORG_DATA_FRESHNESS_TIMEOUT_MS,
+                    signal: AbortSignal.timeout(ORG_DATA_FRESHNESS_TIMEOUT_MS),
+                })
+                return freshness.results.map(({ team_id, freshness }) => ({ team_id, freshness }))
+            },
+            ttlMs: (cached) => (hasData(cached) ? CACHE_TTL_MS : ORG_WITHOUT_DATA_TTL_MS),
+            expectTimeouts: true,
+            // A failed read must not keep serving an answer without data that may have changed since.
+            discardOnError: (cached) => !hasData(cached),
+        })
+    }
+
     async getCachedOrFetchProject(id?: string): Promise<CachedProject | undefined> {
         const projectId = id ?? (await this.getProjectId())
         if (!projectId) {
             return undefined
         }
         return this._getCachedOrFetchProjectById(projectId)
+    }
+
+    // Unlike `getCachedOrFetchProject`, this throws when the read fails, because the cached copy outlives a
+    // membership the user has lost.
+    async fetchProject(): Promise<CachedProject> {
+        const projectId = await this.getProjectId()
+        const result = await this._api.projects().get({ projectId })
+        if (!result.success) {
+            throw result.error
+        }
+        await Promise.all([
+            this._cache.set(`cachedProject:${projectId}` as const, result.data),
+            this._cache.set(`cachedProjectFetchedAt:${projectId}` as const, Date.now()),
+        ])
+        return result.data
     }
 
     private async _getCachedOrFetchProjectById(projectId: string): Promise<CachedProject | undefined> {

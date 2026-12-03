@@ -12,6 +12,7 @@ import { initKeaTests } from '~/test/init'
 import { OnboardingStepKey } from '~/types'
 
 import { onboardingLogic } from './onboardingLogic'
+import { productSelectionLogic } from './productSelection/productSelectionLogic'
 import { INSTALL_DEDUP_KEYS } from './types'
 
 /**
@@ -422,12 +423,35 @@ describe('onboardingLogic — flow composition', () => {
             }).toDispatchActions(['completeOnboarding'])
         })
 
-        it('goToPreviousStep at index 0 is a no-op', async () => {
-            logic.actions.setProductKey(ProductKey.WEB_ANALYTICS)
-            // setStepId('') resolves to flow[0] via currentFlowStep fallback.
-            await expectLogic(logic, () => {
-                logic.actions.goToPreviousStep()
-            }).toNotHaveDispatchedActions(['setStepId'])
+        it('goToPreviousStep keeps the flow context when returning to the previous product step', () => {
+            router.actions.push(urls.onboarding({ productKey: ProductKey.WEB_ANALYTICS }), {
+                step: 'install:logs',
+                with: ProductKey.LOGS,
+            })
+
+            logic.actions.goToPreviousStep()
+
+            expect(logic.values.currentFlowStep?.id).toBe('install:web_analytics')
+            expect(router.values.searchParams).toMatchObject({ step: 'install:web_analytics', with: ProductKey.LOGS })
+        })
+
+        it('goToPreviousStep from the first step restores product selection', () => {
+            router.actions.push(urls.onboarding({ productKey: ProductKey.WEB_ANALYTICS }), { with: ProductKey.LOGS })
+            logic.actions.setOnCompleteOnboardingRedirectUrl('/insights')
+
+            logic.actions.goToPreviousStep()
+
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.onboarding())
+            expect(router.values.searchParams.next).toBe('/insights')
+            const picker = productSelectionLogic()
+            const unmount = picker.mount()
+            try {
+                expect(picker.values.currentStep).toBe('product_selection')
+                expect(picker.values.selectedProducts).toEqual([ProductKey.WEB_ANALYTICS, ProductKey.LOGS])
+                expect(picker.values.firstProductOnboarding).toBe(ProductKey.WEB_ANALYTICS)
+            } finally {
+                unmount()
+            }
         })
 
         it('goToNextStep is a no-op when no product is selected (empty flow)', async () => {

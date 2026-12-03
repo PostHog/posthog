@@ -134,3 +134,17 @@ export function pickProjectId(projects: AuthProject[], candidates: (number | nul
     }
     return projects[0]?.id ?? null
 }
+
+export function recentProjects(projects: AuthProject[], candidates: (number | null)[]): AuthProject[] {
+    const recent: AuthProject[] = []
+    for (const id of new Set(candidates)) {
+        const project = projects.find((candidate) => candidate.id === id)
+        if (project) {
+            recent.push(project)
+        }
+        if (recent.length === 4) {
+            break
+        }
+    }
+    return recent
+}

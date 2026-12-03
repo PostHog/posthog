@@ -1,4 +1,4 @@
-import { personInitialAndUTMProperties } from '~/common/utils/db/utils'
+import { personInitialAndUTMProperties, sanitizeEventName } from '~/common/utils/db/utils'
 
 describe('personInitialAndUTMProperties()', () => {
     it('adds initial and utm properties', () => {
@@ -183,5 +183,18 @@ describe('personInitialAndUTMProperties()', () => {
             // host $os must not reach current $set either, not just $set_once
             expect(set?.$os).toBeUndefined()
         }
+    })
+})
+
+describe('sanitizeEventName()', () => {
+    it.each([
+        ['$pageview', '$pageview'],
+        ['a'.repeat(250), 'a'.repeat(200)],
+        [{ a: 1 }, '{"a":1}'],
+        [42, '42'],
+        [undefined, 'undefined'],
+        [Object, 'function Object() { [native code] }'],
+    ])('turns %p into a string', (input, expected) => {
+        expect(sanitizeEventName(input)).toBe(expected)
     })
 })
