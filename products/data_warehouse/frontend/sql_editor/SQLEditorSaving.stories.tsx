@@ -135,6 +135,14 @@ const exerciseSaveConfirmation = async (canvasElement: HTMLElement, kind: 'view'
     )
     await userEvent.click(canvas.getByRole('button', { name: 'Cancel' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() =>
+        expect(logic.values.suggestionPayload).toMatchObject({
+            originalValue: 'SELECT 1',
+            suggestedValue: 'SELECT 3',
+            acceptText: 'Discard changes',
+        })
+    )
+    await userEvent.click(canvas.getAllByRole('button', { name: 'Discard changes' }).at(-1)!)
     await waitFor(async () => {
         await expect(canvas.queryByText('Edited')).not.toBeInTheDocument()
         await expect(update()).toHaveAttribute('aria-disabled', 'true')

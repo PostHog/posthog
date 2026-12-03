@@ -23,6 +23,7 @@ _GIF_OBJECT_COLUMNS: dict[str, str] = {
 }
 
 _DOCS_URL = "https://developers.giphy.com/docs/api/schema/"
+_CLIPS_DOCS_URL = "https://developers.giphy.com/docs/clips/"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "gifs_trending": {
@@ -52,6 +53,60 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "name": "The display name of the category.",
             "name_encoded": "The URL-encoded category name.",
             "subcategories": "A list of subcategories under this category.",
+        },
+    },
+    "emoji": {
+        "description": "The GIPHY emoji catalog. Each emoji is a GIF object.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            **_GIF_OBJECT_COLUMNS,
+            "variation_count": "The number of variations (stylings or skin tones) of this emoji.",
+        },
+    },
+    "clips_trending": {
+        "description": "The GIPHY Clips (GIFs with sound) currently trending on GIPHY.",
+        "docs_url": _CLIPS_DOCS_URL,
+        "columns": {
+            **_GIF_OBJECT_COLUMNS,
+            "type": 'The type of GIPHY asset, always "video" for clips.',
+            "duration": "The duration of the video in seconds.",
+            "cta": "Optional data for connections to third-party apps, when available for the clip.",
+            "video": "Object with the video renditions, captions and native caption language of the clip.",
+        },
+    },
+    "clips_search": {
+        "description": "GIPHY Clips (GIFs with sound) matching the configured search query.",
+        "docs_url": _CLIPS_DOCS_URL,
+        "columns": {
+            **_GIF_OBJECT_COLUMNS,
+            "type": 'The type of GIPHY asset, always "video" for clips.',
+            "duration": "The duration of the video in seconds.",
+            "cta": "Optional data for connections to third-party apps, when available for the clip.",
+            "video": "Object with the video renditions, captions and native caption language of the clip.",
+        },
+    },
+    "channels_search": {
+        "description": "GIPHY channels matching the configured search query.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for this channel.",
+            "url": "The relative URL of the channel.",
+            "display_name": "The display name of the channel.",
+            "short_display_name": "The short display name of the channel.",
+            "parent": "The ID of the parent channel.",
+            "slug": "The unique channel slug used in the channel URL.",
+            "type": "The channel type: community or editorial.",
+            "content_type": "The content type: gif, sticker, channel_gif or channel_sticker.",
+            "user": "Object describing the user associated with this channel.",
+            "banner_image": "The URL of the channel banner image.",
+            "description": "The channel description.",
+            "metadata_description": "The channel metadata description.",
+            "has_children": "Whether the channel has sub-channels.",
+            "is_private": "Whether the channel is private. Only the owner can view a private channel.",
+            "featured_gif": "Object describing the channel's featured GIF.",
+            "screensaver_gif": "The ID of the channel's screensaver GIF.",
+            "tags": "The list of channel tags.",
+            "ancestors": "The list of parent channels.",
         },
     },
     "trending_search_terms": {

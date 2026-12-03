@@ -39,6 +39,7 @@ from posthog.api.cohort import (
     get_cohort_actors_for_feature_flag,
 )
 from posthog.api.services.flags_service import FlagVersionConflictError, PropertyMatchingVersionConflictError
+from posthog.api.tagged_item import replace_tags_on_object
 from posthog.api.utils import ServiceRequest
 from posthog.constants import AvailableFeature
 from posthog.models import TaggedItem, User
@@ -76,7 +77,9 @@ from products.feature_flags.backend.api.feature_flag import (
     V2_CONDITIONS_UNAVAILABLE_REASON,
     FeatureFlagSerializer,
     FeatureFlagStatusResponseSerializer,
+    FeatureFlagViewSet,
     _flag_write_source,
+    flag_edit_conflict_message,
     parse_created_by_ids,
 )
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
@@ -2079,7 +2082,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertEqual(response.json().get("type"), "server_error")
             self.assertEqual(
                 response.json().get("detail"),
-                "The feature flag was updated by different_user@posthog.com since you started editing it. Please refresh and try again.",
+                "different_user@posthog.com changed this feature flag since you started editing it. Load the latest version and save again.",
             )
 
             # Grab the feature flag and assert created_by is original user and last_modified_by is different user
@@ -2098,6 +2101,25 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             feature_flag = FeatureFlag.objects.get(id=flag_id)
             self.assertEqual(feature_flag.name, "Another Updated name")
             self.assertEqual(feature_flag.last_modified_by, different_user)
+
+    def test_stale_update_after_own_change_names_the_account_not_its_email(self):
+        flag_id = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "own-change"},
+            format="json",
+        ).json()["id"]
+        url = f"/api/projects/{self.team.id}/feature_flags/{flag_id}"
+        assert self.client.patch(url, {"name": "Updated name", "version": 1}, format="json").status_code == 200
+
+        response = self.client.patch(
+            url,
+            {"name": "Stale name", "version": 1, "original_flag": {"name": "original name", "key": "own-change"}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"].startswith("Your account changed this feature flag")
+        assert self.user.email not in response.json()["detail"]
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_concurrency_check_when_changing_different_fields(
@@ -2215,6 +2237,198 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertFalse(feature_flag.active)
             self.assertEqual(feature_flag.last_modified_by, original_user)
             self.assertEqual(response.json()["filters"]["groups"][0]["rollout_percentage"], 45)
+
+    @parameterized.expand(
+        [
+            (
+                "server_renamed_user_tagged",
+                {"name": "Updated name"},
+                {"tags": ["alpha", "beta"]},
+                ["alpha"],
+                200,
+                "Updated name",
+                {"alpha", "beta"},
+            ),
+            (
+                "both_changed_tags_differently",
+                {"tags": ["alpha", "gamma"]},
+                {"tags": ["alpha", "beta"]},
+                ["alpha"],
+                409,
+                "original name",
+                {"alpha", "gamma"},
+            ),
+            (
+                "both_changed_tags_alike",
+                {"tags": ["alpha", "beta"]},
+                {"tags": ["Beta", "alpha"]},
+                ["alpha"],
+                200,
+                "original name",
+                {"alpha", "beta"},
+            ),
+            (
+                "server_tagged_user_renamed",
+                {"tags": ["alpha", "gamma"]},
+                {"name": "User name", "tags": ["alpha"]},
+                ["alpha"],
+                200,
+                "User name",
+                {"alpha", "gamma"},
+            ),
+            (
+                "original_flag_tags_hold_non_strings",
+                {"name": "Updated name"},
+                {"tags": ["alpha", "beta"]},
+                ["alpha", None, 1],
+                200,
+                "Updated name",
+                {"alpha", "beta"},
+            ),
+            (
+                "user_sent_field_without_stored_value",
+                {"name": "Updated name"},
+                {"creation_context": "experiments"},
+                ["alpha"],
+                200,
+                "Updated name",
+                {"alpha"},
+            ),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_compares_tags_with_the_stored_tags(
+        self,
+        _name,
+        server_change,
+        user_change,
+        original_tags,
+        expected_status,
+        expected_name,
+        expected_tags,
+        mock_report_user_action,
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-tag", "tags": ["alpha"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**server_change, "version": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {
+                **user_change,
+                "version": 1,
+                "original_flag": {
+                    "name": "original name",
+                    "key": "stale-tag",
+                    "tags": original_tags,
+                    "creation_context": "feature_flags",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 200:
+            self.assertEqual(set(response.json()["tags"]), expected_tags)
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(set(flag.tagged_items.values_list("tag__name", flat=True)), expected_tags)
+
+    @parameterized.expand(
+        [
+            ("server_renamed_user_linked", "rename", 200),
+            ("both_linked_different_dashboards", "link", 409),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_compares_analytics_dashboards_with_the_stored_links(
+        self, _name, server_change, expected_status, mock_report_user_action
+    ):
+        first, second, third = (
+            Dashboard.objects.create(team=self.team, name=f"dashboard {i}", created_by=self.user) for i in range(3)
+        )
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-dashboards", "analytics_dashboards": [first.id]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        server_body = (
+            {"name": "Updated name"} if server_change == "rename" else {"analytics_dashboards": [first.id, second.id]}
+        )
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**server_body, "version": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        stored_before = set(
+            FeatureFlagDashboards.objects.filter(feature_flag_id=flag_id).values_list("dashboard_id", flat=True)
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {
+                "analytics_dashboards": [first.id, third.id],
+                "version": 1,
+                "original_flag": {"name": "original name", "analytics_dashboards": [first.id]},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        expected_links = stored_before | {third.id} if expected_status == 200 else stored_before
+        self.assertEqual(
+            set(FeatureFlagDashboards.objects.filter(feature_flag_id=flag_id).values_list("dashboard_id", flat=True)),
+            expected_links,
+        )
+
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_returns_tags_another_writer_saved_after_the_flag_was_read(self, mock_report_user_action):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-race", "tags": ["alpha"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        read_flag = FeatureFlagViewSet.get_object
+
+        def read_flag_then_another_writer_saves(viewset):
+            flag = read_flag(viewset)
+            stored = FeatureFlag.objects.get(pk=flag_id)
+            replace_tags_on_object(["alpha", "gamma"], stored)
+            FeatureFlag.objects.filter(pk=flag_id).update(version=2)
+            return flag
+
+        with patch.object(FeatureFlagViewSet, "get_object", read_flag_then_another_writer_saves):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+                {
+                    "name": "User name",
+                    "tags": ["alpha"],
+                    "version": 1,
+                    "original_flag": {"name": "original name", "tags": ["alpha"]},
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(set(response.json()["tags"]), {"alpha", "gamma"})
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_when_version_not_in_request(self, mock_report_user_action):
@@ -5949,7 +6163,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 status.HTTP_400_BAD_REQUEST,
                 "behavioral_cohort_found",
-                "isn't a realtime cohort, so feature flags can't target it. Open the cohort's page to see why it isn't realtime.",
+                "isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
             ),
             (
                 "realtime_backfilled_flag_off",
@@ -5967,7 +6181,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 status.HTTP_400_BAD_REQUEST,
                 "realtime_cohort_not_ready",
-                "Realtime is off for cohort",
+                "Real-time is off for cohort",
             ),
         ]
     )
@@ -12928,6 +13142,32 @@ class TestFeatureFlagStatusResponseSerializer(SimpleTestCase):
             }
         ).data
         assert serialized["rollout"]["max_rollout_percentage"] == 0.5
+
+
+class TestFlagEditConflictMessage(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "another_user",
+                User(pk=2, email="other@example.com"),
+                "other@example.com changed this feature flag",
+                "editor@example.com",
+            ),
+            (
+                "same_account",
+                User(pk=1, email="editor@example.com"),
+                "Your account changed this feature flag",
+                "editor@example.com",
+            ),
+            ("unknown_writer", None, "This feature flag changed", "editor@example.com"),
+        ]
+    )
+    def test_names_where_the_newer_change_came_from(self, _name, last_modified_by, expected_start, forbidden):
+        message = flag_edit_conflict_message(last_modified_by, User(pk=1, email="editor@example.com"))
+
+        assert message.startswith(expected_start)
+        assert "since you started editing it" in message
+        assert forbidden not in message
 
 
 class TestFeatureFlagStatus(APIBaseTest, ClickhouseTestMixin):

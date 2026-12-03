@@ -46,7 +46,6 @@ interface ProductInfo {
     description: string
     // Keywords for `hog skills search` when the product has no `posthog:instrument-<id>` skill.
     search: string
-    skill?: string
 }
 
 // What setup says about each product. PostHog records a product intent under the id with
@@ -66,7 +65,6 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         label: 'Session replay',
         description: 'Watch recordings of user sessions in your app.',
         search: 'session replay',
-        skill: 'integration-session-replay',
     },
     'feature-flags': {
         label: 'Feature flags',
@@ -77,7 +75,6 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         label: 'Experiments',
         description: 'Run A/B tests and see which version wins.',
         search: 'experiments',
-        skill: 'creating-experiments',
     },
     'error-tracking': {
         label: 'Error tracking',
@@ -88,7 +85,6 @@ const PRODUCTS: Record<ProductId, ProductInfo> = {
         label: 'Surveys',
         description: 'Ask users questions inside your app.',
         search: 'surveys',
-        skill: 'creating-surveys',
     },
     'llm-analytics': {
         label: 'AI observability',
@@ -141,33 +137,32 @@ export function productIntent(id: ProductId): string {
     return id.replaceAll('-', '_')
 }
 
-// `skills` lists the `posthog:instrument-*` skills, or is undefined when they didn't load.
-// A product without an instrument skill points to its named skill once the list loads, since both
-// ship in the same skills bundle. Without the list, every product points to a search, which works
+// `skills` lists every `posthog:instrument-*` name the skills resolve, aliases included. A product whose
+// `instrument-<id>` name resolves points to it, and every other product points to a search, which works
 // whether or not its skill exists.
-function productList(skills: readonly string[] | undefined): Product[] {
+function productList(skills: readonly string[]): Product[] {
     const known = new Set(skills)
 
     return PRODUCT_IDS.map((id) => {
-        const { label, description, search, skill } = PRODUCTS[id]
-        const instrument = `${INSTRUMENT_PREFIX}${id}`
-        const command = known.has(instrument)
-            ? SKILL_COMMANDS.read(instrument.replace(/^posthog:/, ''))
-            : skill !== undefined && skills !== undefined
-              ? SKILL_COMMANDS.read(skill)
-              : SKILL_COMMANDS.search(search)
+        const { label, description, search } = PRODUCTS[id]
+        const instrument = `instrument-${id}`
+        const command = known.has(`posthog:${instrument}`)
+            ? SKILL_COMMANDS.read(instrument)
+            : SKILL_COMMANDS.search(search)
         return { id, label, description, command }
     })
 }
 
 // The skill list downloads like any `hog skills read`. A failure leaves every product on a search.
 export async function loadProducts(ctx: Context): Promise<Product[]> {
+    let skills: readonly string[] = []
     try {
         const result = await (await ctx.skills()).instrumentSkills()
-        return productList(result.ok ? result.value.skills : undefined)
+        skills = result.ok ? result.value.skills : []
     } catch {
-        return productList(undefined)
+        // `skills` stays empty.
     }
+    return productList(skills)
 }
 
 // The products the person picked come first, in the order picked.

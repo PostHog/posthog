@@ -120,7 +120,9 @@ def _run_one(
     try:
         query(index, timeout_seconds)
     finally:
+        # Released before the cleanup, so another query can use the token while this thread closes
+        # connections. The lane stays held until the thread is free to run the next query.
+        release_token(pool, token)
         # Each batch starts fresh threads, so a connection a query opened here would never be reused.
         connections.close_all()
-        release_token(pool, token)
         lanes.release()
