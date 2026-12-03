@@ -101,7 +101,7 @@ function LogsAlertEventDetails({ event }: { event: LogsAlertEventApi }): JSX.Ele
             <dd className="font-mono">
                 {event.state_before} → {event.state_after}
             </dd>
-            {event.kind === LogsAlertEventKindEnumApi.Check ? (
+            {event.kind === LogsAlertEventKindEnumApi.Check && event.threshold_breached !== null ? (
                 <>
                     <dt className="text-muted">Breached</dt>
                     <dd className="font-mono">{event.threshold_breached ? 'yes' : 'no'}</dd>

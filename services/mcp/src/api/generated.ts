@@ -75002,7 +75002,11 @@ export namespace Schemas {
       readonly kind: LogsAlertEventKindEnum;
       readonly state_before: string;
       readonly state_after: string;
-      readonly threshold_breached: boolean;
+      /**
+         * Whether the check crossed the threshold. Null when the check's count is hidden from you.
+         * @nullable
+         */
+      readonly threshold_breached: boolean | null;
       /** @nullable */
       readonly result_count: number | null;
       /** @nullable */

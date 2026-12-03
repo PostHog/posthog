@@ -26,6 +26,7 @@ from products.alerts_platform.backend.delivery import (
     legacy_webhook,
     recipients,
     subscribers,
+    withheld_values,
 )
 from products.alerts_platform.backend.delivery.destinations import list_alert_destination_groups
 from products.alerts_platform.backend.delivery.evaluation import add_late_image, deliver_evaluation
@@ -361,6 +362,21 @@ class TestDeliverEvaluation(APIBaseTest):
             ("C-fires", "Log alert 'API errors' is firing"),
             ("C-resolves", "Log alert 'API errors' is resolved"),
         ]
+
+    @parameterized.expand([("kept", False, 6.0), ("withheld", True, None), ("withholder_failed", None, None)])
+    def test_a_message_leaves_out_the_value_its_source_withholds(
+        self, _name: str, withheld: bool | None, expected: float | None
+    ) -> None:
+        def withholder(**_kwargs: Any) -> bool:
+            if withheld is None:
+                raise RuntimeError("access rules unreadable")
+            return withheld
+
+        announced = _announcement(replace(_transition(AlertEventKind.FIRING), value=6.0))
+        with patch.dict(withheld_values._withholders, {SourceKind.LOGS: withholder}):
+            self._run(announced, {FIRING_EVENT: [_group(SLACK)]})
+
+        assert [message.transition.value for _, message in RecordingTransport.sends] == [expected]
 
     def test_each_send_is_recorded_under_the_hog_function_of_the_event_it_sent(self) -> None:
         firing_function = UUID("00000000-0000-0000-0000-00000000000f")
@@ -854,6 +870,8 @@ class TestDeliverEvaluation(APIBaseTest):
         # which would send grandfathered teams the Alertmanager body without any error.
         assert legacy_webhook.body_for(SourceKind.LOGS) is not None
         assert delivery_paths.emitter_for(SourceKind.LOGS) is not None
+        # Without it a pipeline-log count reaches destinations that restricted members can read.
+        assert SourceKind.LOGS in withheld_values._withholders
 
     def test_the_destination_owner_registers_its_lookup_at_startup(self) -> None:
         # Every other case here patches the lookup, so none of them notices a missing registration.

@@ -562,6 +562,33 @@ class TestPlatformAlertAPI(APIBaseTest):
         assert (configuration.check_status, configuration.consecutive_failures) == ("ok", 0)
         assert configuration.next_check_at is not None
 
+    @parameterized.expand(
+        [
+            (
+                "filters_changed",
+                {"source_config": {"filters": {"serviceNames": ["web"]}, "condition": CONDITION}},
+                True,
+            ),
+            ("renamed", {"name": "Renamed"}, False),
+        ]
+    )
+    def test_an_edit_to_what_the_alert_checks_takes_it_out_of_a_running_check(
+        self, _name: str, body: dict[str, Any], fenced: bool
+    ) -> None:
+        self._set_flag(True)
+        configuration = self._create_configuration(self.team, "API errors", owner="platform")
+        due_since = datetime(2026, 10, 1, tzinfo=UTC)
+        with team_scope(self.team.id):
+            configuration.next_check_at = due_since
+            configuration.save(update_fields=["next_check_at"])
+
+        response = self.client.patch(self._edit_url(configuration), body, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        with team_scope(self.team.id):
+            configuration.refresh_from_db()
+        assert (configuration.next_check_at > due_since) == fenced
+
     def test_an_edit_logs_the_settings_it_changed_and_runtime_writes_log_nothing(self) -> None:
         self._set_flag(True)
         self._create_configuration(self.team, "Seed copy")

@@ -22,7 +22,9 @@ from products.alerts_platform.backend.facade.contracts import ControlChangeKind,
 from products.alerts_platform.backend.facade.enums import PlatformAlertState
 from products.logs.backend.alert_source_cycle import LogsAlertCondition
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
+from products.logs.backend.pipeline_log_access import reads_pipeline_logs
 from products.logs.backend.platform_alert_backfill import logs_state_of_platform
+from products.logs.backend.platform_source_config import filters_of
 
 BREACHED_KEY: Final = "threshold_breached"
 
@@ -44,6 +46,8 @@ class PlatformCheckRow:
     result_count: int | None
     error_message: str | None
     query_duration_ms: int | None
+    # False only when the check kept a record of its filters and they name no pipeline service.
+    read_pipeline_logs: bool = True
 
 
 @frozen
@@ -81,6 +85,7 @@ def _as_row(alert_id: UUID, check: PlatformCheckEvent) -> PlatformCheckRow:
         result_count=round(check.value) if check.value is not None else None,
         error_message=check.error_message,
         query_duration_ms=check.query_duration_ms,
+        read_pipeline_logs=not check.source_config or reads_pipeline_logs(filters_of(check.source_config)),
     )
 
 

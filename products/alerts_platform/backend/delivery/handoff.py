@@ -25,6 +25,7 @@ from products.alerts_platform.backend.delivery.evaluation import _TRANSPORTS
 from products.alerts_platform.backend.delivery.pagerduty import source_incident_key
 from products.alerts_platform.backend.delivery.thread_store import DatabaseThreadStore
 from products.alerts_platform.backend.delivery.transport import DeliveryError
+from products.alerts_platform.backend.delivery.withheld_values import without_withheld_values
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
     AlertDestinationData,
@@ -101,7 +102,9 @@ def send_handoff(request: AlertDeliveryRequest, targets: Sequence[HandoffTarget]
     )
     if announced is None:
         return 0
-    announced = replace(announced, rule=rule_metadata(request.team_id, request.configuration_id))
+    announced = replace(
+        without_withheld_values(request, announced), rule=rule_metadata(request.team_id, request.configuration_id)
+    )
     opening = {transition.grouping_key: transition for transition in announced.transitions}
 
     thread_store = DatabaseThreadStore(request.team_id)

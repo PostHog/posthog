@@ -514,6 +514,8 @@ class PlatformCheckEvent:
     # The group the check moved. Empty for an alert that does not group.
     grouping_key: str = ""
     source_detail: dict[str, Any] = field(default_factory=dict)
+    # What the check read. Empty on a check copied from a source's own history, which kept no record.
+    source_config: dict[str, Any] = field(default_factory=dict)
 
 
 @frozen
@@ -2236,6 +2238,14 @@ class LegacyEventEmitter(Protocol):
         announcement: EvaluationAnnouncement,
         emissions: Sequence[LegacyEventEmission],
     ) -> None: ...
+
+
+class SourceValueWithholder(Protocol):
+    """Whether a delivery must leave the checks' values out, because a destination can reach someone who may
+    not see what the alert counts. A source registers one when its alerts can count data that access rules
+    hide. Raising withholds the values."""
+
+    def __call__(self, *, team_id: int, source_configs: Sequence[dict[str, Any]]) -> bool: ...
 
 
 # Comparison against a source's own stack.
