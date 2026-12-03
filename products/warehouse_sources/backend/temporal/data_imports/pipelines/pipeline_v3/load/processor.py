@@ -44,6 +44,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     BatchStepTimer,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.history_projection import (
+    HistoryProjectionError,
     stage_history_projection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency import (
@@ -184,9 +185,10 @@ def _refuse_unsupported_projections(export_signal: ExportSignalMessage) -> None:
             f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for projections "
             f"{export_signal.projections}, and this loader writes only {list(_KNOWN_PROJECTIONS)}"
         )
-    # A change stream and a lane's batch keep their history through their own write mode for now.
+    # Only an incremental run keeps history through the projection; a change stream and a lane's batch keep
+    # theirs through their own write mode for now.
     if SCD2_PROJECTION in export_signal.projections and (
-        export_signal.sync_type == "cdc" or export_signal.cdc_write_mode is not None
+        export_signal.sync_type != "incremental" or export_signal.cdc_write_mode is not None
     ):
         raise ValueError(
             f"Batch {export_signal.batch_index} of run {export_signal.run_uuid} asks for {SCD2_PROJECTION} "
@@ -214,6 +216,7 @@ def _load_batches(
     # imports `load.idempotency`, so a module-level import closes the cycle.
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
         deliver_batch_to_destinations,
+        external_destinations_for,
         warehouse_is_a_destination,
     )
 
@@ -245,8 +248,16 @@ def _load_batches(
         verify_ownership=verify_ownership,
     )
 
-    if SCD2_PROJECTION in export_signal.projections and not warehouse_is_a_destination(export_signal):
-        raise ValueError(f"Run {export_signal.run_uuid} keeps history, which lives in the warehouse only")
+    if SCD2_PROJECTION in export_signal.projections:
+        if not warehouse_is_a_destination(export_signal):
+            raise HistoryProjectionError(
+                f"run {export_signal.run_uuid} keeps history, which lives in the warehouse only"
+            )
+        # The table is the only thing a destination takes, so a run without it would complete owing them its rows.
+        if IDENTITY_PROJECTION not in export_signal.projections and external_destinations_for(export_signal):
+            raise HistoryProjectionError(
+                f"run {export_signal.run_uuid} keeps only history but has external destinations"
+            )
 
     if not warehouse_is_a_destination(export_signal):
         # The customer asked for their data elsewhere and not here, so there is no delta
@@ -268,6 +279,7 @@ def _load_batches(
         # The versions are published at completion, after the table's final write.
         history_rows = stage_history_projection(export_signal, job, schema, verify_ownership, attempt)
         if IDENTITY_PROJECTION not in export_signal.projections:
+            history_rows = None
             if export_signal.is_final_batch:
                 run_completion.finalize_run(
                     export_signal,
@@ -308,6 +320,8 @@ def _load_batches(
 
     with batch.step("parquet_read", phase="read"), PARQUET_READ_DURATION_SECONDS.time():
         pa_table = history_rows if history_rows is not None else batches.read_rows()
+    # One name for the rows, so each transform below frees the copy it replaced.
+    history_rows = None
 
     logger.debug(
         "parquet_file_read",

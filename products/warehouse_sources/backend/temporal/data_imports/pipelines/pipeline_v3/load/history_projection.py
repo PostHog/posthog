@@ -16,6 +16,7 @@ from asgiref.sync import async_to_sync
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
+    IncrementalHistoryUnavailableError,
     finalize_history_lane,
     history_staging_ref,
     projected_history_resource_name,
@@ -48,6 +49,14 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 
 logger = structlog.get_logger(__name__)
+
+# The consumer matches it to fail the run without retries: every attempt of the batch fails the same way.
+HISTORY_PROJECTION_ERROR = "The history table of this sync cannot be written"
+
+
+class HistoryProjectionError(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{HISTORY_PROJECTION_ERROR}: {reason}")
 
 
 class HistoryProjection:
@@ -121,7 +130,7 @@ def stage_history_projection(
     attempt: int,
 ) -> pa.Table | None:
     """Stage this batch for the history table. Returns the batch it read, or None when it was staged already."""
-    history = HistoryProjection(schema, job)
+    history = _projection(schema, job)
     if is_batch_already_processed(
         signal.team_id,
         signal.schema_id,
@@ -133,7 +142,10 @@ def stage_history_projection(
     ):
         return None
     batch = read_parquet(signal.s3_path)
-    stamped = history.stamp(batch)
+    try:
+        stamped = history.stamp(batch)
+    except IncrementalHistoryUnavailableError as e:
+        raise HistoryProjectionError(str(e)) from e
     if verify_ownership is not None:
         verify_ownership()
     async_to_sync(history.stage)(stamped, signal)
@@ -147,4 +159,11 @@ def publish_history_projection(
     signal: ExportSignalMessage, job: ExternalDataJob, schema: ExternalDataSchema
 ) -> PostLoadResult:
     """Write the run's staged versions into the history table and publish it."""
-    return async_to_sync(HistoryProjection(schema, job).finalize_and_publish)(signal)
+    return async_to_sync(_projection(schema, job).finalize_and_publish)(signal)
+
+
+def _projection(schema: ExternalDataSchema, job: ExternalDataJob) -> HistoryProjection:
+    try:
+        return HistoryProjection(schema, job)
+    except ValueError as e:
+        raise HistoryProjectionError(str(e)) from e
