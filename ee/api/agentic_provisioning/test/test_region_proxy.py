@@ -321,6 +321,19 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
         super().setUp()
         cache.clear()
 
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch.object(RegionProxyThrottle, "rate", "1/minute")
+    @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
+    def test_address_over_its_forwarding_budget_is_refused_before_any_lookup(self, mock_proxy):
+        mock_proxy.return_value = JsonResponse({"access_token": "pha_from_the_other_region"})
+        exchange = {"grant_type": "authorization_code", "code": "code_minted_in_the_other_region", "code_verifier": "x"}
+        assert self._post_api("/api/agentic/oauth/token", exchange).status_code == 200
+
+        with patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()):
+            rejected = self._post_api("/api/agentic/oauth/token", exchange)
+
+        assert rejected.status_code == 429
+
     @parameterized.expand(
         [
             (
