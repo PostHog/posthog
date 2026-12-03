@@ -2247,12 +2247,10 @@ describe('hogvm execute', () => {
     test.each<[string, string]>([
         [
             'single try block',
-            // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'caught' } }; helper(); throw Error('real error')
             '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
         ],
         [
             'nested try blocks',
-            // Compiled Hog: fun helper() { try { try { return 'ok' } catch (i) { return 'inner' } } catch (o) { return 'outer' } }; helper(); throw Error('real error')
             '["_H", 1, 52, "helper", 0, 0, 49, 50, 29, 50, 7, 32, "ok", 38, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "inner", 38, 35, 39, 2, 35, 49, 35, 35, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "outer", 38, 35, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
         ],
     ])('returning from inside %s unwinds stale try frames on saved bytecode', (_name, rawBytecode) => {
@@ -2262,19 +2260,16 @@ describe('hogvm execute', () => {
     test.each<[string, string, string]>([
         [
             'callee returning inside try',
-            // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'helper-caught' } }; try { helper(); throw Error('caller error') } catch (e) { return e.message }
             '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "helper-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
             'caller error',
         ],
         [
             'callee without try',
-            // Compiled Hog: fun helper() { return 'ok' }; try { helper(); throw Error('caller error') } catch (e) { return e.message }
             '["_H", 1, 52, "helper", 0, 0, 3, 32, "ok", 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
             'caller error',
         ],
         [
             'nested callee returning inside try',
-            // Compiled Hog: fun inner() { try { return 'inner' } catch (e) { return 'inner-caught' } }; fun outer() { try { inner(); throw Error('outer error') } catch (e) { return e.message } }; return outer()
             '["_H", 1, 52, "inner", 0, 0, 24, 50, 7, 32, "inner", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "inner-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "outer", 0, 1, 35, 50, 15, 55, 0, 54, 0, 35, 32, "outer error", 2, "Error", 1, 49, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 1, true, 0, 36, 1, 54, 0, 38, 35, 57]',
             'outer error',
         ],
@@ -2283,12 +2278,11 @@ describe('hogvm execute', () => {
     })
 
     test('async suspend and resume in a sibling function at the same depth surfaces thrown errors', () => {
-        // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'caught' } }; fun send(p) { let res := asyncFetch(p); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return res.status }; return send(helper())
-        const bytecode = JSON.parse(
+        const siblingSendAfterTryReturnBytecode = JSON.parse(
             '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]'
         )
         const options = { asyncFunctions: { asyncFetch: async () => null } }
-        const suspended = exec(bytecode, options)
+        const suspended = exec(siblingSendAfterTryReturnBytecode, options)
         expect(suspended.finished).toBe(false)
         expect(suspended.asyncFunctionName).toBe('asyncFetch')
 
@@ -2300,24 +2294,22 @@ describe('hogvm execute', () => {
     })
 
     test('resuming a pre-fix VM state discards stale throwStack entries from returned frames', () => {
-        // Pre-fix snapshot captured at asyncFetch for: fun helper() { let a := 1; let b := 2; let c := 3; try { return 'ok' } catch (e) { return 'caught' } }; let res := asyncFetch(helper()); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return res.status
-        const baseSnapshot = JSON.parse(
+        const preFixHelperWithThreeLocalsSnapshot = JSON.parse(
             '{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}'
         )
-        baseSnapshot.stack.push({ status: 403 })
+        preFixHelperWithThreeLocalsSnapshot.stack.push({ status: 403 })
 
-        const resumed = exec(baseSnapshot, { asyncFunctions: { asyncFetch: async () => null } })
+        const resumed = exec(preFixHelperWithThreeLocalsSnapshot, { asyncFunctions: { asyncFetch: async () => null } })
         expect(resumed.finished).toBe(false)
         expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
     })
 
     test('resuming suspended state preserves active try frames at the current call depth', () => {
-        // Compiled Hog: fun run() { try { let res := asyncFetch('https://api.example.com'); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return 'ok' } catch (e) { return f'caught: {e.message}' } }; return run()
-        const bytecode = JSON.parse(
+        const activeTryAroundAsyncFetchBytecode = JSON.parse(
             '["_H", 1, 52, "run", 0, 0, 62, 50, 37, 32, "https://api.example.com", 2, "asyncFetch", 1, 33, 400, 36, 0, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 0, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 32, "ok", 38, 35, 51, 39, 22, 36, 0, 32, "type", 45, 32, "caught: ", 36, 0, 32, "message", 45, 2, "concat", 2, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 38, 35]'
         )
         const options = { asyncFunctions: { asyncFetch: async () => null } }
-        const suspended = exec(bytecode, options)
+        const suspended = exec(activeTryAroundAsyncFetchBytecode, options)
         expect(suspended.finished).toBe(false)
         expect(suspended.asyncFunctionName).toBe('asyncFetch')
 
