@@ -5620,6 +5620,7 @@ class TestOAuthAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
+        self.assertIn("id_token", data)
         self.assertEqual(data.get("posthog_region"), region)
         self.assertEqual(data.get("posthog_base_url"), site_url)
         self.assertEqual(_region_tag(code), region)

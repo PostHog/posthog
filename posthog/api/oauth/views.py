@@ -1325,6 +1325,7 @@ class OAuthValidator(OAuth2Validator):
         self, client_id: str, code: dict[str, str], request: OauthlibRequest, *args: object, **kwargs: object
     ) -> None:
         # oauthlib builds the client's redirect from this dict after this call, so the client receives this code.
+        # Code modifiers have already run, so enabling the hybrid flow would put the discarded code in c_hash.
         code["code"] = oauth_region_tag() + generate_random_token()
         super().save_authorization_code(client_id, code, request, *args, **kwargs)
 
