@@ -177,7 +177,7 @@ from products.feature_flags.backend.flag_status import (
     exclude_archived_unless_requested,
     filter_flags_by_active_param,
 )
-from products.feature_flags.backend.models.evaluation_context import normalize_context_name
+from products.feature_flags.backend.models.evaluation_context import normalize_context_names
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
@@ -325,14 +325,16 @@ _NO_STORED_VALUE = object()
 def _stale_check_comparable(field: str, value: object) -> object:
     """The form in which the stale-write check compares a submitted, original, or stored value of ``field``.
 
-    Tags and dashboard links are sets, so a reordered list is not a change. Tag names are compared the way
-    they are stored, so a change of case alone is not a change either. ``original_flag`` is client JSON, so
-    a value of another type is returned unchanged and compares unequal.
+    Tags, evaluation contexts and dashboard links are sets, so a reordered list is not a change. Tag and
+    context names are compared the way they are stored, so a change of case alone is not a change either.
+    ``original_flag`` is client JSON, so a value of another type is returned unchanged and compares unequal.
     """
     if not isinstance(value, list):
         return value
     if field == "tags":
         return normalize_tag_names([tag for tag in value if isinstance(tag, str)])
+    if field == "evaluation_contexts":
+        return normalize_context_names(value)
     if field == "analytics_dashboards":
         return {str(dashboard_id) for dashboard_id in value}
     return value
@@ -347,12 +349,14 @@ def _unchanged_from_original(field: str, value: object, original_flag: dict) -> 
 def _stored_value_for_stale_check(instance: FeatureFlag, field: str) -> object:
     """The stored value of ``field`` as the serializer reads it, or ``_NO_STORED_VALUE``.
 
-    Tags and dashboard links live in other tables, so they come back as lists. Any other field must be a
-    column of the flag row, because only a column holds a value to compare. A write-only serializer field
-    has no stored value.
+    Tags, evaluation contexts and dashboard links live in other tables, so they come back as lists. Any other
+    field must be a column of the flag row, because only a column holds a value to compare. A write-only
+    serializer field has no stored value.
     """
     if field == "tags":
         return list(current_tag_names(instance))
+    if field == "evaluation_contexts":
+        return list(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
     if field == "analytics_dashboards":
         return list(instance.analytics_dashboards.values_list("id", flat=True))
     if field not in {model_field.name for model_field in FeatureFlag._meta.concrete_fields}:
@@ -1006,7 +1010,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
                 for item in raw:
                     if not isinstance(item, str) or len(item) > 255:
                         raise serializers.ValidationError("Invalid evaluation context name.")
-                attrs["evaluation_contexts"] = list(dict.fromkeys(raw))
+                # The requirement check and the write must see the same names. A list of blank names must
+                # count as empty.
+                attrs["evaluation_contexts"] = sorted(normalize_context_names(raw))
 
         return attrs
 
@@ -1017,7 +1023,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 
         return EvaluationTagsChecker.is_enabled(self.context["request"])
 
-    def _attempt_set_evaluation_contexts(self, evaluation_contexts, obj):
+    def _attempt_set_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag | None) -> None:
         """Update evaluation contexts for a feature flag using efficient diff logic."""
         if not obj:
             return
@@ -1025,12 +1031,15 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
         if not self._is_evaluation_contexts_feature_enabled():
             return
 
+        self._write_evaluation_contexts(evaluation_contexts, obj)
+
+    def _write_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag) -> None:
         from products.feature_flags.backend.models.evaluation_context import (
             EvaluationContext,
             FeatureFlagEvaluationContext,
         )
 
-        deduped_set = {normalize_context_name(t) for t in evaluation_contexts or []}
+        deduped_set = normalize_context_names(evaluation_contexts or [])
 
         current_context_names = set(
             FeatureFlagEvaluationContext.objects.filter(feature_flag=obj)
@@ -1047,7 +1056,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             ).delete()
 
         if to_add:
-            for name in to_add:
+            # Updates insert inside the flag's transaction. One insert order keeps saves of different flags that add
+            # the same names from deadlocking on the unique name index.
+            for name in sorted(to_add):
                 ctx, _ = EvaluationContext.objects.get_or_create(name=name, team_id=obj.team_id)
                 FeatureFlagEvaluationContext.objects.create(feature_flag=obj, evaluation_context=ctx)
 
@@ -2962,8 +2973,10 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
-        # Prevent DRF from attempting to set reverse FK relation directly
-        validated_data.pop("evaluation_contexts", None)
+        # The gate check can call the flags service. It runs before the row lock to keep that call out of the lock.
+        # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
+        if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
+            validated_data.pop("evaluation_contexts")
 
         if "deleted" in validated_data and validated_data["deleted"] is True:
             # Check for linked early access features
@@ -3077,6 +3090,9 @@ class FeatureFlagSerializer(
                         raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
+                # Evaluation contexts are a reverse relation. The model update below cannot set them.
+                evaluation_contexts = validated_data.pop("evaluation_contexts", None)
+
                 if not self._v2_write:
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
@@ -3117,6 +3133,9 @@ class FeatureFlagSerializer(
                     # would revert the tags of another writer.
                     saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
                     self._attempt_set_tags(validated_data.get("tags"), saved_instance)
+                    # The stale-write check is only valid under this lock.
+                    if evaluation_contexts is not None:
+                        self._write_evaluation_contexts(evaluation_contexts, saved_instance)
 
                 # The write landed on the locked row, which is a different object from the one
                 # the caller handed us. A caller that keeps its own reference and re-serializes
@@ -3130,13 +3149,6 @@ class FeatureFlagSerializer(
         # Continue with the update outside of the transaction. This is an intentional choice
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
         # updates were already occurring outside of a transaction.
-
-        # Handle evaluation contexts (uses initial_data like TaggedItemSerializerMixin does)
-        # Only update if explicitly provided in request, otherwise preserve existing contexts
-        # Accept both field names; prefer evaluation_contexts if provided
-        if "evaluation_contexts" in self.initial_data:
-            evaluation_data = self.initial_data.get("evaluation_contexts")
-            self._attempt_set_evaluation_contexts(evaluation_data, instance)
 
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
