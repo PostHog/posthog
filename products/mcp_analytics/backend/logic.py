@@ -218,7 +218,7 @@ _FEEDBACK_SESSIONS_EXPR = """$session_id IN (
         AND $session_id != ''
 )"""
 
-_SESSIONS_IN_WINDOW_SQL = """
+_SESSIONS_IN_WINDOW_FILTER = """AND $session_id IN (
 SELECT $session_id
 FROM events
 WHERE event = {event}
@@ -226,7 +226,7 @@ WHERE event = {event}
     AND timestamp <= {window_to}
     AND $session_id != ''
     AND {shared_filters}
-"""
+)"""
 
 # The page's sessions, picked from columns stored outside `properties` apart from the error flag.
 # Parsing `properties` for every event in the scan is most of the cost of _MCP_SESSIONS_SQL, so the
@@ -481,30 +481,25 @@ def _query_mcp_sessions(
         placeholders["search"] = ast.Constant(value=f"%{term}%")
 
     has_errors_text = "" if has_errors is None else _SESSION_HAS_ERRORS_FILTER[has_errors]
-    pages_before_reading_properties = not search_text and column not in _SORT_FIELDS_READING_PROPERTIES
-    page_sessions_text, sessions_text, page_text = (
-        (_SESSIONS_PAGE_SQL, _PAGE_SESSIONS_FILTER, _PAGED_SESSIONS_LIMIT_SQL)
-        if pages_before_reading_properties
-        else ("", f"AND $session_id IN ({_SESSIONS_IN_WINDOW_SQL})", _PAGE_SQL)
-    )
-    page_is_error_text, page_error_calls_text = (
-        (_PAGE_IS_ERROR_SQL, _PAGE_ERROR_CALLS_SQL) if has_errors_text else ("", "")
-    )
     context = _sessions_query_context(team, user, properties, filter_test_accounts)
-    # The page query evaluates the filters on every event in the scan. When they read a JSON blob, narrowing to
-    # sessions that match inside the window first reads less of it. Otherwise the narrowing is one more sequential
-    # pass over events, which costs more than it saves.
-    candidates_text = (
-        f"AND $session_id IN ({_SESSIONS_IN_WINDOW_SQL})"
-        if pages_before_reading_properties and _filters_read_event_json(team, user, shared_filters, context.database)
-        else ""
-    )
+    if not search_text and column not in _SORT_FIELDS_READING_PROPERTIES:
+        # The page query evaluates the filters on every event in the scan. When they read a JSON blob, narrowing to
+        # sessions that match inside the window first reads less of it. Otherwise the narrowing is one more sequential
+        # pass over events, which costs more than it saves.
+        candidates_text = (
+            _SESSIONS_IN_WINDOW_FILTER if _filters_read_event_json(team, user, shared_filters, context.database) else ""
+        )
+        page_sessions_text = (
+            _SESSIONS_PAGE_SQL.replace("__PAGE_IS_ERROR__", _PAGE_IS_ERROR_SQL if has_errors_text else "")
+            .replace("__PAGE_ERROR_CALLS__", _PAGE_ERROR_CALLS_SQL if has_errors_text else "")
+            .replace("__CANDIDATES__", candidates_text)
+        )
+        sessions_text, page_text = _PAGE_SESSIONS_FILTER, _PAGED_SESSIONS_LIMIT_SQL
+    else:
+        page_sessions_text, sessions_text, page_text = "", _SESSIONS_IN_WINDOW_FILTER, _PAGE_SQL
     sql = (
         _MCP_SESSIONS_SQL.replace("__PAGE_SESSIONS__", page_sessions_text)
         .replace("__SESSIONS__", sessions_text)
-        .replace("__PAGE_IS_ERROR__", page_is_error_text)
-        .replace("__PAGE_ERROR_CALLS__", page_error_calls_text)
-        .replace("__CANDIDATES__", candidates_text)
         .replace("__PAGE__", page_text)
         .replace("__SEARCH__", search_text)
         .replace("__HAS_ERRORS__", has_errors_text)
