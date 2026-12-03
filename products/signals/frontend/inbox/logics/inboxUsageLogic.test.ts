@@ -54,20 +54,39 @@ const PRICED_INBOX_PRODUCT = {
     ],
 }
 
-const mountPricedForSave = async (saveStatus: number): Promise<ReturnType<typeof inboxUsageLogic.build>> => {
+const mountPriced = async ({
+    saveStatus = 200,
+    onSave,
+    customLimitUsd,
+    perCreditUsd = '0.01',
+}: {
+    saveStatus?: number
+    onSave?: (body: Record<string, any>) => void
+    customLimitUsd?: number
+    perCreditUsd?: string
+} = {}): Promise<ReturnType<typeof inboxUsageLogic.build>> => {
+    const product = {
+        ...PRICED_INBOX_PRODUCT,
+        tiers: [PRICED_INBOX_PRODUCT.tiers[0], { unit_amount_usd: perCreditUsd, up_to: null }],
+    }
     useMocks({
         get: {
-            '/api/organizations/:organization_id/billing/': () => [200, { products: [PRICED_INBOX_PRODUCT] }],
+            '/api/organizations/:organization_id/billing/': () => [
+                200,
+                { products: [product], custom_limits_usd: customLimitUsd != null ? { inbox: customLimitUsd } : {} },
+            ],
             '/api/projects/:team_id/signals/reports/refund-summary/': () => [
                 200,
                 { period_billable_credits: 0, credited_credits: 0, credited_refund_count: 0, quota_limited: false },
             ],
         },
         patch: {
-            '/api/organizations/:organization_id/billing///': () =>
-                saveStatus === 200
-                    ? [200, { products: [PRICED_INBOX_PRODUCT], custom_limits_usd: { inbox: 75 } }]
-                    : [saveStatus, { attr: 'custom_limits_usd', detail: 'Rejected.' }],
+            '/api/organizations/:organization_id/billing///': async ({ request }) => {
+                onSave?.((await request.json()) as Record<string, any>)
+                return saveStatus === 200
+                    ? [200, { products: [product], custom_limits_usd: { inbox: 75 } }]
+                    : [saveStatus, { attr: 'custom_limits_usd', detail: 'Rejected.' }]
+            },
         },
     })
     featureFlagLogic.mount()
@@ -327,26 +346,44 @@ describe('inboxUsageLogic', () => {
         ['closes the modal and reloads the paused state when the save lands', 200, false, ['loadRefundSummary']],
         ['keeps the modal open when billing rejects the save', 400, true, []],
     ])('%s', async (_case, saveStatus, expectedModalOpen, expectedFollowUps) => {
-        logic = await mountPricedForSave(saveStatus)
+        const savedBodies: Record<string, any>[] = []
+        logic = await mountPriced({ saveStatus, onSave: (body) => savedBodies.push(body) })
         logic.actions.openModal()
-        logic.actions.setLimitFormValue('prs', 8)
+        logic.actions.setLimitFormValue('usd', 75)
 
         await expectLogic(logic, () => logic?.actions.submitLimitForm())
             .toDispatchActions([...expectedFollowUps, 'submitLimitFormSuccess'])
             .toFinishAllListeners()
 
         expect(logic.values.isModalOpen).toBe(expectedModalOpen)
+        expect(savedBodies).toEqual([{ custom_limits_usd: { inbox: 75 } }])
     })
 
-    it('rejects a PR limit whose dollar cap is above the billing ceiling', async () => {
-        logic = await mountPricedForSave(200)
+    it('rejects a dollar limit above the billing ceiling', async () => {
+        logic = await mountPriced()
         logic.actions.openModal()
 
-        logic.actions.setLimitFormValue('prs', 3336)
-        expect(logic.values.limitFormValidationErrors.prs).toBeUndefined()
+        logic.actions.setLimitFormValue('usd', 50000)
+        expect(logic.values.limitFormValidationErrors.usd).toBeUndefined()
 
-        logic.actions.setLimitFormValue('prs', 3337)
-        expect(logic.values.limitFormValidationErrors.prs).toBe('Maximum is 3,336 PRs')
+        logic.actions.setLimitFormValue('usd', 50001)
+        expect(logic.values.limitFormValidationErrors.usd).toBe('Maximum is $50,000')
+    })
+
+    // A dollar limit pays for whole PRs only. The PR count must not round a remainder up into a PR the
+    // limit can't pay for, and float error in the PR price must not drop a PR the limit does pay for.
+    it.each([
+        // [case, price per credit, dollar limit, expected PRs (3 free + billable)]
+        ['counts every PR in a limit that is a multiple of the price', '0.01', 75, 8],
+        ['drops a remainder too small for a whole PR', '0.01', 25, 4],
+        ['keeps a PR that float error in the price would drop', '0.017', 51, 5],
+    ])('%s', async (_case, perCreditUsd, customLimitUsd, expectedPrs) => {
+        logic = await mountPriced({ customLimitUsd, perCreditUsd })
+        expect(logic.values.limitPrs).toBe(expectedPrs)
+
+        logic.actions.openModal()
+        expect(logic.values.limitForm.usd).toBe(customLimitUsd)
+        expect(logic.values.estimatedPrs).toBe(expectedPrs)
     })
 
     // The org-keyed refunds flag resolves late on the client, so the client can fire the summary
