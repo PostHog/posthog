@@ -1598,24 +1598,9 @@ describe('EmailService', () => {
             })
 
             it.each([
-                { name: 'charges every to, cc and bcc copy', dailyCap: 4, left: 1, send: undefined },
-                {
-                    name: 'charges the whole budget, and sends, when the copies outnumber it',
-                    dailyCap: 2,
-                    left: 0,
-                    send: undefined,
-                },
-                {
-                    name: 'charges a marketing code send only for its recipient',
-                    dailyCap: 3,
-                    left: 2,
-                    send: {
-                        category: { id: 'newsletter', type: 'marketing' as const },
-                        tracking: { captureEngagement: true },
-                    },
-                },
-            ])('$name', async ({ dailyCap, left, send }) => {
-                invocation.state.send = send
+                { name: 'charges every to, cc and bcc copy', dailyCap: 4, left: 1 },
+                { name: 'charges the whole budget, and sends, when the copies outnumber it', dailyCap: 2, left: 0 },
+            ])('$name', async ({ dailyCap, left }) => {
                 invocation.queueParameters = createEmailParams({ cc: 'cc@example.com', bcc: 'bcc@example.com' })
                 const sender = budgetedService('enforce', dailyCap)
 
@@ -2370,6 +2355,25 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             expect(ses.sent[0].tags).toMatchObject({ ph_template_id: 'template-1' })
             expect(result.capturedPostHogEvents[0].properties.$email_template_id).toEqual('template-1')
+        })
+
+        it('tags a code send with the tags its caller set, on SES and on its sent event', async () => {
+            await captureEngagementEvents()
+            invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+            invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                tags: { plan: 'pro', flow: 'order-shipped' },
+            })
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            expect(ses.sent[0].tags).toMatchObject({ ph_tag_plan: 'pro', ph_tag_flow: 'order-shipped' })
+            expect(result.capturedPostHogEvents[0].properties.$email_tags).toEqual({
+                plan: 'pro',
+                flow: 'order-shipped',
+            })
         })
 
         it('sends a transactional email without template tags for a team outside the template tags allowlist', async () => {
@@ -3837,76 +3841,6 @@ describe('EmailService', () => {
                 )
             }
         )
-
-        describe('a marketing code send that names copies', () => {
-            const trackableHtml = '<body>Hi! <a href="https://example.com">Click me</a></body>'
-
-            beforeEach(() => {
-                invocation.state.send = {
-                    category: { id: 'newsletter', type: 'marketing' },
-                    tracking: { captureEngagement: true },
-                }
-                invocation.queueParameters = createEmailParams({
-                    from: { integrationId: 1 },
-                    html: trackableHtml,
-                    cc: 'cc@example.com',
-                    bcc: 'bcc@example.com',
-                })
-            })
-
-            it('sends only to its recipient and warns that the copies were not sent', async () => {
-                const result = await service.executeSendEmail(invocation)
-
-                expect(ses.sent.map(({ to, cc, bcc }) => ({ to, cc, bcc }))).toEqual([
-                    { to: [expect.stringContaining('test@example.com')], cc: undefined, bcc: undefined },
-                ])
-                expect(result.logs).toContainEqual(
-                    expect.objectContaining({
-                        level: 'warn',
-                        message: expect.stringContaining("Not sending this email's copies"),
-                    })
-                )
-            })
-
-            it('skips the send instead of moving a copy to To when its recipient hard bounced', async () => {
-                await service['emailSuppressionService'].recordHardBounces(team.id, ['test@example.com'], undefined, {
-                    throwOnFailure: true,
-                })
-
-                const result = await service.executeSendEmail(invocation)
-
-                expect(ses.sent).toEqual([])
-                expect(result.metrics.map((m) => m.metric_name)).toContain('email_suppressed')
-                expect(result.metrics.map((m) => m.metric_name)).not.toContain('email_sent')
-            })
-
-            it.each([
-                { optedOut: 'cc@example.com', tracked: true },
-                { optedOut: 'test@example.com', tracked: false },
-            ])("tracks by its recipient's consent when $optedOut opted out", async ({ optedOut, tracked }) => {
-                await hub.postgres.query(
-                    PostgresUse.COMMON_WRITE,
-                    `INSERT INTO workflows_teamworkflowsconfig
-                        (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
-                         email_sending_suspension_reason, ses_tenant_sending_status, email_sending_tier)
-                     VALUES ($1, false, 'opt_out', '', '', 0)
-                     ON CONFLICT (team_id) DO UPDATE SET email_tracking_consent_mode = 'opt_out'`,
-                    [team.id],
-                    'test-set-tracking-consent-mode'
-                )
-                await hub.postgres.query(
-                    PostgresUse.COMMON_WRITE,
-                    `INSERT INTO posthog_messagerecipientpreference (id, team_id, identifier, preferences, created_at, updated_at, deleted)
-                     VALUES ($1, $2, $3, $4, NOW(), NOW(), false)`,
-                    [new UUIDT().toString(), team.id, optedOut, JSON.stringify({ $email_tracking: 'OPTED_OUT' })],
-                    'test-opt-out-of-tracking'
-                )
-
-                await service.executeSendEmail(invocation)
-
-                expect(ses.sent).toEqual([expect.objectContaining({ tracked })])
-            })
-        })
 
         describe('workflows message sent', () => {
             let memberEmail: string

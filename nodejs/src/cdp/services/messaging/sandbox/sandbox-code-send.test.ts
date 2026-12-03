@@ -818,13 +818,13 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         ['a custom from name', (integrationId) => ({ from: { integrationId, name: 'Support' } })],
         ['a reply thread', () => ({ thread: { inReplyTo: '<parent@example.com>', references: [] } })],
         ['custom headers', () => ({ headers: { 'X-Entity-Ref-ID': 'order-1' } })],
+        ['tags', () => ({ tags: { plan: 'pro' } })],
         [
             'a file attachment',
             () => ({
                 attachments: [{ sha256: 'a'.repeat(64), filename: 'invoice.pdf', content_type: 'application/pdf' }],
             }),
         ],
-        ['a marketing category', () => ({ category: { id: 'newsletter', type: 'marketing' } })],
     ])('refuses a send with %s instead of dropping it', async (_desc, fields) => {
         const res = await sendFromCode(request(sandboxSend(fields(sandboxSenderId))))
 

@@ -6,7 +6,10 @@ export class EncryptedFields {
     private signingKeys: string[]
 
     constructor(encryptionSaltKeys: string) {
-        const saltKeys = encryptionSaltKeys.split(',').filter((key) => key)
+        const saltKeys = encryptionSaltKeys
+            .split(',')
+            .map((key) => key.trim())
+            .filter((key) => key)
         this.fernets = saltKeys.map((key) => new Fernet(Buffer.from(key, 'utf-8').toString('base64')))
         this.signingKeys = saltKeys
     }

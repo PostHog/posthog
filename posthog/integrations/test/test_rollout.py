@@ -15,6 +15,7 @@ from posthog.integrations.rollout import (
     DUAL_WRITE_FLAG,
     RolloutUnavailable,
     TeamGone,
+    confirmed_dual_write_kinds,
     dual_write_enabled,
     dual_write_kinds,
     dual_write_kinds_for_teams,
@@ -274,6 +275,43 @@ class TestDualWriteRollout(BaseTest):
 
         with self.assertNumQueries(0):
             assert dual_write_kinds(other_team.id) == frozenset({ALL_KINDS})
+
+    @parameterized.expand(
+        [
+            ("kind_enabled", _flag_result({"kinds": ["slack"]}), [], frozenset({"slack"})),
+            ("flag_off", _flag_result(None, enabled=False), [], frozenset()),
+            ("malformed_payload", _flag_result("not json"), [], frozenset()),
+            ("undefined_flag", None, [], frozenset()),
+            ("raised_exception", RuntimeError("flag service down"), [], None),
+            ("no_result_for_active_flag", None, [{"key": DUAL_WRITE_FLAG, "active": True}], None),
+            ("no_result_definitions_not_loaded", None, None, None),
+        ]
+    )
+    def test_confirmed_kinds_report_a_failed_evaluation_as_unknown(
+        self,
+        _name: str,
+        outcome: FeatureFlagResult | Exception | None,
+        definitions: list[dict[str, Any]] | None,
+        expected: frozenset[str] | None,
+    ) -> None:
+        self._flag(side_effect=[outcome], definitions=definitions)
+
+        assert confirmed_dual_write_kinds([self.team.id, MISSING_TEAM_ID]) == {
+            self.team.id: expected,
+            MISSING_TEAM_ID: frozenset(),
+        }
+
+    def test_confirmed_kinds_read_past_a_cached_result(self) -> None:
+        self._flag(side_effect=[_flag_result(None, enabled=False), _flag_result({"kinds": ["slack"]})])
+        assert dual_write_kinds(self.team.id) == frozenset()
+
+        assert confirmed_dual_write_kinds([self.team.id]) == {self.team.id: frozenset({"slack"})}
+
+    def test_confirmed_kinds_report_a_disabled_sdk_as_unknown(self) -> None:
+        assert rollout.posthoganalytics.setup().disabled
+
+        assert confirmed_dual_write_kinds([self.team.id]) == {self.team.id: None}
+        assert dual_write_kinds(self.team.id) == frozenset()
 
 
 class TestExpiringKinds(SimpleTestCase):

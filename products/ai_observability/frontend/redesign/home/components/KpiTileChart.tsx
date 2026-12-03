@@ -5,6 +5,7 @@ import { type Series, TimeSeriesLineChart, type TimeSeriesLineChartConfig } from
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 
 import type { TraceMetricBucketSizeApi, TraceMetricKeyApi } from '../../../generated/api.schemas'
+import { partialStroke } from '../../shared/partialBucket'
 import { formatTileValue } from '../formatTile'
 
 export interface KpiTileChartProps {
@@ -13,6 +14,7 @@ export interface KpiTileChartProps {
     series: (number | null)[]
     bucketStarts: string[]
     bucketSize: TraceMetricBucketSizeApi
+    lastBucketPartial: boolean
     timezone: string
 }
 
@@ -22,13 +24,20 @@ export function KpiTileChart({
     series,
     bucketStarts,
     bucketSize,
+    lastBucketPartial,
     timezone,
 }: KpiTileChartProps): JSX.Element {
     const theme = useChartTheme()
-    const chartSeries = useMemo<Series[]>(
-        () => [{ key: metricKey, label, data: series.map((value) => value ?? NaN) }],
-        [metricKey, label, series]
-    )
+    const chartSeries = useMemo<Series[]>(() => {
+        return [
+            {
+                key: metricKey,
+                label,
+                data: series.map((value) => value ?? NaN),
+                stroke: { partial: partialStroke(series.length, lastBucketPartial) },
+            },
+        ]
+    }, [metricKey, label, series, lastBucketPartial])
     const config = useChartConfig<TimeSeriesLineChartConfig>(() => {
         const format = (value: number): string => formatTileValue(metricKey, value)
         return {
