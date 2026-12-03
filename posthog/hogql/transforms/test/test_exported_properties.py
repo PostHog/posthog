@@ -131,6 +131,12 @@ class TestExportedProperties(BaseTest):
                 "JSONExtractRaw(b.properties['email'])",
             ),
             (
+                "function_column_nobody_reads_by_name",
+                "SELECT count() FROM (SELECT DISTINCT lower(properties.email) FROM (SELECT event, properties FROM events))",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtractRaw(properties['email'])",
+            ),
+            (
                 "eight_chained_ctes",
                 f"WITH c1 AS {STAR_EVENTS}, "
                 + ", ".join(f"c{n} AS (SELECT * FROM c{n - 1})" for n in range(2, 9))
@@ -376,18 +382,13 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "SELECT * FROM agg",
             ),
             (
-                "function_column_named_like_a_star_column",
-                "SELECT `lower(properties.email)` FROM (SELECT *, lower(properties.email) FROM "
-                "(SELECT upper(properties.email) AS `lower(properties.email)`, properties FROM events)) ORDER BY 1",
-            ),
-            (
-                "function_columns_that_share_a_generated_name",
-                "SELECT * FROM (SELECT countIf(properties.email LIKE '%example.com'), "
-                f"countIf(properties.email LIKE 'example.com') FROM {STAR_EVENTS})",
-            ),
-            (
                 "function_column_around_a_subquery_export",
                 "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
+            ),
+            (
+                "star_over_an_unnamed_function_column_of_a_union",
+                "SELECT * FROM (SELECT lower(properties.email) FROM (SELECT properties FROM events) UNION ALL "
+                "SELECT upper(properties.utm_source) FROM (SELECT properties FROM events)) ORDER BY 1",
             ),
             (
                 "union_branches",
