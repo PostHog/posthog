@@ -10229,13 +10229,13 @@ Today (13): `assets`, `dimension_values`, `dimensions`, `errors`, `live_streams`
 
 Diffed against: <https://storage.googleapis.com/stainless-sdk-openapi-specs/mux/mux-d9ec974ac41da39a8bc9920a266615453f948fec82e03a1d9d4ffc0ae5f372c5.yml>
 
-- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high)
+- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high). Skipped: it lists signed, expiring download links to daily CSV files, not rows; view rows already sync as `video_views`.
 - [x] `/data/v1/metrics/{METRIC_ID}/breakdown` — Mux Data's headline output: any metric broken down by dimension (country, CDN, player) (high)
 - [x] `/data/v1/metrics/{METRIC_ID}/timeseries` — metric over time — the core QoE trend series (high)
 - [x] `/data/v1/dimensions and /data/v1/dimensions/{DIMENSION_ID}/elements` — lookup enumerating valid dimensions and their values, needed to interpret breakdowns and view rows (high)
-- [ ] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high)
-- [ ] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium)
-- [ ] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium)
+- [x] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high). Added as `delivery_usage` (one settled UTC day per request, incremental on `timeframe_start`).
+- [x] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium). Added as `metric_overall` (fan-out over every metric).
+- [x] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium). Added as `incidents`; `/related` not added, as it returns incident rows this table already holds.
 - [ ] `/video/v1/assets/{ASSET_ID}/playback-ids (or /video/v1/playback-ids/{PLAYBACK_ID})` — lookup mapping the playback ids on video_views back to assets (medium)
 - [ ] `/data/v1/annotations` — user annotations marking releases/incidents on metric timelines (medium)
 - [ ] `/data/v1/filters` — legacy filter/value lookup still used to validate view query filters (low)
