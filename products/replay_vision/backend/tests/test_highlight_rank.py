@@ -115,7 +115,7 @@ class TestRankHighlightFeedByEmbedding(SimpleTestCase):
         assert ranked[0].observation_id == "dup-copy"
         assert ranked[0].reason == {
             "kind": "embedding_pick",
-            "watch_category": "failure",
+            "highlight_category": "failure",
             "similar_count": 3,
             "affected_people": 1,
         }

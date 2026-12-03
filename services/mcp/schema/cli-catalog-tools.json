@@ -24354,6 +24354,47 @@
             "validators": []
         }
     },
+    "feature-flag-delete-in-projects": {
+        "name": "feature-flag-delete-in-projects",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/organizations/{organization_id}/feature_flags/delete_in_projects/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "feature_flag_key",
+                    "key": "feature_flag_key"
+                },
+                {
+                    "param": "project_ids",
+                    "key": "project_ids"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "feature-flag-disable": {
         "name": "feature-flag-disable",
         "kind": "http",
@@ -44829,6 +44870,14 @@
                     "key": "max_report_actions_per_day"
                 },
                 {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
+                },
+                {
                     "param": "precheck_query",
                     "key": "precheck_query"
                 },
@@ -47896,6 +47945,14 @@
                 {
                     "param": "max_report_actions_per_day",
                     "key": "max_report_actions_per_day"
+                },
+                {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
                 },
                 {
                     "param": "precheck_query",
@@ -54375,6 +54432,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -54437,16 +54504,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],
@@ -55740,6 +55797,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -55803,16 +55870,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -55873,6 +55930,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -55949,16 +56016,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -56018,6 +56075,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -56083,16 +56150,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],
