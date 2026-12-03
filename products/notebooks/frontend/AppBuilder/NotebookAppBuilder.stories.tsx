@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { Meta, StoryObj } from '@storybook/react'
 import { fireEvent, waitFor, within } from '@testing-library/dom'
 import { combineUrl, router } from 'kea-router'
@@ -651,7 +653,7 @@ const demoFlag = {
     surveys: [],
 }
 const launchEvents = ['checkout opened', 'order placed']
-export const LaunchReview: Story = {
+export const LaunchReview = {
     parameters: { pageUrl: urls.notebooks() },
     decorators: [
         mswDecorator({
@@ -796,7 +798,79 @@ export const LaunchReview: Story = {
             timeout: 60000,
         })
     },
+} satisfies Story
+const aiOff = mswDecorator({
+    get: {
+        '/api/organizations/@current/': {
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: false,
+            is_ai_data_processing_locked: true,
+        },
+    },
+})
+
+export const AIUnavailableBlankSlate: Story = {
+    parameters: { pageUrl: urls.notebooks() },
+    decorators: [...(LaunchReview.decorators ?? []), aiOff],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const body = within(document.body)
+        await userEvent.click(await canvas.findByRole('button', { name: 'Build an app' }, { timeout: 60000 }))
+        const chooser = within(await body.findByRole('dialog'))
+        expect(chooser.getByRole('button', { name: 'Feature launch review' })).toBeEnabled()
+        await waitFor(() => expect(chooser.getByText('Arrange notebook cells into cards and tabs.')).toBeVisible())
+        await userEvent.click(chooser.getByRole('button', { name: /Blank slate/ }))
+        expect(await canvas.findByLabelText('App components', {}, { timeout: 60000 })).toBeVisible()
+        expect(canvas.queryByRole('region', { name: 'Canvas instructions' })).not.toBeInTheDocument()
+        expect(canvas.getByRole('button', { name: 'Interactive canvas' })).toHaveAttribute('aria-disabled', 'true')
+        fireEvent.click(canvasElement.querySelector('[data-attr="notebook-app-add-text"]')!)
+        fireEvent.change(await canvas.findByLabelText('Component text'), {
+            target: { value: '## Team notes\n\nCreated without AI.' },
+        })
+        await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
+        await waitFor(() => expect(launchNotebook?.app_draft?.blocks.at(-1)?.text).toContain('Created without AI.'))
+        expect(launchNotebook?.app_draft?.presentation ?? 'grid').toBe('grid')
+        await userEvent.click(canvas.getByRole('button', { name: /^Preview$/ }))
+        expect(await canvas.findByText('Created without AI.')).toBeVisible()
+        await waitFor(() =>
+            expect(canvas.getByRole('button', { name: 'Publish release' })).not.toHaveAttribute('aria-disabled', 'true')
+        )
+        await userEvent.click(canvas.getByRole('button', { name: 'Publish release' }))
+        await waitFor(() => expect(launchNotebook?.app_published?.blocks.at(-1)?.text).toContain('Created without AI.'))
+    },
 }
+
+export const AIUnavailableCanvas: Story = {
+    decorators: [aiOff],
+    parameters: { testOptions: { waitForSelector: '[data-attr="notebook-app-builder"]' } },
+    beforeEach: () => {
+        launchNotebook = { ...structuredClone(notebook), app_draft: newCanvasAppLayout(), app_published: null }
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const original = structuredClone(launchNotebook)
+        expect(
+            await canvas.findByText(
+                'This canvas has no generated version. AI is turned off for this organization.',
+                {},
+                { timeout: 60000 }
+            )
+        ).toBeVisible()
+        expect(canvas.queryByRole('region', { name: 'Canvas instructions' })).not.toBeInTheDocument()
+        expect(launchNotebook).toEqual(original)
+        await userEvent.click(canvas.getByRole('button', { name: 'Notebook grid' }))
+        const confirmation = within(await within(document.body).findByRole('dialog'))
+        await userEvent.click(confirmation.getByRole('button', { name: 'Switch to grid' }))
+        expect(await canvas.findByLabelText('App components')).toBeVisible()
+        expect(launchNotebook).toEqual(original)
+    },
+}
+
+export const AIUnavailableTemplate: Story = {
+    ...LaunchReview,
+    decorators: [...(LaunchReview.decorators ?? []), aiOff],
+}
+
 export const FlagDisabled: Story = {
     parameters: { featureFlags: [], testOptions: { waitForSelector: '.MarkdownNotebook' } },
     play: async ({ canvasElement }) => {

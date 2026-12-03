@@ -22,7 +22,9 @@ Generate or improve the widget with a request such as “Add a lookback slider t
 
 ### Canvas apps
 
-With the notebook app builder enabled, choose **Create app** on a notebook to save its first canvas draft. The generated design lives in the app layout alongside the notebook content. Creating or improving it does not append a Widget cell. The notebook keeps the queries, variables, and analysis that supply the app's data.
+With the notebook app builder enabled, choose **Create app** on a notebook to save its first app draft. The generated design lives in the app layout alongside the notebook content. Creating or improving it does not append a Widget cell. The notebook keeps the queries, variables, and analysis that supply the app's data.
+
+When organization AI data processing is off, new apps and **Blank slate** start in **Notebook grid**. Templates, manual editing, preview, and publishing remain available. The builder hides AI prompts and disables creating an interactive canvas. Existing canvases remain viewable, and editors can switch to a grid to edit manually without changing the saved app until they save the draft.
 
 Describe a new canvas under **Build an app with AI** and choose **Generate or improve app**. After its first version is generated, the prompt changes to **Ask AI to change this app**. Notebook grids use the change prompt even before cards are added. Opus 5.5 generates the first React version or edits the draft's current source using the selected dataframe schemas. Saving changes to the draft keeps your unsent prompt. Choose **Ask AI about notebook data** for requests that need changes to queries, variables, or other cells. PostHog AI and external MCP agents edit the same saved app root.
 

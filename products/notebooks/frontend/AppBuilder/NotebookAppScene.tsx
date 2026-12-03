@@ -10,6 +10,8 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+
 import { NotebookAppAgentIntegration } from './NotebookAppAgentIntegration'
 
 const PublishedNotebookApp = lazyWithRetry(() => import('./PublishedNotebookApp'))
@@ -32,6 +34,7 @@ export function NotebookAppScene({ shortId, children }: { shortId: string; child
 }
 
 function NotebookAppSceneEnabled({ shortId, children }: { shortId: string; children: ReactNode }): JSX.Element {
+    const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const { searchParams, hashParams } = useValues(router)
     const { canEditNotebook, isTemplate, markdownEditorValue } = useValues(notebookLogic({ shortId }))
     const view =
@@ -72,7 +75,7 @@ function NotebookAppSceneEnabled({ shortId, children }: { shortId: string; child
     }, [view, hashParams.node, markdownEditorValue])
     return (
         <>
-            {view !== 'app' && <NotebookAppAgentIntegration shortId={shortId} />}
+            {view !== 'app' && dataProcessingAccepted && <NotebookAppAgentIntegration shortId={shortId} />}
             {view === 'notebook' ? (
                 children
             ) : (

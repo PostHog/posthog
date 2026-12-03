@@ -27,6 +27,7 @@ import { notebookRunLogic } from 'scenes/notebooks/Notebook/notebookRunLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 
 import { improveNotebookCanvas } from './improveNotebookCanvas'
@@ -65,6 +66,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     const { staleNodeIds } = useValues(notebookNodeStalenessLogic({ shortId }))
     const { isRunning, progressLabel } = useValues(notebookRunLogic({ shortId }))
     const { isPhaiSandboxFlagOn } = useValues(aiShellLogic)
+    const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const { currentTeamId } = useValues(teamLogic)
     const { setPhaiViewMode } = useActions(aiShellLogic)
     const { notebookLoading, localContent } = useValues(notebookLogic({ shortId }))
@@ -175,7 +177,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             </LemonBanner>
         )
     }
-    const prompt = editable && (
+    const prompt = editable && dataProcessingAccepted && (
         <NotebookCanvasPrompt
             key={JSON.stringify([shortId, canvas?.node_id])}
             requestRevision={JSON.stringify([savedNotebook.app_revision, savedNotebook.version])}
@@ -208,7 +210,9 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     )
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
-            <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
+            {dataProcessingAccepted && (
+                <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
+            )}
             {editing && (templateModalOpen || choosingInitialTemplate) && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
@@ -398,6 +402,9 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                 {
                                     value: 'canvas',
                                     label: 'Interactive canvas',
+                                    disabledReason: !dataProcessingAccepted
+                                        ? 'Creating a canvas requires AI, which is turned off for this organization.'
+                                        : undefined,
                                     'data-attr': 'notebook-app-switch-to-canvas',
                                 },
                                 {
@@ -410,7 +417,9 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     </div>
                     <p className="text-secondary text-sm mt-2 mb-0">
                         {canvasPresentation
-                            ? 'Describe an interactive app to build on a full-page canvas.'
+                            ? dataProcessingAccepted
+                                ? 'Describe an interactive app to build on a full-page canvas.'
+                                : 'AI is turned off for this organization. You can view an existing canvas or switch to Notebook grid to edit the app manually.'
                             : 'Arrange notebook cells into a grid of cards and tabs.'}
                     </p>
                 </div>
@@ -458,7 +467,9 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     className="NotebookAppBuilder__canvas-loading border rounded p-12 text-secondary text-center"
                     role="status"
                 >
-                    Save the draft to start building your canvas.
+                    {dataProcessingAccepted
+                        ? 'Save the draft to start building your canvas.'
+                        : 'Switch to Notebook grid to build your app manually.'}
                 </div>
             )}
             {showViewer && (

@@ -5,6 +5,8 @@ import { LemonBanner, LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { userLogic } from 'scenes/userLogic'
 
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+
 import { loadWidgetFrame } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
 import { NotebookWidgetTrustControls } from '../NotebookNodeGeneratedWidget/NotebookWidgetTrustControls'
 import {
@@ -20,6 +22,7 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
     const { status, statusLoading, error } = useValues(notebookAppWidgetLogic(props))
     const { loadStatus, setError, setSourceOpen } = useActions(notebookAppWidgetLogic(props))
     const { user } = useValues(userLogic)
+    const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const { trustByUser, sessionBuildHashes } = useValues(notebookWidgetTrustLogic)
     const { trustBuild } = useActions(notebookWidgetTrustLogic)
     const versionId = status?.current_version_id ?? null
@@ -69,7 +72,10 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
             >
                 {status?.active_job || status?.lifecycle_status === 'building'
                     ? 'Building your app…'
-                    : status?.error_detail || 'Describe your app above to generate its first version.'}
+                    : status?.error_detail ||
+                      (dataProcessingAccepted
+                          ? 'Describe your app above to generate its first version.'
+                          : 'This canvas has no generated version. AI is turned off for this organization.')}
             </div>
         )
     }

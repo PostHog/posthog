@@ -16,6 +16,7 @@ import { foregroundStreamLogic, toolStreamEventsLogic } from 'products/posthog_a
 import type { ToolStreamEvent } from 'products/posthog_ai/frontend/api/types'
 
 import * as widgetApi from '../generated/api'
+import type { NotebookApi } from '../generated/api.schemas'
 import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppAgentIntegration } from './NotebookAppAgentIntegration'
 import { emptyAppLayout } from './notebookAppLayout'
@@ -68,7 +69,7 @@ describe('app builder AI updates', () => {
         try {
             read.mockResolvedValueOnce(empty).mockResolvedValueOnce(existing)
             save.mockRejectedValueOnce(new ApiError('App revision changed', 409))
-            await expect(getOrCreateAppDraft('1', shortId, true)).resolves.toEqual(existing)
+            await expect(getOrCreateAppDraft('1', shortId, true, true)).resolves.toEqual(existing)
             expect(save).toHaveBeenCalledTimes(1)
             expect(save).toHaveBeenCalledWith('1', shortId, {
                 app_revision: 0,
@@ -91,13 +92,34 @@ describe('app builder AI updates', () => {
                 },
             })
             read.mockResolvedValueOnce(empty)
-            await expect(getOrCreateAppDraft('1', shortId, false)).resolves.toEqual(empty)
+            await expect(getOrCreateAppDraft('1', shortId, false, true)).resolves.toEqual(empty)
             expect(save).toHaveBeenCalledTimes(1)
         } finally {
             read.mockRestore()
             save.mockRestore()
         }
     })
+
+    it.each([true, false])(
+        'creates a usable first draft with AI approval %s and preserves it when AI is off',
+        async (accepted) => {
+            await waitFor(() => expect(logic.values.layout.title).toBe('Original app'))
+            let stored: NotebookApi = { ...logic.values.savedNotebook!, app_draft: null, app_published: null }
+            useMocks({
+                get: { '/api/projects/:team_id/notebooks/app-test': () => [200, stored] },
+                patch: {
+                    '/api/projects/:team_id/notebooks/app-test': async ({ request }) => {
+                        stored = { ...stored, ...((await request.json()) as Partial<NotebookApi>) }
+                        return [200, stored]
+                    },
+                },
+            })
+            const created = await getOrCreateAppDraft('1', shortId, true, accepted)
+            expect(created.app_draft?.presentation ?? 'grid').toBe(accepted ? 'canvas' : 'grid')
+            expect(created.app_draft?.tabs).toEqual([{ id: 'overview', title: 'Overview' }])
+            expect(await getOrCreateAppDraft('1', shortId, true, false)).toEqual(created)
+        }
+    )
 
     it('sends the requested edit with Opus 5.5 and retains it until AI opens', async () => {
         const messages: { prompt: string; model?: string }[] = []

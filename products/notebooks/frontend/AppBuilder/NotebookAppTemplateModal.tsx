@@ -1,3 +1,4 @@
+import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useState } from 'react'
 
@@ -5,6 +6,8 @@ import { IconChevronRight } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
+
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
 import type { LaunchReviewSources } from './launchReview'
 import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
@@ -31,6 +34,7 @@ export function NotebookAppTemplateModal({
     onClose: () => void
 }): JSX.Element {
     const [configuringReview, setConfiguringReview] = useState(false)
+    const { dataProcessingAccepted } = useValues(aiConsentLogic)
     return (
         <LemonModal simple onClose={onClose} closable={!saving}>
             <LemonModal.Header>
@@ -63,7 +67,9 @@ export function NotebookAppTemplateModal({
                             <span className="flex flex-col gap-1 py-1">
                                 <strong>Blank slate</strong>
                                 <span className="font-normal text-secondary">
-                                    Describe your app and generate its first version.
+                                    {dataProcessingAccepted
+                                        ? 'Describe your app and generate its first version.'
+                                        : 'Arrange notebook cells into cards and tabs.'}
                                 </span>
                             </span>
                         </LemonButton>
