@@ -4,7 +4,7 @@ import { CircleCheckIcon, InfoIcon, OctagonAlertIcon, TriangleAlertIcon, XIcon }
 import * as React from 'react'
 
 import { Button } from './button'
-import { CalloutStackNav, CalloutStackNavContext, type CalloutStackNavContextValue } from './callout-stack-nav'
+import { CalloutStackNavContext } from './callout-stack-context'
 import { Item, ItemActions, ItemContent, ItemMedia } from './item'
 import { cn } from './lib/utils'
 
@@ -19,10 +19,10 @@ type CalloutTone = 'default' | 'info' | 'success' | 'warning' | 'destructive'
 const CalloutToneContext = React.createContext<CalloutTone>('default')
 
 /** Puts the stack navigation just before CalloutClose, so the tab order is the actions, the navigation, then close. */
-function withStackNav(children: React.ReactNode, navValue: CalloutStackNavContextValue): React.ReactNode {
+function withStackNav(children: React.ReactNode, stackNav: React.ReactNode): React.ReactNode {
     const items = React.Children.toArray(children)
     const closeIndex = items.findIndex((child) => React.isValidElement(child) && child.type === CalloutClose)
-    const nav = <CalloutStackNav key="quill-callout-stack-nav" nav={navValue} />
+    const nav = <React.Fragment key="quill-callout-stack-nav">{stackNav}</React.Fragment>
     if (closeIndex === -1) {
         return [...items, nav]
     }

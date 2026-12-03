@@ -5,8 +5,7 @@ import { Button } from './button'
 
 type CalloutStackNavDirection = 'previous' | 'next'
 
-/** Provided by CalloutStack to its front callout only, so no other callout renders navigation. */
-type CalloutStackNavContextValue = {
+type CalloutStackNavProps = {
     position: number
     count: number
     previousLabel: string
@@ -15,9 +14,7 @@ type CalloutStackNavContextValue = {
     onNavigate: (direction: CalloutStackNavDirection) => void
 }
 
-const CalloutStackNavContext = React.createContext<CalloutStackNavContextValue | null>(null)
-
-function CalloutStackNav({ nav }: { nav: CalloutStackNavContextValue }): React.ReactElement {
+function CalloutStackNav(nav: CalloutStackNavProps): React.ReactElement {
     return (
         <div
             role="group"
@@ -48,4 +45,4 @@ function CalloutStackNav({ nav }: { nav: CalloutStackNavContextValue }): React.R
     )
 }
 
-export { CalloutStackNav, CalloutStackNavContext, type CalloutStackNavContextValue, type CalloutStackNavDirection }
+export { CalloutStackNav, type CalloutStackNavDirection }

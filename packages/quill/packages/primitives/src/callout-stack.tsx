@@ -2,11 +2,8 @@ import './callout-stack.css'
 
 import * as React from 'react'
 
-import {
-    CalloutStackNavContext,
-    type CalloutStackNavContextValue,
-    type CalloutStackNavDirection,
-} from './callout-stack-nav'
+import { CalloutStackNavContext } from './callout-stack-context'
+import { CalloutStackNav, type CalloutStackNavDirection } from './callout-stack-nav'
 import { cn } from './lib/utils'
 
 const PEEK_DEPTH = 2
@@ -61,14 +58,16 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
         onIndexChange?.(wrapped)
     }
 
-    const nav: CalloutStackNavContextValue = {
-        position: front + 1,
-        count,
-        previousLabel,
-        nextLabel,
-        positionLabel,
-        onNavigate,
-    }
+    const nav = (
+        <CalloutStackNav
+            position={front + 1}
+            count={count}
+            previousLabel={previousLabel}
+            nextLabel={nextLabel}
+            positionLabel={positionLabel}
+            onNavigate={onNavigate}
+        />
+    )
 
     if (count === 0) {
         return null
