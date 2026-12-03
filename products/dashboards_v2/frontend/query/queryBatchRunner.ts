@@ -86,14 +86,19 @@ const NO_VALUE_OPERATORS: string[] = [PropertyOperator.IsSet, PropertyOperator.I
 function batchProperties({
     filters = [],
 }: QueryRequest): NonNullable<QueryBatchRequestApi['queries'][number]['properties']> {
-    return analyticsPropertyFilters(filters).map(({ key, type, operator, value }) => ({
-        key,
-        type: type === 'person' ? 'person' : 'event',
-        operator,
-        ...(NO_VALUE_OPERATORS.includes(operator)
-            ? {}
-            : { value: (Array.isArray(value) ? value : [value]).map(String) }),
-    }))
+    return analyticsPropertyFilters(filters).map(({ key, type, operator, value }) =>
+        // The endpoint takes a cohort's ID as its key.
+        type === 'cohort'
+            ? { key: String(value), type: 'cohort', operator }
+            : {
+                  key,
+                  type: type === 'person' ? 'person' : 'event',
+                  operator,
+                  ...(NO_VALUE_OPERATORS.includes(operator)
+                      ? {}
+                      : { value: (Array.isArray(value) ? value : [value]).map(String) }),
+              }
+    )
 }
 
 // Calendar dates arrive as midnight UTC, so they are kept as dates rather than read in a timezone a day behind.
