@@ -358,6 +358,41 @@ class TestRepositoryFanOut:
         assert result.raised is None
         assert [row["name"] for row in result.rows] == ["s"]
 
+    def test_corrupted_instigator_state_is_skipped(self) -> None:
+        # Dagster+ can carry its own corrupted instigator state for one repository; that
+        # repository's instigationStatesOrError then fails forever on Dagster's side, not ours,
+        # so the sync must skip it rather than fail the whole table.
+        result = _driver().run(
+            "instigation_states",
+            _route(
+                {
+                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a"), ("r2", "repo_b", "loc_b")]),
+                    "RepositoryInstigationStates": [
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "PythonError",
+                                "message": (
+                                    "dagster._core.errors.DagsterInvariantViolationError: "
+                                    "Invalid serialized InstigatorID: abc123"
+                                ),
+                            },
+                        ),
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "InstigationStates",
+                                "results": [{"id": "c", "selectorId": "s", "name": "daily"}],
+                            },
+                        ),
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["name"] for row in result.rows] == ["daily"]
+
     def test_resume_skips_finished_parents(self) -> None:
         result = _driver().run(
             "schedules",
