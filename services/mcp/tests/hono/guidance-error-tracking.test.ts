@@ -183,6 +183,20 @@ describe('error tracking empty-result guidance', () => {
         expect(notice?.ruleId).toBe(expected && 'error-tracking-sql-to-issues')
     })
 
+    it.each([
+        ['no filters', {}, true],
+        ['the test account filter off', { filters: { filterTestAccounts: false } }, true],
+        ['the test account filter on', { filters: { filterTestAccounts: true } }, false],
+    ])('describes the test account filter for a query with %s', async (_label, args, mentionsFilter) => {
+        const { state } = makeState()
+        const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(
+            state,
+            sql(GROUPED_EXCEPTION_SQL, { args })
+        )
+        expect(notice?.text).toContain('with status')
+        expect(notice?.text?.includes('test account filter')).toBe(mentionsFilter)
+    })
+
     it('reports a suppressed SQL notice after the session read an issue', async () => {
         const { state } = makeState()
         const engine = new GuidanceEngine(makeGuidanceRedis())

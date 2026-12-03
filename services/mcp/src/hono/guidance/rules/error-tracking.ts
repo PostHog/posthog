@@ -33,6 +33,13 @@ function errorTrackingFiltersIn(call: GuidanceCall): string[] {
     return ERROR_TRACKING_NARROWING_FILTERS.filter((filter) => hasArg(call, filter))
 }
 
+function readFilterTestAccounts(call: GuidanceCall): unknown {
+    const filters = call.args?.filters
+    return typeof filters === 'object' && filters !== null
+        ? (filters as Record<string, unknown>).filterTestAccounts
+        : undefined
+}
+
 const rules: GuidanceRule[] = [
     {
         id: 'error-tracking-sql-to-issues',
@@ -51,13 +58,16 @@ const rules: GuidanceRule[] = [
         suppressIfCalled: ['query-error-tracking-*'],
         requiresTool: [ERROR_TRACKING_ISSUES_LIST_TOOL],
         condition: async ({ productState }) => (await productState.hasErrorTrackingIssues()) === true,
-        text: [
-            'This result counts raw `$exception` events.',
-            'It can include errors whose issue is marked resolved or suppressed.',
-            'A merged issue can appear as several rows, because each event keeps the issue ID and fingerprint set at ingestion, before any merge.',
-            "It does not apply the project's test account filter.",
-            `\`${ERROR_TRACKING_ISSUES_LIST_TOOL}\` returns the same errors per issue, with status, merges and that filter applied.`,
-        ].join(' '),
+        text: (call) => {
+            const filtersTestAccounts = readFilterTestAccounts(call) === true
+            return [
+                'This result counts raw `$exception` events.',
+                'It can include errors whose issue is marked resolved or suppressed.',
+                'A merged issue can appear as several rows, because each event keeps the issue ID and fingerprint set at ingestion, before any merge.',
+                ...(filtersTestAccounts ? [] : ["It does not apply the project's test account filter."]),
+                `\`${ERROR_TRACKING_ISSUES_LIST_TOOL}\` returns the same errors per issue, with status${filtersTestAccounts ? ' and merges' : ', merges and that filter'} applied.`,
+            ].join(' ')
+        },
     },
     emptyResultRule({
         id: 'error-tracking-empty-to-setup',
