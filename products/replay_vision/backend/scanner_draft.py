@@ -1487,6 +1487,10 @@ def _finalize(
         if scope_enabled
         else None
     )
+    if scope_enabled and scope is None:
+        # The guards below read `targeting` as "an experiment still holds this scan down". A
+        # refused scope leaves nothing holding it, so they must not see one.
+        targeting = None
     # Dropping a dead event narrows only while another filter still holds the scan down. Alone it
     # inverts, leaving a query that matches every session rather than none, so the event goes back.
     revived_dead_events = (

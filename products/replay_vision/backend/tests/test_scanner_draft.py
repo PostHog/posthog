@@ -1537,6 +1537,26 @@ class TestFinalizeExperimentsUnderScope:
 
         assert draft.scope is None
 
+    def test_a_refused_scope_puts_a_dead_event_back_rather_than_scanning_everything(self):
+        # The refused scope leaves no store narrowing to the experiment, so dropping the dead event
+        # inverts the query exactly as it does with no experiment at all.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=15, variants=tuple(f"v{i}" for i in range(200)))
+        with patch(f"{_MODULE}.logger.warning") as warn:
+            draft = _finalize(
+                _draft(filter_experiment="Wide", filter_events=["billing_limit_set"]),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[experiment],
+                excluded_events={"billing_limit_set"},
+                scope_enabled=True,
+            )
+
+        assert draft.scope is None
+        assert draft.query is not None
+        assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
+        assert warn.call_args.kwargs["scans_every_session"] is False
+
     def test_a_variant_the_flag_repeats_is_watched_once(self):
         # Nothing makes a flag's variant keys unique, and the API refuses a repeat, so a duplicate
         # would open the wizard on a scope the save rejects.

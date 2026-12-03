@@ -33,7 +33,7 @@ import type { ExperimentBasicApi } from 'products/experiments/frontend/generated
 
 import { visionScannersDraftCreate } from '../generated/api'
 import type { DraftScannerResponseApi, ScannerCreationMethodEnumApi, VisionQuotaApi } from '../generated/api.schemas'
-import type { ScannerTypeEnumApi } from '../generated/api.schemas'
+import type { ScannerExperimentScopeApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { freeCreditsLeft } from '../utils/quotaProjection'
 import {
@@ -112,10 +112,16 @@ function experimentPrefillMode(): ExperimentPrefillMode {
 function draftedExperimentStore(
     mode: ExperimentPrefillMode,
     draftedExperiment: ScannerExperimentScope | null,
-    context: ExperimentScannerContext | null
+    context: ExperimentScannerContext | null,
+    draftedScope: ScannerExperimentScopeApi | null = null
 ): Partial<ScannerFormValues> {
     const experimentId = draftedExperiment?.experimentId ?? (context ? (context.experiment.id as number) : null)
     if (mode === 'scope') {
+        // The drafter's own scope wins: it names the variants the budget was sized against, which
+        // a scope rebuilt from the prefill cannot know until the experiment loads.
+        if (draftedScope) {
+            return { experiment_targeting: null, scope: draftedScope }
+        }
         const variants = draftedExperiment?.variants ?? (context?.variantKey ? [context.variantKey] : null)
         return {
             experiment_targeting: null,
@@ -837,7 +843,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                         : goalDraft.credit_limit != null
                           ? { credit_limit: goalDraft.credit_limit, credit_limit_enabled: true }
                           : {}),
-                    ...draftedExperimentStore(prefillMode, draftedExperiment, context),
+                    ...draftedExperimentStore(prefillMode, draftedExperiment, context, goalDraft.scope ?? null),
                 })
                 // Loads the experiment so the editor shows its name and variants, the same way it
                 // does for a scanner started from the experiment itself.

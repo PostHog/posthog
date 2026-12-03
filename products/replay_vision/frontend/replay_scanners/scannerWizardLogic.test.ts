@@ -182,6 +182,39 @@ describe('scannerWizardLogic', () => {
             expect(logic.values.goalDraft).toBeNull()
         })
 
+        it('keeps the experiment the draft scoped, so the budget and the sweep agree', async () => {
+            // The drafter sizes sampling and budget against the scoped experiment. Dropping the
+            // scope here would sweep every session the filters match at that smaller rate.
+            const scope = {
+                kind: 'experiment',
+                experiment_id: 11,
+                variants: ['control', 'test'],
+                variants_source: 'all_at_creation',
+            }
+            draftSpy.mockReturnValue([
+                200,
+                {
+                    name: 'Checkout drop-off',
+                    description: 'Watches the checkout experiment.',
+                    scanner_type: 'summarizer',
+                    scanner_config: { prompt: 'Did the user give up in checkout?', length: 'medium' },
+                    rationale: 'A summarizer fits the question.',
+                    scope,
+                },
+            ])
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({
+                    goal: 'how does the checkout experiment do',
+                    spend: { monthlyCreditBudget: 2500 },
+                })
+            ).toFinishAllListeners()
+
+            expect(logic.values.scanner?.scope).toEqual(scope)
+            expect(logic.values.scanner?.experiment_targeting).toBeNull()
+        })
+
         it.each([
             {
                 flow: 'free',
