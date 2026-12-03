@@ -1,9 +1,3 @@
-from products.session_replay.backend.facade.contracts import (  # noqa: F401 -- replay code imports them from here
-    RecordingApiConfigurationError,
-    RecordingDeletedError,
-)
-
-
 class BlockFetchError(Exception):
     pass
 
