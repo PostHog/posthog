@@ -180,13 +180,33 @@ class TestMessagingFailureNotices(BaseTest):
     def test_a_repeat_with_the_same_signature_notifies_nobody(self) -> None:
         report_messaging_failure(self.failure())
 
-        with CaptureQueriesContext(connection) as queries:
-            outcome = report_messaging_failure(self.failure())
+        outcome = report_messaging_failure(self.failure())
 
         assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.DEDUPED)
-        assert not [query for query in queries if "posthog_user" in query["sql"]]
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert len(self.queued_for()) == len(self.recipients())
+
+    def test_an_admin_who_takes_over_mid_failure_is_told_once(self) -> None:
+        report_messaging_failure(self.failure())
+        successor = self.member("successor@example.com", OrganizationMembership.Level.ADMIN)
+        OrganizationMembership.objects.filter(user=self.admin).delete()
+
+        handover = report_messaging_failure(self.failure())
+        repeat = report_messaging_failure(self.failure())
+
+        assert (handover.bell_recipient_ids, handover.email_recipient_ids) == ((successor.id,), (successor.id,))
+        assert repeat.reason == NoticeSkipReason.DEDUPED
+        assert self.queued_for() == sorted([self.admin.id, self.creator.id, successor.id])
+
+    def test_an_admin_who_missed_the_latest_notice_gets_it_on_return(self) -> None:
+        report_messaging_failure(self.failure())
+        OrganizationMembership.objects.filter(user=self.admin).update(level=OrganizationMembership.Level.MEMBER)
+        report_messaging_failure(self.failure(signature="step_b"))
+        OrganizationMembership.objects.filter(user=self.admin).update(level=OrganizationMembership.Level.ADMIN)
+
+        outcome = report_messaging_failure(self.failure(signature="step_b"))
+
+        assert outcome.bell_recipient_ids == (self.admin.id,)
 
     def test_another_spelling_of_the_workflow_id_is_the_same_workflow(self) -> None:
         report_messaging_failure(self.failure())

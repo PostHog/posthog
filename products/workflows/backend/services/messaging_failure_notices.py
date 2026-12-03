@@ -124,26 +124,27 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
     scope_id = resolve_effective_team_id(team.id)
-    # A cheap read first, so an hourly repeat of a known failure skips the recipient checks.
-    if _recently_notified(scope_id, failure, timezone.now()):
-        return _skipped(NoticeSkipReason.DEDUPED)
     recipients = _audience(team, failure.resource_id, failure.creator_user_id)
     if not recipients:
         return _skipped(NoticeSkipReason.NO_RECIPIENTS)
-    # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
-    email_recipients = sorted((user for user in recipients if not is_muted(user, scope_id)), key=lambda user: user.id)
     # The claim commits with the bell and the digest entries, so a failed delivery leaves the notice due.
     with transaction.atomic():
-        episode = _claim_notice(scope_id, failure, timezone.now())
-        if episode is None:
+        claim = _claim_notice(scope_id, failure, timezone.now(), recipients)
+        if claim is None:
             return _skipped(NoticeSkipReason.DEDUPED)
-        bell_recipient_ids = _ring_bell(team, failure, episode, recipients)
+        episode, targets = claim
+        # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
+        email_recipients = sorted((user for user in targets if not is_muted(user, scope_id)), key=lambda user: user.id)
+        bell_recipient_ids = _ring_bell(team, failure, episode, targets)
         if not bell_recipient_ids and not email_recipients:
-            # Nothing went out, so the claim must not start the reminder interval.
+            # Nothing went out, so the claim must not start the reminder interval or mark anyone reached.
             transaction.set_rollback(True)
             return _skipped(NoticeSkipReason.NO_RECIPIENTS)
         for user in email_recipients:
             _queue_digest_entry(scope_id, user, failure, episode)
+        reached = set(bell_recipient_ids) | {user.id for user in email_recipients}
+        episode.notified_user_ids = sorted(set(episode.notified_user_ids) | reached)
+        episode.save(update_fields=["notified_user_ids"])
     return ReportOutcome(
         notified=True,
         reason=None,
@@ -208,15 +209,6 @@ def _skipped(reason: NoticeSkipReason) -> ReportOutcome:
     return ReportOutcome(notified=False, reason=reason, bell_recipient_ids=(), email_recipient_ids=())
 
 
-def _recently_notified(scope_id: int, failure: MessagingFailure, now: datetime) -> bool:
-    episode = (
-        MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
-        .filter(kind=failure.kind, resource_id=failure.resource_id, closed_at=None)
-        .first()
-    )
-    return episode is not None and not _is_due(episode, failure.signature, now)
-
-
 def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> bool:
     return (
         episode.last_notified_at is None
@@ -225,7 +217,9 @@ def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> b
     )
 
 
-def _claim_notice(scope_id: int, failure: MessagingFailure, now: datetime) -> MessagingNoticeEpisode | None:
+def _claim_notice(
+    scope_id: int, failure: MessagingFailure, now: datetime, recipients: list[User]
+) -> tuple[MessagingNoticeEpisode, list[User]] | None:
     episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
     episode = None
     for _ in range(_CLAIM_ATTEMPTS):
@@ -236,16 +230,21 @@ def _claim_notice(scope_id: int, failure: MessagingFailure, now: datetime) -> Me
         episode = episodes.select_for_update().filter(pk=opened.pk, closed_at=None).first()
         if episode is not None:
             break
-    if episode is None or not _is_due(episode, failure.signature, now):
+    if episode is None:
         return None
+    if not _is_due(episode, failure.signature, now):
+        reached = set(episode.notified_user_ids)
+        newly_eligible = [user for user in recipients if user.id not in reached]
+        return (episode, newly_eligible) if newly_eligible else None
     episode.signature = failure.signature
     episode.notices_sent += 1
     episode.last_notified_at = now
-    episode.save(update_fields=["signature", "notices_sent", "last_notified_at"])
+    episode.notified_user_ids = []
+    episode.save(update_fields=["signature", "notices_sent", "last_notified_at", "notified_user_ids"])
     MessagingNotice.objects.for_team(scope_id, canonical=True).create(
         team_id=scope_id, episode=episode, kind=failure.kind, resource_id=episode.resource_id
     )
-    return episode
+    return episode, recipients
 
 
 def _audience(team: Team, workflow_id: str | None, creator_id: int | None) -> list[User]:
@@ -352,7 +351,8 @@ def _ring_bell(
             resource_type="hog_flow",
             resource_id=failure.resource_id,
             source_url=_path(failure.fix_url),
-            idempotency_key=f"messaging_failure:{episode.id}:{episode.notices_sent}",
+            # A later bell for a newly eligible person in the same notice needs its own key.
+            idempotency_key=f"messaging_failure:{episode.id}:{episode.notices_sent}:{len(episode.notified_user_ids)}",
         )
     )
     return tuple(event.resolved_user_ids) if event else ()

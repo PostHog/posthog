@@ -32,6 +32,7 @@ from rest_framework import status
 from social_django.models import UserSocialAuth
 
 from posthog.api.email_verification import email_verification_code_verifier
+from posthog.api.notification_settings import MAX_MESSAGING_FAILURE_PROJECTS, MAX_PIPELINE_NOTIFICATIONS
 from posthog.api.oauth.toolbar_service import ToolbarOAuthState, build_toolbar_oauth_state, new_state_nonce
 from posthog.api.test.test_code_based_verification import workflows_refuses_the_recipient
 from posthog.api.user import MAX_PRODUCT_INTROS_SEEN, UserSerializer
@@ -521,6 +522,31 @@ class TestUserAPI(APIBaseTest):
         assert me.status_code == 200, me.content
         assert me.json()["team"]["id"] == self.team.id
         assert [team["id"] for team in me.json()["organization"]["teams"]] == [self.team.id]
+
+    @parameterized.expand(
+        [
+            ("email", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            (
+                "bell",
+                lambda team_id: {"realtime_notifications_disabled": {"messaging_workflow_failing": {team_id: True}}},
+            ),
+        ]
+    )
+    def test_team_scoped_key_cannot_mute_workflow_failures_of_another_project(self, _name, mute) -> None:
+        sibling_team = Team.objects.create(organization=self.organization, name="Sibling")
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        own = self.client.patch("/api/users/@me/", {"notification_settings": mute(str(self.team.id))}, format="json")
+        self.user.refresh_from_db()
+        after_own = self.user.partial_notification_settings
+        sibling = self.client.patch(
+            "/api/users/@me/", {"notification_settings": mute(str(sibling_team.id))}, format="json"
+        )
+
+        assert own.status_code == 200, own.content
+        assert sibling.status_code == 403, sibling.content
+        self.user.refresh_from_db()
+        assert self.user.partial_notification_settings == after_own
 
     def test_switching_organization_with_a_team_scoped_key_picks_a_scoped_project(self) -> None:
         other_organization, _, first_team = Organization.objects.bootstrap(self.user)
@@ -3108,13 +3134,17 @@ class TestUserAPI(APIBaseTest):
             )
             self.assertEqual(response.status_code, status.HTTP_200_OK, f"key {good_key!r} was rejected")
 
-    def test_pipeline_notifications_caps_total_entries(self):
-        from posthog.api.notification_settings import MAX_PIPELINE_NOTIFICATIONS
-
-        too_many = {f"hog_function:fake-{i}": True for i in range(MAX_PIPELINE_NOTIFICATIONS + 1)}
+    @parameterized.expand(
+        [
+            ("pipeline_notifications_disabled", MAX_PIPELINE_NOTIFICATIONS, "hog_function:fake-{}"),
+            ("messaging_failures_disabled", MAX_MESSAGING_FAILURE_PROJECTS, "{}"),
+        ]
+    )
+    def test_notification_maps_cap_total_entries(self, key, cap, key_format):
+        too_many = {key_format.format(i + 1): True for i in range(cap + 1)}
         response = self.client.patch(
             "/api/users/@me/",
-            {"notification_settings": {"pipeline_notifications_disabled": too_many}},
+            {"notification_settings": {key: too_many}},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("more than", response.json()["detail"])

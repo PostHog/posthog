@@ -751,7 +751,9 @@ class UserSerializer(serializers.ModelSerializer):
         raise serializers.ValidationError(f"Object with id={value} does not exist.", code="does_not_exist")
 
     def validate_notification_settings(self, notification_settings: Notifications) -> Notifications:
-        return validate_notification_settings(cast(User, self.instance), notification_settings)
+        return validate_notification_settings(
+            cast(User, self.instance), notification_settings, self.context.get("request")
+        )
 
     def validate_ui_configuration(self, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if value is None:
