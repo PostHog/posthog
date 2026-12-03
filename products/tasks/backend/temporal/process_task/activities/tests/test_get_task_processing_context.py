@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.core.exceptions import ValidationError
 from django.test import override_settings
@@ -73,6 +73,7 @@ from products.tasks.backend.temporal.process_task.activities.get_task_processing
     _agent_egress_enrollment_config,
     _agent_egress_git_enabled,
     _agent_egress_observation_config,
+    _check_report_implementation_target,
     _ensure_subscription_allowed,
     _fetch_run_flags,
     _is_agent_shadow_enabled,
@@ -806,6 +807,23 @@ def _preview_gate(
 )
 def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value, overrides, expected):
     assert _preview_gate(flags=_flags({DEV_STACK_PREVIEW_FEATURE_FLAG: flag_value}), **overrides) is expected
+
+
+@pytest.mark.parametrize("implementation", [False, True])
+def test_report_target_lost_before_sandbox(implementation):
+    task = MagicMock()
+    with (
+        patch(
+            "products.signals.backend.facade.report_tasks.is_report_implementation_task", return_value=implementation
+        ),
+        patch(
+            "products.signals.backend.facade.github_optional.pilot_repository_integration_id", return_value=None
+        ) as access,
+        pytest.raises(ProcessTaskFatalError, match="no longer has GitHub access") if implementation else nullcontext(),
+    ):
+        _check_report_implementation_target(task, "example/app", "run-id")
+    assert access.call_count == int(implementation)
+    task.save.assert_not_called()
 
 
 class TestGetTaskProcessingContextActivity:

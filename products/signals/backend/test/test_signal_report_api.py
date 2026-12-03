@@ -6059,6 +6059,7 @@ class TestSignalReportContentUpdateAPI(APIBaseTest):
         assert correction.created_by_id == self.user.id
         assert RepoSelectionResult.model_validate_json(correction.content).model_dump(exclude={"reason"}) == {
             "repository": "acme/checkout",
+            "blocked_reason": None,
             "research_context": {"mode": "code", "repository_status": "available"},
             "task_id": None,
             "autostart_eligible": expected_autostart_eligible,

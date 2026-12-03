@@ -331,7 +331,7 @@ For information from a private repository or another explicitly private source, 
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
 
-### GitHub-optional pilot
+### GitHub-optional research access
 
 The `self-driving-github-optional` flag targets the canonical project group (project UUID, with its numeric `id` as a group property). It defaults to off, including in development.
 The flag runs as a multivariate experiment. Only the `test` variant, or `true` from a boolean flag, enables the pilot. `control` and any other variant keep GitHub required.
@@ -807,3 +807,11 @@ A Temporal workflow marked `Completed` can have returned a failed or skipped sco
 The onboarding UI reads the latest scout run, so a restart replaces the failed state with progress and then the new result.
 Reload a page that still shows the previous failure once after restarting; terminal states stop polling.
 While the new investigation is pending or running, the page polls every ten seconds and refreshes the report list when a report appears.
+
+### Access recovery
+
+Newly suspended research can resume within seven days of its first blocker, with consent, quotas, and enabled sources checked again. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.
+
+GitHub reconnection and verified installation-access webhooks queue recovery after the connection changes commit. Celery restarts eligible research in the environments that granted the installation. Recovery checks organization AI consent again before processing stored signals. Transient access and queue failures use bounded retries with exponential backoff. Reconnection never enables automatic implementation or changes the selected target.
+
+The existing completion event continues to count research attempts. `signal_research_blocked` and `signal_research_fallback` retain visibility into work that may never publish; these events count observations, so use distinct report IDs for report cohorts. Unknown reasons remain unknown rather than inferred from explanation text. Saved insights are unchanged.

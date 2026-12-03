@@ -236,6 +236,7 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     source_skills_from_suggested_reviewer_artefacts,
 )
 from products.signals.backend.report_generation.reviewer_telemetry import capture_suggested_reviewers_resolved
+from products.signals.backend.report_generation.select_repo import with_server_selection_fields
 from products.signals.backend.report_link_summary import ReportLinkSummary, link_summaries
 from products.signals.backend.report_merge import (
     MAX_MERGE_REASON_LENGTH,
@@ -8119,6 +8120,8 @@ class SignalReportArtefactViewSet(
             )
         if isinstance(parsed_content, ChannelAssignment):
             self._validate_channel_assignment(parsed_content, request)
+        if isinstance(parsed_content, RepoSelectionResult):
+            parsed_content = with_server_selection_fields(parsed_content)
         claim_id = request.validated_data.get("claim_id")
         if isinstance(parsed_content, SuggestedReviewers):
             try:
@@ -8272,10 +8275,13 @@ class SignalReportArtefactViewSet(
             else None
         )
         try:
-            parsed_content = parse_artefact_content(artefact.type, request.validated_data["content"])
+            content = request.validated_data["content"]
+            parsed_content = parse_artefact_content(artefact.type, content)
             if isinstance(parsed_content, ChannelAssignment):
                 self._validate_channel_assignment(parsed_content, request)
-            artefact.update_content(request.validated_data["content"])
+            if isinstance(parsed_content, RepoSelectionResult):
+                content = with_server_selection_fields(parsed_content).model_dump(mode="json")
+            artefact.update_content(content)
         except ArtefactContentValidationError as e:
             return Response(
                 {"error": f"content does not match the '{artefact.type}' schema: {e}"},
