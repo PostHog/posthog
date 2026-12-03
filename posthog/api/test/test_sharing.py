@@ -1700,6 +1700,45 @@ class TestExportCacheKeyFlow(APIBaseTest):
             export_format=ExportedAsset.ExportFormat.PNG,
         )
 
+    @parameterized.expand([("member_creator", True), ("no_creator", False)])
+    @patch("posthog.caching.calculate_results.calculate_for_query_based_insight")
+    @mock_exporter_template
+    def test_dashboard_render_hides_a_tile_its_creator_cannot_view(
+        self, _name: str, has_creator: bool, mock_calculate: MagicMock
+    ) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        creator = User.objects.create_and_join(self.organization, "tile-denied@posthog.com", "password")
+        private_insight = Insight.objects.create(team=self.team, name="Private", query=self.insight.query)
+        dashboard = Dashboard.objects.create(team=self.team, name="Mixed access")
+        DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        DashboardTile.objects.create(dashboard=dashboard, insight=private_insight)
+        AccessControl.objects.create(
+            resource="insight", resource_id=str(private_insight.id), team=self.team, access_level="none"
+        )
+        self._calculated_result(mock_calculate)
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=dashboard,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            created_by=creator if has_creator else None,
+        )
+
+        response = self.client.get(f"/exporter?token={get_render_access_token(asset)}")
+
+        tiles = {tile["insight"]["id"]: tile["insight"] for tile in _exported_data(response)["dashboard"]["tiles"]}
+        assert "query" in tiles[self.insight.id]
+        calculated = {arg.pk for call in mock_calculate.call_args_list for arg in call.args if isinstance(arg, Insight)}
+        assert calculated == ({self.insight.pk} if has_creator else {self.insight.pk, private_insight.pk})
+        if has_creator:
+            assert tiles[private_insight.id] == {
+                "id": private_insight.id,
+                "short_id": private_insight.short_id,
+                "user_access_level": "none",
+            }
+        else:
+            assert "query" in tiles[private_insight.id]
+
     def _render_url(self, cache_keys_param: str) -> str:
         # The render-purpose token the image-export worker mints for browserless.
         return f"/exporter?token={get_render_access_token(self.exported_asset)}&cache_keys={cache_keys_param}"
