@@ -2490,7 +2490,9 @@ class OccurrenceFeed:
     """
 
     ready_until: Callable[[int, datetime], datetime]
-    seen: Callable[[int, datetime, datetime, int], Sequence[SeenIdentity]]
+    # Called as (team_id, since, until, limit, offset). Identities come earliest first, in an order that
+    # stays the same between calls, so the registry can page through one instant with more than a read holds.
+    seen: Callable[[int, datetime, datetime, int, int], Sequence[SeenIdentity]]
     # How far back the first read of a project goes. Identities seen there are known before any
     # alert can announce them, so an alert does not announce what the project already had.
     seed_lookback: timedelta
