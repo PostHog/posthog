@@ -68,7 +68,7 @@ class _AIGatewayReservationCallView(APIView):
     - 400 when PostHog can't read the envelope, the body's type isn't the route's, or the path's reservation ID
       differs from the body's. Also when billing answers 400. Sending it again fails the same way.
     - 401 when the bearer token isn't the gateway's, or billing doesn't take the key ID or the signature.
-    - 403 when the organization doesn't buy AI credits.
+    - 403 when billing refuses a reserve because the organization doesn't buy AI credits.
     - 404 when PostHog doesn't know the organization, or billing doesn't know the reservation for it.
     - 409 when billing refuses the call. Sending it again fails the same way.
     - 503 when billing gives any other answer, or none. Ask again with the same operation ID.
