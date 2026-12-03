@@ -54,7 +54,7 @@ export function QuillNotebookNodeTitle({ state }: { state: NotebookNodeTitleStat
         </>
     )
     const titleText = isTaskCreate ? title : cellTitle
-    const className = 'NotebookNodeTitle flex min-w-0 items-center gap-2'
+    const className = 'flex min-w-0 items-center gap-2 overflow-hidden p-1 whitespace-nowrap'
 
     if (mode === 'readonly') {
         return (
