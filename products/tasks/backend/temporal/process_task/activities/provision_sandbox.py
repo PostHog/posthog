@@ -70,7 +70,8 @@ from products.tasks.backend.logic.services.sandbox import (
     workload_for_origin_product,
 )
 from products.tasks.backend.logic.services.sandbox_usage import enforce_active_session_cap
-from products.tasks.backend.models import TASK_OWNERSHIP_VERSION_STATE_KEY, SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.models import SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
     StepTimer,
     increment_resume_mode,
@@ -585,7 +586,7 @@ def _load_task(ctx: TaskProcessingContext) -> Task:
         task = Task.objects.select_related("created_by", "github_user_integration", "team").get(id=ctx.task_id)
     except Task.DoesNotExist as e:
         raise TaskNotFoundError(f"Task {ctx.task_id} not found", {"task_id": ctx.task_id}, cause=e)
-    context_ownership_version = (ctx.state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+    context_ownership_version = OwnershipVersion.read(ctx.state)
     if context_ownership_version != task.ownership_version:
         raise TaskInvalidStateError(
             f"TaskRun {ctx.run_id} belongs to a previous task owner",

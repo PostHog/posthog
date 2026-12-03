@@ -22,7 +22,8 @@ from products.tasks.backend.exceptions import (
 )
 from products.tasks.backend.logic.services.modal_sandbox import ModalSandbox
 from products.tasks.backend.logic.services.sandbox import ExecutionResult, SandboxConfig
-from products.tasks.backend.models import TASK_OWNERSHIP_VERSION_STATE_KEY, Task, TaskRun
+from products.tasks.backend.models import Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities.refresh_sandbox_credentials import (
     _SANDBOX_WEDGE_PROBE_COMMAND,
     RefreshSandboxCredentialsInput,

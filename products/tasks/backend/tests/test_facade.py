@@ -46,7 +46,6 @@ from products.tasks.backend.facade.profiles import (
 from products.tasks.backend.logic.services.warm import ActiveSessionCaps, SandboxWarmer
 from products.tasks.backend.mcp_store_hooks import mcp_installation_allowlist_for_token
 from products.tasks.backend.models import (
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     Channel,
     ChannelMembership,
     SandboxCustomImage,
@@ -58,6 +57,7 @@ from products.tasks.backend.models import (
 )
 from products.tasks.backend.prompts import WIZARD_HEAD_BRANCH_PLACEHOLDER, build_wizard_pr_agent_prompt
 from products.tasks.backend.run_options import run_options_record
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 
 SIGNAL_REPORT_PROFILE = get_task_profile("signals.custom_agent")

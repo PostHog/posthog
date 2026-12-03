@@ -14,13 +14,8 @@ from posthog.temporal.oauth import RESEARCH_WITHHELD_SCOPES, PosthogMcpScopes, r
 
 from products.tasks.backend.exceptions import TaskInvalidStateError
 from products.tasks.backend.facade.profiles import OAuthApp, TaskSource, get_task_profile
-from products.tasks.backend.models import (
-    INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    MCPBuiltInAgentKey,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, MCPBuiltInAgentKey, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.temporal.oauth import (
     INTERACTIVE_SIGNALS_ORIGIN_PRODUCTS,

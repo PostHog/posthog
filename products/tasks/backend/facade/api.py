@@ -200,7 +200,6 @@ from products.tasks.backend.models import (
     MCP_CREDENTIAL_OWNER_STATE_KEY,
     PRIOR_RUN_SUMMARY_STATE_KEY,
     PRIOR_RUN_TAGS_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     TASK_RUN_FINISH_REPORT_STATE_KEY,
     TASK_RUN_SUMMARY_STATE_KEY,
     TASK_RUN_TAGS_STATE_KEY,
@@ -271,6 +270,7 @@ from products.tasks.backend.stale_runs import (
     reopen_swept_runs,
     runs_to_sweep,
 )
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, OwnershipVersion
 from products.tasks.backend.storage import (
     TaskRunLog as TaskRunLog,
     read_run_log,
@@ -9432,7 +9432,7 @@ def handoff_task(
         locked.state = {
             key: value for key, value in (locked.state or {}).items() if key != MCP_CREDENTIAL_OWNER_STATE_KEY
         }
-        locked.state[TASK_OWNERSHIP_VERSION_STATE_KEY] = str(uuid4())
+        OwnershipVersion.rotate(locked)
         locked.save()
         from products.signals.backend.facade.report_tasks import (  # noqa: PLC0415 — cross-product write kept off the api import path
             queue_task_handoff_claims,
