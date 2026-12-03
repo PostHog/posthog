@@ -614,7 +614,7 @@ def _checks(
     verified_token: str | None,
     lent: Mapping[str, str],
 ) -> tuple[Check, ...]:
-    modal_ok =  all(lent.get(key) or effective(final, key) for key in MODAL_KEYS) or (
+    modal_ok = all(lent.get(key) or effective(final, key) for key in MODAL_KEYS) or (
         not any(effective(final, key) for key in MODAL_KEYS)
         and _shared.modal_toml_token(_shared.MODAL_TOML_PATH) is not None
     )
