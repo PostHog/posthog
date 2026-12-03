@@ -59,7 +59,7 @@ from posthog.hogql.type_system import infer_tuple_access_constant_type, parse_sq
 from posthog.hogql.visitor import GetFieldsTraverser, clone_expr
 
 from posthog.clickhouse.client.connection import MAX_QUERY_SIZE_BYTES
-from posthog.clickhouse.client.escape import substitute_params
+from posthog.clickhouse.client.escape import placeholder_keys, substitute_params, substituted_size
 from posthog.clickhouse.events_json import TEMPORARY_PROPERTIES_COLUMN
 from posthog.exchange_rate_constants import EXCHANGE_RATE_DECIMAL_PRECISION, EXCHANGE_RATE_DICTIONARY_NAME
 from posthog.uuidt import UUIDT
@@ -222,6 +222,11 @@ def _channel_medium_lookup(channel_dict: str, attribute: str, key: str) -> str:
 # a placeholder prints longer than most of its values.
 MAX_PRINTED_SQL_LENGTH = 2 * MAX_QUERY_SIZE_BYTES
 PRINTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use fewer expressions, or nest them less deeply."
+
+# A placeholder can repeat many times, so a small query can inline to gigabytes. ClickHouse rejects a query over
+# MAX_QUERY_SIZE_BYTES, so a valid query never inlines to more than this.
+MAX_SUBSTITUTED_SQL_BYTES = 2 * MAX_QUERY_SIZE_BYTES
+SUBSTITUTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use shorter values, or repeat them less."
 
 
 def _group_type_index_of_blob(column_name: str) -> int | None:
@@ -569,7 +574,12 @@ class ClickHousePrinter(BasePrinter):
             response = super().visit(node)
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
         if isinstance(response, str):
-            self._check_printed_length(len(response))
+            # isascii() is constant time on CPython, so only non-ASCII output pays for the encode.
+            self._check_printed_length(len(response) if response.isascii() else len(response.encode("utf-8")))
+            # No open frame means this is the outermost visit. Not an empty stack: a caller that prints one
+            # expression passes the query as the stack.
+            if not self._printed_children_lengths:
+                self._check_substituted_size(response)
 
         if len(self.stack) == 0 and self.settings:
             if not isinstance(node, ast.SelectQuery) and not isinstance(node, ast.SelectSetQuery):
@@ -802,19 +812,6 @@ class ClickHousePrinter(BasePrinter):
             return flags
         placeholder = self.context.add_sensitive_value(restricted_flags)
         return f"mapFilter((key, value) -> not(has({placeholder}, key)), {flags})"
-
-    def _serialize_to_json_string_call(self, node: ast.Call) -> str | None:
-        if node.name != "toJSONString" or len(node.args) != 1:
-            return None
-        arg = node.args[0]
-        arg_type = resolve_field_type(arg)
-        if not isinstance(arg_type, ast.FieldType):
-            return None
-        field_sql = super().visit_field_type(arg_type)
-        serialized = self._serialize_events_json_field(arg_type, field_sql)
-        if serialized is None:
-            return None
-        return self._maybe_apply_json_drop_keys(arg_type, serialized)
 
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
         first_key = node.keys[0] if node.keys else None
@@ -1224,9 +1221,6 @@ class ClickHousePrinter(BasePrinter):
             if not isinstance(first_type, (ast.StringType, ast.UnknownType)):
                 # OrZero parsers require String inputs even when a projection exposes another scalar type.
                 node = dataclasses.replace(node, args=[ast.Call(name="toString", args=[node.args[0]]), *node.args[1:]])
-        serialized = self._serialize_to_json_string_call(node)
-        if serialized is not None:
-            return serialized
 
         # Property-group call optimizations (isNull/isNotNull/JSONHas over a property-group key) now run in ClickHouse
         # property resolution, which rewrites them to the keys-index `has(group, key)` form before printing.
@@ -1550,6 +1544,7 @@ class ClickHousePrinter(BasePrinter):
     def _select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # ClickHouse names an unaliased expression after the SQL it receives, with bound values inlined.
         names: list[str] = []
+        names_size = 0
         for column, _ in self._prepare_select_columns(query.select):
             if isinstance(column, ast.Alias) and not column.hidden:
                 names.append(column.alias)
@@ -1562,8 +1557,16 @@ class ClickHousePrinter(BasePrinter):
             )
             if re.search(r"%\([^)]*_sensitive\)s", rendered):
                 raise QueryError("An expression that reads sensitive source data needs an explicit alias")
-            names.append(substitute_params(rendered, self.context.values))
+            names_size = self._check_substituted_size(rendered, names_size)
+            values = {key: self.context.values[key] for key in placeholder_keys(rendered) if key in self.context.values}
+            names.append(substitute_params(rendered, values))
         return names
+
+    def _check_substituted_size(self, printed: str, size_so_far: int = 0) -> int:
+        size = size_so_far + substituted_size(printed, self.context.values)
+        if size > MAX_SUBSTITUTED_SQL_BYTES:
+            raise QueryError(SUBSTITUTED_SQL_TOO_LARGE_ERROR)
+        return size
 
     def _get_extra_select_clauses(
         self,

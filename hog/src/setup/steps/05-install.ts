@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { SKILL_COMMANDS } from '@/core/skill-commands'
+import { withoutPosthogPrefix } from '@/core/text'
 import { INGESTION_HOSTS, regionOf } from '@/posthog/host'
 import { ProjectTokenSchema } from '@/posthog/tokens'
 
@@ -14,7 +15,7 @@ export const RULES_READ: SkillFile = { skill: INSTALL_SKILL, path: 'references/C
 const ProjectSchema = z.looseObject({ api_token: ProjectTokenSchema })
 
 export function readCommand({ skill, path }: SkillFile): string {
-    const name = skill.replace(/^posthog:/, '')
+    const name = withoutPosthogPrefix(skill)
     return path === 'SKILL.md' ? SKILL_COMMANDS.read(name) : SKILL_COMMANDS.read(name, path)
 }
 

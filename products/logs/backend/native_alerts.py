@@ -90,6 +90,7 @@ def create_native(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
     created_by_id: int,
 ) -> PlatformAlertConfigurationView:
     """Creates a logs alert on the platform alone, from the logs API's settings with their defaults applied.
@@ -102,6 +103,7 @@ def create_native(
         grouping if grouping is not None else Grouping(),
         labels,
         annotations,
+        send_resolved,
     )
     return create_configuration(
         team_id=team_id, source_kind=SourceKind.LOGS, edit=edit, created_by_id=created_by_id, natively=True
@@ -116,6 +118,7 @@ def update_native(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
     snooze_until: datetime | None,
     snooze_changed: bool,
 ) -> PlatformAlertConfigurationView | None:
@@ -134,7 +137,7 @@ def update_native(
         team_id=team_id,
         source_kinds=_LOGS,
         configuration_id=view.id,
-        change=platform_change_of(alert, grouping, labels, annotations),
+        change=platform_change_of(alert, grouping, labels, annotations, send_resolved),
         snooze_until=snooze_until,
         snooze_changed=snooze_changed,
     )

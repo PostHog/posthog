@@ -275,23 +275,18 @@ class TestSlackAppSettings(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_plan", False, True, True, None),
-            ("setting_flag_off", True, False, True, None),
-            ("plan_runs_off", True, True, False, None),
-            ("plan_slack_runs_use", True, True, True, "off"),
+            ("no_plan", False, True, None),
+            ("plan_runs_off", True, False, None),
+            ("plan_slack_runs_use", True, True, "off"),
         ]
     )
     def test_chatgpt_apps_setting_shows_only_for_a_plan_slack_tasks_use(
-        self, _name: str, has_plan: bool, setting_flag: bool, byos: bool, expected: str | None
+        self, _name: str, has_plan: bool, byos: bool, expected: str | None
     ) -> None:
         self._link_slack_user()
 
         with (
             patch("products.tasks.backend.facade.api.can_bill_plan_unattended", return_value=has_plan),
-            patch(
-                "products.slack_app.backend.logic.settings_page.is_slack_app_chatgpt_apps_setting_enabled",
-                return_value=setting_flag,
-            ),
             patch("products.slack_app.backend.logic.settings_page.is_slack_app_byos_enabled", return_value=byos),
         ):
             response = self.client.get(self._url())
