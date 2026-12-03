@@ -2,7 +2,6 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
-import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { userLogic } from 'scenes/userLogic'
 
@@ -39,7 +38,7 @@ const result = (partial: Partial<HogflowTestResult>): HogflowTestResult => ({
 describe('broadcastTestSendLogic', () => {
     let wizard: ReturnType<typeof broadcastWizardLogic.build>
     let logic: ReturnType<typeof broadcastTestSendLogic.build>
-    let send: jest.SpyInstance
+    let send: jest.Mock<Promise<HogflowTestResult>, [unknown, any]>
     let toasts: Record<'success' | 'warning' | 'error', jest.SpyInstance>
 
     beforeEach(() => {
@@ -48,10 +47,18 @@ describe('broadcastTestSendLogic', () => {
             post: {
                 '/api/projects/:team_id/hog_flows/user_blast_radius/': () => [200, { affected: 0, total: 0 }],
                 '/api/environments/:team_id/query/': () => [200, { results: [] }],
+                '/api/projects/:team_id/hog_flows/:id/invocations/': async ({ params, request }) => {
+                    const payload = await request.json()
+                    try {
+                        return [200, await send(params.id, payload)]
+                    } catch {
+                        return [503, { detail: 'Network down' }]
+                    }
+                },
             },
         })
         initKeaTests()
-        send = jest.spyOn(api.hogFlows, 'createTestInvocation').mockResolvedValue(result({}))
+        send = jest.fn().mockResolvedValue(result({}))
         toasts = {
             success: jest.spyOn(lemonToast, 'success').mockReturnValue('' as any),
             warning: jest.spyOn(lemonToast, 'warning').mockReturnValue('' as any),

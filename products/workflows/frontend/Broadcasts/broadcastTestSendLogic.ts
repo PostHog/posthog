@@ -1,7 +1,8 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
-import api from 'lib/api'
+import { ApiConfig } from 'lib/api'
+import { apiMutator } from 'lib/api-orval-mutator'
 import { LemonBannerProps } from 'lib/lemon-ui/LemonBanner'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
@@ -13,6 +14,7 @@ import { userLogic } from 'scenes/userLogic'
 import { CyclotronJobInvocationGlobals, UserType } from '~/types'
 
 import { readySandboxSender } from '../Channels/sandboxSender'
+import { getHogFlowsInvocationsCreateUrl } from '../generated/api'
 import type { HogFlowApi } from '../generated/api.schemas'
 import { type OwnEmailAction, toSandboxAction } from '../Workflows/hogflows/steps/email/emailStepVariants'
 import { reportEmailTest } from '../Workflows/hogflows/steps/email/emailTestReport'
@@ -493,14 +495,20 @@ async function runTestStep(
     globals: CyclotronJobInvocationGlobals,
     actionId: string
 ): Promise<HogflowTestResult> {
-    // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
-    return await api.hogFlows.createTestInvocation('new', {
-        configuration,
-        globals,
-        // A test send is a real send. Mocking it would defeat the point.
-        mock_async_functions: false,
-        current_action_id: actionId,
-    })
+    // The generated hogFlowsInvocationsCreate returns void because the action declares no response schema, and this caller needs the test result.
+    return await apiMutator<HogflowTestResult>(
+        getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentProjectId()), 'new'),
+        {
+            method: 'POST',
+            body: JSON.stringify({
+                configuration,
+                globals,
+                // A test send is a real send. Mocking it would defeat the point.
+                mock_async_functions: false,
+                current_action_id: actionId,
+            }),
+        }
+    )
 }
 
 function ownEmailTestAction(values: broadcastTestSendLogicType['values'], to: string): OwnEmailAction {
