@@ -68,6 +68,7 @@ export function EmailMenuFields({
                                     size="xsmall"
                                     icon={<IconChevronDown className="rotate-180" />}
                                     tooltip="Move up"
+                                    aria-label={`Move link ${index + 1} up`}
                                     disabledReason={index === 0 ? 'Already first' : undefined}
                                     onClick={() => move(index, -1)}
                                 />
@@ -75,6 +76,7 @@ export function EmailMenuFields({
                                     size="xsmall"
                                     icon={<IconChevronDown />}
                                     tooltip="Move down"
+                                    aria-label={`Move link ${index + 1} down`}
                                     disabledReason={index === items.length - 1 ? 'Already last' : undefined}
                                     onClick={() => move(index, 1)}
                                 />
@@ -82,6 +84,7 @@ export function EmailMenuFields({
                                     size="xsmall"
                                     icon={<IconTrash />}
                                     tooltip="Remove link"
+                                    aria-label={`Remove link ${index + 1}`}
                                     onClick={() => setItems(items.filter((_, i) => i !== index))}
                                     data-attr="email-editor-menu-remove"
                                 />

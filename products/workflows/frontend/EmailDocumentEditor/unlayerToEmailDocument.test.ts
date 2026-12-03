@@ -235,6 +235,34 @@ describe('unlayerToEmailDocument', () => {
         ).toEqual([{ type: 'emailSpacer', attrs: { height: 20 } }])
     })
 
+    it.each([
+        {
+            name: 'a link without its scheme',
+            values: {
+                menu: { items: [{ text: 'Shop', link: { name: 'web', values: { href: 'example.com/shop' } } }] },
+            },
+        },
+        {
+            name: 'item padding that differs on each side',
+            values: {
+                padding: '5px 10px 8px 20px',
+                menu: {
+                    items: [{ text: 'Shop', link: { name: 'web', values: { href: 'https://example.com/shop' } } }],
+                },
+            },
+        },
+    ])("keeps a menu with $name as the old editor's html, so only that row isn't rebuilt", ({ values }) => {
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><a href="${values.menu.items[0].link.values.href}">Shop</a></div></div></body>`
+
+        const conversion = unlayerToEmailDocument(design([content('menu', values)]), exported)
+
+        expect(conversion.keptAsHtml).toEqual(['menus this editor would send differently'])
+        expect(conversion.document?.doc.content?.[0]).toMatchObject({ type: 'emailHtml' })
+        expect(conversion.document?.doc.content?.[0].attrs?.html).toContain(
+            `href="${values.menu.items[0].link.values.href}"`
+        )
+    })
+
     it('hands a menu to the old editor as its own menu and gets the same block back', () => {
         const menu = {
             type: 'emailMenu',

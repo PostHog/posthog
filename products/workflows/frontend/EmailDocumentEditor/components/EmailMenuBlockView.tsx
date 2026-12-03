@@ -5,7 +5,7 @@ import { Fragment } from 'react'
 
 import { EmailBlockStyle, resolvePageStyle } from '../emailDocument'
 import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from '../emailMenu'
-import { lineHeightCss, safeEmailLink } from '../renderEmailHtml'
+import { safeEmailLink } from '../renderEmailHtml'
 
 export function EmailMenuBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
@@ -19,9 +19,8 @@ export function EmailMenuBlockView({ node, selected, editor }: NodeViewProps): J
         fontFamily: style.fontFamily ?? page.fontFamily,
         fontSize: style.fontSize ?? page.fontSize,
         fontWeight: style.fontWeight,
-        lineHeight: style.lineHeight ? lineHeightCss(style.lineHeight) : 'normal',
+        lineHeight: 'normal',
         letterSpacing: style.letterSpacing ? `${style.letterSpacing}px` : undefined,
-        textTransform: style.uppercase ? 'uppercase' : undefined,
     }
     const textColor = style.color ?? page.textColor
 

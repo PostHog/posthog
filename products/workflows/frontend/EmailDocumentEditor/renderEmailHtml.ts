@@ -604,8 +604,7 @@ function renderImage(node: JSONContent, ctx: RenderContext): string {
 
 const MENU_SEPARATOR_CLASS = 'ph-menu-sep'
 
-/** The menu's links as an email writes them. Its own function, so the canvas shows the same markup the email sends. */
-export function menuItemsHtml(
+function menuItemsHtml(
     rawAttrs: Record<string, any> | undefined,
     style: EmailBlockStyle,
     page: EmailPageStyle
@@ -620,9 +619,8 @@ export function menuItemsHtml(
         'font-family': safeFont(style.fontFamily ?? page.fontFamily),
         'font-size': `${px(style.fontSize, page.fontSize)}px`,
         'font-weight': style.fontWeight ? px(style.fontWeight) : undefined,
-        'line-height': style.lineHeight ? lineHeightCss(style.lineHeight) : 'normal',
+        'line-height': 'normal',
         'letter-spacing': style.letterSpacing ? `${signedPx(style.letterSpacing)}px` : undefined,
-        'text-transform': style.uppercase ? 'uppercase' : undefined,
     })
     const textColor = safeColor(style.color, page.textColor)
     const linkColor = safeColor(style.linkColor, page.linkColor)

@@ -14,9 +14,10 @@ import {
     safeBackgroundImage,
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
+import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
 import { parseLiquidOutput } from './emailVariables'
 import { isTextOfHtml } from './htmlToEmailText'
-import { renderEmailHtml } from './renderEmailHtml'
+import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
     video: 'videos',
@@ -674,20 +675,33 @@ function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
 
-/** The old editor's menu as this editor's own, with the same links, separator and text style. */
-function menuBlocks(values: Record<string, any>): JSONContent[] {
+/**
+ * The old editor's menu as this editor's own, with the same links, separator and text style. A menu this block would
+ * send differently, such as a link it would complete or item padding it can't hold, keeps the old editor's html.
+ */
+function menuBlocks(values: Record<string, any>, unsupported: Set<string>): JSONContent[] {
     const padding = containerPadding(values)
     const oldItems: { text?: string; link?: unknown }[] = Array.isArray(values.menu?.items) ? values.menu.items : []
     if (oldItems.length) {
         const itemPadding = parseSides(values.padding ?? '5px 15px')
         const vertical = values.layout === 'vertical'
+        const separator = vertical ? '' : String(values.separator ?? '')
+        const urls = oldItems.map((item) => linkUrl(item.link))
+        if (
+            urls.some((url) => url.trim() !== safeEmailLink(url)) ||
+            separator.length > MENU_SEPARATOR_MAX_LENGTH ||
+            (itemPadding && (itemPadding.left !== itemPadding.right || itemPadding.top !== itemPadding.bottom))
+        ) {
+            unsupported.add('menus this editor would send differently')
+            return []
+        }
         return [
             {
                 type: 'emailMenu',
                 attrs: {
-                    items: oldItems.map((item) => ({ text: String(item.text ?? ''), url: linkUrl(item.link) })),
+                    items: oldItems.map((item, index) => ({ text: String(item.text ?? ''), url: urls[index] })),
                     layout: vertical ? 'vertical' : 'horizontal',
-                    separator: vertical ? '' : String(values.separator ?? ''),
+                    separator,
                     emailStyle: compact({
                         ...fontStyleFrom(values),
                         fontSize: parsePx(values.fontSize) ?? 14,
@@ -1204,7 +1218,7 @@ function convertContentBlocksWithoutPhone(
                 },
             ]
         case 'menu':
-            return menuBlocks(values)
+            return menuBlocks(values, unsupported)
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.

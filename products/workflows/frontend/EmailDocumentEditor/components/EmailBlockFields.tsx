@@ -352,6 +352,7 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                         style={style}
                         set={set}
                         defaultPadding={DEFAULT_TEXT_PADDING}
+                        showBackground={false}
                         showBorder={false}
                     />
                 </>

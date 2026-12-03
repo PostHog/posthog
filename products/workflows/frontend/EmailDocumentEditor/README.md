@@ -39,7 +39,7 @@ Saving without editing keeps the stored html, text and design as they were.
 Every email converts, so the old editor can be removed once the flag is on everywhere:
 
 - Display conditions, blocks hidden on phones or desktops, button hover colors and the body's background image convert to the new editor's own settings.
-- A menu becomes the native menu block, with its links, separator and text style. "Use old editor" turns it back into the old editor's menu.
+- A menu becomes the native menu block, with its links, separator and text style. "Use old editor" turns it back into the old editor's menu. A menu the block would send differently, such as one with a link missing its `https://` or item padding that differs on each side, stays as the old editor's html.
 - Text the editor can't hold faithfully, such as right-to-left text, stays as an HTML block.
 - A row it can't rebuild (a video, a table, a row background image, a border on only some sides, a block type it doesn't know) becomes an HTML block holding that row's html from the old editor's export, and the export's styles go into the page CSS.
 - When the rows can't be matched to the export, the whole email becomes one HTML block holding the export, and is sent exactly as before.
