@@ -4,9 +4,17 @@ import path from 'path'
 import { parseJSON } from '~/common/utils/json-parse'
 import { scrubLogFields, scrubLogText } from '~/common/utils/scrub-url-for-logs'
 
-const cases = parseJSON(readFileSync(path.join(__dirname, '../../../../common/log-scrubbing/cases.json'), 'utf8')) as {
+type Cases = {
     text: [string, string][]
     fields: [Record<string, unknown>, Record<string, unknown>][]
+}
+const readCases = (file: string): Cases =>
+    parseJSON(readFileSync(path.join(__dirname, '../../../../common/log-scrubbing', file), 'utf8')) as Cases
+const shared = readCases('cases.json')
+const pendingRust = readCases('cases-pending-rust.json')
+const cases: Cases = {
+    text: [...shared.text, ...pendingRust.text],
+    fields: [...shared.fields, ...pendingRust.fields],
 }
 
 describe('log scrubbing', () => {
