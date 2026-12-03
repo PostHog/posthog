@@ -707,6 +707,30 @@ class TestVercelIntegration(TestCase):
         self.installation.refresh_from_db()
         assert self.installation.config["user_mappings"][claims.user_id] == inactive_user.pk
 
+    def test_sso_continue_explains_an_exclusive_membership_refusal(self) -> None:
+        exclusive_org = Organization.objects.create(name="Exclusive org", enforce_exclusive_membership=True)
+        exclusive_org.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_org.save()
+        member = User.objects.create_user(email="member@example.com", password="member", first_name="Member")
+        member.join(organization=exclusive_org)
+        claims = self._create_user_claims("vercel_exclusive_member")
+        claims.user_email = "member@example.com"
+        claims.user_email_verified = True
+        VercelIntegration.set_cached_claims("exclusive_code", claims, timeout=300)
+        request = RequestFactory().get("/")
+        SessionMiddleware(lambda request: HttpResponse()).process_request(request)
+        request.user = member
+
+        with pytest.raises(exceptions.AuthenticationFailed) as error:
+            VercelIntegration.complete_sso_for_logged_in_user(
+                request, SSOParams(mode="login", code="exclusive_code", state="test_state")
+            )
+
+        assert "Exclusive org" in str(error.value.detail)
+        assert not OrganizationMembership.objects.filter(user=member, organization=self.organization).exists()
+
     @parameterized.expand(
         [
             ("mapped_user_with_a_different_email", "self", "vercel-login@example.com", True, True, True),
