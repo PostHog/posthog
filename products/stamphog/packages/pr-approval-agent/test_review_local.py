@@ -1235,6 +1235,35 @@ _DOCS_MIGRATION = "docs/migrations/0999_add_col.py"
             True,
             id="every-file-proven-by-an-issuer-entry",
         ),
+        # A bot limited to one lane gets nothing from another lane's proof, such as an any-author revert proof.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]),
+            "REFUSED",
+            "every_file_attested",
+            [],
+            False,
+            id="a-proof-from-a-lane-the-bot-is-not-limited-to",
+        ),
+        # Reviewer routing builds its context without admission, and the limit still applies there.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            {**_bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]), "admitted_bot": ""},
+            "REFUSED",
+            None,
+            [],
+            False,
+            id="routing-without-admission-keeps-the-limit",
+        ),
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["site/a.md"], [_site_proof("Site proof", 80, ["site/a.md"])]),
+            None,
+            None,
+            ["Site proof"],
+            True,
+            id="a-proof-from-the-lane-the-bot-is-limited-to",
+        ),
         pytest.param(
             (_RENOVATE,),
             _bot_context(["www/a.md"], [_site_proof("Site unusable", 81, ["www/a.md"])]),
