@@ -1,7 +1,11 @@
-from django.test import SimpleTestCase
+from datetime import UTC, datetime, timedelta
+
+from django.test import SimpleTestCase, TestCase
 
 from parameterized import parameterized
 from prometheus_client import REGISTRY
+
+from posthog.models import Organization, Team
 
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, OwnershipVersion, TaskOptions
@@ -79,4 +83,40 @@ class TestTaskOptions(SimpleTestCase):
         )
 
         self.assertEqual(inherited, run_state)
+        self.assertEqual(_mismatches("task", "options") - before, expected_mismatches)
+
+
+class TestTaskOptionsOfAResumedRun(TestCase):
+    @parameterized.expand(
+        [
+            ("the_newest_run", ("older", "resumed"), 1),
+            ("an_older_run", ("resumed", "newer"), 0),
+            ("the_run_before_a_waiting_warm_run", ("resumed", "warm"), 1),
+        ]
+    )
+    def test_inherited_state_counts_only_the_run_the_options_came_from(
+        self, _name: str, models_in_creation_order: tuple[str, ...], expected_mismatches: int
+    ) -> None:
+        team = Team.objects.create(organization=Organization.objects.create(name="Org"), name="Team")
+        task = Task.objects.create(
+            team=team,
+            title="Task",
+            description="d",
+            origin_product=Task.OriginProduct.USER_CREATED,
+            options=TaskOptions.settings_of({"model": "recorded"}),
+        )
+        runs = {}
+        for minutes, model in enumerate(models_in_creation_order):
+            run = TaskRun.objects.create(
+                task=task, team=team, state={"model": model, "await_user_message": model == "warm"}
+            )
+            TaskRun.objects.filter(pk=run.pk).update(
+                created_at=datetime(2026, 1, 1, 10, tzinfo=UTC) + timedelta(minutes=minutes)
+            )
+            runs[model] = run
+        resumed = runs["resumed"]
+        before = _mismatches("task", "options")
+
+        TaskOptions.inherited_state(task, resumed.state, run_id=resumed.id)
+
         self.assertEqual(_mismatches("task", "options") - before, expected_mismatches)

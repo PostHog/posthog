@@ -10505,7 +10505,7 @@ def warm_task_resume_sandbox(
     if not latest_is_expected_source and not latest_is_expected_warm and not latest_is_released_warm:
         return None
 
-    previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state))
+    previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state, run_id=previous_run.id))
     if previous_state.run_source == RunSource.AGENT or previous_state.model_access.kind == "own-subscription":
         return None
     resolved_runtime_adapter = runtime_adapter or previous_state.runtime_adapter
@@ -10765,7 +10765,7 @@ def run_task(
                     detail="This run belongs to a previous task owner. Start a new run instead.",
                 )
             )
-        previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state))
+        previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state, run_id=previous_run.id))
         if previous_state.run_source == RunSource.AGENT:
             run_source = RunSource.AGENT
         previous_branch = previous_state.pr_base_branch

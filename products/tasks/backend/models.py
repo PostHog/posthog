@@ -1078,6 +1078,9 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     def _settings_source_runs(self) -> "models.QuerySet[TaskRun]":
         return TaskRun.settings_sources().filter(task_id=self.id).order_by("-created_at", "-id")
 
+    def takes_settings_from(self, run_id: uuid.UUID) -> bool:
+        return self._settings_source_runs().values_list("id", flat=True).first() == run_id
+
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
         default preferences when the caller pinned none.

@@ -1,6 +1,6 @@
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from products.tasks.backend.metrics import observe_state_shadow_mismatch
 
@@ -71,12 +71,17 @@ class TaskOptions:
 
     @staticmethod
     def inherited_state(
-        task: "Task", run_state: Mapping[str, Any] | None, *, settings: Collection[str] = tuple(INHERITED_SETTINGS)
+        task: "Task",
+        run_state: Mapping[str, Any] | None,
+        *,
+        run_id: UUID | None = None,
+        settings: Collection[str] = tuple(INHERITED_SETTINGS),
     ) -> dict[str, Any]:
         state = dict(run_state or {})
         if "options" not in task.get_deferred_fields():
             recorded = task.options or {}
             from_run = TaskOptions.settings_of(state)
-            if any(recorded.get(option) != from_run[option] for option in settings):
+            differs = any(recorded.get(option) != from_run[option] for option in settings)
+            if differs and (run_id is None or task.takes_settings_from(run_id)):
                 observe_state_shadow_mismatch(key="options", model="task")
         return state
