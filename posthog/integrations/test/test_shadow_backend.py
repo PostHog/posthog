@@ -82,11 +82,12 @@ class _Clock:
 
 
 class _RecordingBackend:
-    """Sends every call to `backend` and keeps the name of each method that ran."""
+    """Sends every call to `backend` and keeps the name and the positional arguments of each method that ran."""
 
     def __init__(self, backend: StorageBackend) -> None:
         self.backend = backend
         self.calls: list[str] = []
+        self.arguments: list[tuple[Any, ...]] = []
         self.error: Exception | None = None
 
     def __getattr__(self, name: str) -> Any:
@@ -94,6 +95,7 @@ class _RecordingBackend:
 
         def call(*args: Any, **kwargs: Any) -> Any:
             self.calls.append(name)
+            self.arguments.append(args)
             if self.error is not None:
                 raise self.error
             return method(*args, **kwargs)
@@ -737,6 +739,25 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         self.worker.drain()
 
         assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
+
+    @parameterized.expand([("list_across_teams",), ("list_of_named_teams",)])
+    def test_the_replay_names_only_the_enrolled_teams_of_each_kind(self, read: str) -> None:
+        self.team_payloads[(rollout.SHADOW_READ_FLAG, self.other_team.id)] = {"kinds": ["slack"]}
+        for row in (self._row("T1"), self._row("G1", kind="github"), self._row("O1", team=self.other_team)):
+            self._mirror(self.fake, row)
+        teams = (self.team.id, self.other_team.id)
+
+        if read == "list_across_teams":
+            self.backend.list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
+        else:
+            self.backend.list(SLACK_AND_GITHUB, RowFilter(team_ids=teams))
+        self.worker.drain()
+
+        requested = {
+            (frozenset(kind.kind for kind in scope.kinds), row_filter.team_ids)
+            for scope, row_filter in self.shadow.arguments
+        }
+        assert requested == {(frozenset({"slack"}), teams), (frozenset({"github"}), (self.team.id,))}
 
     def test_a_read_refused_by_the_token_bucket_keeps_no_limiter_interval(self) -> None:
         def count(index: int) -> None:

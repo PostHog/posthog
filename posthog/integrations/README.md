@@ -448,7 +448,9 @@ These reads differ from the team reads:
 - The job evaluates both flags for the teams of the pairs, with one `Team` query for each flag on a cold cache (60-second cache). It counts `dual_write_off` once for each kind that the shadow-read flag holds for a team and the dual-write flag does not.
 - The job removes the rows of a pair that is not enrolled on both flags from both sides before the compare. When no pair is left, the job counts nothing.
 - A row only in the service, of a team that is not in the pairs, leaves the compare.
-- The job replays the read with its scope narrowed to the enrolled kinds. It does not narrow the teams: the service still returns the rows of every team that the read names, and the job drops the rows of pairs that are not enrolled.
+- The job replays the read with its scope narrowed to the enrolled kinds. It sends one request for each group of kinds that share the same enrolled teams.
+- `list_across_teams`, and `list`, `exists` and `count` with `team_ids`, name only the enrolled teams of the group in the replay. The service route stays the same.
+- `get_by_external_id` and a `list` of every team keep the teams of the read, because their service routes take no team filter. The job drops the service rows of pairs that are not enrolled.
 - One sample decision covers the whole read. It uses the lowest `sample_percent` of the enrolled teams.
 - `exists` and `count` are shadowed only when the read names its kinds and its teams (`team_ids`), and every (team, kind) pair is enrolled. A read of every team or of every kind is not shadowed.
 - `get_by_external_id` is shadowed only when Django finds the row. A Django not-found names no team, so no flag can gate it.

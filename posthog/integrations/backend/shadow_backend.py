@@ -90,7 +90,8 @@ SHADOW_ATTEMPTS = 1
 ExpectedResult = Expected | NotFound | tuple[Expected, ...] | bool | int
 ObservedResult = Observed | NotFound | tuple[Observed, ...] | bool | int
 # Runs the read again on the shadow backend, with the scope narrowed to the enrolled kinds and, for
-# `get_many`, the ids of the enrolled rows that the primary returned.
+# `get_many`, the ids of the enrolled rows that the primary returned. A read across teams gets the
+# enrolled teams of those kinds instead of row ids.
 Repeat = Callable[[StorageBackend, RowScope, tuple[int, ...]], object]
 
 # Secret keys that `resolve` never returns, so the snapshot does not keep them. Keep in sync with
@@ -342,7 +343,9 @@ class ShadowReadBackend:
             scope,
             limiter_key,
             records,
-            lambda backend, shadow_scope, _ids: backend.list_across_teams(shadow_scope, cross_team_filter),
+            lambda backend, shadow_scope, team_ids: backend.list_across_teams(
+                shadow_scope, dataclasses.replace(cross_team_filter, team_ids=team_ids)
+            ),
             named_team_ids=_named_teams(cross_team_filter),
         )
         return records
@@ -441,6 +444,9 @@ class ShadowReadBackend:
             return (operation, scope, row_filter.team_ids, row_filter.external_id, where, newest_first)
 
         team_ids = row_filter.team_ids
+        if team_ids is not None:
+            # The read names its teams, so the replay can name only the enrolled ones on the same route.
+            repeat = partial(_with_enrolled_teams, operation, row_filter, newest_first)
         self._offer_cross_team(
             operation,
             _service_op_of_query(row_filter),
@@ -726,7 +732,10 @@ class ShadowReadBackend:
         """The same read on the shadow backend, without secrets, or None after a failure that it counted."""
         try:
             with metrics.measure_duration():
-                answer = sample.repeat(self._shadow_secretless(), _narrowed_scope(sample.scope, _kinds(enrolled)), ())
+                answers = [
+                    sample.repeat(self._shadow_secretless(), _narrowed_scope(sample.scope, kinds), team_ids)
+                    for kinds, team_ids in _team_groups(enrolled)
+                ]
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
                 return NOT_FOUND
@@ -743,7 +752,10 @@ class ShadowReadBackend:
                 error_code=getattr(error, "code", None),
             )
             return None
-        return _metadata_observed_result(answer)
+        if len(answers) == 1:
+            return _metadata_observed_result(answers[0])
+        # Only a list read can need more than one group, and its kinds are compared one by one.
+        return _metadata_observed_result([row for answer in answers for row in cast(builtins.list, answer)])
 
 
 _FAILED: Any = object()
@@ -912,6 +924,34 @@ def _teams(pairs: frozenset[_TeamKind]) -> builtins.list[int]:
 
 def _kinds(pairs: frozenset[_TeamKind]) -> frozenset[str]:
     return frozenset(pair.kind for pair in pairs)
+
+
+def _team_groups(pairs: frozenset[_TeamKind]) -> builtins.list[tuple[frozenset[str], tuple[int, ...]]]:
+    """The enrolled pairs as (kinds, teams) groups: each group holds the kinds that share the same enrolled teams."""
+    teams_by_kind: dict[str, set[int]] = {}
+    for pair in pairs:
+        teams_by_kind.setdefault(pair.kind, set()).add(pair.team_id)
+    kinds_by_teams: dict[tuple[int, ...], set[str]] = {}
+    for kind, teams in teams_by_kind.items():
+        kinds_by_teams.setdefault(tuple(sorted(teams)), set()).add(kind)
+    return [(frozenset(kinds), teams) for teams, kinds in sorted(kinds_by_teams.items())]
+
+
+def _with_enrolled_teams(
+    operation: str,
+    row_filter: RowFilter,
+    newest_first: bool,
+    backend: StorageBackend,
+    shadow_scope: RowScope,
+    team_ids: tuple[int, ...],
+) -> object:
+    """The replay of a `list`, `exists` or `count` with `team_ids`, for the enrolled teams only."""
+    narrowed = dataclasses.replace(row_filter, team_ids=team_ids)
+    if operation == "list":
+        return backend.list(shadow_scope, narrowed, newest_first=newest_first)
+    if operation == "exists":
+        return backend.exists(shadow_scope, narrowed)
+    return backend.count(shadow_scope, narrowed)
 
 
 def _holds(kinds: frozenset[str], kind: str) -> bool:
