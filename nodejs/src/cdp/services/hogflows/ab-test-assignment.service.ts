@@ -4,7 +4,7 @@ import { internalFetch } from '~/common/utils/request'
 
 export type ABTestAssignment = { flagKey: string; variant: string | null }
 
-type ExperimentFlag = { flagKey: string; apiToken: string }
+type ExperimentFlag = { flagKey: string; apiToken: string; active: boolean }
 
 /** Asks the flags service which variant of an experiment's flag a person gets. */
 export class ABTestAssignmentService {
@@ -29,6 +29,10 @@ export class ABTestAssignmentService {
         if (!flag) {
             throw new Error(`Experiment ${experimentId} has no feature flag in this project`)
         }
+        // A paused experiment's flag is inactive, so nobody is in the test.
+        if (!flag.active) {
+            return { flagKey: flag.flagKey, variant: null }
+        }
         const response = await internalFetch(`${this.flagsServiceUrl}/flags?v=2`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -48,15 +52,24 @@ export class ABTestAssignmentService {
         if (evaluated ? evaluated.failed : body.errorsWhileComputingFlags) {
             throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
         }
-        // A paused experiment's flag is off, and the answer leaves it out: nobody is in the test.
-        return { flagKey: flag.flagKey, variant: evaluated?.variant ?? null }
+        // An active flag can be missing after a stale cache, a quota limit or an IP block, so retry rather than take control.
+        if (!evaluated) {
+            throw new Error(`Flags service left out ${flag.flagKey}`)
+        }
+        return { flagKey: flag.flagKey, variant: evaluated.variant ?? null }
     }
 
     private async fetchExperimentFlags(keys: string[]): Promise<Record<string, ExperimentFlag | null>> {
         const experimentIds = keys.map((key) => Number(key.split(':')[1]))
-        const { rows } = await this.postgres.query<{ id: number; team_id: number; key: string; api_token: string }>(
+        const { rows } = await this.postgres.query<{
+            id: number
+            team_id: number
+            key: string
+            api_token: string
+            active: boolean
+        }>(
             PostgresUse.COMMON_READ,
-            `SELECT e.id, e.team_id, f.key, t.api_token
+            `SELECT e.id, e.team_id, f.key, f.active, t.api_token
              FROM posthog_experiment e
              JOIN posthog_featureflag f ON f.id = e.feature_flag_id
              JOIN posthog_team t ON t.id = e.team_id
@@ -68,7 +81,7 @@ export class ABTestAssignmentService {
         for (const row of rows) {
             const key = `${row.team_id}:${row.id}`
             if (key in result) {
-                result[key] = { flagKey: row.key, apiToken: row.api_token }
+                result[key] = { flagKey: row.key, apiToken: row.api_token, active: row.active }
             }
         }
         return result
