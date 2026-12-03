@@ -3,6 +3,10 @@ from django.db import models
 
 from posthog.models.utils import UUIDModel, sane_repr
 
+# `ExternalDataDestination.Type.POSTHOG_WAREHOUSE`. The queue does not import warehouse_sources,
+# because warehouse_sources builds on the queue.
+DEFAULT_DESTINATION = "PostHogWarehouse"
+
 
 class SourceBatch(UUIDModel):
     class SyncType(models.TextChoices):
@@ -10,25 +14,6 @@ class SourceBatch(UUIDModel):
         INCREMENTAL = "incremental", "incremental"
         APPEND = "append", "append"
         CDC = "cdc", "cdc"
-
-    class Destination(models.TextChoices):
-        # The values of `ExternalDataDestination.Type` and `BatchExportDestinationType`, spelled out
-        # so the queue does not import either product. A warehouse S3 destination stores `S3`, and a
-        # batch export S3 destination stores `AwsS3` or `S3Compatible`, so all three stay.
-        POSTHOG_WAREHOUSE = "PostHogWarehouse", "PostHogWarehouse"
-        REDSHIFT = "Redshift", "Redshift"
-        SNOWFLAKE = "Snowflake", "Snowflake"
-        BIGQUERY = "BigQuery", "BigQuery"
-        POSTGRES = "Postgres", "Postgres"
-        DATABRICKS = "Databricks", "Databricks"
-        AZURE_BLOB = "AzureBlob", "AzureBlob"
-        S3 = "S3", "S3"
-        AWS_S3 = "AwsS3", "AwsS3"
-        S3_COMPATIBLE = "S3Compatible", "S3Compatible"
-        WORKFLOWS = "Workflows", "Workflows"
-        HTTP = "HTTP", "HTTP"
-        NOOP = "NoOp", "NoOp"
-        FILE_DOWNLOAD = "FileDownload", "FileDownload"
 
     class LatestState(models.TextChoices):
         # 'pending' means "no status row yet" — deliberately distinct from
@@ -79,14 +64,14 @@ class SourceBatch(UUIDModel):
         help_text="ExternalDataDestination ids this batch is delivered to. Empty means the PostHog warehouse only.",
     )
 
+    # No choices: `ExternalDataDestination.Type` owns the values, and the queue only routes on them.
     # db_default matters for the same reason as on destination_ids: the raw-SQL batch inserts
     # do not list this column, so without a Postgres-level default they would violate NOT NULL.
     destination = models.CharField(
         max_length=32,
-        choices=Destination.choices,
-        default=Destination.POSTHOG_WAREHOUSE,
-        db_default=Destination.POSTHOG_WAREHOUSE,
-        help_text="Destination type this row is loaded into.",
+        default=DEFAULT_DESTINATION,
+        db_default=DEFAULT_DESTINATION,
+        help_text="ExternalDataDestination.Type this row is loaded into.",
     )
 
     # Denormalized mirror of the latest sourcebatchstatus row, maintained by the
