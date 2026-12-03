@@ -133,8 +133,20 @@ describe('previous provider pick on the ready step', () => {
             ])
         )
 
+        const releaseRefresh = backend.hold('import_providers')
         await pick('Bring your suppressions and contacts from Resend')
         expect(await app.rtl.screen.findByText('Import from Resend')).toBeInTheDocument()
+
+        app.rtl.fireEvent.click(app.rtl.screen.getByLabelText('close'))
+        await pick('Postmark')
+        await pick('Resend')
+        releaseRefresh()
+        await app.rtl.waitFor(() =>
+            expect(picksSent().slice(4)).toEqual([
+                { provider: 'Postmark', surface: 'email_domain_ready', import_offered: true },
+                { provider: 'Resend', surface: 'email_domain_ready', import_offered: true },
+            ])
+        )
     })
 
     it('waits for the import list before recording a pick made while it loads', async () => {
@@ -164,6 +176,19 @@ describe('previous provider pick on the ready step', () => {
 
         await pick('Resend')
         app.rtl.cleanup()
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
+        )
+    })
+
+    it('records a pick made while the import list loads when the list fails', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
+        backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
+        const releaseProviders = backend.hold('import_providers')
+        await openReadyStep()
+
+        await pick('Resend')
+        releaseProviders()
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
         )

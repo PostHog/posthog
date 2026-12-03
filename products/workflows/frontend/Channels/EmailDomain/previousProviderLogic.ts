@@ -169,7 +169,8 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
         }
         return {
             pickProvider: ({ provider }) => {
-                if (props.offersImport && values.importProvidersLoading) {
+                // A reload keeps the earlier list on screen, so only the first load holds picks back.
+                if (props.offersImport && values.importProvidersLoading && values.importProviders === null) {
                     cache.picksMadeWhileLoading = [...(cache.picksMadeWhileLoading ?? []), provider]
                     return
                 }
