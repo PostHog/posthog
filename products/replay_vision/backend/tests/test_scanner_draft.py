@@ -401,6 +401,10 @@ class TestGenerate:
         assert "Pick it whenever you set filter_experiment" in legacy
         assert "Pick it whenever you set filter_experiment" not in scoped
         assert "does not change which type you pick" in scoped
+        # The filter's own rule has to move with the type paragraph, or the scoped prompt tells the
+        # model both that the filter picks the type and that it does not.
+        assert "Setting it means scanner_type is" in legacy
+        assert "Setting it means scanner_type is" not in scoped
 
     @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
     def test_a_thinking_budget_reaches_the_model_config(self, mock_client_cls):

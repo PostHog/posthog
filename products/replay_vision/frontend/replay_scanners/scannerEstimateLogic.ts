@@ -297,7 +297,12 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
                 const watchesExperiment = scanner.scanner_type === 'experiment' || !!scanner.scope
                 const context = values.experimentContext
                 const waitsForLaunch = context?.experiment.id === scope?.experimentId && !context?.experiment.start_date
-                if (watchesExperiment && (!scope || waitsForLaunch)) {
+                // Flag off, the mirror writes a scope onto legacy-targeted scanners too, so reading
+                // it here would blank the estimate for a scanner that used to get one.
+                const holdsForExperiment = scannerScopeEnabled()
+                    ? watchesExperiment
+                    : scanner.scanner_type === 'experiment'
+                if (holdsForExperiment && (!scope || waitsForLaunch)) {
                     // No population to count yet: without an experiment the preview would count
                     // every session, and a draft has no exposed sessions.
                     actions.loadScannerEstimateFailure(null)

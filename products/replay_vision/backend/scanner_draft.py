@@ -752,8 +752,7 @@ Pick the single type that best fits the goal, then draft the scanner:
   limits the scan to the people that experiment exposed, which no page or event filter can
   express: a page filter scans everyone who visited the page, so the control group's sessions land
   in the results too and the observations describe the old experience and the new one at once.
-  Copy the name exactly; anything not in the list is discarded. Setting it means scanner_type is
-  experiment.
+  Copy the name exactly; anything not in the list is discarded.{experiment_type_rule}
   - filter_experiment_variant: the variant whose experience the goal is about, copied exactly from
     that experiment's variants. A goal about the new thing means the variant that has it, not
     control. Leave empty only when the goal compares the variants or names none.
@@ -807,8 +806,16 @@ _EXPERIMENT_BRIEF = """  - watching an experiment (filter_experiment set): the s
     change lives on and what to watch for on it. Do not restate the experiment or ask the scanner to
     name a variant. This rides on top of the chosen type's rule above; it does not replace it."""
 
+# The retired type is what scoped the scan, so flag off the filter still decides the type. Flag on a
+# scope carries the experiment, and saying otherwise would contradict the type rule above it.
+_EXPERIMENT_TYPE_RULE_LEGACY = """ Setting it means scanner_type is
+  experiment."""
+
+_EXPERIMENT_TYPE_RULE_SCOPED = ""
+
 _SYSTEM_PROMPT_LEGACY = _SYSTEM_PROMPT_TEMPLATE.format(
     experiment_type=_EXPERIMENT_TYPE_LEGACY,
+    experiment_type_rule=_EXPERIMENT_TYPE_RULE_LEGACY,
     experiment_brief="""  - experiment: the scanner already knows the experiment's name, hypothesis and variants, and must never
     be told which variant a session got. Say which surface the change lives on, what to watch for on it
     (the moments that show whether the change helps or hurts the goal), and what to leave out. Do not
@@ -817,6 +824,7 @@ _SYSTEM_PROMPT_LEGACY = _SYSTEM_PROMPT_TEMPLATE.format(
 
 _SYSTEM_PROMPT_SCOPED = _SYSTEM_PROMPT_TEMPLATE.format(
     experiment_type=_EXPERIMENT_TYPE_SCOPED,
+    experiment_type_rule=_EXPERIMENT_TYPE_RULE_SCOPED,
     experiment_brief=_EXPERIMENT_BRIEF,
 )
 
