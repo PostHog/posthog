@@ -2,7 +2,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import quote, urlparse
 from uuid import UUID
@@ -104,6 +104,8 @@ CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale"]
 MAX_LISTED_UNSUPPORTED_LINES = 50
 MAX_LISTED_LINE_CHARACTERS = 300
 MAX_LISTED_COMPANION_FLAGS = 50
+STALE_AFTER = timedelta(days=7)
+HERO_IMAGE_URL = "https://raw.githubusercontent.com/PostHog/pr-assets/00b66e36022a4466c051b5736984156d9d765998/2026/12/97642af0-0125-4c19-b749-2be3298ff0c4.png"
 
 
 def link_back_block(source_urls: list[str]) -> str:
@@ -132,10 +134,21 @@ class DraftFlags:
 
 
 def pull_request_body(request: DocsRequest, flags: DraftFlags) -> str:
+    return "\n\n".join([*introduction(request), *flag_sections(flags), link_back_block([request.source_url])])
+
+
+def introduction(request: DocsRequest) -> list[str]:
     requester = f" for {request.requested_by}" if request.requested_by else ""
-    return "\n\n".join(
-        [f"The knowledge writer opened this{requester}.", *flag_sections(flags), link_back_block([request.source_url])]
-    )
+    return [
+        f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">',
+        "## 🦔 Don't forget about me!",
+        f"Knowledge Writer read the merged code linked below and drafted this docs update{requester}. "
+        "Your mission, should you choose to accept it:",
+        "1. Check that the docs match what the code does.\n2. Fix anything it got wrong.\n3. Approve and merge.",
+        "Knowledge Writer never merges its own pull requests, so nothing ships until someone merges this one, "
+        f"and it closes itself after {STALE_AFTER.days} days without an approval.",
+        "*Docs don't ship themselves. Well... actually.* ✨",
+    ]
 
 
 def listed_companion_flags(flags: DraftFlags) -> tuple[str, ...]:

@@ -1202,6 +1202,12 @@ export const ExternalDataSourcesConnectLinkRetrieveQueryParams = () => zod.objec
         .describe(
             "Optional warehouse migration item. The connect page then shows the item's non-secret settings from the vendor, so the user only enters the secret."
         ),
+    return_to: zod
+        .enum(['index'])
+        .optional()
+        .describe(
+            "Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id."
+        ),
     source_type: zod
         .string()
         .describe("The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot')."),

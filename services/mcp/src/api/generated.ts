@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -418,7 +418,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +659,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +802,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +871,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +944,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +962,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +973,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +996,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1125,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -18319,6 +18319,17 @@ export namespace Schemas {
       files: AttachmentUploadSlot[];
     }
 
+    /**
+     * How many evaluations in the scope need attention, before the attention filter applies.
+     */
+    export interface AttentionCounts {
+      /** Evaluations with at least one attention reason. */
+      needsAttention: number;
+      errored: number;
+      silent: number;
+      worse: number;
+    }
+
     export interface Author {
       /** Login handle of the pull request author. */
       handle: string;
@@ -30898,7 +30909,6 @@ export namespace Schemas {
     /**
      * * `trace` - trace
      * * `generation` - generation
-     * * `evaluation` - evaluation
      */
     export type ClusteringAnalysisLevelEnum = typeof ClusteringAnalysisLevelEnum[keyof typeof ClusteringAnalysisLevelEnum];
 
@@ -30906,7 +30916,6 @@ export namespace Schemas {
     export const ClusteringAnalysisLevelEnum = {
       Trace: 'trace',
       Generation: 'generation',
-      Evaluation: 'evaluation',
     } as const;
 
     export type ClusteringConfigEventFiltersItem = { [key: string]: unknown };
@@ -35247,6 +35256,11 @@ export namespace Schemas {
       cpu_cores?: number;
       /** Memory in GB allocated to the sandbox. */
       memory_gb?: number;
+    }
+
+    export interface CreateFeatureFlagReplicationLink {
+      /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+      target_project_id: number;
     }
 
     /**
@@ -51379,7 +51393,7 @@ export namespace Schemas {
     }
 
     /**
-     * Null when the evaluation has no passing rule, or the run was not graded by it.
+     * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
      */
     export type EvaluationRunOutcome = typeof EvaluationRunOutcome[keyof typeof EvaluationRunOutcome] | null;
 
@@ -51387,17 +51401,24 @@ export namespace Schemas {
     export const EvaluationRunOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export interface EvaluationRun {
       timestamp: string;
-      /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+      /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
       outcome: EvaluationRunOutcome;
       /** The evaluator's reasoning, cut to about 1,000 characters. */
       reasoning: string | null;
       /** The generation the run graded. Null for trace and session runs. */
       targetEventId: string | null;
       traceId: string | null;
+      /** The score a numeric run gave. Null for other runs. */
+      score: number | null;
+      /** The category keys a categorical run chose. Empty for other runs. */
+      categories: string[];
+      /** The label a sentiment run gave. Null for other runs. */
+      sentiment: string | null;
     }
 
     export interface EvaluationRunEvaluation {
@@ -51765,10 +51786,12 @@ export namespace Schemas {
       interval: EvaluationsOverviewIntervalEnum;
       /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
       buckets: string[];
+      /** The evaluations in the scope, only those that match the attention filter when one is set. */
       evaluations: EvaluationResult[];
-      /** Totals over every evaluation's results in the period, paused ones included. */
+      /** Totals over the listed evaluations' results in the period, paused ones included. */
       totals: OverviewTotals;
       passRateOverview: PassRateOverview;
+      attentionCounts: AttentionCounts;
     }
 
     export interface EventDefinitionBasic {
@@ -58981,6 +59004,24 @@ export namespace Schemas {
       bucketing_identifier?: BucketingIdentifierEnum | null;
     }
 
+    export interface ReplicationLinkProject {
+      /** ID of the project. */
+      id: number;
+      /** Name of the project. */
+      name: string;
+    }
+
+    export interface FeatureFlagReplicationLink {
+      /** ID of the link. */
+      readonly id: number;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
+      /** When the projects were linked. */
+      readonly created_at: string;
+    }
+
     /**
      * * `remote_evaluation` - remote_evaluation
      * * `local_evaluation` - local_evaluation
@@ -62846,15 +62887,6 @@ export namespace Schemas {
        * * `struggle` - Struggle
        * * `revenue` - Revenue */
       highlight_category?: HighlightFeedCategoryEnum;
-      /**
-         * Deprecated: use `highlight_category`, which carries the same value.
-       *
-       * * `failure` - Failure
-       * * `struggle` - Struggle
-       * * `revenue` - Revenue
-         * @deprecated
-         */
-      watch_category?: HighlightFeedCategoryEnum;
       /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
          * @nullable
@@ -122550,6 +122582,11 @@ export namespace Schemas {
       readonly spend_in_window_usd: number | null;
       /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
       readonly spend_limit_reached: boolean;
+      /**
+         * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_limit_resumes_at: string | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -129506,6 +129543,8 @@ export namespace Schemas {
       auth_method: AuthMethodEnum;
       /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
       connect_url: string;
+      /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+      index_url: string;
       /** Next steps for the agent to relay to the user. */
       instructions: string;
     }
@@ -153191,10 +153230,11 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome;
@@ -153210,6 +153250,7 @@ export namespace Schemas {
     export const EvaluationsRunsRetrieveOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export type EvaluationsScoreDistributionRetrieveParams = {
@@ -153231,6 +153272,16 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention;
+    /**
      * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
      * @minLength 1
      */
@@ -153249,6 +153300,16 @@ export namespace Schemas {
      */
     refresh?: boolean;
     };
+
+    export type EvaluationsOverviewRetrieveAttention = typeof EvaluationsOverviewRetrieveAttention[keyof typeof EvaluationsOverviewRetrieveAttention];
+
+
+    export const EvaluationsOverviewRetrieveAttention = {
+      Any: 'any',
+      Errored: 'errored',
+      Silent: 'silent',
+      Worse: 'worse',
+    } as const;
 
     export type EventDefinitionsListParams = {
     /**
@@ -153982,10 +154043,21 @@ export namespace Schemas {
      */
     migration_item_id?: string;
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo;
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string;
     };
+
+    export type ExternalDataSourcesConnectLinkRetrieveReturnTo = typeof ExternalDataSourcesConnectLinkRetrieveReturnTo[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo];
+
+
+    export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+      Index: 'index',
+    } as const;
 
     export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**
@@ -162583,14 +162655,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionObservationsThumbnailRetrieveParams = {
@@ -162875,14 +162939,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsRetrieveParams = {
@@ -162962,14 +163018,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsSignalReportsListParams = {
@@ -163049,14 +163097,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsThumbnailRetrieveParams = {
@@ -163160,14 +163200,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersHighlightFeedRetrieveParams = {

@@ -2043,6 +2043,8 @@ export interface SourceConnectLinkApi {
     auth_method: AuthMethodEnumApi
     /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
     connect_url: string
+    /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+    index_url: string
     /** Next steps for the agent to relay to the user. */
     instructions: string
 }
@@ -3424,10 +3426,21 @@ export type ExternalDataSourcesConnectLinkRetrieveParams = {
      */
     migration_item_id?: string
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string
 }
+
+export type ExternalDataSourcesConnectLinkRetrieveReturnTo =
+    (typeof ExternalDataSourcesConnectLinkRetrieveReturnTo)[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo]
+
+export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+    Index: 'index',
+} as const
 
 export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**

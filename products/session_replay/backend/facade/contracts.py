@@ -273,3 +273,15 @@ class BuildRasterizationResult(BaseModel, frozen=True):
         if (self.activity_input is None) == (self.cached_output is None):
             raise ValueError("Exactly one of activity_input/cached_output must be set")
         return self
+
+
+@frozen(kw_only=False, slots=False)
+class RecordingBlock:
+    key: str
+    start_byte: int
+    end_byte: int
+    start_timestamp: str
+    end_timestamp: str
+    # recording-api's opaque name for the block, which the player can fetch directly. None for a recording from
+    # before encryption.
+    ref: str | None = None

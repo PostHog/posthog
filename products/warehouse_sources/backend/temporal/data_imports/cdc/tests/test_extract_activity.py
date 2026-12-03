@@ -33,6 +33,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.activities imp
     cleanup_orphan_slots_activity,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_SEQ_PROVENANCE,
@@ -168,7 +169,7 @@ def _stub_app_db_writes():
 
 
 @contextmanager
-def _capture_harness(source, schemas, events=()) -> Iterator[SimpleNamespace]:
+def _capture_harness(source, schemas, events=(), *, writes_change_positions: bool = False) -> Iterator[SimpleNamespace]:
     reader = MagicMock(last_commit_position=None)
     reader.read_changes.return_value = iter(events)
     reader.truncated_tables = []
@@ -185,6 +186,7 @@ def _capture_harness(source, schemas, events=()) -> Iterator[SimpleNamespace]:
         patch(f"{_ACTIVITIES}.CDCBufferWriter") as MockBufferWriter,
         patch(f"{_ACTIVITIES}.purge_buffer_prefix") as purge,
         patch(f"{_ACTIVITIES}.activity") as mock_activity,
+        patch(f"{_ACTIVITIES}.is_source_flag_enabled", return_value=writes_change_positions),
         # The reset and failure paths call Temporal and Celery, which these tests must not reach.
         patch("products.data_warehouse.backend.facade.api.unpause_external_data_schedule"),
         patch("products.data_warehouse.backend.facade.api.pause_cdc_extraction_schedule"),
@@ -2143,6 +2145,28 @@ class TestBufferedIngressCapture:
         key_change_columns = capture.reader.set_key_change_columns.call_args.args[0]
         assert key_change_columns.get("public.users") == (primary_key if qualifies else None)
         assert set(buffered.column(CDC_SEQ_COLUMN).to_pylist()) == {0x200}
+
+    def test_each_change_keeps_its_own_position_through_capture(self) -> None:
+        # Column projection and the key-change split rebuild the event, and must carry the position across.
+        source = _make_source()
+        schema = _make_schema("users", cdc_mode="streaming", source=source)
+        schema.sync_type_config["primary_key_columns"] = ["id"]
+        schema.enabled_columns = ["id"]
+        insert = _make_event(op="I", position="0/300", columns={"id": 1, "name": "A"})
+        update = _make_event(op="U", position="0/300", columns={"id": 2, "name": "B"}, previous_values={"id": 1})
+        events = [
+            dataclasses.replace(insert, change_position_serialized="0/2F0"),
+            dataclasses.replace(update, change_position_serialized="0/2F8"),
+        ]
+
+        with _capture_harness(source, [schema], events, writes_change_positions=True) as capture:
+            capture.reader.get_enforced_unique_keys.return_value = {"users": [frozenset({"id"})]}
+            capture.extract()
+
+        buffered = capture.buffer.write_batch.call_args.kwargs["table"]
+        rows = zip(*(buffered.column(name).to_pylist() for name in (CDC_OP_COLUMN, "id", CDC_CHANGE_SEQ_COLUMN)))
+        assert list(rows) == [("I", 1, 0x2F0), ("D", 1, 0x2F8), ("I", 2, 0x2F8)]
+        assert "name" not in buffered.column_names
 
     def test_wal_events_reach_the_schema_they_belong_to(self):
         # WAL events are always schema-qualified, but a schema's `name` may be stored bare. An exact

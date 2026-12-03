@@ -11,9 +11,9 @@ applies:
 3. Superseded: the flag changed again in a way that moves people, and still gives somebody a value that it didn't give
    before the edit. When that edit raises exposure too, the next window watches it. Otherwise, such as after a partial
    revert, the next window watches what is left of this edit, so that the people who keep the new value stay watched.
-   Either way it keeps the baseline of this window, and counts the exposure and the errors, in total and by hour, from
-   the edit of this window on. So the errors of an earlier rollout step stay out of the baseline of the next step, and
-   each tick computes the score again from those counts.
+   Either way the next window keeps the config before the edit of this window, and counts the exposure and the errors,
+   in total and by hour, from its own edit on. So the errors of an earlier rollout step stay out of the counts of the
+   next step, and each tick computes the score again from those counts.
 4. Expired: `max_duration` passed since the edit.
 5. A suspicious window waits for the verdict of the judgment, and asks for the judgment again on each tick.
 6. No reach: nobody is exposed `no_reach_after` the edit. This check and check 8 need the counts by last value, so

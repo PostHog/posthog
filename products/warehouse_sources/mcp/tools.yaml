@@ -31,7 +31,11 @@ tools:
             source id and {"payload": {"credential_id": "<uuid>"}}. Stored credentials are single-use, expire after 24
             hours, and are only visible to the PostHog user who entered them — the page must be filled by the same user
             this session authenticates as. Never ask the user to paste raw database passwords, API keys, or OAuth tokens
-            into the chat.
+            into the chat. The response also carries index_url, the connect page without a source picked: it lists the
+            sources PostHog found in the project's code and lets the user connect several in a row, so share it when
+            there are several to connect.
+        exclude_params:
+            - return_to
         param_overrides:
             source_type:
                 input_schema: ExternalDataSourceTypeSchema
