@@ -143,7 +143,7 @@ def resolve_in_session_exposure_semantics(*, team_id: int, experiment_id: int) -
     """
     experiment = (
         Experiment.objects.for_team(team_id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(id=experiment_id)
         .select_related("team", "feature_flag")
         .first()

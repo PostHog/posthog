@@ -49,10 +49,10 @@ export interface messagingSurfaceArrivalLogicActions {
     }
     showScene: (
         sceneId: Scene,
-        tab: string | null
+        tab: string
     ) => {
         sceneId: Scene
-        tab: string | null
+        tab: string
     }
 }
 
@@ -67,7 +67,7 @@ export const messagingSurfaceArrivalLogic = kea<messagingSurfaceArrivalLogicType
         values: [featureFlagLogic, ['featureFlags']],
     })),
     actions({
-        showScene: (sceneId: Scene, tab: string | null) => ({ sceneId, tab }),
+        showScene: (sceneId: Scene, tab: string) => ({ sceneId, tab }),
         enterSurface: (surface: MessagingSurface | null) => ({ surface }),
     }),
     reducers({
@@ -84,7 +84,7 @@ export const messagingSurfaceArrivalLogic = kea<messagingSurfaceArrivalLogicType
             if (loadingScene && loadingScene !== sceneId) {
                 return
             }
-            const surface = tab === null ? null : legacyMessagingSurface(sceneId, tab)
+            const surface = legacyMessagingSurface(sceneId, tab)
             if (surface === values.currentSurface) {
                 return
             }

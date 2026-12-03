@@ -4076,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -9381,11 +9381,13 @@ dependencies = [
 name = "personhog-replica"
 version = "0.1.0"
 dependencies = [
+ "assignment-coordination",
  "async-trait",
  "axum 0.7.9",
  "chrono",
  "common-alloc",
  "common-database",
+ "common-kafka",
  "common-metrics",
  "envconfig",
  "futures",
@@ -9394,6 +9396,8 @@ dependencies = [
  "metrics-exporter-prometheus",
  "metrics-util",
  "personhog-common",
+ "personhog-coordination",
+ "personhog-leader",
  "personhog-proto",
  "rand 0.8.8",
  "rstest",
@@ -9401,6 +9405,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tonic 0.12.3",
  "tracing",
  "tracing-subscriber",
@@ -9947,9 +9952,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.9.1"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b078a3d6c3657c47f714ac0513bb46a3ab07349bb0e62a5c46aeeecf5203093e"
+checksum = "dab11e606824efe2e9c571ddf5575f6221fae5e18e687e3fd1cc41161f210360"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",

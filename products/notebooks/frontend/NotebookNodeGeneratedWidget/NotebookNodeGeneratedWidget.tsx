@@ -26,17 +26,19 @@ import { NotebookWidgetBetaNotice } from './NotebookWidgetBetaNotice'
 import { notebookWidgetDashboardLogic } from './notebookWidgetDashboardLogic'
 import { NotebookWidgetDashboardModal } from './NotebookWidgetDashboardModal'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
+import { NotebookWidgetInputFrame } from './NotebookWidgetInputFrame'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
 import { NotebookWidgetTrustControls } from './NotebookWidgetTrustControls'
 import { getNotebookWidgetTrust, notebookWidgetTrustLogic } from './notebookWidgetTrustLogic'
-import { WidgetArtifactFrame } from './WidgetArtifactFrame'
 import { WidgetFrameSessionContext } from './widgetFrameSession'
 import { DEFAULT_WIDGET_MODEL, WIDGET_MODEL_OPTIONS, isWidgetModel, type WidgetModel } from './widgetModels'
+import { useLiveWidgetControls } from './widgetNotebookControls'
 
 export type NotebookNodeGeneratedWidgetAttributes = {
     id?: string
     version?: string
     inputs?: Record<string, { source: string; hog?: string }>
+    variableControls?: string[]
     prompt?: string
     model?: WidgetModel
 }
@@ -97,6 +99,7 @@ function ExpandedWidget({
         getContent: () => notebookLogic.values.content ?? null,
     }
     const logic = notebookNodeGeneratedWidgetLogic(logicProps)
+    const controlProps = useLiveWidgetControls(notebookLogic, logic, attributes.variableControls, isEditable)
     const trustLogic = useMountedLogic(notebookWidgetTrustLogic)
     const { sessionBuildHashes, trustByUser } = useValues(trustLogic)
     const {
@@ -107,6 +110,7 @@ function ExpandedWidget({
         dataRefreshInFlight,
         elapsedSeconds,
         frameRevision,
+        updatedFrames,
         generationError,
         generationRequestLoading,
         isWorking,
@@ -230,13 +234,28 @@ function ExpandedWidget({
     }
 
     const initialPrompt = prompt.trim()
+    const inputNames = controlProps.inputs?.map(({ name }) => name).sort() ?? []
+    const inputScope = inputNames.length
+        ? JSON.stringify([
+              currentTeamId,
+              notebookShortId,
+              attributes.nodeId,
+              inputNames,
+              [...activeFrameNames].sort().map((name) => {
+                  const binding = status?.input_bindings[name]
+                  return [name, binding?.source ?? name, binding?.hog ?? '']
+              }),
+          ])
+        : undefined
     const widgetTrust = getNotebookWidgetTrust({
         trustByUser,
         sessionBuildHashes,
         userId: user?.id ?? null,
         buildHash: selectedBuildHash,
+        inputScope,
     })
-    const cleanReviewHasNoDataAccess = selectedSecurityReview?.severity === 'none' && activeFrameNames.length === 0
+    const cleanReviewHasNoDataAccess =
+        selectedSecurityReview?.severity === 'none' && activeFrameNames.length === 0 && !inputNames.length
     const requiresVerification = !widgetTrust.buildTrusted && !cleanReviewHasNoDataAccess
     const trustControls = (variant: 'gate' | 'toolbar'): JSX.Element => (
         <NotebookWidgetTrustControls
@@ -244,9 +263,10 @@ function ExpandedWidget({
             isEditable={isEditable}
             securityReview={selectedSecurityReview}
             variant={variant}
+            inputNames={inputNames}
             onRun={() => {
                 if (selectedBuildHash) {
-                    trustBuild(user?.id ?? null, selectedBuildHash)
+                    trustBuild(user?.id ?? null, selectedBuildHash, inputScope)
                 }
             }}
             onViewSource={openSourceModal}
@@ -348,11 +368,13 @@ function ExpandedWidget({
                                 Loading widget…
                             </div>
                         ) : null}
-                        <WidgetArtifactFrame
-                            key={`${selectedVersionId}-${selectedBuildHash}-${frameRevision}-${frameSession.revision}`}
+                        <NotebookWidgetInputFrame
+                            key={`${selectedVersionId}-${selectedBuildHash}-${inputScope ?? ''}-${frameRevision}-${frameSession.revision}`}
                             artifactUrl={selectedArtifactUrl}
                             title="Widget"
                             allowedFrames={activeFrameNames}
+                            frameUpdates={updatedFrames}
+                            {...controlProps}
                             onReadFrame={async (name, offset, limit, runId, signal) => {
                                 const frame = await frameSession.read(
                                     name,
@@ -581,6 +603,7 @@ export const NotebookNodeGeneratedWidget = createPostHogWidgetNode<NotebookNodeG
         id: {},
         version: {},
         inputs: {},
+        variableControls: {},
         prompt: { default: '' },
         model: { default: DEFAULT_WIDGET_MODEL },
     },

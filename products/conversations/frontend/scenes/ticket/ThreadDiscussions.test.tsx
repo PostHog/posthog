@@ -28,6 +28,7 @@ function comment(overrides: Partial<CommentType> = {}): CommentType {
         item_context: null,
         created_at: '2026-01-01T00:00:00Z',
         created_by: {
+            type: 'human',
             id: 1,
             uuid: 'user-1',
             distinct_id: 'user-1',
@@ -86,6 +87,7 @@ describe('ThreadDiscussions', () => {
                             channel_id: 'C123',
                             channel_name: 'support-eng',
                             url: 'https://slack.com/archives/C123/p1',
+                            can_unlink: false,
                         },
                     }),
                 })}

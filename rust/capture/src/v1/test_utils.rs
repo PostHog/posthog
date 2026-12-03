@@ -112,6 +112,7 @@ pub fn wrapped_event(event_name: &str, distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -137,6 +138,7 @@ pub fn malformed_wrapped_event() -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -213,6 +215,7 @@ pub fn realistic_pageview(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -252,6 +255,7 @@ pub fn realistic_identify(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -291,6 +295,7 @@ pub fn realistic_custom(distinct_id: &str, event_name: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -595,6 +600,7 @@ pub struct TestStateBuilder {
     ai_byte_rate_limiter: Option<Arc<GlobalRateLimiter>>,
     mock_producer: Option<MockKafkaProducer>,
     ai_gateway_signing_secret: Option<String>,
+    gateway_provenance_in_options: bool,
     ingestion_warning_emitter: Option<Arc<dyn common_ingestion_warnings::WarningEmitter>>,
     capture_mode: CaptureMode,
     ai_max_event_bytes: AiEventSizeCaps,
@@ -620,6 +626,7 @@ impl TestStateBuilder {
             ai_byte_rate_limiter: None,
             mock_producer: None,
             ai_gateway_signing_secret: None,
+            gateway_provenance_in_options: false,
             ingestion_warning_emitter: None,
             capture_mode: CaptureMode::Events,
             ai_max_event_bytes: AiEventSizeCaps::from(0),
@@ -645,6 +652,11 @@ impl TestStateBuilder {
     /// Set the AI-gateway HMAC signing secret used by provenance verification.
     pub fn with_ai_gateway_signing_secret(mut self, secret: impl Into<String>) -> Self {
         self.ai_gateway_signing_secret = Some(secret.into());
+        self
+    }
+
+    pub fn with_gateway_provenance_in_options(mut self) -> Self {
+        self.gateway_provenance_in_options = true;
         self
     }
 
@@ -833,6 +845,7 @@ impl TestStateBuilder {
             replay_overflow_limiter: None,
             capture_v1_scatter_gather_min_batch: 8,
             ai_gateway_signing_secret: self.ai_gateway_signing_secret,
+            capture_v1_gateway_provenance_in_options: self.gateway_provenance_in_options,
             ingestion_warning_emitter: self.ingestion_warning_emitter,
             capture_mode: self.capture_mode,
         };

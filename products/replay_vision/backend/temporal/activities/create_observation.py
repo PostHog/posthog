@@ -28,6 +28,10 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
+from products.replay_vision.backend.models.replay_vision_admission_budget import (
+    copy_scanner_admission_budget,
+    write_scanner_admission_budget,
+)
 from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
 from products.replay_vision.backend.quota import (
     BillingPeriod,
@@ -143,15 +147,16 @@ def _try_cached_admission(scanner_pk: UUID, cost: int, period: BillingPeriod) ->
     out, or the cap was lifted; the locked refresh resolves which.
     """
     fresh_after = timezone.now() - ADMISSION_BUDGET_TTL
-    return bool(
-        ReplayScanner.all_origins.filter(
-            pk=scanner_pk,
-            credit_limit__isnull=False,
-            admission_budget_period_start=period.start,
-            admission_budget_refreshed_at__gte=fresh_after,
-            credit_limit__gte=F("admission_budget_used") + F("admission_credits_since_refresh") + cost,
-        ).update(admission_credits_since_refresh=F("admission_credits_since_refresh") + cost)
-    )
+    admitted = ReplayScanner.all_origins.filter(
+        pk=scanner_pk,
+        credit_limit__isnull=False,
+        admission_budget_period_start=period.start,
+        admission_budget_refreshed_at__gte=fresh_after,
+        credit_limit__gte=F("admission_budget_used") + F("admission_credits_since_refresh") + cost,
+    ).update(admission_credits_since_refresh=F("admission_credits_since_refresh") + cost)
+    if admitted:
+        copy_scanner_admission_budget(scanner_pk)
+    return bool(admitted)
 
 
 def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) -> ScannerBudget | None:
@@ -181,14 +186,25 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     # The org admission enforces a free-only ceiling, so this cache holds the scanner's own spend only.
     budget = compute_scanner_budget(scanner, period, include_free_credits=False)
     admitted = not budget.would_exceed(cost)
+    refreshed_at = timezone.now()
+    # The reset supersedes every earlier increment: a fast-path admission holds its row lock to
+    # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
+    # out against it — no admission can be uncommitted here with its increment surviving.
+    credits_since_refresh = cost if admitted else 0
     ReplayScanner.all_origins.filter(pk=scanner.pk).update(
         admission_budget_used=budget.credits_used,
-        admission_budget_refreshed_at=timezone.now(),
+        admission_budget_refreshed_at=refreshed_at,
         admission_budget_period_start=period.start,
-        # The reset supersedes every earlier increment: a fast-path admission holds its row lock to
-        # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
-        # out against it — no admission can be uncommitted here with its increment surviving.
-        admission_credits_since_refresh=cost if admitted else 0,
+        admission_credits_since_refresh=credits_since_refresh,
+    )
+    write_scanner_admission_budget(
+        scanner_id=scanner.pk,
+        organization_id=scanner.team.organization_id,
+        credit_limit=locked.credit_limit,
+        period_start=period.start,
+        credits_used=budget.credits_used,
+        credits_since_refresh=credits_since_refresh,
+        refreshed_at=refreshed_at,
     )
     return None if admitted else budget
 
