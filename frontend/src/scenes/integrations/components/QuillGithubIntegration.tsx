@@ -34,6 +34,7 @@ export function QuillGithubIntegration({
     onLinkInstallation,
     onRetryDiscovery,
     onFindExisting,
+    findingExisting,
     onConnect,
     onConnectOrManage,
 }: {
@@ -61,6 +62,7 @@ export function QuillGithubIntegration({
     onLinkInstallation: (installationId?: string) => void
     onRetryDiscovery: () => void
     onFindExisting: () => void
+    findingExisting: boolean
     onConnect: () => void
     onConnectOrManage: () => void
 }): JSX.Element {
@@ -187,6 +189,7 @@ export function QuillGithubIntegration({
                             variant="link"
                             size="inline"
                             onClick={onFindExisting}
+                            disabled={findingExisting}
                             data-attr="github-find-existing-installation"
                         >
                             Find your installation

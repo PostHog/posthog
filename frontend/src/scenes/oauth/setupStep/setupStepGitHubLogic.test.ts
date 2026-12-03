@@ -11,6 +11,7 @@ import { initKeaTests } from '~/test/init'
 import type { TeamBasicType } from '~/types'
 
 import { oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
+import { oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 const OTHER_ORGANIZATION = { ...MOCK_DEFAULT_USER.organizations[0], id: 'other-organization', name: 'Other org' }
@@ -44,6 +45,8 @@ describe('setupStepGitHubLogic', () => {
     let installResponse: [number, Record<string, unknown>]
     let installRequests: { projectId: string; body: Record<string, unknown> }[]
     let availableInstallations: Record<string, unknown>[]
+    let availableInstallationLookups: number
+    let linkResponse: [number, Record<string, unknown>]
     let linkRequests: { projectId: string; body: Record<string, unknown> }[]
 
     beforeEach(() => {
@@ -52,6 +55,8 @@ describe('setupStepGitHubLogic', () => {
         installResponse = [201, STARTED_RUN]
         installRequests = []
         availableInstallations = []
+        availableInstallationLookups = 0
+        linkResponse = [200, GITHUB_INTEGRATION]
         linkRequests = []
         useMocks({
             get: {
@@ -59,17 +64,20 @@ describe('setupStepGitHubLogic', () => {
                     integrationProjectIds.push(String(params.team_id))
                     return [200, { results: integrations, next: null }]
                 },
-                '/api/projects/:team_id/integrations/github/available_installations/': () => [
-                    200,
-                    {
-                        installations: availableInstallations,
-                        personal_github_connected: true,
-                        personal_discovery_status: 'ok',
-                        personal_github_login: 'synthetic-user',
-                        discovery_id: '22222222-2222-4222-8222-222222222222',
-                        discovered_at: new Date().toISOString(),
-                    },
-                ],
+                '/api/projects/:team_id/integrations/github/available_installations/': () => {
+                    availableInstallationLookups += 1
+                    return [
+                        200,
+                        {
+                            installations: availableInstallations,
+                            personal_github_connected: true,
+                            personal_discovery_status: 'ok',
+                            personal_github_login: 'synthetic-user',
+                            discovery_id: '22222222-2222-4222-8222-222222222222',
+                            discovered_at: new Date().toISOString(),
+                        },
+                    ]
+                },
             },
             post: {
                 '/api/projects/:team_id/integrations/github/link_existing/': async ({ params, request }) => {
@@ -77,8 +85,10 @@ describe('setupStepGitHubLogic', () => {
                         projectId: String(params.team_id),
                         body: (await request.json()) as Record<string, unknown>,
                     })
-                    integrations = [GITHUB_INTEGRATION]
-                    return [200, GITHUB_INTEGRATION]
+                    if (linkResponse[0] === 200) {
+                        integrations = [GITHUB_INTEGRATION]
+                    }
+                    return linkResponse
                 },
                 '/api/projects/:team_id/wizard/installs/': async ({ params, request }) => {
                     installRequests.push({
@@ -169,7 +179,7 @@ describe('setupStepGitHubLogic', () => {
         expect(capturedProperties('oauth_setup_step_pull_request_started')).toHaveLength(1)
     })
 
-    it('links an installation GitHub already has to the granted project, then moves on to picking a repository', async () => {
+    it('looks up existing installations only once GitHub is chosen, then links one to the granted project', async () => {
         availableInstallations = [
             {
                 installation_id: '777',
@@ -179,18 +189,19 @@ describe('setupStepGitHubLogic', () => {
                 source_team_name: null,
             },
         ]
-        logic = setupStepGitHubLogic()
-        logic.mount()
-        await expectLogic(logic).toDispatchActionsInAnyOrder([
-            'loadGitHubIntegrationsSuccess',
-            'loadGitHubAvailableInstallationsSuccess',
+        await mountLogic()
+        expect(availableInstallationLookups).toBe(0)
+
+        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+            'setGitHubAvailableInstallations',
         ])
+        expect(availableInstallationLookups).toBe(1)
         expect(logic.values.gitHubInstallationsToLink.map((installation) => installation.installation_id)).toEqual([
             '777',
         ])
 
         await expectLogic(logic, () => logic.actions.linkGitHubInstallation('777'))
-            .toDispatchActions(['linkGitHubInstallationSuccess', 'loadGitHubIntegrationsSuccess', 'gitHubConnected'])
+            .toDispatchActions(['linkGitHubInstallationSuccess', 'gitHubConnected', 'loadGitHubIntegrationsSuccess'])
             .toMatchValues({ panelState: 'pick_repository' })
 
         expect(linkRequests).toEqual([
@@ -200,6 +211,29 @@ describe('setupStepGitHubLogic', () => {
             },
         ])
         expect(capturedProperties('oauth_setup_step_github_connected')).toHaveLength(1)
+    })
+
+    it('stays ready to connect another way when linking an existing installation is refused', async () => {
+        silenceKeaLoadersErrors()
+        availableInstallations = [
+            {
+                installation_id: '777',
+                account_name: 'example',
+                account_type: 'Organization',
+                source_team_id: null,
+                source_team_name: null,
+            },
+        ]
+        linkResponse = [400, { type: 'validation_error', code: 'github_adoption_admin_required', detail: 'Refused' }]
+        await mountLogic()
+        await expectLogic(logic, () => oauthConnectSetupStepLogic.actions.selectOption('github')).toDispatchActions([
+            'setGitHubAvailableInstallations',
+        ])
+
+        await expectLogic(logic, () => logic.actions.linkGitHubInstallation('777'))
+            .toDispatchActions(['linkGitHubInstallationFailure'])
+            .toMatchValues({ panelState: 'connect', waitingForGitHub: false })
+        expect(capturedProperties('oauth_setup_step_github_connected')).toHaveLength(0)
     })
 
     it('loads the GitHub connection when the project list arrives after the step opened', async () => {

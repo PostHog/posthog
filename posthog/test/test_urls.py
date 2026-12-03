@@ -26,6 +26,7 @@ from posthog.frontend_views import (
     region_host_from_current_instance,
 )
 from posthog.models.organization import Organization
+from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.team import Team
 from posthog.models.user import User, UserType
 from posthog.temporal.codec_server import decode_payloads
@@ -134,7 +135,9 @@ class TestUrls(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         location = urlparse(response["Location"])
         self.assertEqual((location.netloc, location.path), ("github.com", "/login/oauth/authorize"))
-        token, _ = parse_github_authorize_state_param(parse_qs(location.query)["state"][0])
+        query = parse_qs(location.query)
+        self.assertEqual(query["prompt"], ["select_account"])
+        token, _ = parse_github_authorize_state_param(query["state"][0])
         assert token is not None
         stored = load_authorize_state(token, user_id=self.user.id)
         assert stored is not None
@@ -152,6 +155,20 @@ class TestUrls(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_integration_connect_redirect_discover_enforces_ip_restrictions(self) -> None:
+        OrganizationIPRestrictions.objects.create(organization=self.organization, ip_restrictions=["203.0.113.0/24"])
+        selected, _, selected_team = Organization.objects.bootstrap(self.user, name="Other organization")
+        self.user.current_organization = selected
+        self.user.current_team = selected_team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        response = self.client.get(
+            f"/integrations/connect/github/?project_id={self.team.id}&connect_from=oauth_setup_step&discover=1",
+            REMOTE_ADDR="198.51.100.7",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_unauthenticated_routes_get_loaded_on_the_frontend(self):
         self.client.logout()

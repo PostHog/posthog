@@ -728,23 +728,16 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         )
         options.is_valid(raise_exception=True)
 
+        if options.validated_data["discover"]:
+            return _oauth_discover_response(
+                user, team, connect_from, next_url=options.validated_data.get("next") or None, choose_account=True
+            )
+
         if fast_path_response := _attempt_app_oauth_fast_path(user, team, token, state, connect_from):
             return fast_path_response
 
-        if options.validated_data["discover"] or (
-            connect_from in APP_CONNECT_FROM_VALUES and _team_github_installation_id(team) is None
-        ):
-            github_callback_state.store_unified_authorize_state(
-                GitHubAuthorizeState(
-                    token=token,
-                    flow=FlowKind.OAUTH_DISCOVER,
-                    user_id=user.id,
-                    connect_from=str(connect_from) if connect_from else None,
-                    originating_organization_id=team.organization_id if team else None,
-                    next_url=options.validated_data.get("next") or None,
-                ),
-            )
-            return Response({"install_url": github_oauth_authorize_url(state), "connect_flow": "oauth_discover"})
+        if connect_from in APP_CONNECT_FROM_VALUES and _team_github_installation_id(team) is None:
+            return _oauth_discover_response(user, team, connect_from)
 
         # If the user already has linked integrations, check whether there are
         # any GitHub App installations they haven't linked yet. If everything
@@ -1048,6 +1041,19 @@ def _team_github_installation_id(team: Any) -> str | None:
         return None
     team_row = next((row for row in IntegrationManager.github.oauth.list(team.id) if row.integration_id), None)
     return str(team_row.integration_id) if team_row is not None else None
+
+
+def _oauth_discover_response(
+    user: User, team: Any, connect_from: object, *, next_url: str | None = None, choose_account: bool = False
+) -> Response:
+    install_url = github_callback_state.build_oauth_discover_authorize_url(
+        user_id=user.id,
+        originating_organization_id=team.organization_id if team else None,
+        connect_from=str(connect_from) if connect_from else None,
+        next_url=next_url,
+        choose_account=choose_account,
+    )
+    return Response({"install_url": install_url, "connect_flow": "oauth_discover"})
 
 
 def _attempt_app_oauth_fast_path(

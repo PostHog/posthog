@@ -28,6 +28,7 @@ import { wizardEventProperties } from 'products/wizard/frontend/lib/wizardAnalyt
 
 import { type OAuthClientEventProperties, oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
 import { type SetupProject, oauthConnectSetupStepLogic } from './oauthConnectSetupStepLogic'
+import type { OAuthSetupStepOption } from './oauthConnectSetupStepLogic'
 
 const GITHUB_POLL_INTERVAL_MS = 30_000
 
@@ -57,6 +58,7 @@ export interface setupStepGitHubLogicValues {
     pullRequestRun: WizardInstallStartApi | null
     pullRequestRunLoading: boolean
     repository: string
+    showFindGitHubInstallation: boolean
     waitingForGitHub: boolean
 }
 
@@ -89,6 +91,9 @@ export interface setupStepGitHubLogicActions {
         allTeams: TeamBasicType[]
         payload?: any
     } // oauthAuthorizeLogic
+    selectOption: (option: OAuthSetupStepOption) => {
+        option: OAuthSetupStepOption
+    } // oauthConnectSetupStepLogic
     gitHubConnectOpened: () => {
         value: true
     }
@@ -113,20 +118,8 @@ export interface setupStepGitHubLogicActions {
         linkedGitHubInstallation: IntegrationConfigApi
         payload?: string
     }
-    loadGitHubAvailableInstallations: (_?: any) => any
-    loadGitHubAvailableInstallationsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadGitHubAvailableInstallationsSuccess: (
-        githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null,
-        payload?: any
-    ) => {
-        githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null
-        payload?: any
+    loadGitHubAvailableInstallations: () => {
+        value: true
     }
     loadGitHubIntegrations: (_?: any) => any
     loadGitHubIntegrationsFailure: (
@@ -146,9 +139,15 @@ export interface setupStepGitHubLogicActions {
     retryPullRequest: () => {
         idempotencyKey: string
     }
+    setGitHubAvailableInstallations: (response: GitHubAvailableInstallationsResponseApi | null) => {
+        response: GitHubAvailableInstallationsResponseApi | null
+    }
     setRepository: (repository: string) => {
         idempotencyKey: string
         repository: string
+    }
+    startGitHubPolling: () => {
+        value: true
     }
     startPullRequest: () => any
     startPullRequestFailure: (
@@ -173,7 +172,15 @@ export interface setupStepGitHubLogicMeta {
         githubIntegration: (githubIntegrations: IntegrationConfigApi[] | null) => IntegrationConfigApi | null
         connectGitHubUrl: (setupProject: SetupProject | null) => string | null
         findGitHubInstallationUrl: (connectGitHubUrl: string | null) => string | null
-        gitHubInstallationsToLink: (githubAvailableInstallations: any) => GitHubAvailableInstallationApi[]
+        gitHubInstallationsToLink: (
+            githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null
+        ) => GitHubAvailableInstallationApi[]
+        showFindGitHubInstallation: (
+            findGitHubInstallationUrl: string | null,
+            gitHubInstallationsToLink: GitHubAvailableInstallationApi[],
+            githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null,
+            githubAvailableInstallationsLoading: boolean
+        ) => boolean
         panelState: (
             githubIntegrations: IntegrationConfigApi[] | null,
             githubIntegrationsLoading: boolean,
@@ -199,12 +206,17 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
             ['reportIntegrationConnectClicked', 'reportGithubInstallationSelected'],
             oauthAuthorizeLogic,
             ['loadAllTeamsSuccess'],
+            oauthConnectSetupStepLogic,
+            ['selectOption'],
         ],
     })),
     actions({
         gitHubConnectOpened: true,
         gitHubFindOpened: true,
+        startGitHubPolling: true,
         gitHubConnected: true,
+        loadGitHubAvailableInstallations: true,
+        setGitHubAvailableInstallations: (response: GitHubAvailableInstallationsResponseApi | null) => ({ response }),
         setRepository: (repository: string) => ({ repository, idempotencyKey: uuid() }),
         retryPullRequest: () => ({ idempotencyKey: uuid() }),
     }),
@@ -222,27 +234,6 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
                     })
                     await breakpoint()
                     return response.results.filter(isGitHubConnection)
-                },
-            },
-        ],
-        githubAvailableInstallations: [
-            null as GitHubAvailableInstallationsResponseApi | null,
-            {
-                loadGitHubAvailableInstallations: async (_ = undefined, breakpoint) => {
-                    if (!values.setupProject) {
-                        return null
-                    }
-                    let response: GitHubAvailableInstallationsResponseApi | null = null
-                    try {
-                        response = await integrationsGithubAvailableInstallationsRetrieve(
-                            String(values.setupProject.id)
-                        )
-                    } catch {
-                        // Connecting GitHub still works without these suggestions, so a failed lookup only hides them.
-                        response = null
-                    }
-                    await breakpoint()
-                    return response
                 },
             },
         ],
@@ -291,8 +282,18 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
             {
                 gitHubConnectOpened: () => true,
                 gitHubFindOpened: () => true,
-                linkGitHubInstallation: () => true,
                 gitHubConnected: () => false,
+            },
+        ],
+        githubAvailableInstallations: [
+            null as GitHubAvailableInstallationsResponseApi | null,
+            { setGitHubAvailableInstallations: (_, { response }) => response },
+        ],
+        githubAvailableInstallationsLoading: [
+            false,
+            {
+                loadGitHubAvailableInstallations: () => true,
+                setGitHubAvailableInstallations: () => false,
             },
         ],
         pullRequestError: [
@@ -334,6 +335,24 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
                 githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null
             ): GitHubAvailableInstallationApi[] => githubAvailableInstallations?.installations ?? [],
         ],
+        // Hidden only during the first lookup, so the link doesn't show and then give way to the installations found.
+        showFindGitHubInstallation: [
+            (s) => [
+                s.findGitHubInstallationUrl,
+                s.gitHubInstallationsToLink,
+                s.githubAvailableInstallations,
+                s.githubAvailableInstallationsLoading,
+            ],
+            (
+                findGitHubInstallationUrl: string | null,
+                gitHubInstallationsToLink: GitHubAvailableInstallationApi[],
+                githubAvailableInstallations: GitHubAvailableInstallationsResponseApi | null,
+                githubAvailableInstallationsLoading: boolean
+            ): boolean =>
+                !!findGitHubInstallationUrl &&
+                gitHubInstallationsToLink.length === 0 &&
+                !(githubAvailableInstallations === null && githubAvailableInstallationsLoading),
+        ],
         panelState: [
             (s) => [s.githubIntegrations, s.githubIntegrationsLoading, s.pullRequestRun, s.githubIntegration],
             (
@@ -352,10 +371,18 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
             },
         ],
     }),
-    listeners(({ values, actions, cache }) => {
+    listeners(({ values, actions, cache }) => ({
+        gitHubConnectOpened: () => {
+            actions.reportIntegrationConnectClicked('github', 'github', 'oauth_setup_step')
+            actions.startGitHubPolling()
+        },
+        gitHubFindOpened: () => {
+            actions.reportIntegrationConnectClicked('github', 'github', 'oauth_setup_step_find_existing')
+            actions.startGitHubPolling()
+        },
         // The person connects GitHub in another tab, so polling goes on while this one is hidden, and the focus
         // refetch finds the connection when they come back. One key keeps a second click from adding a poller.
-        const pollForGitHub = (): void => {
+        startGitHubPolling: () => {
             cache.disposables.add(
                 () => {
                     const pollTimer = window.setInterval(
@@ -375,82 +402,91 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
                 'gitHubPolling',
                 { pauseOnPageHidden: false }
             )
-        }
-
-        return {
-            gitHubConnectOpened: () => {
-                actions.reportIntegrationConnectClicked('github', 'github', 'oauth_setup_step')
-                pollForGitHub()
-            },
-            gitHubFindOpened: () => {
-                actions.reportIntegrationConnectClicked('github', 'github', 'oauth_setup_step_find_existing')
-                pollForGitHub()
-            },
-            linkGitHubInstallation: (installationId) => {
-                const discoveredAt = values.githubAvailableInstallations?.discovered_at
-                actions.reportGithubInstallationSelected(
-                    'oauth_setup_step',
-                    values.githubAvailableInstallations?.discovery_id,
-                    installationId,
-                    discoveredAt ? Math.max(0, Date.now() - Date.parse(discoveredAt)) : undefined
-                )
-            },
-            linkGitHubInstallationSuccess: () => {
+        },
+        // The lookup asks GitHub on the person's behalf, so it waits until they choose the GitHub option.
+        selectOption: ({ option }) => {
+            if (
+                option === 'github' &&
+                !values.githubIntegration &&
+                values.githubAvailableInstallations === null &&
+                !values.githubAvailableInstallationsLoading
+            ) {
+                actions.loadGitHubAvailableInstallations()
+            }
+        },
+        loadGitHubAvailableInstallations: async (_, breakpoint) => {
+            if (!values.setupProject) {
+                actions.setGitHubAvailableInstallations(null)
+                return
+            }
+            // Connecting GitHub still works without these suggestions, so a failed lookup only hides them.
+            const response = await integrationsGithubAvailableInstallationsRetrieve(
+                String(values.setupProject.id)
+            ).catch(() => null)
+            breakpoint()
+            actions.setGitHubAvailableInstallations(response)
+        },
+        linkGitHubInstallation: (installationId) => {
+            const discoveredAt = values.githubAvailableInstallations?.discovered_at
+            actions.reportGithubInstallationSelected(
+                'oauth_setup_step',
+                values.githubAvailableInstallations?.discovery_id,
+                installationId,
+                discoveredAt ? Math.max(0, Date.now() - Date.parse(discoveredAt)) : undefined
+            )
+        },
+        linkGitHubInstallationSuccess: () => {
+            actions.gitHubConnected()
+            actions.loadGitHubIntegrations()
+        },
+        loadGitHubIntegrationsSuccess: () => {
+            if (values.waitingForGitHub && values.githubIntegration) {
+                actions.gitHubConnected()
+            }
+        },
+        // The step can open before the consent page's project list arrives, and the setup project comes from that list.
+        loadAllTeamsSuccess: () => {
+            if (values.githubIntegrations === null) {
                 actions.loadGitHubIntegrations()
-            },
-            loadGitHubIntegrationsSuccess: () => {
-                if (values.waitingForGitHub && values.githubIntegration) {
-                    actions.gitHubConnected()
-                }
-            },
-            // The step can open before the consent page's project list arrives, and the setup project comes from that list.
-            loadAllTeamsSuccess: () => {
-                if (values.githubIntegrations === null) {
-                    actions.loadGitHubIntegrations()
-                }
-                if (values.githubAvailableInstallations === null) {
-                    actions.loadGitHubAvailableInstallations()
-                }
-            },
-            gitHubConnected: () => {
-                cache.disposables.dispose('gitHubPolling')
-                posthog.capture('oauth_setup_step_github_connected', values.oauthClientEventProperties)
-            },
-            retryPullRequest: () => {
-                actions.startPullRequest()
-            },
-            startPullRequest: () => {
-                posthog.capture('wizard run create requested', {
-                    ...wizardEventProperties(values.setupProject?.id ?? null, 'cloud'),
-                    location: 'oauth_setup_step',
-                })
-            },
-            startPullRequestSuccess: ({ pullRequestRun }) => {
-                if (pullRequestRun.status === WizardRunStatusEnumApi.Failed) {
-                    posthog.capture('wizard run create failed', {
-                        ...wizardEventProperties(values.setupProject?.id ?? null, 'cloud'),
-                        location: 'oauth_setup_step',
-                        error_code: null,
-                        wizard_run_id: pullRequestRun.run_id,
-                        status: pullRequestRun.status,
-                    })
-                    return
-                }
-                posthog.capture('oauth_setup_step_pull_request_started', values.oauthClientEventProperties)
-            },
-            startPullRequestFailure: ({ errorObject }) => {
+            }
+        },
+        gitHubConnected: () => {
+            cache.disposables.dispose('gitHubPolling')
+            posthog.capture('oauth_setup_step_github_connected', values.oauthClientEventProperties)
+        },
+        retryPullRequest: () => {
+            actions.startPullRequest()
+        },
+        startPullRequest: () => {
+            posthog.capture('wizard run create requested', {
+                ...wizardEventProperties(values.setupProject?.id ?? null, 'cloud'),
+                location: 'oauth_setup_step',
+            })
+        },
+        startPullRequestSuccess: ({ pullRequestRun }) => {
+            if (pullRequestRun.status === WizardRunStatusEnumApi.Failed) {
                 posthog.capture('wizard run create failed', {
                     ...wizardEventProperties(values.setupProject?.id ?? null, 'cloud'),
                     location: 'oauth_setup_step',
-                    error_code: errorObject instanceof ApiError ? errorObject.code : null,
+                    error_code: null,
+                    wizard_run_id: pullRequestRun.run_id,
+                    status: pullRequestRun.status,
                 })
-            },
-        }
-    }),
+                return
+            }
+            posthog.capture('oauth_setup_step_pull_request_started', values.oauthClientEventProperties)
+        },
+        startPullRequestFailure: ({ errorObject }) => {
+            posthog.capture('wizard run create failed', {
+                ...wizardEventProperties(values.setupProject?.id ?? null, 'cloud'),
+                location: 'oauth_setup_step',
+                error_code: errorObject instanceof ApiError ? errorObject.code : null,
+            })
+        },
+    })),
     afterMount(({ actions, values }) => {
         if (values.setupProject) {
             actions.loadGitHubIntegrations()
-            actions.loadGitHubAvailableInstallations()
         }
     }),
 ])

@@ -23,7 +23,6 @@ import { fromParamsGivenUrl } from 'lib/utils/url'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { usersIntegrationsGithubStartCreate } from '~/generated/core/api'
 import { EmailIntegrationDomainGroupedType, IntegrationKind, IntegrationType } from '~/types'
 import type { TeamPublicType } from '~/types'
 
@@ -59,9 +58,9 @@ const INTEGRATIONS_POLL_INTERVAL_MS = 30_000
 const IN_USE_DISCONNECT_DESCRIPTION =
     "This can't be undone. You can't disconnect an integration while a data warehouse source or destination, an active workflow, an enabled data pipeline, or a batch export uses it. Move them to a different integration first."
 
-function toastApiError(e: unknown): void {
+export function toastApiError(e: unknown, fallback = 'Something went wrong. Please try again.'): void {
     const detail = e instanceof ApiError ? e.detail : null
-    lemonToast.error(detail || 'Something went wrong. Please try again.')
+    lemonToast.error(detail || fallback)
 }
 
 // The integration landing page (`/integrations/:slug`) and the data warehouse source wizard can
@@ -244,9 +243,6 @@ export interface integrationsLogicActions {
     }
     deleteIntegration: (id: number) => {
         id: number
-    }
-    findExistingGithubInstallation: () => {
-        value: true
     }
     handleOauthCallback: (
         kind: IntegrationKind,
@@ -713,7 +709,6 @@ export const integrationsLogic = kea<integrationsLogicType>([
         invalidateGithubSuggestions: true,
         setGithubDisconnecting: (disconnecting: boolean) => ({ disconnecting }),
         loadGithubAvailableInstallations: true,
-        findExistingGithubInstallation: true,
         setGithubDiscovery: (
             response: GitHubAvailableInstallationsResponseApi | null,
             projectId: number | string,
@@ -1029,22 +1024,6 @@ export const integrationsLogic = kea<integrationsLogicType>([
         ],
     })),
     listeners(({ actions, values, cache }) => ({
-        findExistingGithubInstallation: async () => {
-            try {
-                const response = await usersIntegrationsGithubStartCreate('@me', {
-                    team_id: values.currentTeamId,
-                    discover: true,
-                    next: `${window.location.pathname}${window.location.search}`,
-                })
-                window.location.href = response.install_url
-            } catch (error) {
-                lemonToast.error(
-                    error instanceof ApiError && error.detail
-                        ? error.detail
-                        : "Couldn't open GitHub sign-in. Try again."
-                )
-            }
-        },
         loadCurrentTeamSuccess: () => {
             if (cache.githubProjectId === values.currentProjectId) {
                 return

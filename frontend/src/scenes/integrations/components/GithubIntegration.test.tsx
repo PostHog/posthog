@@ -164,13 +164,12 @@ describe('GithubIntegration', () => {
             },
         })
         const originalLocation = window.location
-        const returnPath = `${originalLocation.pathname}${originalLocation.search}`
         Object.defineProperty(window, 'location', {
             configurable: true,
             value: {
                 href: originalLocation.href,
                 pathname: originalLocation.pathname,
-                search: originalLocation.search,
+                search: '?section=github&github_setup_error=exchange_failed',
             },
         })
         try {
@@ -184,7 +183,11 @@ describe('GithubIntegration', () => {
             await waitFor(() =>
                 expect(window.location.href).toBe('https://github.com/login/oauth/authorize?state=synthetic')
             )
-            expect(startBody).toEqual({ team_id: MOCK_TEAM_ID, discover: true, next: returnPath })
+            expect(startBody).toEqual({
+                team_id: MOCK_TEAM_ID,
+                discover: true,
+                next: `${originalLocation.pathname}?section=github`,
+            })
             expect(connectClicks()).toEqual([
                 { integration: 'github', integration_kind: 'github', surface: 'settings_find_existing' },
             ])

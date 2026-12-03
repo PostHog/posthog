@@ -17,7 +17,6 @@ from posthog.api.github_callback.types import (
     FlowKind,
     GitHubAuthorizeState,
     github_app_install_url,
-    github_oauth_authorize_url,
     github_oauth_redirect_uri,
     is_valid_github_installation_id,
 )
@@ -90,9 +89,8 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         return _error("invalid_state")
 
     connect_from_value = authorize_state.connect_from
+    next_url_value = authorize_state.personal_finish_next_url
     flow = authorize_state.flow
-    if not flow.creates_team_integration:
-        next_url_value = authorize_state.next_url
     installation_ids: list[str] = []
     redirect_uri = github_oauth_redirect_uri() if flow.is_oauth_redirect else None
 
@@ -110,20 +108,14 @@ def finish_personal(request: HttpRequest) -> FinishResult:
         # instead of a fresh-install authorization. Bounce through OAuth-discover to
         # mint a code, then link the installation(s) the user can already access.
         if flow == FlowKind.PERSONAL_INSTALL and request.GET.get("installation_id"):
-            discover_token = get_random_string(48)
-            discover_state = urlencode({"token": discover_token, "source": "user_integration"})
-            state.store_unified_authorize_state(
-                GitHubAuthorizeState(
-                    token=discover_token,
-                    flow=FlowKind.OAUTH_DISCOVER,
-                    originating_organization_id=authorize_state.originating_organization_id,
-                    flow_id=authorize_state.flow_id,
-                    user_id=user.id,
-                    connect_from=connect_from_value,
-                    next_url=next_url_value,
-                ),
+            oauth_url = state.build_oauth_discover_authorize_url(
+                user_id=user.id,
+                originating_organization_id=authorize_state.originating_organization_id,
+                connect_from=connect_from_value,
+                next_url=next_url_value,
+                flow_id=authorize_state.flow_id,
             )
-            return FinishResult(redirect_kind="oauth_url", oauth_url=github_oauth_authorize_url(discover_state))
+            return FinishResult(redirect_kind="oauth_url", oauth_url=oauth_url)
         return _error("missing_params")
 
     match flow:

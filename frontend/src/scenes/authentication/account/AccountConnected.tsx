@@ -98,7 +98,7 @@ const MANUAL_RETURN_COPY = new Map<string, ManualReturnCopy>([
     [
         OAUTH_SETUP_STEP_CONNECT_FROM,
         {
-            connected: 'Close this tab and pick a repository in the PostHog tab you came from.',
+            connected: 'Close this tab and finish setting up in the PostHog tab you came from.',
             pending: "After it's approved, select Connect GitHub again in the PostHog tab you came from.",
             failed: 'Close this tab and try again from the PostHog tab you came from.',
         },
