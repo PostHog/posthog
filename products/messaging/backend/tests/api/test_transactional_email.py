@@ -11,7 +11,6 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import ANY, MagicMock, _Call, call, patch
 
 from django.conf import settings
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import OperationalError, connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -53,11 +52,7 @@ from products.messaging.backend.models.message_category import MessageCategory, 
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.presentation.views import message_templates
-from products.messaging.backend.presentation.views.message_templates import (
-    CODE_SEND_CATEGORIES_FLAG,
-    CODE_SEND_FIELDS,
-    EMAIL_SCHEDULED_SENDS_FLAG,
-)
+from products.messaging.backend.presentation.views.message_templates import CODE_SEND_FIELDS, EMAIL_SCHEDULED_SENDS_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.code_email_source import SOURCE_DETECTION_FLAG
 from products.messaging.backend.services.transactional_email import TransactionalEmailStage, make_transactional
@@ -263,6 +258,22 @@ class TestTransactionalEmail(APIBaseTest):
             "distinct_id": expected_distinct_id,
             "variables": {"link": "https://example.com/reset", "nickname": None},
         }
+
+    @parameterized.expand([("send_email",), ("send_email_nested",)])
+    def test_template_send_ignores_category(self, mock_post, _flag, _capture, route):
+        body = {**{k: v for k, v in self.body.items() if k != "identifiers"}, "category": "newsletter"}
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send(self._psak_client(["hog_flow:write"]), route, body)
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert cdp.received == [
+            {
+                "to": "user@example.com",
+                "distinct_id": "user@example.com",
+                "variables": {"link": "https://example.com/reset", "nickname": None},
+            }
+        ]
 
     @parameterized.expand([("template",), ("send_email",)])
     def test_a_project_secret_api_key_send_reads_the_key_template_and_workflow_once(
@@ -716,116 +727,6 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == expected_status, response.json()
         mock_post.assert_not_called()
-
-    def _category(self, key: str, category_type: str, deleted: bool = False) -> MessageCategory:
-        return MessageCategory.objects.create(
-            team=self.team, key=key, name=key.title(), category_type=category_type, deleted=deleted
-        )
-
-    @parameterized.expand(
-        [(MessageCategoryType.MARKETING, {}), (MessageCategoryType.TRANSACTIONAL, {"cc": ["copy@example.com"]})]
-    )
-    def test_a_code_send_in_a_category_carries_the_category_to_the_pipeline(
-        self, mock_post, _flag, _capture, category_type, fields
-    ):
-        category = self._category("newsletter", category_type)
-        pipeline = FakeCdpApi()
-        mock_post.side_effect = pipeline.post
-
-        response = self._psak_client(["hog_flow:write"]).post(
-            self.send_email_url, self._code_send(category="newsletter", **fields), format="json"
-        )
-
-        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
-        assert [send["category"] for send in pipeline.queued_sends] == [{"id": str(category.id), "type": category_type}]
-
-    @parameterized.expand(
-        [
-            ("unknown_key", {"category": "weekly"}, "json", set(), "category", "category_not_found"),
-            ("deleted_key", {"category": "newsletter"}, "json", set(), "category", "category_not_found"),
-            ("flag_off", {"category": "digest"}, "json", {CODE_SEND_CATEGORIES_FLAG}, "category", "invalid_input"),
-            ("blank_in_a_form", {"category": ""}, "multipart", set(), "category", "invalid_input"),
-            ("marketing_with_cc", {"category": "digest", "cc": ["copy@example.com"]}, "json", set(), "cc", None),
-            ("marketing_with_bcc", {"category": "digest", "bcc": "hidden@example.com"}, "json", set(), "bcc", None),
-        ]
-    )
-    def test_a_code_send_refuses_a_category_it_cannot_use(
-        self, mock_post, flag, _capture, _name, fields, body_format, off, attr, code
-    ):
-        self._category("newsletter", MessageCategoryType.MARKETING, deleted=True)
-        self._category("digest", MessageCategoryType.MARKETING)
-        flag.side_effect = lambda name, *_args, **_kwargs: name not in off
-        pipeline = FakeCdpApi()
-        mock_post.side_effect = pipeline.post
-
-        response = self._psak_client(["hog_flow:write"]).post(
-            self.send_email_url, self._code_send(**fields), format=body_format
-        )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert (response.json()["attr"], response.json()["code"]) == (attr, code or "marketing_copies_unsupported")
-        assert pipeline.queued == []
-
-    @parameterized.expand([("accepted_before", True), ("never_accepted", False)])
-    def test_a_keyed_send_whose_category_was_archived_replays_only_an_accepted_send(
-        self, mock_post, _flag, _capture, _name, accepted_before
-    ):
-        category = self._category("newsletter", MessageCategoryType.MARKETING)
-        pipeline = FakeCdpApi()
-        mock_post.side_effect = pipeline.post
-        client = self._psak_client(["hog_flow:write"])
-        key = f"newsletter:{uuid4()}"
-
-        def send() -> Any:
-            body = self._code_send(category="newsletter")
-            return client.post(self.send_email_url, body, format="json", headers={"Idempotency-Key": key})
-
-        first = send() if accepted_before else None
-        MessageCategory.objects.filter(pk=category.pk).update(deleted=True)
-
-        retry = send()
-
-        if first is None:
-            assert (retry.status_code, retry.json()["code"]) == (400, "category_not_found"), retry.json()
-            assert pipeline.queued == []
-        else:
-            assert retry.status_code == status.HTTP_202_ACCEPTED, retry.json()
-            assert (retry.json()["message_id"], retry.json()["replayed"]) == (first.json()["message_id"], True)
-            assert len(pipeline.queued) == 1
-
-    @parameterized.expand(
-        [
-            ("null", "send_email", None),
-            ("object", "send_email", {"key": "newsletter"}),
-            ("long_key", "send_email", "k" * 65),
-            ("legacy_template_shape", "send_email_nested", None),
-        ]
-    )
-    def test_a_template_send_ignores_category_as_before(self, mock_post, flag, _capture, _name, route, value):
-        flag.side_effect = lambda name, *_args, **_kwargs: name != CODE_SEND_CATEGORIES_FLAG
-        pipeline = FakeCdpApi()
-        mock_post.side_effect = pipeline.post
-
-        response = self._send(self._psak_client(["hog_flow:write"]), route, {**self.body, "category": value})
-
-        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
-        assert len(pipeline.queued) == 1
-
-    @override_settings(FILE_UPLOAD_MAX_MEMORY_SIZE=0)
-    def test_a_template_form_send_with_a_file_ignores_category_as_before(self, mock_post, flag, _capture):
-        flag.side_effect = lambda name, *_args, **_kwargs: name != CODE_SEND_CATEGORIES_FLAG
-        pipeline = FakeCdpApi()
-        mock_post.side_effect = pipeline.post
-        form = {name: value for name, value in self._flat(self.body).items() if not isinstance(value, dict)}
-
-        response = self._psak_client(["hog_flow:write"]).post(
-            self.send_email_url,
-            {**form, "category": "newsletter", "note": SimpleUploadedFile("note.txt", b"hello")},
-            format="multipart",
-        )
-
-        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
-        assert len(pipeline.queued) == 1
 
     def _code_send(self, **fields: Any) -> dict[str, Any]:
         return {
@@ -1283,13 +1184,28 @@ class TestTransactionalEmail(APIBaseTest):
             ("tracking_beside_capture_engagement", {"tracking": True, "capture_engagement": True}, "tracking"),
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
             ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
-            ("field_this_server_lacks", {"labels": ["welcome"]}, "labels"),
+            (
+                "field_this_server_lacks",
+                {"labels": ["welcome"]},
+                "labels",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
+            (
+                "category",
+                {"category": "newsletter"},
+                "category",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
             ("empty_key_beside_a_field_this_server_lacks", {"": "", "labels": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
             ("text_over_5_mib_in_utf8", {"text": "é" * (5 * 1024 * 1024 // 2 + 1)}, "text"),
         ]
     )
-    def test_refuses_a_code_send_with_an_invalid_field(self, mock_post, _flag, _capture, _name, fields, attr):
+    def test_refuses_a_code_send_with_an_invalid_field(
+        self, mock_post, _flag, _capture, _name, fields, attr, expected_code=None, expected_detail=None
+    ):
         body = {key: value for key, value in self._code_send(**fields).items() if value is not None}
 
         with FakeCdpApi().serving(mock_post) as cdp:
@@ -1297,6 +1213,10 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
+        if expected_code is not None:
+            assert response.json()["code"] == expected_code
+        if expected_detail is not None:
+            assert response.json()["detail"] == expected_detail
         assert cdp.received == []
 
     @parameterized.expand(
@@ -2082,13 +2002,11 @@ class TestTransactionalEmail(APIBaseTest):
             ("attachments", {"attachments": TWO_FILES}),
             ("headers", {"headers": {"X-Entity-Ref-ID": "order-1"}}),
             ("tags", {"tags": {"plan": "pro"}}),
-            ("category", {"category": "newsletter"}),
         ]
     )
     def test_refuses_what_the_sandbox_sender_cannot_send_before_setting_it_up(
         self, mock_post, _flag, _capture, field, fields
     ):
-        self._category("newsletter", MessageCategoryType.MARKETING)
         self._without_a_verified_sender(unverified_sender=False)
         pipeline = FakeCdpApi()
         mock_post.side_effect = pipeline.post
@@ -2161,7 +2079,7 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
         assert response.json()["code"] == "delivery_unavailable"
         assert "may still go out" in response.json()["detail"]
-        assert "within 24 hours with the same Idempotency-Key" in response.json()["detail"]
+        assert "within 7 days with the same Idempotency-Key" in response.json()["detail"]
         assert "same `Idempotency-Key`" in response.json()["fix"]
 
     def test_the_send_schema_gives_a_template_send_no_code_only_field(self, _mock_post, _flag, _capture):

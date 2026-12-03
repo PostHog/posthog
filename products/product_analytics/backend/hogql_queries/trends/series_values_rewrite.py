@@ -22,6 +22,8 @@ from functools import partial
 from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
+from posthog.schema import TrendsQuery
+
 from posthog.hogql import ast
 from posthog.hogql.ast import CompareOperationOp
 from posthog.hogql.compilation import compilation_budget
@@ -30,10 +32,11 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import hogql_select_rewrite
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.dataclasses import frozen
+from posthog.hogql_queries.utils.breakdowns import has_breakdown_filter
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
@@ -50,6 +53,7 @@ from products.product_analytics.backend.facade.contracts import (
     SeriesValuesFeature as Feature,
     SeriesValuesUnavailable,
 )
+from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 INSERT_QUERY_TEMPLATE = """
@@ -81,8 +85,8 @@ TTL_SECONDS: dict[str, int] = {
 # One build job covers at most this many days. A long range then builds as several short INSERTs, and
 # an expired or failed job rebuilds only its own days.
 MAX_WINDOW_DAYS = 7
-# A window that was built sooner than this after it ended is rebuilt once the time has passed, because
-# events for it can still arrive.
+# Events for an hour can still arrive this long after it ended. An hour that ended more recently is read from
+# events, and a window that was built sooner than this after it ended is rebuilt once the time has passed.
 LATE_EVENTS_SETTLING_SECONDS = 60 * 60
 # A longer range is declined, so one query cannot start an unbounded number of build jobs. The limit is
 # the days of a leap year.
@@ -291,10 +295,10 @@ class _CountQuery:
             features=frozenset(features),
         )
 
-    def stored_until(self, today_start: datetime) -> datetime:
+    def stored_until(self, settled_until: datetime) -> datetime:
         # The upper bound is a whole second and `timestamp` has microseconds, so the live query leaves out
         # the rest of that second. A stored hour cannot, so the hour that holds the upper bound stays live.
-        return min(today_start, _hour_start(self.upper))
+        return min(settled_until, _hour_start(self.upper))
 
     def job_range(self, stored_until: datetime) -> _JobRange:
         """The whole UTC days that hold the stored hours. A build job covers whole days."""
@@ -377,9 +381,7 @@ class SeriesValuesRewrite:
     mode: RewriteMode
     # A `time.monotonic()` value. No build starts after it, and no INSERT of a build runs past it.
     deadline: float | None = None
-    today_start: datetime = field(
-        default_factory=lambda: datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    )
+    settled_until: datetime = field(default_factory=lambda: _settled_until(datetime.now(UTC)))
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
@@ -415,7 +417,7 @@ class _Rewriter(CloningVisitor):
             return cloned
         if isinstance(query, Blocker):
             return self._decline(query, cloned)
-        stored_until = query.stored_until(self.request.today_start)
+        stored_until = query.stored_until(self.request.settled_until)
         blocker = self._blocker(query, team, stored_until)
         if blocker is not None:
             return self._decline(blocker, cloned)
@@ -532,20 +534,35 @@ def rewriting_series_values(
         hogql_select_rewrite.reset(token)
 
 
+def series_values_blocker(query: TrendsQuery) -> Blocker | None:
+    # The values returned are those of the first series. Several series, several formulas, a comparison with
+    # the previous period and a breakdown each give the result more than one, so they are declined until a
+    # caller can say which one it wants.
+    formulas = (query.trendsFilter.formulaNodes or query.trendsFilter.formulas or []) if query.trendsFilter else []
+    if len(query.series) > 1 or len(formulas) > 1:
+        return Blocker.MULTIPLE_SERIES
+    if query.compareFilter and query.compareFilter.compare:
+        return Blocker.COMPARE
+    if has_breakdown_filter(query.breakdownFilter):
+        return Blocker.BREAKDOWN
+    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
+    # the range limit for any project older than a year.
+    if query.dateRange and query.dateRange.date_from == "all":
+        return Blocker.ALL_TIME_RANGE
+    if TrendsDisplay(query.trendsFilter.display if query.trendsFilter else None).is_total_value():
+        return Blocker.TOTAL_VALUE
+    return None
+
+
 def precomputed_series_values(
     runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
-    # The values returned are those of the first series, so a query with several is declined until a
-    # caller can say which series it wants.
-    if len(runner.query.series) > 1:
-        return SeriesValuesUnavailable(reason=Blocker.MULTIPLE_SERIES)
-    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
-    # the range limit for any project older than a year.
-    if runner.query.dateRange and runner.query.dateRange.date_from == "all":
-        return SeriesValuesUnavailable(reason=Blocker.ALL_TIME_RANGE)
+    blocker = series_values_blocker(runner.query)
+    if blocker is not None:
+        return SeriesValuesUnavailable(reason=blocker)
     with rewriting_series_values("stored_only", wait_timeout_seconds=wait_timeout_seconds) as request:
         try:
-            finished = _finished_buckets(runner, request.today_start)
+            finished = _finished_buckets(runner, request.settled_until)
             if not finished:
                 return SeriesValuesUnavailable(reason=Blocker.NO_FINISHED_BUCKET)
             results = runner.calculate().results
@@ -565,10 +582,10 @@ def precomputed_series_values(
     )
 
 
-def _finished_buckets(runner: TrendsQueryRunner, today_start: datetime) -> set[datetime]:
+def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set[datetime]:
     buckets = runner.query_date_range.all_values()
     date_to = runner.query_date_range.date_to()
-    stored_until = min(today_start, _hour_start(date_to.astimezone(UTC)))
+    stored_until = min(settled_until, _hour_start(date_to.astimezone(UTC)))
     ends = [*buckets[1:], date_to + timedelta(microseconds=1)]
     return {bucket.replace(tzinfo=None) for bucket, end in zip(buckets, ends) if end <= stored_until}
 
@@ -636,3 +653,8 @@ def _insert_database(team: Team) -> Database:
 
 def _hour_start(instant: datetime) -> datetime:
     return instant.replace(minute=0, second=0, microsecond=0)
+
+
+def _settled_until(now: datetime) -> datetime:
+    today_start = _hour_start(now).replace(hour=0)
+    return min(today_start, _hour_start(now - timedelta(seconds=LATE_EVENTS_SETTLING_SECONDS)))

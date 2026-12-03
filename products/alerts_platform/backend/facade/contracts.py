@@ -54,6 +54,10 @@ class AlertBatchKey:
 
     team_id: int
     slot: str
+    # The count travels with the key because a batch cannot recount it: a chunk that finished first
+    # has already moved its checks out of the slot, so a recount assigns the rest differently.
+    chunk: int = 0
+    chunks: int = 1
 
 
 @frozen
@@ -99,6 +103,7 @@ class SourceEvaluationInputs:
     source: SourceKind
     cutoff: str
     batch_key: AlertBatchKey
+    start_offset_seconds: float = 0.0
 
 
 # Where a source keeps its bound inside `source_config`. Each source gives it its own shape and
@@ -421,6 +426,8 @@ class PlatformAlertRuntime:
     grouping: Grouping
     labels: dict[str, str]
     annotations: dict[str, str]
+    # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
 
 @frozen
@@ -2386,3 +2393,16 @@ class DestinationSend:
     path: DeliveryPath
     succeeded: bool
     error: str | None
+
+
+# A client sends `skip` in this header on a read that must not count as managing the alert. The
+# PostHog Terraform provider is to send it on the read that follows an import in the same run,
+# because that import may be a plan that nobody applies. The provider marks the import in its
+# private state and clears the mark on that read. A provider without the mark stamps every read.
+MANAGED_READ_HEADER: Final = "X-PostHog-Managed-Read"
+
+MANAGED_VIA_HELP: Final = (
+    "When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as "
+    "`terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages "
+    "the alert. Empty when no such client has read or changed it."
+)
