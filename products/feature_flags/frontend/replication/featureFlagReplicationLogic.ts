@@ -10,6 +10,7 @@ import type { FeatureFlagType } from '~/types'
 
 import {
     featureFlagsPartialUpdate,
+    featureFlagsReplicateAgainCreate,
     featureFlagsReplicationPreviewRetrieve,
     featureFlagsSyncReplicasCreate,
 } from 'products/feature_flags/frontend/generated/api'
@@ -20,6 +21,7 @@ import {
     FeatureFlagReplicatedPartEnumApi,
 } from 'products/feature_flags/frontend/generated/api.schemas'
 
+import { confirmReplicateAgain } from './confirmReplicateAgain'
 import { featureFlagReplicationLinksLogic } from './featureFlagReplicationLinksLogic'
 
 // pinned: error code from the flag API, a save that would take over an existing flag needs a confirmation
@@ -76,6 +78,27 @@ export interface featureFlagReplicationLogicActions {
         pendingTakeOver: null
         payload?: {
             value: true
+        }
+    }
+    replicateAgain: (projectId: number) => {
+        projectId: number
+    }
+    replicateAgainFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    replicateAgainSuccess: (
+        syncResult: FeatureFlagReplicationTargetApi[] | null,
+        payload?: {
+            projectId: number
+        }
+    ) => {
+        syncResult: FeatureFlagReplicationTargetApi[] | null
+        payload?: {
+            projectId: number
         }
     }
     saveReplicatedParts: (parts: FeatureFlagReplicatedPartEnumApi[]) => {
@@ -196,6 +219,7 @@ export const featureFlagReplicationLogic = kea<featureFlagReplicationLogicType>(
         cancelTakeOver: true,
         syncNow: true,
         saveReplicatedParts: (parts: FeatureFlagReplicatedPartEnumApi[]) => ({ parts }),
+        replicateAgain: (projectId: number) => ({ projectId }),
     }),
     loaders(({ values, actions }) => ({
         pendingTakeOver: [
@@ -259,6 +283,25 @@ export const featureFlagReplicationLogic = kea<featureFlagReplicationLogicType>(
         syncResult: [
             null as FeatureFlagReplicationTargetApi[] | null,
             {
+                replicateAgain: async ({ projectId }) => {
+                    const flagId = values.featureFlag.id as number
+                    const preview = await featureFlagsReplicationPreviewRetrieve(String(values.currentTeamId), flagId, {
+                        project_id: projectId,
+                    })
+                    const projectName =
+                        values.replication.find((target) => target.project_id === projectId)?.project_name ??
+                        `Project ${projectId}`
+                    if (!(await confirmReplicateAgain(preview, projectName))) {
+                        return values.syncResult
+                    }
+                    const result = await featureFlagsReplicateAgainCreate(String(values.currentTeamId), flagId, {
+                        project_id: projectId,
+                    })
+                    // pinned: analytics event name, renaming breaks dashboards
+                    posthog.capture('feature flag replicate again confirmed')
+                    actions.loadFeatureFlag()
+                    return result
+                },
                 syncNow: async () => {
                     const result = await featureFlagsSyncReplicasCreate(
                         String(values.currentTeamId),
@@ -311,6 +354,7 @@ export const featureFlagReplicationLogic = kea<featureFlagReplicationLogicType>(
             },
             syncNowSuccess: reloadAfterSync,
             saveReplicatedPartsSuccess: reloadAfterSync,
+            replicateAgainSuccess: reloadAfterSync,
         }
     }),
 ])

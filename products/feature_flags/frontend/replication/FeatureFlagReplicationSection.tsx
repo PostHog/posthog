@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonDialog, LemonSkeleton, LemonTag, Link } from '@posthog/lemon-ui'
 
+import { TZLabel } from 'lib/components/TZLabel'
 import { IconSync } from 'lib/lemon-ui/icons'
 import { LemonInputSelect } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
 import { FeatureFlagLogicProps } from 'scenes/feature-flags/featureFlagLogic'
@@ -35,7 +36,7 @@ export function FeatureFlagReplicationSection({ id }: FeatureFlagLogicProps): JS
         pendingTakeOverLoading,
         syncResultLoading,
     } = useValues(logic)
-    const { saveTargets, syncNow } = useActions(logic)
+    const { saveTargets, syncNow, replicateAgain } = useActions(logic)
 
     if (typeof featureFlag.id !== 'number' || featureFlag.replica_of) {
         return null
@@ -124,6 +125,29 @@ export function FeatureFlagReplicationSection({ id }: FeatureFlagLogicProps): JS
                             )}
                             <LemonTag type={STATUS_TAG[target.status].type}>{STATUS_TAG[target.status].label}</LemonTag>
                             {target.last_error && <span className="text-danger text-sm">{target.last_error}</span>}
+                            {target.status === 'detached' && (
+                                <>
+                                    <span className="text-secondary text-sm">
+                                        {target.detached_by ? `${target.detached_by} edited it there` : 'Edited there'}
+                                        {target.detached_at ? ' ' : ''}
+                                        {target.detached_at && <TZLabel time={target.detached_at} />}
+                                    </span>
+                                    <LemonButton
+                                        size="xsmall"
+                                        type="secondary"
+                                        onClick={() => replicateAgain(target.project_id)}
+                                        loading={syncResultLoading}
+                                        disabledReason={
+                                            !featureFlag.can_edit
+                                                ? "You don't have edit access to this flag"
+                                                : undefined
+                                        }
+                                        data-attr="feature-flag-replication-replicate-again"
+                                    >
+                                        Replicate again
+                                    </LemonButton>
+                                </>
+                            )}
                         </li>
                     ))}
                 </ul>

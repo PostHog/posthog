@@ -2,13 +2,10 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
-import { pluralize } from 'lib/utils/strings'
 import { FeatureFlagLogicProps } from 'scenes/feature-flags/featureFlagLogic'
 
-import type { FeatureFlagGroupType } from '~/types'
-
-import { ConditionSetSummary } from '../ConditionSetSummary'
 import { featureFlagReplicationLogic } from './featureFlagReplicationLogic'
+import { ReplicationPreviewSummary } from './ReplicationPreviewSummary'
 
 export function FeatureFlagTakeOverModal({ id }: FeatureFlagLogicProps): JSX.Element | null {
     const logic = featureFlagReplicationLogic({ id })
@@ -52,35 +49,10 @@ export function FeatureFlagTakeOverModal({ id }: FeatureFlagLogicProps): JSX.Ele
         >
             <div className="flex flex-col gap-4">
                 {pendingTakeOver.previews.map((preview) => {
-                    const groups = (preview.replicated.filters.groups ?? []) as FeatureFlagGroupType[]
-                    const currentCount = ((preview.existing_flag?.filters.groups ?? []) as FeatureFlagGroupType[])
-                        .length
                     return (
                         <div key={preview.project_id} className="flex flex-col gap-2">
                             <h4 className="mb-0">{projectName(preview.project_id)}</h4>
-                            {preview.blockers.length > 0 ? (
-                                <p className="text-danger m-0">{preview.blockers.join(' ')}</p>
-                            ) : (
-                                <>
-                                    <p className="text-secondary m-0">
-                                        It stays {preview.existing_flag?.active ? 'on' : 'off'}. Its{' '}
-                                        {pluralize(currentCount, 'release condition')} become these{' '}
-                                        {pluralize(groups.length, 'condition', 'conditions', false)}:
-                                    </p>
-                                    <ul className="flex flex-col gap-2 m-0 pl-4">
-                                        {groups.map((group, index) => (
-                                            <li key={index} className="flex flex-col gap-1">
-                                                <ConditionSetSummary group={group} aggregationTargetName="users" />
-                                                <span className="text-sm text-secondary">
-                                                    {group.rollout_percentage === 0
-                                                        ? 'Starts at 0%'
-                                                        : `Keeps its rollout of ${group.rollout_percentage ?? 100}%`}
-                                                </span>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </>
-                            )}
+                            <ReplicationPreviewSummary preview={preview} />
                         </div>
                     )
                 })}

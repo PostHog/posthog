@@ -95,6 +95,7 @@ import { FeatureFlagDeletedBanner } from 'products/feature_flags/frontend/Featur
 import { FeatureFlagDeletedCohortBanner } from 'products/feature_flags/frontend/FeatureFlagDeletedCohortBanner'
 import { featureFlagBreakdownInsightUrl, keyBeforeDelete } from 'products/feature_flags/frontend/featureFlagKeyLinks'
 import { FeatureFlagStaleBanner } from 'products/feature_flags/frontend/FeatureFlagStaleBanner'
+import { FeatureFlagReplicaBanner } from 'products/feature_flags/frontend/replication/FeatureFlagReplicaBanner'
 import { FeatureFlagRestoreVersionButton } from 'products/feature_flags/frontend/restoreVersion/FeatureFlagRestoreVersionButton'
 import { AGENT_TOOL_APPLY_BACK_CONTEXT_ITEM, useAttachedContext } from 'products/posthog_ai/frontend/api/logics'
 
@@ -645,6 +646,9 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                     )}
                     {isV1Config && <FeatureFlagDeletedCohortBanner />}
                     {isV1Config && <FeatureFlagStaleBanner />}
+                    {featureFlags[FEATURE_FLAGS.FEATURE_FLAG_REPLICATION] && (
+                        <FeatureFlagReplicaBanner flag={featureFlag} />
+                    )}
                     {earlyAccessFeature && earlyAccessFeature.stage === EarlyAccessFeatureStage.Concept && (
                         <LemonBanner type="info">
                             This feature flag is assigned to an early access feature in the{' '}
