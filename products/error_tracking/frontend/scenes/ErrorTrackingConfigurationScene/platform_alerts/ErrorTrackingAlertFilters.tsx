@@ -26,7 +26,7 @@ export function ErrorTrackingAlertFilters(props: ErrorTrackingAlertEditorLogicPr
                     onChange={(filters) => setAlertFormValue('properties', [...filters, ...exceptionFilters])}
                     pageKey={`error-tracking-platform-alert-${logic.key}-issue`}
                     taxonomicGroupTypes={[TaxonomicFilterGroupType.ErrorTrackingIssues]}
-                    propertyAllowList={{ [TaxonomicFilterGroupType.ErrorTrackingIssues]: ISSUE_FILTER_KEYS }}
+                    excludedProperties={{ [TaxonomicFilterGroupType.ErrorTrackingIssues]: UNSUPPORTED_FILTER_KEYS }}
                     staticValueOptions={(key) =>
                         key === 'severity' ? ISSUE_SEVERITY_OPTIONS.map(({ value }) => ({ name: value })) : null
                     }

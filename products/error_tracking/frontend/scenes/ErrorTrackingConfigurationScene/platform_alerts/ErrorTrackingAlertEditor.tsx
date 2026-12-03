@@ -54,7 +54,9 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
     const cooldownMinutes = alertForm.cooldownMinutes ?? 0
     const notificationProps = { projectId: props.projectId, alertId: alert?.id }
     const canSubmit = view === 'overview' || !!createdAlertId
-    const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
+    const saveDisabledReason =
+        busyReason ??
+        (alert && !alertFormChanged && pendingDestinations.length === 0 ? 'No changes to save' : undefined)
 
     return (
         <LemonModal

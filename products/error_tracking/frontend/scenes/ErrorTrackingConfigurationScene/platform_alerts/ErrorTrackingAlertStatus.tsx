@@ -22,7 +22,10 @@ export function ErrorTrackingAlertStatus({ alert }: { alert: PlatformAlertConfig
     const quill = useQuillSurface()
     const state = !alert.enabled
         ? 'disabled'
-        : (STATE_PRIORITY.find((state) => alert.alerts.some((group) => group.state === state)) ?? 'not_checked')
+        : alert.check_status !== 'ok'
+          ? alert.check_status
+          : (STATE_PRIORITY.find((state) => alert.alerts.some((group) => group.state === state)) ??
+            (alert.last_checked_at ? 'not_firing' : 'not_checked'))
     const status = STATUS[state]
     return quill ? (
         <span className="flex items-center gap-1 whitespace-nowrap" data-attr={`platform-alert-state-summary-${state}`}>

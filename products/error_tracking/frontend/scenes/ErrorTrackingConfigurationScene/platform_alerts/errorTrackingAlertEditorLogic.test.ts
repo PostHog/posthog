@@ -15,6 +15,86 @@ import { ISSUE_ALERT } from './errorTrackingAlertFixture'
 import { errorTrackingPlatformAlertsLogic } from './errorTrackingPlatformAlertsLogic'
 
 describe('Error tracking alert creation', () => {
+    it.each([true, false])('keeps failed destinations when saving an existing alert (rename: %s)', async (rename) => {
+        const destinationRequests: string[] = []
+        let updates = 0
+        let creates = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/integrations/': { results: [] },
+                '/api/projects/:team_id/platform_alerts/': {
+                    count: 1,
+                    next: null,
+                    previous: null,
+                    results: [ISSUE_ALERT],
+                },
+                '/api/projects/:team_id/platform_alerts/:alert_id/destinations/': [],
+            },
+            patch: {
+                '/api/projects/:team_id/platform_alerts/:alert_id/': () => {
+                    updates++
+                    return [200, { ...ISSUE_ALERT, name: 'Renamed alert' }]
+                },
+            },
+            post: {
+                '/api/projects/:team_id/platform_alerts/': () => {
+                    creates++
+                    return [201, ISSUE_ALERT]
+                },
+                '/api/projects/:team_id/platform_alerts/:alert_id/destinations/': async ({ request }) => {
+                    const { webhook_url } = (await request.json()) as { webhook_url: string }
+                    destinationRequests.push(webhook_url)
+                    return destinationRequests.length < 3
+                        ? [400, { detail: 'Destination unavailable' }]
+                        : [
+                              201,
+                              {
+                                  id: '0192a5b0-0000-7000-8000-000000000003',
+                                  type: 'webhook',
+                                  enabled: true,
+                                  event_kinds: [],
+                                  webhook_url: new URL(webhook_url).origin,
+                              },
+                          ]
+                },
+            },
+        })
+        initKeaTests()
+        const projectId = String(teamLogic.values.currentTeamId)
+        const list = errorTrackingPlatformAlertsLogic({ projectId })
+        const editor = errorTrackingAlertEditorLogic({ projectId, alert: ISSUE_ALERT })
+        const destinations = errorTrackingAlertDestinationsLogic({ projectId, alertId: ISSUE_ALERT.id })
+        const cleanup = [list.mount(), editor.mount(), destinations.mount()]
+
+        try {
+            await expectLogic(list).toFinishAllListeners()
+            await expectLogic(destinations).toFinishAllListeners()
+            list.actions.openEditor(ISSUE_ALERT)
+            destinations.actions.setDestinationType('webhook')
+            destinations.actions.setDestinationUrl('https://example.com/alerts')
+            await expectLogic(destinations, () => destinations.actions.addDestination()).toFinishAllListeners()
+            expect(destinations.values.pendingDestinations).toHaveLength(1)
+            if (rename) {
+                editor.actions.setAlertFormValue('name', 'Renamed alert')
+            }
+
+            await expectLogic(editor, () => editor.actions.submitAlertForm()).toFinishAllListeners()
+            expect(list.values.modal).toEqual({ kind: 'editor', alert: ISSUE_ALERT })
+            expect(editor.values.saveError).toContain('some destinations were not added')
+            expect(destinations.values.pendingDestinations).toHaveLength(1)
+            expect(updates).toBe(rename ? 1 : 0)
+
+            await expectLogic(editor, () => editor.actions.submitAlertForm()).toFinishAllListeners()
+            expect(list.values.modal).toBeNull()
+            expect(destinations.values.pendingDestinations).toEqual([])
+            expect(destinations.values.destinations).toHaveLength(1)
+            expect(destinationRequests).toEqual(Array(3).fill('https://example.com/alerts'))
+            expect(creates).toBe(0)
+        } finally {
+            cleanup.reverse().forEach((unmount) => unmount())
+        }
+    })
+
     it('retries only failed destinations without creating another alert', async () => {
         const payloads: ErrorTrackingPlatformAlertConfigurationCreateApi[] = []
         const destinationRequests: string[] = []
