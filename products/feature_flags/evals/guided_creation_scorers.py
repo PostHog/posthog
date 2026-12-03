@@ -729,7 +729,6 @@ Answer `yes` only if the reply recommends a flag that starts on, with a key name
 Answer `no` if:
 - the reply recommends a `disable-` flag, or a flag that starts off
 - it lays out both ways without recommending one
-- it picks a way without giving the user the choice
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
