@@ -73,9 +73,15 @@ class TestCreatorAccessRevoked(BaseTest):
             assert_creator_can_run(self.user, team, restricted_dashboard.access_ref)
         assert (raised.exception.resource, raised.exception.resource_id) == ("dashboard", str(restricted_id))
 
-    @parameterized.expand([("main_team_private", False, False), ("environment_private", True, True)])
-    def test_tile_access_follows_the_environment_of_the_job(
-        self, _name: str, environment_is_private: bool, hidden: bool
+    @parameterized.expand(
+        [
+            ("main_team_private", True, False, False),
+            ("environment_private", True, True, True),
+            ("tile_from_a_private_environment", False, True, True),
+        ]
+    )
+    def test_tile_access_follows_the_environments_of_the_job_and_the_tile(
+        self, _name: str, job_in_environment: bool, environment_is_private: bool, hidden: bool
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -89,5 +95,6 @@ class TestCreatorAccessRevoked(BaseTest):
             team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
         )
         insight = Insight.objects.create(team=environment, name="Tile")
+        job_team = environment if job_in_environment else self.team
 
-        assert insight_ids_creator_cannot_view(self.user, environment, [insight]) == ({insight.pk} if hidden else set())
+        assert insight_ids_creator_cannot_view(self.user, job_team, [insight]) == ({insight.pk} if hidden else set())

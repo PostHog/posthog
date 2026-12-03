@@ -84,23 +84,35 @@ def insight_ids_creator_cannot_view(user: Optional[User], team: Team, insights: 
     if not user.is_active:
         return {insight.pk for insight in insights}
     subject = Subject(user_id=user.pk)
+    # A tile can come from another environment of the project, and object rules do not consult the project.
+    team_ids = list({team.pk, *(insight_team_id for insight in insights if (insight_team_id := _team_id(insight)))})
     resources = [
         Resource(
             type=ResourceType.INSIGHT,
             id=str(insight.pk),
-            project_id=getattr(insight, "team_id", None),
+            project_id=_team_id(insight),
             created_by_id=getattr(insight, "created_by_id", None),
         )
         for insight in insights
     ]
     with authorization.authorization_session():
-        in_project, *viewable = authorization.check(
+        results = authorization.check(
             [
                 CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-                for resource in (Resource.project(team.pk), *resources)
+                for resource in (*(Resource.project(team_id) for team_id in team_ids), *resources)
             ]
         )
-    return {insight.pk for insight, can_view in zip(insights, viewable) if not (in_project and can_view)}
+    in_project: dict[Optional[int], bool] = dict(zip(team_ids, results))
+    viewable = results[len(team_ids) :]
+    return {
+        insight.pk
+        for insight, can_view in zip(insights, viewable)
+        if not (in_project[team.pk] and in_project.get(_team_id(insight), True) and can_view)
+    }
+
+
+def _team_id(insight: Model) -> Optional[int]:
+    return getattr(insight, "team_id", None)
 
 
 def insight_hidden_from_creator(user: Optional[User], team: Team, insights: Iterable[Model]) -> Callable[[Model], bool]:
