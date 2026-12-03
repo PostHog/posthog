@@ -48,6 +48,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.dashboards.backend.facade.api import query_batch_stream
 from products.dashboards.backend.facade.contracts import QueryBatchInput, QueryBatchTarget
 from products.dashboards.backend.facade.enums import QueryBatchEngine, QueryBatchLanguage
+from products.dashboards.backend.presentation.views.dashboard_v2 import QueryBatchPropertySerializer
 from products.dashboards.backend.v2 import (
     observability,
     query_batch as query_batch_module,
@@ -1505,6 +1506,29 @@ class TestResolveQuery(SimpleTestCase):
         self.assertEqual(resolved_hogql.query["filters"]["properties"], [browser])
         assert resolved_node.filters is not None
         self.assertEqual(resolved_node.filters["properties"], [own, browser])
+
+    @parameterized.expand(
+        [
+            ("in", {"key": "12", "type": "cohort", "operator": "in"}, {"value": 12, "operator": "in"}, None),
+            (
+                "not_in",
+                {"key": "12", "type": "cohort", "operator": "not_in"},
+                {"value": 12, "operator": "not_in"},
+                None,
+            ),
+            ("key_is_not_an_id", {"key": "paying", "type": "cohort", "operator": "in"}, None, "key"),
+            ("operator_compares_values", {"key": "12", "type": "cohort", "operator": "exact"}, None, "operator"),
+        ]
+    )
+    def test_a_cohort_property_becomes_the_filter_queries_read(self, _name, sent, applied, error_field) -> None:
+        serializer = QueryBatchPropertySerializer(data=sent)
+
+        if error_field:
+            self.assertFalse(serializer.is_valid())
+            self.assertIn(error_field, serializer.errors)
+        else:
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+            self.assertEqual(dict(serializer.validated_data), {"type": "cohort", "key": "id", **applied})
 
     def test_dashboard_variables_reach_promql_and_the_sql_variables_a_query_declares(self) -> None:
         picked = {"service": {"values": ["api"]}, "region": {"values": ["eu", "us"], "all": True}}

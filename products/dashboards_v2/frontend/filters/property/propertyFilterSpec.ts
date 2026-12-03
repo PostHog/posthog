@@ -7,7 +7,8 @@ import type { LoadedOptions } from '../pickers/useSearchedOptions'
 import type { ValueOption } from '../pickers/ValueList'
 import type { PropertyCondition } from './propertyOperators'
 
-export type PropertyFilterSource = 'event' | 'person'
+/** A cohort's `key` is the cohort's ID. */
+export type PropertyFilterSource = 'event' | 'person' | 'cohort'
 
 export type PropertyFilterConfig = {
     key: string
@@ -42,7 +43,7 @@ export function propertyFilterSpec(
             create: () => ({ type: PROPERTY_FILTER_TYPE, label, config: { key, source } }),
         })),
         pickerLabel,
-        configSchema: z.strictObject({ key: z.string().min(1), source: z.enum(['event', 'person']) }),
+        configSchema: z.strictObject({ key: z.string().min(1), source: z.enum(['event', 'person', 'cohort']) }),
         valueSchema: z
             .array(
                 z.strictObject({
@@ -52,5 +53,8 @@ export function propertyFilterSpec(
             )
             .min(1),
         fieldOf: (config) => `${config.source}:${config.key}`,
+        // A cohort needs no value to compare against, so it narrows as soon as it is picked.
+        defaultValue: (config) => (config.source === 'cohort' ? [{ operator: PropertyOperator.In }] : undefined),
+        clearedValue: (config) => (config.source === 'cohort' ? [] : undefined),
     }
 }

@@ -112234,6 +112234,7 @@ export namespace Schemas {
     /**
      * * `event` - Event
      * * `person` - Person
+     * * `cohort` - Cohort
      */
     export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
 
@@ -112241,18 +112242,20 @@ export namespace Schemas {
     export const QueryBatchPropertyTypeEnum = {
       Event: 'event',
       Person: 'person',
+      Cohort: 'cohort',
     } as const;
 
     export interface QueryBatchProperty {
       /**
-         * The property's name, such as `$browser`.
+         * The property's name, such as `$browser`. For a cohort, the cohort's ID.
          * @maxLength 400
          */
       key: string;
-      /** Whether `key` is an event or a person property.
+      /** Whether `key` is an event property, a person property, or a cohort the person is in.
        *
        * * `event` - Event
-       * * `person` - Person */
+       * * `person` - Person
+       * * `cohort` - Cohort */
       type: QueryBatchPropertyTypeEnum;
       /**
          * A PostHog property operator, such as `exact`, `is_not` or `icontains`.

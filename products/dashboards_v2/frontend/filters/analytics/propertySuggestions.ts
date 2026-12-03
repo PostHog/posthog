@@ -7,6 +7,8 @@ import { performQuery } from '~/queries/query'
 import { type HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
+import { cohortsList } from 'products/cohorts/frontend/generated/api'
+
 import type { TaxonomyItem, TaxonomyKind, TaxonomyValueType, TaxonomyValuesLoader } from '../pickers/taxonomy'
 import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 
@@ -128,7 +130,31 @@ function propertyKind(source: Source): TaxonomyKind {
     }
 }
 
-export const PROPERTY_KINDS: TaxonomyKind[] = [propertyKind('event'), propertyKind('person')]
+const COHORTS = 100
+
+async function cohorts(search: string, signal: AbortSignal): Promise<TaxonomyItem[]> {
+    const response = await cohortsList(
+        String(ApiConfig.getCurrentProjectId()),
+        { search: search || undefined, limit: search ? SEARCHED : COHORTS },
+        { signal }
+    )
+    return response.results.map(({ id, name, count }) => ({
+        key: String(id),
+        label: name || `Cohort ${id}`,
+        count: count ?? undefined,
+    }))
+}
+
+const COHORT_KIND: TaxonomyKind = {
+    id: 'cohort',
+    label: 'Cohorts',
+    shortLabel: 'Cohorts',
+    icon: 'cohort',
+    countUnit: 'people',
+    load: cohorts,
+}
+
+export const PROPERTY_KINDS: TaxonomyKind[] = [propertyKind('event'), propertyKind('person'), COHORT_KIND]
 
 export const loadPropertyValues: TaxonomyValuesLoader = async ({ kind, item }, signal) => {
     if (kind !== 'event') {
