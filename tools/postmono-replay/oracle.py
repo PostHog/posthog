@@ -42,7 +42,7 @@ WORKFLOW = ".depot/workflows/ci-backend.yml"
 FORCE_LABEL = "run-ci-backend"
 QUEUE_HEAD = "trunk-merge/pr-1/simulated"
 STAGE_SOURCE = "generated"
-# A case's base commit carries the unpushed PostMono tooling, so the case also names where that base left master.
+# A case also names the commit where its base left master, so a reader can check that commit out.
 PUBLIC_MASTER = "origin/master"
 # Mutations after which Hoglint's answer for the base tree may no longer hold for the head tree.
 GRAPH_CHANGING = ("add", "delete", "rename", "add_import", "drop_import", "delete_unit")
