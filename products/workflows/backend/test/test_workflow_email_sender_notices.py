@@ -39,6 +39,11 @@ def email_step(step_id: str, name: str, sender_id: int, *rotation: int) -> dict[
     return step_sending_as(step_id, name, {"from": sender})
 
 
+def listed_workflows(message: mail.EmailMessage) -> list[str]:
+    assert isinstance(message, EmailMultiAlternatives)
+    return re.findall(r"/workflows/([0-9a-f-]{36})/workflow", str(message.alternatives[0][0]))
+
+
 def step_sending_as(step_id: str, name: str, email: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": step_id,
@@ -172,6 +177,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         )
         broken.save()
         create_code_email_workflow(team_id=self.team.id, key="receipt")
+        renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.unverified))
         self.workflow("Healthy", email_step("hello", "Hello email", self.verified))
         self.workflow("Draft", email_step("welcome", "Welcome email", self.deleted), state=HogFlow.State.DRAFT)
         self.workflow("Archived", email_step("welcome", "Welcome email", self.deleted), state=HogFlow.State.ARCHIVED)
@@ -181,7 +187,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
         [message] = mail.outbox
         assert message.to == [self.user.email]
-        assert "Onboarding" in message.subject
+        assert "2 workflows" in message.subject
         assert isinstance(message, EmailMultiAlternatives)
         body = str(message.alternatives[0][0])
         text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
@@ -200,7 +206,8 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             "Null sender next to merged email : It has no sender. Choose a verified sender. "
             "Null rotation next to merged email : It has no sender. Choose a verified sender. "
             "Stored sender email : It has no sender. Choose a verified sender. "
-            "Liquid email : It has no sender. Choose a verified sender. How to fix it"
+            "Liquid email : It has no sender. Choose a verified sender. "
+            "Renewals Open workflow Renewal email : A sender's domain isn't verified yet. How to fix it"
         ) in text
         assert "Hello email" not in text
         assert "Fraction rotation email" not in text
@@ -210,6 +217,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert "Templated sender id email" not in text
         assert "Wait a day" not in text
         assert "evil.com" not in body + message.subject
+        assert listed_workflows(message) == [str(broken.id), str(renewals.id)]
         assert f"/project/{self.team.id}/workflows/{broken.id}/workflow" in body
 
     def test_reads_a_projects_workflows_past_the_first_page(self) -> None:
@@ -223,6 +231,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
+            ("another_workflow_breaks", "deleted"),
             ("the_sender_becomes_unverified", "deleted"),
             ("a_step_without_a_sender_joins", "deleted"),
             ("a_second_step_without_a_sender_joins", "none"),
@@ -245,7 +254,10 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         notify_unusable_workflow_email_senders()
         trigger, welcome = flow.actions[:2]
         senderless = step_sending_as("follow_up", "Follow-up email", {})
+        if change == "another_workflow_breaks":
+            self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
         flow.actions = {
+            "another_workflow_breaks": flow.actions,
             "the_sender_becomes_unverified": [trigger, email_step("welcome", "Welcome email", self.unverified)],
             "a_step_without_a_sender_joins": [trigger, welcome, senderless],
             "a_second_step_without_a_sender_joins": [trigger, welcome, senderless],
@@ -293,7 +305,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         elif change == "workflow_deleted":
             HogFlow.objects.filter(id=flow.id).delete()
 
-        send_workflow_email_sender_unusable_notice(team_id=self.team.id, workflow_id=str(flow.id))
+        send_workflow_email_sender_unusable_notice(team_id=self.team.id)
 
         assert len(mail.outbox) == sent
 
@@ -325,16 +337,34 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert [{key: log[key] for key in expected} for log in listed] == [expected][:held_back]
 
     @parameterized.expand([("still_a_member", True), ("left_the_organization", False)])
-    def test_includes_the_workflow_creator_while_they_can_open_the_project(self, _name: str, member: bool) -> None:
+    def test_includes_each_workflow_creator_while_they_can_open_the_project(self, _name: str, member: bool) -> None:
         creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
         if not member:
             OrganizationMembership.objects.filter(user=creator).delete()
-        self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted), creator=creator)
+        onboarding = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted), creator=creator)
+        renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
 
         notify_unusable_workflow_email_senders()
 
-        recipients = sorted(address for message in mail.outbox for address in message.to)
-        assert recipients == sorted([self.user.email, *(["creator@example.com"] if member else [])])
+        listed = {address: listed_workflows(message) for message in mail.outbox for address in message.to}
+        assert listed == {
+            self.user.email: [str(onboarding.id), str(renewals.id)],
+            **({"creator@example.com": [str(onboarding.id)]} if member else {}),
+        }
+
+    def test_emails_again_only_the_people_who_can_see_what_changed(self) -> None:
+        creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
+        self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted), creator=creator)
+        renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
+        notify_unusable_workflow_email_senders()
+        renewals.actions = [renewals.actions[0], email_step("renew", "Renewal email", self.unverified)]
+        renewals.save()
+
+        notify_unusable_workflow_email_senders()
+
+        assert sorted(address for message in mail.outbox for address in message.to) == sorted(
+            [self.user.email, self.user.email, "creator@example.com"]
+        )
 
     @parameterized.expand(
         [
@@ -424,12 +454,15 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
     def test_a_malformed_workflow_does_not_hide_the_projects_other_notices(self) -> None:
         malformed = email_step("welcome", "Welcome email", self.deleted)
         malformed["config"]["inputs"] = ["not an input map"]
-        HogFlow.objects.create(team=self.team, name="Malformed", status=HogFlow.State.ACTIVE, actions=[malformed])
-        self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
+        malformed_flow = HogFlow.objects.create(
+            team=self.team, name="Malformed", status=HogFlow.State.ACTIVE, actions=[malformed]
+        )
+        onboarding = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
 
         notify_unusable_workflow_email_senders()
 
-        assert sorted(message.subject.split("'")[1] for message in mail.outbox) == ["Malformed", "Onboarding"]
+        [message] = mail.outbox
+        assert listed_workflows(message) == [str(malformed_flow.id), str(onboarding.id)]
 
     def test_a_project_that_fails_does_not_stop_the_others(self) -> None:
         other = Team.objects.create(organization=self.organization, name="Other project")
