@@ -11,7 +11,11 @@ use cymbal::{
     error::UnhandledError,
     fingerprinting::{Fingerprint, FingerprintVersion},
     frames::Frame,
-    modes::processing::{lane::LANE_HEADER, ProcessingConfig},
+    modes::processing::{
+        lane::LANE_HEADER,
+        team_db_slots::{acquire_connection, ConnectionLimits, SlotAdmission},
+        ProcessingConfig,
+    },
     router::get_router,
     symbolication::symbol_store::saving::SymbolSetRecord,
     types::{
@@ -1131,6 +1135,67 @@ async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_on_overflow_p
         assert_eq!(busy > 0, sheds, "{lane}: {results:?}");
         assert!(linked > 0, "{lane}: no event took the one slot");
     }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn a_known_issue_records_a_new_release_while_its_team_has_no_free_slot(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let base: DateTime<Utc> = "2026-03-01T12:00:00Z".parse().unwrap();
+    let older = harness.insert_release("1.0.0", base).await;
+    let newer = harness
+        .insert_release("2.0.0", base + chrono::Duration::days(2))
+        .await;
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.team_db_slots_mode = "enforce".to_string();
+            config.team_db_slots = 1;
+        },
+    )
+    .await;
+    let send = |release| {
+        let ctx = ctx.clone();
+        async move {
+            let event = make_release_event("no-free-slot", Some(release));
+            let response = get_router(ctx)
+                .oneshot(lane_request(&[event], "redirect"))
+                .await
+                .unwrap();
+            item_results(response).await
+        }
+    };
+    let created = send(older).await;
+    assert_eq!(created[0]["result"], "ok", "{created:?}");
+    let issue_id = harness.get_issue_id().await;
+    let slots = ctx
+        .team_db_slots
+        .as_deref()
+        .expect("enforce mode builds the slots");
+    let _held = acquire_connection(
+        Some(slots),
+        &db,
+        1,
+        ConnectionLimits {
+            deadline: None,
+            admission: SlotAdmission::RefuseAtLimit,
+        },
+    )
+    .await
+    .unwrap();
+
+    let recorded = send(newer).await;
+    assert_eq!(recorded[0]["result"], "ok", "{recorded:?}");
+    assert_eq!(
+        harness.issue_status_and_latest_release(issue_id).await,
+        ("active".to_string(), Some(newer))
+    );
+    assert!(!slots.is_hot(1));
+
+    harness.resolve(issue_id, "next_occurrence").await;
+    let reopened = send(newer).await;
+    assert_eq!(retry_code(&reopened[0]), Some("team_busy"), "{reopened:?}");
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

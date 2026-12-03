@@ -262,7 +262,8 @@ async fn apply_event_release(
     let first_seen = loaded.first_seen;
     let issue = ctx.batch_issue_state.current(loaded.issue);
     let release = input.release();
-    match issue.release_check(release.map(ReleaseInfo::created_at)) {
+    let check = issue.release_check(release.map(ReleaseInfo::created_at));
+    match check {
         ReleaseCheck::Unchanged => return Ok(issue),
         ReleaseCheck::StaysResolved => {
             metrics::counter!(ISSUE_REOPEN_SKIPPED, "reason" => "older_release").increment(1);
@@ -281,6 +282,7 @@ async fn apply_event_release(
                 issue,
                 first_seen,
                 &input,
+                check,
                 limits,
             ))
             .await
@@ -293,6 +295,7 @@ async fn write_release(
     mut issue: Issue,
     first_seen: DateTime<Utc>,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    check: ReleaseCheck,
     limits: ConnectionLimits,
 ) -> Result<Issue, UnhandledError> {
     let event_timestamp =
@@ -303,8 +306,15 @@ async fn write_release(
             );
             Utc::now()
         });
+    // A reopen changes the issue's status, so it takes a team slot like the other status writes.
+    // Recording a release leaves the status alone. A refused slot would return the event and mark
+    // the team hot, so that write takes its connection outside the cap and keeps only the deadline.
+    let slots = match check {
+        ReleaseCheck::Reopen => context.team_db_slots.as_deref(),
+        _ => None,
+    };
     let mut conn = acquire_connection(
-        context.team_db_slots.as_deref(),
+        slots,
         &context.posthog_pool,
         event_properties.team_id(),
         limits,
