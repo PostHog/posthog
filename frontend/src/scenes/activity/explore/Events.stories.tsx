@@ -1,5 +1,6 @@
 import { Meta, StoryObj } from '@storybook/react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
@@ -29,3 +30,30 @@ export default meta
 
 type Story = StoryObj<{}>
 export const EventExplorer: Story = {}
+
+export const QuillEventExplorer: Story = {
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
+        testOptions: { viewportWidths: ['narrow', 'wide'], waitForSelector: '[data-attr="events-table-load-more"]' },
+    },
+}
+
+export const QuillEventExplorerLoading: Story = {
+    decorators: [mswDecorator({ post: { '/api/environments/:team_id/query/:kind': () => new Promise(() => {}) } })],
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
+        testOptions: { waitForLoadersToDisappear: false, waitForSelector: '[aria-label="Loading events"]' },
+    },
+}
+
+export const QuillEventExplorerEmpty: Story = {
+    decorators: [
+        mswDecorator({
+            post: { '/api/environments/:team_id/query/:kind': { ...eventsQuery, results: [], hasMore: false } },
+        }),
+    ],
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
+        testOptions: { waitForSelector: '[data-attr="events-empty-widen-date-range"]' },
+    },
+}
