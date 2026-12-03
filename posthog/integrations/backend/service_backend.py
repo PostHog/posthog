@@ -17,6 +17,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import field
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 from urllib.parse import quote
 
@@ -33,7 +34,13 @@ from posthog.integrations.backend.protocol import (
     SourceRows,
     TokenRefresh,
 )
-from posthog.integrations.backend.service_transport import IntegrationServiceError, ServiceTransport, _VersionMismatch
+from posthog.integrations.backend.service_transport import (
+    REQUEST_ATTEMPTS,
+    REQUEST_TIMEOUT_SECONDS,
+    IntegrationServiceError,
+    ServiceTransport,
+    _VersionMismatch,
+)
 from posthog.integrations.contracts import (
     SOURCE_MARKER_CONFIG_KEY,
     CrossTeamFilter,
@@ -95,6 +102,26 @@ class _WithheldSecrets(_SecretsUnavailable):
         return IntegrationServiceError(
             "secrets_withheld", "list_across_teams returns rows without secrets. Read the row with get."
         )
+
+
+class UnreturnedSecrets(StrEnum):
+    """Why a record of this backend holds no secrets."""
+
+    # The service cannot decrypt the secrets of the row.
+    UNREADABLE = "unreadable"
+    # The read returns rows without secrets, like `list_across_teams`.
+    WITHHELD = "withheld"
+
+
+# eq=False keeps the `__eq__` and the `__hash__` of the parent. A generated hash would hash the config dict and fail.
+@frozen(eq=False)
+class ServiceIntegrationRecord(FrozenIntegrationRecord):
+    """A record of this backend. `source_version` is the Django `row_version` that the service row was copied from.
+
+    None when the service row has no Django source, or the service does not send the field.
+    """
+
+    source_version: int | None = None
 
 
 @frozen
@@ -172,13 +199,19 @@ def _display_name(kind: str, external_id: str | None, config: Mapping[str, objec
     return Integration(kind=kind, integration_id=external_id, config=dict(config)).display_name
 
 
-def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> FrozenIntegrationRecord:
+def _source_version(body: Mapping[str, Any]) -> int | None:
+    value = body.get("source_version")
+    # `type() is int` refuses a bool, which is a subclass of int.
+    return value if type(value) is int else None
+
+
+def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> ServiceIntegrationRecord:
     legacy_id = body.get("legacy_id")
     if type(legacy_id) is not int:
         # The SDK reads rows by int id. A row that the service created has only a UUID.
         raise IntegrationServiceError("no_legacy_id", f"Integration {body.get('reference')} has no int id")
     kind, external_id, config = body["kind"], body.get("integration_id"), dict(body.get("config") or {})
-    return FrozenIntegrationRecord(
+    return ServiceIntegrationRecord(
         id=legacy_id,
         reference=str(body["reference"]),
         team_id=int(body["team_id"]),
@@ -191,6 +224,7 @@ def _to_record(body: Mapping[str, Any], secrets: Mapping[str, Any]) -> FrozenInt
         created_by_id=body.get("created_by_id"),
         auth_type=str(body["auth_type"]),
         display_name=_display_name(kind, external_id, config),
+        source_version=_source_version(body),
     )
 
 
@@ -251,10 +285,31 @@ class ServiceBackend:
         session: requests.Session | None = None,
         caller: CredentialsCaller = CredentialsCaller.INTEGRATIONS,
         clock: Callable[[], float] = time.time,
+        timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        attempts: int = REQUEST_ATTEMPTS,
+        cache_resolved: bool = True,
     ) -> None:
-        self._transport = ServiceTransport(session=session, caller=caller)
+        self._transport = ServiceTransport(
+            session=session, caller=caller, timeout_seconds=timeout_seconds, attempts=attempts
+        )
         # Only the cache reads `clock`. Tokens always use the real time.
         self._cache = _ResolveCache(clock)
+        # False keeps no decrypted secret in memory after a read, and every read sees the current row.
+        self._cache_resolved = cache_resolved
+
+    @staticmethod
+    def unreturned_secrets(record: IntegrationRecord) -> UnreturnedSecrets | None:
+        """Why the record holds no secrets, or None when it holds the secrets that the service returned.
+
+        Returned secrets never hold the keys that `resolve` hides: `refresh_token`, and `client_secret`
+        of an OAuth row. See `exposedCredentials` in services/credentials-service/src/integrations/record.ts.
+        """
+        secrets = record.sensitive_config
+        if isinstance(secrets, _WithheldSecrets):
+            return UnreturnedSecrets.WITHHELD
+        if isinstance(secrets, _UnreadableSecrets) or not isinstance(secrets, Mapping):
+            return UnreturnedSecrets.UNREADABLE
+        return None
 
     # Transport
 
@@ -281,6 +336,7 @@ class ServiceBackend:
         self, operation: str, team_id: int, refs: Iterable[str], *, use_cache: bool = True
     ) -> dict[str, _Resolved]:
         """The rows of the team with these refs, and their secrets. A ref with no row is missing."""
+        use_cache = use_cache and self._cache_resolved
         found: dict[str, _Resolved] = {}
         wanted: builtins.list[str] = []
         for ref in dict.fromkeys(refs):
@@ -305,8 +361,9 @@ class ServiceBackend:
                 rows = self._json("POST", "/batch-get", token, body={"refs": unreadable})
                 for ref, record in (rows.get("records") or {}).items():
                     resolved[ref] = _Resolved(record=record, credentials=None, expires_at=None)
-            for ref, item in resolved.items():
-                self._cache.put(team_id, ref, item, generation)
+            if self._cache_resolved:
+                for ref, item in resolved.items():
+                    self._cache.put(team_id, ref, item, generation)
             found.update(resolved)
         return found
 

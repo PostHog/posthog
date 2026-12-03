@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
+import structlog
+
 from posthog.integrations.backend.django_backend import DjangoBackend
 from posthog.integrations.backend.protocol import (
     KindScope,
@@ -21,14 +23,24 @@ from posthog.integrations.backend.protocol import (
     TokenRefresh,
 )
 from posthog.integrations.backend.service_backend import ServiceBackend
+from posthog.integrations.backend.shadow_backend import ShadowReadBackend, shadow_service_backend
+
+logger = structlog.get_logger(__name__)
 
 _backend: StorageBackend | None = None
 
 
 def configured_backend() -> StorageBackend:
-    """The backend that `INTEGRATIONS_STORAGE_BACKEND` names."""
+    """The backend that `INTEGRATIONS_STORAGE_BACKEND` names.
+
+    With `django`, a deployment that can reach the credentials service gets the shadow read wrapper.
+    The settings say where the service is. The shadow read feature flag turns the reads on.
+    """
     name = settings.INTEGRATIONS_STORAGE_BACKEND
     if name == "django":
+        if settings.CREDENTIALS_SERVICE_URL and settings.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH:
+            return ShadowReadBackend(DjangoBackend(), shadow_service_backend)
+        logger.info("integrations_shadow_reads_not_configured")
         return DjangoBackend()
     if name == "service":
         return ServiceBackend()
@@ -48,7 +60,9 @@ def database_read_aliases() -> list[str]:
 
     A caller that caps its reads with a statement timeout per alias passes these with its own aliases.
     """
-    if not isinstance(_backend, DjangoBackend):
+    # The shadow read wrapper reads from its primary backend.
+    backend = _backend.primary if isinstance(_backend, ShadowReadBackend) else _backend
+    if not isinstance(backend, DjangoBackend):
         return []
     # Deferred: the database helpers import Django models.
     from posthog.ingress.dispatch.database import read_aliases  # noqa: PLC0415
@@ -76,6 +90,7 @@ __all__ = [
     "RowFilter",
     "RowScope",
     "ServiceBackend",
+    "ShadowReadBackend",
     "SourceRows",
     "StorageBackend",
     "TokenRefresh",

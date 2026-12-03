@@ -44,7 +44,9 @@ CROSS_TEAM_OPS = frozenset(
         "mirror_purge",
     }
 )
-NEVER_EXPOSED = frozenset({"refresh_token", "client_secret"})
+# `exposedCredentials` in services/credentials-service/src/integrations/record.ts.
+NEVER_EXPOSED = frozenset({"refresh_token"})
+NEVER_EXPOSED_OAUTH = NEVER_EXPOSED | {"client_secret"}
 EVERY_ROW = RowScope(kinds=None, source_rows=SourceRows.INCLUDE)
 MIRROR_ORIGINS = frozenset({"write", "retry", "backfill", "repair"})
 MAX_MIRROR_ROWS = 100
@@ -108,6 +110,9 @@ class CredentialsServiceStub:
         self.fake = fake
         self._public_key = public_key
         self._versions: dict[int, int] = {}
+        # The `source_version` of each row, by legacy id: the Django `row_version` the row was copied from.
+        # A row without an entry answers null, like a row that the service created.
+        self.source_versions: dict[int, int] = {}
         self._jtis: set[str] = set()
         self._idempotency: dict[tuple[int, str], tuple[str, int]] = {}
         # (method, path, claims, headers) of each request that passed the token check.
@@ -219,6 +224,7 @@ class CredentialsServiceStub:
             "display_name": row.display_name,
             "is_source_row": SOURCE_MARKER_CONFIG_KEY in row.config,
             "version": self._versions.get(row.id, 1),
+            "source_version": self.source_versions.get(row.id),
         }
 
     def _row(self, team_id: int, ref: str) -> FrozenIntegrationRecord:
@@ -348,9 +354,10 @@ class CredentialsServiceStub:
                 if isinstance(refreshed_at, int | float) and isinstance(expires_in, int | float)
                 else None
             )
+            hidden = NEVER_EXPOSED_OAUTH if row.auth_type == "oauth" else NEVER_EXPOSED
             result["records"][ref] = {
                 "record": self._json(row),
-                "credentials": {key: value for key, value in secrets.items() if key not in NEVER_EXPOSED},
+                "credentials": {key: value for key, value in secrets.items() if key not in hidden},
                 "expires_at": expires_at,
             }
         return response(200, result)

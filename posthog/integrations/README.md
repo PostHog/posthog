@@ -176,8 +176,11 @@ The primitives take and return plain data (`RowScope`, `RowFilter`, `CrossTeamFi
 | `DjangoBackend` (the default) | The `Integration` model. The only SDK code that queries it.             |
 | `ServiceBackend`              | The credentials service, over HTTP. Returns `FrozenIntegrationRecord`s. |
 | `FakeBackend` (tests)         | A dict in memory. Returns `FrozenIntegrationRecord`s.                   |
+| `ShadowReadBackend`           | No rows of its own. See "Shadow reads" below.                           |
 
 `INTEGRATIONS_STORAGE_BACKEND` (`django` or `service`) chooses the backend of a deployment. No deployment uses `service` yet.
+With `django`, a deployment that sets both `CREDENTIALS_SERVICE_URL` and `CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH` gets `ShadowReadBackend(DjangoBackend(), ...)`.
+Without them it gets `DjangoBackend` and one info log line.
 
 `ServiceBackend` notes:
 
@@ -382,6 +385,65 @@ A team shadow reads a kind only when the dual-write flag also holds the kind for
 A failed evaluation is not cached, as for the dual-write flag.
 
 To roll back shadow reads for a kind, remove the kind from the shadow-read flag payload.
+`INTEGRATIONS_STORAGE_BACKEND` stays `django`.
+
+`ShadowReadBackend` (`backend/shadow_backend.py`) wraps `DjangoBackend` and does the shadow reads.
+It shadows `get`, `get_many`, and `find`, `list`, `exists` and `count` with a `team_id`.
+Every other operation goes to Django only: the writes, the reads across teams, the token refresh and the repository cache.
+The caller gets the Django result, or the Django error.
+`IntegrationNotFound` from Django is a result too, and the caller still gets the error.
+
+On the caller thread, the wrapper does in-memory work only, in this order. A step that fails stops the shadow read. No error reaches the caller.
+
+1. Stop when the loaded flag definitions show the shadow-read flag as off. The wrapper reads them at most every 10 seconds.
+2. Stop when the cached flag value of the team lacks the kind. A cache miss continues.
+3. Stop when the row limiter refuses the read.
+4. Stop when the token bucket of the process is empty.
+5. Copy the Django result into plain data. A result of more than 50 rows counts `skipped_large` and stops.
+6. Give the job to the shadow worker of the process. A full queue counts `dropped_queue_full`.
+
+The job runs on the worker thread:
+
+1. Evaluate both flags for the team (60-second cache). When the shadow-read flag lacks the kind, stop and count nothing. When the dual-write flag lacks it, count `dual_write_off`.
+2. Apply `sample_percent`. A skipped sample counts nothing.
+3. When a Django row holds a number that JSON cannot carry exactly, count `excluded_lossy_number` and do not call the service.
+4. Do the same read on a `ServiceBackend` with the caller `integrations-shadow`, a 2-second timeout, one attempt and no cache of secrets.
+5. Compare with `shadow/compare.py`, count the outcome with the kind of the row, and log one warning for an outcome other than `match`. The log holds ids, the kind, the operation, the outcome, the reason and field names, never a value or a digest.
+
+Kinds:
+
+- A read that names its kinds uses those kinds. A read of every kind uses the kinds of its Django rows. A read of every kind with no Django row is not shadowed.
+- `get_many` and `list` compare each enrolled kind on its own and remove the rows of other kinds on both sides.
+- `exists`, `count` and a not-found answer cannot be split by kind. They are shadowed only when the read names its kinds and every one of them is enrolled. The outcome counts once for each kind.
+- A warehouse source row counts with its real kind.
+
+Limits, per process:
+
+| Limit                             | Value                                                 |
+| --------------------------------- | ----------------------------------------------------- |
+| `get`, `get_many`                 | Once per 10 minutes (±20%) per operation, team and id |
+| `find`, `list`, `exists`, `count` | Once per 30 minutes per operation, team and filter    |
+| Row limiter size                  | 10,000 keys, the oldest out first                     |
+| Token bucket                      | 6 reads a minute, burst 3                             |
+| Worker queue                      | 100 jobs, one service request at a time               |
+| Result size                       | 50 rows                                               |
+
+Outcomes of `integrations_shadow_read_total`:
+
+- `match`, `mismatch`: the rows are the same, or they differ.
+- `missing_in_service`, `extra_in_service`: a row is only in Django, or only in the service.
+- `service_behind`, `service_ahead`: the `source_version` of the service row is below, or above, the Django `row_version`.
+- `unreadable`: neither side can decrypt the secrets. When only one side can, the outcome is `mismatch`.
+- `excluded_lossy_number`, `dual_write_off`, `skipped_large`, `dropped_queue_full`: the read was not compared.
+- `forbidden`: the service refused the token of this deployment (403). The service needs a policy entry.
+- `unavailable`: a timeout, a connection error, a 5xx or a 429.
+- `error`: any other failure.
+
+`dropped_queue_full`, and `skipped_large` on a cache miss, count before the flag evaluation, so their `kind` can be a kind outside the payload.
+
+Security: a sampled read uses the real `POST /resolve` route.
+So the decrypted secrets of a sampled row travel from the service to a Django process that already holds the same secrets.
+`resolve` never returns `refresh_token`, or the `client_secret` of an OAuth row.
 
 ## Metrics
 
@@ -398,6 +460,8 @@ A failure in the metric code is logged and never reaches the caller.
 | `integrations_sdk_rows_returned{operation, accessor}`                              | How many rows `list`, `get_many` and `list_by_external_id` return       |
 | `integrations_sdk_rows_written_total{operation, kind}`                             | How many rows `update_by_external_id` and `delete_by_external_id` touch |
 | `integrations_sdk_token_refresh_total{kind, result}`                               | How often a refresh is needed, and how often it fails                   |
+| `integrations_shadow_read_total{kind, outcome}`                                    | How each shadow read ended (see "Shadow reads")                         |
+| `integrations_shadow_read_duration_seconds`                                        | How long the service read of a shadow read takes                        |
 
 - `accessor` is `named` (one kind), `any` (`IntegrationManager.any`), `kinds` (`IntegrationManager.kinds(...)`) or `source` (`IntegrationManager.source(kind)`).
 - `kind` is `multi` for `any` and `kinds`.
