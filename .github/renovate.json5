@@ -113,9 +113,7 @@
       matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
       datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
     },
-    // The next two managers give each image and script pin the dependency name of the workflow pin it repeats,
-    // so that Renovate updates every copy of a toolchain in one PR.
-    // They use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
+    // The next two managers use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
     {
       customType: 'regex',
       description: 'Update the golang images in the same PR as the Go version that the workflows pin',
@@ -699,8 +697,8 @@
     {
       matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go'],
-      // A Go minor release is a new language version. Change the minor version in this pattern to take one.
-      // A range does not work here: Renovate checks it with npm semver, which reads the `-bookworm` in an image tag as a prerelease
+      // A Go minor release is a new language version. Change the minor version here to take one.
+      // A range fails, because npm semver reads the `-bookworm` in an image tag as a prerelease
       allowedVersions: '/^1\\.26\\./',
     },
     // The sandbox agent builder stays on its own Go minor version
@@ -712,7 +710,6 @@
     // An image gets a digest only where its Dockerfile already pins one
     {
       matchManagers: ['custom.regex'],
-      matchDatasources: ['docker'],
       pinDigests: false,
     },
     // The workflow, image and uv install copies of Go and uv move in one PR.
