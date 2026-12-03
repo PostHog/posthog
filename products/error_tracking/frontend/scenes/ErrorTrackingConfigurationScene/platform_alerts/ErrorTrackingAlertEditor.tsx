@@ -10,8 +10,9 @@ import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonSwitch } from '@
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { pluralize } from 'lib/utils/strings'
 
+import { PlatformAlertDestinationForm } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationForm'
+import { PlatformAlertDestinationList } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationList'
 import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
-import { PlatformAlertNotifications } from 'products/alerts_platform/frontend/destinations/PlatformAlertNotifications'
 
 import { ErrorTrackingAlertEditorLogicProps, errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
@@ -165,7 +166,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                             {...(saving ? { inert: '' } : {})}
                         >
                             <h3 className="text-sm font-semibold mb-0">Destinations</h3>
-                            <PlatformAlertNotifications {...notificationProps} section="list" />
+                            <PlatformAlertDestinationList {...notificationProps} />
                             <LemonButton
                                 type="secondary"
                                 fullWidth
@@ -219,13 +220,13 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                 {view === 'destinations' && (
                     <section
                         aria-label="Destinations"
-                        className="ErrorTrackingAlertEditor__destinations"
+                        className="ErrorTrackingAlertEditor__destinations flex flex-col gap-4"
                         {...(saving ? { inert: '' } : {})}
                     >
-                        <PlatformAlertNotifications
+                        <p className="text-xs text-muted-alt m-0">{ALERT_DESTINATION_DESCRIPTION}</p>
+                        {createdAlertId && <PlatformAlertDestinationList {...notificationProps} />}
+                        <PlatformAlertDestinationForm
                             {...notificationProps}
-                            description={ALERT_DESTINATION_DESCRIPTION}
-                            section={createdAlertId ? undefined : 'add'}
                             onDestinationQueued={() => setPage('overview')}
                         />
                     </section>

@@ -2,13 +2,12 @@ import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path,
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import type { AlertNotificationUrlInput } from 'lib/components/AlertDestinations/alertDestinationTypes'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { HogFunctionType, IntegrationType } from '~/types'
-
-import type { AlertNotificationUrlInput } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 
 import { visionAlertsDestinationsCreate, visionAlertsDestinationsDeleteCreate } from '../generated/api'
 import {

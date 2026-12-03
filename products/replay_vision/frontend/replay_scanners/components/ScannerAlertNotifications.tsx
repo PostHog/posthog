@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
 
 import {
-    AlertNotificationDestinationEditor,
     AlertNotificationDestinationView,
     PendingAlertNotificationDestinationView,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+
+import { AlertNotificationDestinationEditor } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 
 import { VISION_ALERT_NOTIFICATION_TYPE_OPTIONS, scannerAlertNotificationLogic } from '../scannerAlertNotificationLogic'
 import { VISION_ALERT_NOTIFICATION_TYPE_SLACK, pendingVisionAlertNotificationView } from '../scannerAlertUtils'

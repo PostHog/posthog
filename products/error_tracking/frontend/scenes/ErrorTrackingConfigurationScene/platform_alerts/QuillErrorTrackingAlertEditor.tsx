@@ -29,8 +29,9 @@ import {
 import { closesIntoLemonPopover } from 'lib/components/QuillSurface/closesIntoLemonPopover'
 import { pluralize } from 'lib/utils/strings'
 
+import { PlatformAlertDestinationForm } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationForm'
+import { PlatformAlertDestinationList } from 'products/alerts_platform/frontend/destinations/PlatformAlertDestinationList'
 import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
-import { PlatformAlertNotifications } from 'products/alerts_platform/frontend/destinations/PlatformAlertNotifications'
 
 import { ErrorTrackingAlertEditorProps } from './ErrorTrackingAlertEditor'
 import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
@@ -167,7 +168,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     <Text size="sm" weight="semibold" render={<h3 className="mb-0" />}>
                                         Destinations
                                     </Text>
-                                    <PlatformAlertNotifications {...notificationProps} section="list" />
+                                    <PlatformAlertDestinationList {...notificationProps} />
                                     <Button
                                         variant="outline"
                                         size="lg"
@@ -243,13 +244,15 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                         {view === 'destinations' && (
                             <section
                                 aria-label="Destinations"
-                                className="ErrorTrackingAlertEditor__destinations"
+                                className="ErrorTrackingAlertEditor__destinations flex flex-col gap-4"
                                 {...(saving ? { inert: '' } : {})}
                             >
-                                <PlatformAlertNotifications
+                                <Text size="xs" variant="muted" render={<p className="m-0" />}>
+                                    {ALERT_DESTINATION_DESCRIPTION}
+                                </Text>
+                                {createdAlertId && <PlatformAlertDestinationList {...notificationProps} />}
+                                <PlatformAlertDestinationForm
                                     {...notificationProps}
-                                    description={ALERT_DESTINATION_DESCRIPTION}
-                                    section={createdAlertId ? undefined : 'add'}
                                     onDestinationQueued={() => setPage('overview')}
                                 />
                             </section>

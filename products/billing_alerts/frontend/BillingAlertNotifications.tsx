@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
 
 import {
-    AlertNotificationDestinationEditor,
     AlertNotificationDestinationView,
     PendingAlertNotificationDestinationView,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+
+import { AlertNotificationDestinationEditor } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 
 import { destinationLabel } from './billingAlertDisplay'
 import {

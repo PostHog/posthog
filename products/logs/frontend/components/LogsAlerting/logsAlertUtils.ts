@@ -18,7 +18,7 @@ import {
     SlackChannelType,
 } from '~/types'
 
-import { pagerDutyDestinationLabel } from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+import { pagerDutyDestinationLabel } from 'products/alerts/frontend/logic/pagerDutyDestinationLabel'
 import { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 export type LogsAlertEventKind = 'firing' | 'resolved' | 'broken' | 'errored' | 'incident_opened' | 'incident_closed'

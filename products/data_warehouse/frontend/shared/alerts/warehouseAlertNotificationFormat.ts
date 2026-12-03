@@ -1,7 +1,8 @@
 import {
     ALERT_PAGERDUTY_REGION_OPTIONS,
     ALERT_PAGERDUTY_SEVERITY_OPTIONS,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+
 import {
     WarehouseAlertCreateDestinationApi,
     WarehouseAlertDestinationApi,

@@ -2,16 +2,13 @@ import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path,
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
+import { AlertPagerDutyRegion, AlertPagerDutySeverity } from 'lib/components/AlertDestinations/alertDestinationTypes'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { IntegrationType } from '~/types'
 
-import {
-    AlertPagerDutyRegion,
-    AlertPagerDutySeverity,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
 import { MAX_DESTINATIONS_PER_ALERT } from 'products/alerts_platform/frontend/destinations/platformAlertDestinations'
 import {
     warehouseAlertsDestinationsCreate,

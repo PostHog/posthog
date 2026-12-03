@@ -1,8 +1,6 @@
 import { KeyboardEvent } from 'react'
 
-import { IconExternal, IconTrash } from '@posthog/icons'
 import {
-    Badge,
     Button,
     Field,
     FieldDescription,
@@ -14,7 +12,6 @@ import {
     ItemActions,
     ItemContent,
     ItemDescription,
-    ItemTitle,
     Select,
     SelectContent,
     SelectItem,
@@ -23,202 +20,24 @@ import {
     Separator,
     Skeleton,
     Text,
-    Tooltip,
-    TooltipContent,
-    TooltipTrigger,
 } from '@posthog/quill'
 
-import { IntegrationChoice } from 'lib/components/CyclotronJob/integrations/IntegrationChoice'
-import { SlackChannelPicker, SlackNotConfiguredBanner } from 'lib/integrations/SlackIntegrationHelpers'
-import { LemonSelectOptionLeaf, LemonSelectOptions, isLemonSelectSection } from 'lib/lemon-ui/LemonSelect/LemonSelect'
-import { quillBadgeVariant } from 'lib/lemon-ui/LemonTag/quillBadgeVariant'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
-
+import { addDestinationOnEnter } from 'lib/components/AlertDestinations/addDestinationOnEnter'
 import {
     ALERT_PAGERDUTY_REGION_OPTIONS,
     ALERT_PAGERDUTY_SEVERITY_OPTIONS,
-    AlertNotificationDestinationEditorProps,
-    AlertNotificationDestinationView,
-    PendingAlertNotificationDestinationView,
-    addDestinationOnEnter,
-} from './AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+import { QuillAlertDestinationList } from 'lib/components/AlertDestinations/QuillAlertDestinationList'
+import { IntegrationChoice } from 'lib/components/CyclotronJob/integrations/IntegrationChoice'
+import { SlackChannelPicker, SlackNotConfiguredBanner } from 'lib/integrations/SlackIntegrationHelpers'
+import { LemonSelectOptionLeaf, LemonSelectOptions, isLemonSelectSection } from 'lib/lemon-ui/LemonSelect/LemonSelect'
+
+import { AlertNotificationDestinationEditorProps } from './AlertNotificationDestinationEditor'
 
 function leafOptions<T>(options: LemonSelectOptions<T>): LemonSelectOptionLeaf<T>[] {
     return options
         .flatMap((option) => (isLemonSelectSection(option) ? option.options : [option]))
         .filter((option): option is LemonSelectOptionLeaf<T> => 'value' in option)
-}
-
-function DestinationTag({
-    label,
-    type,
-    tooltip,
-}: NonNullable<AlertNotificationDestinationView['tags']>[number]): JSX.Element {
-    const variant = quillBadgeVariant(type)
-
-    if (!tooltip) {
-        return <Badge variant={variant}>{label}</Badge>
-    }
-
-    return (
-        <Tooltip>
-            <TooltipTrigger render={<Badge variant={variant} tabIndex={0} />}>{label}</TooltipTrigger>
-            <TooltipContent className="max-w-80">{tooltip}</TooltipContent>
-        </Tooltip>
-    )
-}
-
-function DestinationViewAction({
-    action,
-}: {
-    action: AlertNotificationDestinationView['viewAction']
-}): JSX.Element | null {
-    if (!action) {
-        return null
-    }
-
-    switch (action.kind) {
-        case 'icon':
-            return (
-                <Button
-                    size="icon-sm"
-                    nativeButton={false}
-                    render={<LinkPrimitive to={action.url} target={action.targetBlank ? '_blank' : undefined} />}
-                    aria-label={action.tooltip}
-                    tooltip={action.tooltip}
-                >
-                    <IconExternal />
-                </Button>
-            )
-        case 'button':
-            return action.url && !action.disabledReason ? (
-                <Button
-                    variant="outline"
-                    size="sm"
-                    nativeButton={false}
-                    render={<LinkPrimitive to={action.url} />}
-                    data-attr={action.dataAttr}
-                >
-                    {action.label}
-                </Button>
-            ) : (
-                <Button variant="outline" size="sm" disabledReason={action.disabledReason} data-attr={action.dataAttr}>
-                    {action.label}
-                </Button>
-            )
-        default: {
-            const exhaustiveCheck: never = action
-            return exhaustiveCheck
-        }
-    }
-}
-
-function ExistingDestinations({
-    loading,
-    destinations,
-}: {
-    loading: boolean
-    destinations: AlertNotificationDestinationView[]
-}): JSX.Element | null {
-    if (loading) {
-        return (
-            <div className="flex flex-col gap-2">
-                <Skeleton className="h-8" />
-                <Skeleton className="h-8" />
-            </div>
-        )
-    }
-
-    if (destinations.length === 0) {
-        return null
-    }
-
-    return (
-        <div className="flex flex-col gap-2">
-            {destinations.map((destination) => (
-                <Item key={destination.key} variant="outline" size="sm">
-                    <ItemContent className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <ItemTitle className="truncate">{destination.title}</ItemTitle>
-                            {destination.tags?.map((tag) => (
-                                <DestinationTag key={tag.label} {...tag} />
-                            ))}
-                        </div>
-                        {destination.detail ? (
-                            <ItemDescription className="truncate">{destination.detail}</ItemDescription>
-                        ) : null}
-                    </ItemContent>
-                    <ItemActions className="flex-wrap">
-                        {destination.messageAction ? (
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={destination.messageAction.onClick}
-                                loading={destination.messageAction.loading}
-                                tooltip={destination.messageAction.tooltip}
-                                data-attr={destination.messageAction.dataAttr}
-                            >
-                                {destination.messageAction.label}
-                            </Button>
-                        ) : null}
-                        <DestinationViewAction action={destination.viewAction} />
-                        <Button
-                            variant="destructive-outline"
-                            size="icon-sm"
-                            onClick={destination.onDelete}
-                            loading={destination.deleting}
-                            disabledReason={destination.deleting ? 'Deleting notification.' : undefined}
-                            aria-label="Delete notification"
-                            tooltip="Delete notification"
-                        >
-                            <IconTrash />
-                        </Button>
-                    </ItemActions>
-                </Item>
-            ))}
-        </div>
-    )
-}
-
-function PendingDestinations({
-    destinations,
-    tooltip = 'Save this alert to add this destination.',
-}: {
-    destinations: PendingAlertNotificationDestinationView[]
-    tooltip?: string
-}): JSX.Element | null {
-    if (destinations.length === 0) {
-        return null
-    }
-
-    return (
-        <div className="flex flex-col gap-2">
-            {destinations.map((destination) => (
-                <Item key={destination.key} variant="outline" size="sm">
-                    <ItemContent className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                            <ItemTitle className="truncate">{destination.title}</ItemTitle>
-                            <DestinationTag label="Pending" type="warning" tooltip={tooltip} />
-                        </div>
-                        {destination.detail ? (
-                            <ItemDescription className="truncate">{destination.detail}</ItemDescription>
-                        ) : null}
-                    </ItemContent>
-                    <ItemActions>
-                        <Button
-                            variant="destructive-outline"
-                            size="icon-sm"
-                            onClick={destination.onRemove}
-                            aria-label="Remove notification"
-                            tooltip="Remove notification"
-                        >
-                            <IconTrash />
-                        </Button>
-                    </ItemActions>
-                </Item>
-            ))}
-        </div>
-    )
 }
 
 export function QuillAlertNotificationDestinationEditor<NotificationType extends string>({
@@ -229,25 +48,7 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
     url,
     pagerduty,
     add,
-    section,
 }: AlertNotificationDestinationEditorProps<NotificationType>): JSX.Element {
-    const destinationList = (
-        <>
-            {destinations.showExisting &&
-                (section === 'list' && destinations.existingLoading ? (
-                    <Text size="sm" variant="muted" render={<p className="m-0" role="status" />}>
-                        Loading destinations…
-                    </Text>
-                ) : (
-                    <ExistingDestinations loading={destinations.existingLoading} destinations={destinations.existing} />
-                ))}
-            <PendingDestinations destinations={destinations.pending} tooltip={destinations.pendingTooltip} />
-        </>
-    )
-    if (section === 'list') {
-        return <div className="flex flex-col gap-2">{destinationList}</div>
-    }
-
     const typeOptions = leafOptions(notificationType.options)
 
     const addDestinationButton = (
@@ -338,8 +139,14 @@ export function QuillAlertNotificationDestinationEditor<NotificationType extends
                 </Text>
             ) : null}
 
-            {section !== 'add' && destinationList}
-            {section !== 'add' && hasDestinations && <Separator />}
+            <QuillAlertDestinationList
+                loading={destinations.showExisting && destinations.existingLoading}
+                existing={destinations.showExisting ? destinations.existing : []}
+                pending={destinations.pending}
+                pendingTooltip={destinations.pendingTooltip}
+            />
+
+            {hasDestinations ? <Separator /> : null}
 
             <div className="flex max-w-xl flex-col gap-3">
                 <Select

@@ -1,14 +1,13 @@
 import { z } from 'zod'
 
-import { INSIGHT_ALERT_FIRING_EVENT_ID } from 'lib/constants'
-
-import { CyclotronJobFiltersType, PropertyFilterType, PropertyOperator } from '~/types'
-
 import {
     type AlertPagerDutyRegion,
     type AlertPagerDutySeverity,
     pagerDutyRoutingKeyError,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+import { INSIGHT_ALERT_FIRING_EVENT_ID } from 'lib/constants'
+
+import { CyclotronJobFiltersType, PropertyFilterType, PropertyOperator } from '~/types'
 
 export const ALERT_NOTIFICATION_TYPE_SLACK = 'slack' as const
 export const ALERT_NOTIFICATION_TYPE_WEBHOOK = 'webhook' as const

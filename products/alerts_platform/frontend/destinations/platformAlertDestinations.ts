@@ -5,7 +5,8 @@ import {
     AlertPagerDutyRegion,
     AlertPagerDutySeverity,
     pagerDutyPendingDetail,
-} from 'products/alerts/frontend/components/AlertNotificationDestinationEditor'
+} from 'lib/components/AlertDestinations/alertDestinationTypes'
+
 import {
     platformAlertsDestinationsCreate,
     platformAlertsDestinationsDeleteCreate,
