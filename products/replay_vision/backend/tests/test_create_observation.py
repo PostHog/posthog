@@ -18,6 +18,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Organization, Team
 from posthog.models.user import User
+from posthog.test.waiting import wait_until
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
@@ -36,7 +37,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
-from products.replay_vision.backend.quota import QuotaSnapshot
+from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -637,11 +638,61 @@ class TestCreateObservationActivity:
             ):
                 assert self._admit(scanner, "sess-cache-fast").was_created
 
-    def test_warm_cache_admission_does_not_wait_on_a_locked_scanner_row(self) -> None:
-        # A scanner UPDATE holds this lock, and a warm admission must not queue behind it.
+    def _waiting_on_a_lock(self) -> int:
+        with connections["default"].cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def _admit_in_thread(self, scanner: ReplayScanner, session_id: str, results: dict[str, bool]) -> threading.Thread:
+        def admit() -> None:
+            try:
+                results[session_id] = self._admit(scanner, session_id).was_created
+            finally:
+                connections.close_all()
+
+        thread = threading.Thread(target=admit)
+        thread.start()
+        return thread
+
+    def test_warm_admission_waits_for_an_edit_that_lowers_the_limit(self) -> None:
+        # An owner's save holds the scanner row while it lowers the limit, and an admission must decide on the new limit.
+        credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
+        scanner = make_scanner(credit_limit=credits * 10)
+        edit_done = threading.Event()
+        release_edit = threading.Event()
+        results: dict[str, bool] = {}
+
+        def lower_the_limit() -> None:
+            try:
+                with transaction.atomic():
+                    ReplayScanner.all_origins.select_for_update().filter(pk=scanner.pk).update(credit_limit=credits)
+                    edit_done.set()
+                    release_edit.wait(timeout=30)
+            finally:
+                connections.close_all()
+
+        with unsynced_allowance(credit_limit=1_000_000):
+            assert self._admit(scanner, "sess-edit-warmup").was_created
+            editor = threading.Thread(target=lower_the_limit)
+            editor.start()
+            assert edit_done.wait(timeout=30)
+            admission = self._admit_in_thread(scanner, "sess-edit-racer", results)
+            try:
+                wait_until(lambda: not admission.is_alive() or self._waiting_on_a_lock() > 0)
+            finally:
+                release_edit.set()
+                editor.join(timeout=30)
+                admission.join(timeout=30)
+        assert results == {"sess-edit-racer": False}
+
+    def test_admissions_queued_on_a_cold_cache_refresh_it_once(self) -> None:
+        # Waiters behind the first refresh must reuse its result rather than each re-running the spend aggregates.
         scanner = make_scanner(credit_limit=1_000)
         lock_taken = threading.Event()
         release_lock = threading.Event()
+        results: dict[str, bool] = {}
 
         def hold_scanner_lock() -> None:
             try:
@@ -652,16 +703,26 @@ class TestCreateObservationActivity:
             finally:
                 connections.close_all()
 
-        with unsynced_allowance(credit_limit=1_000_000):
-            assert self._admit(scanner, "sess-unlocked-warmup").was_created
+        with (
+            unsynced_allowance(credit_limit=1_000_000),
+            patch(
+                "products.replay_vision.backend.temporal.activities.create_observation.compute_scanner_budget",
+                wraps=compute_scanner_budget,
+            ) as aggregates,
+        ):
             holder = threading.Thread(target=hold_scanner_lock)
             holder.start()
             assert lock_taken.wait(timeout=30)
+            waiters = [self._admit_in_thread(scanner, f"sess-cold-{i}", results) for i in range(3)]
             try:
-                assert self._admit(scanner, "sess-unlocked-fast").was_created
+                wait_until(lambda: self._waiting_on_a_lock() >= 3)
             finally:
                 release_lock.set()
                 holder.join(timeout=30)
+                for waiter in waiters:
+                    waiter.join(timeout=30)
+        assert results == {"sess-cold-0": True, "sess-cold-1": True, "sess-cold-2": True}
+        assert aggregates.call_count == 1
 
     @parameterized.expand(
         [
