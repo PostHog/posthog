@@ -1,0 +1,141 @@
+import json
+import uuid
+from typing import Any
+
+from django.core.management.base import BaseCommand, CommandParser
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from posthog.api.capture import capture_batch_internal
+from posthog.api.integration_push_tokens import DEVICE_SUBSCRIPTION_PREFIX
+from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.client.connection import Workload
+from posthog.helpers.encrypted_fields import EncryptedFieldMixin
+from posthog.models.integration import Integration
+from posthog.models.person.util import get_persons_by_uuids
+from posthog.models.team import Team
+from posthog.redis import get_client
+
+STOP_KEY = "rewrap_push_tokens:stop"
+EVENT_SOURCE = "rewrap_push_tokens"
+
+# Filter on the latest version only. A filter before argMax would skip a newer version that
+# unset the token and pick an older one that still holds it, which re-emits a removed device.
+PERSONS_WITH_PUSH_TOKENS = """
+SELECT id, argMax(properties, version) AS props
+FROM person
+WHERE team_id = %(team_id)s AND id > %(after)s
+GROUP BY id
+HAVING argMax(is_deleted, version) = 0 AND position(props, %(prefix)s) > 0
+ORDER BY id
+LIMIT %(limit)s
+SETTINGS optimize_aggregation_in_order = 1
+"""
+
+
+class Command(BaseCommand):
+    help = (
+        "Re-encrypt push device tokens in person properties with the first key in ENCRYPTION_SALT_KEYS, "
+        "by sending a $set through capture. Run it after you add a new key at the front of the list, "
+        "and before you remove the old key. The push sender drops a token it cannot decrypt, "
+        f"so a device on a removed key gets no push. Set the Redis key {STOP_KEY} to stop it between batches."
+    )
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        parser.add_argument("--team-id", type=int, help="Only this team")
+        parser.add_argument("--batch-size", type=int, default=500)
+        parser.add_argument("--live-run", action="store_true", help="Send the events (default is a dry run)")
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        live = options["live_run"]
+        cipher = EncryptedFieldMixin()
+        primary = Fernet(cipher.keys[0])
+        team_ids = (
+            [options["team_id"]]
+            if options["team_id"]
+            else sorted(
+                set(Integration.objects.filter(kind__in=["apns", "firebase"]).values_list("team_id", flat=True))
+            )
+        )
+
+        rewrapped = unreadable = failed = 0
+        for team in Team.objects.filter(id__in=team_ids).order_by("id"):
+            after = "00000000-0000-0000-0000-000000000000"
+            while True:
+                if get_client().exists(STOP_KEY):
+                    self.stdout.write(f"Kill switch {STOP_KEY} is set: stopped at team {team.id} after {after}.")
+                    return self._report(live, rewrapped, unreadable, failed)
+                rows = sync_execute(
+                    PERSONS_WITH_PUSH_TOKENS,
+                    {
+                        "team_id": team.id,
+                        "after": after,
+                        "prefix": DEVICE_SUBSCRIPTION_PREFIX,
+                        "limit": options["batch_size"],
+                    },
+                    workload=Workload.OFFLINE,
+                    team_id=team.id,
+                )
+                if not rows:
+                    break
+                after = str(rows[-1][0])
+
+                sets: dict[str, dict[str, str]] = {}
+                for person_uuid, props in rows:
+                    rewrap, lost = _rewrap(props, cipher, primary)
+                    unreadable += lost
+                    if rewrap:
+                        sets[str(person_uuid)] = rewrap
+                if not sets:
+                    continue
+
+                distinct_ids = {
+                    str(p.uuid): p.distinct_ids[0]
+                    for p in get_persons_by_uuids(team.id, list(sets), distinct_id_limit=1)
+                    if p.distinct_ids
+                }
+                events = [
+                    {
+                        "event": "$set",
+                        "distinct_id": distinct_ids[person_uuid],
+                        "event_uuid": str(uuid.uuid4()),
+                        "properties": {"$set": rewrap},
+                        "options": {"process_person_profile": True},
+                    }
+                    for person_uuid, rewrap in sets.items()
+                    if person_uuid in distinct_ids
+                ]
+                if not live:
+                    rewrapped += len(events)
+                    continue
+                result = capture_batch_internal(
+                    events=events, token=team.api_token, event_source=EVENT_SOURCE, process_person_profile=True
+                )
+                not_stored = len(result.dropped) + len(result.retried) + len(result.unaccounted)
+                rewrapped += len(events) - not_stored
+                failed += not_stored
+
+        self._report(live, rewrapped, unreadable, failed)
+
+    def _report(self, live: bool, rewrapped: int, unreadable: int, failed: int) -> None:
+        verb = "re-emitted" if live else "would re-emit"
+        self.stdout.write(f"Done. {verb}={rewrapped} unreadable={unreadable} failed={failed}")
+
+
+def _rewrap(properties: str, cipher: EncryptedFieldMixin, primary: Fernet) -> tuple[dict[str, str], int]:
+    rewrap: dict[str, str] = {}
+    unreadable = 0
+    for key, value in json.loads(properties).items():
+        if not key.startswith(DEVICE_SUBSCRIPTION_PREFIX) or not isinstance(value, str):
+            continue
+        try:
+            primary.decrypt(value.encode("utf-8"))
+            continue
+        except InvalidToken:
+            pass
+        try:
+            rewrap[key] = cipher.encrypt(cipher.decrypt(value))
+        except InvalidToken:
+            # No key in the ring opens it, so leave it. The sender already ignores it.
+            unreadable += 1
+    return rewrap, unreadable
