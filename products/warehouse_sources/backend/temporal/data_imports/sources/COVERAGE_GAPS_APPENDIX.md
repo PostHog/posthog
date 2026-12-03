@@ -1004,7 +1004,7 @@ Note (2026-11-29): Built the four raw-data v5 gaps as `blocked_clicks`, `post_at
 
 ## Appsignal — gaps
 
-Today (23): `anomaly_incidents`, `apps`, `check_in_triggers`, `deploy_markers`, `deploy_stats`, `error_samples`, `error_traces`, `exception_incidents`, `kubernetes_nodes`, `kubernetes_pods`, `log_incidents`, `log_lines`, `metric_names`, `metric_timeseries`, `performance_actions`, `performance_incidents`, `performance_samples`, `performance_traces`, `service_edges`, `slow_event_actions`, `slow_events`, `trace_spans`, `uptime_monitors`
+Today (24): `anomaly_incidents`, `apps`, `check_in_triggers`, `deploy_markers`, `deploy_stats`, `error_samples`, `error_traces`, `exception_incidents`, `kubernetes_nodes`, `kubernetes_pod_overviews`, `kubernetes_pods`, `log_incidents`, `log_lines`, `metric_names`, `metric_timeseries`, `performance_actions`, `performance_incidents`, `performance_samples`, `performance_traces`, `service_edges`, `slow_event_actions`, `slow_events`, `trace_spans`, `uptime_monitors`
 
 Diffed against: <https://docs.appsignal.com/api/v2/overview>
 
@@ -1019,7 +1019,7 @@ Diffed against: <https://docs.appsignal.com/api/v2/overview>
 - [x] `POST /api/v2/deploys/stats` — throughput, mean and error_rate per revision — joins directly onto deploy_markers (medium)
 - [x] `POST /api/v2/tracing/actions and service-dependency/slow-event endpoints` — aggregated per-action performance and downstream dependency breakdown (medium)
 - [x] `POST /api/v2/kubernetes/nodes and /api/v2/kubernetes/pods` — node and pod resource metrics for correlating app incidents with infrastructure (medium)
-- [ ] `POST /api/v2/kubernetes/pods/overview` — pod labels, owner references (Deployment, ReplicaSet) and `pod_uuid`, with no resource metrics; a pod-metadata table that joins onto `kubernetes_pods` (low)
+- [x] `POST /api/v2/kubernetes/pods/overview` — pod labels, owner references (Deployment, ReplicaSet) and `pod_uuid`, with no resource metrics; a pod-metadata table that joins onto `kubernetes_pods` (low)
 - [x] `uptime monitors (GraphQL)` — monitor configuration; the check results are the `uptime_monitor_*` metrics that `metric_timeseries` already syncs, tagged with the monitor id (medium)
 - [x] `check-ins / cron (GraphQL)` — check-in triggers with the state and time of their latest run; the per-run history (`CheckInTrigger.checkIns`) is skipped because its arguments are not published (medium)
 
@@ -11620,7 +11620,7 @@ Note (2026-11-19): Parsed the 2026-07 control plane and assistant control plane 
 
 ## Pingdom — gaps
 
-Today (8): `alerts`, `checks`, `maintenance`, `outages`, `performance`, `probes`, `results`, `transaction_checks`
+Today (11): `alerts`, `analysis`, `checks`, `maintenance`, `outages`, `performance`, `probes`, `results`, `transaction_check_performance`, `transaction_check_states`, `transaction_checks`
 
 Diffed against: <https://docs.pingdom.com/api/API_3.1.yaml>
 
@@ -11628,10 +11628,10 @@ Diffed against: <https://docs.pingdom.com/api/API_3.1.yaml>
 - [x] `GET /summary.outage/{checkid}` — up/down state-transition history per check; the only way to compute uptime or incident duration (high)
 - [x] `GET /summary.performance/{checkid}` — bucketed response-time series - Pingdom's headline metric (high)
 - [x] `GET /tms/check` — transaction (synthetic scripted) checks are a separate check type entirely and are invisible in the synced checks table (high)
-- [ ] `GET /summary.average/{checkid}` — average response time over a period, optionally broken down by country/probe (medium)
-- [ ] `GET /tms/check/{check_id}/report/status` — status/uptime history for transaction checks (medium)
-- [ ] `GET /tms/check/{check_id}/report/performance` — response-time history for transaction checks (medium)
-- [ ] `GET /analysis/{checkid}` — root-cause analysis records attached to failures, for post-incident breakdowns (medium)
+- [ ] `GET /summary.average/{checkid}` — average response time over a period, optionally broken down by country/probe (medium). Skipped: each call returns one aggregate for the requested period, not rows; `performance` already holds the hourly averages and uptime it sums.
+- [x] `GET /tms/check/{check_id}/report/status` — status/uptime history for transaction checks (medium). Added as `transaction_check_states`, read for every transaction check (full refresh, one 365-day window).
+- [x] `GET /tms/check/{check_id}/report/performance` — response-time history for transaction checks (medium). Added as `transaction_check_performance`, hourly intervals read for every transaction check in 7-day windows (incremental on `from`).
+- [x] `GET /analysis/{checkid}` — root-cause analysis records attached to failures, for post-incident breakdowns (medium). Added as `analysis`, read for every check (incremental on `timefirsttest`).
 - [ ] `GET /alerting/contacts` — lookup resolving the user/contact IDs that appear on the alerts (/actions) rows we already sync (medium)
 - [ ] `GET /maintenance.occurrences` — individual maintenance windows expanded from recurring maintenance, needed to exclude planned downtime (medium)
 - [ ] `GET /alerting/teams` — team lookup for alert routing analysis (low)

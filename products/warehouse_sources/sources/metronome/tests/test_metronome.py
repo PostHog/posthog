@@ -37,6 +37,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     SourceDriver,
     activate_safe_point,
     always,
+    error_message_matches,
     scripted_network,
     source_inputs,
 )
@@ -596,6 +597,38 @@ class TestMetronomeSourceResponse:
                 completed_customers=("c1",),
             )
         ]
+
+    def test_a_400_mid_pagination_is_non_retryable(self) -> None:
+        # A `next_page` cursor is present on every request past the first page of a customer's
+        # usage walk. The checkpoint only advances once a customer's walk finishes, so a retry
+        # re-walks this customer from page one and reaches the same cursor again, 400ing the same
+        # way forever.
+        result = _driver().run(
+            "usage",
+            [
+                ScriptedResponse(json={"data": [{"id": "c1"}]}),
+                ScriptedResponse(json={"data": [{"value": 1}], "next_page": "cursor-2"}),
+                ScriptedResponse(status=400),
+            ],
+        )
+
+        assert result.raised is not None
+        assert error_message_matches(str(result.raised), MetronomeSource().get_non_retryable_errors())
+
+    def test_a_400_on_the_first_usage_page_stays_retryable(self) -> None:
+        # The first page of a usage walk carries no cursor, so a 400 there is a different failure
+        # (e.g. the window-alignment bug this source already guards against) and must still surface
+        # rather than being swallowed as the mid-pagination rejection.
+        result = _driver().run(
+            "usage",
+            [
+                ScriptedResponse(json={"data": [{"id": "c1"}]}),
+                ScriptedResponse(status=400),
+            ],
+        )
+
+        assert result.raised is not None
+        assert not error_message_matches(str(result.raised), MetronomeSource().get_non_retryable_errors())
 
     @patch(f"{TRANSPORT}._parallel_usage_pages")
     def test_a_finished_customer_list_checkpoints_nothing(self, mock_parallel) -> None:
