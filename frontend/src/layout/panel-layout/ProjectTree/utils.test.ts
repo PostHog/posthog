@@ -37,6 +37,19 @@ describe('project tree utils', () => {
         expect(findProductShortcut({ path: 'Logs', href: '/logs' }, [saved])).toBeUndefined()
     })
 
+    it.each([
+        ['a backend star with no href', { id: 'models', type: 'product', path: 'Models' }],
+        [
+            'a star saved with the old Models href',
+            { id: 'models', type: 'product', path: 'Models', href: urls.models() },
+        ],
+    ])('opens the data catalog from %s', (_case, entry) => {
+        const saved = withProductShortcutHref(entry)
+
+        expect(saved.href).toEqual(urls.dataCatalog())
+        expect(findProductShortcut({ path: 'Data catalog', href: urls.dataCatalog() }, [saved])).toBe(saved)
+    })
+
     describe('isFileSystemEntryTypeEnabled', () => {
         it.each([
             ['a Today type with its flag on', 'canvas', { 'today-rail-nav': true }, true],

@@ -10,6 +10,7 @@ import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
 
 import { catalogTablesLogic } from './catalogTablesLogic'
+import { certificationsLogic } from './certificationsLogic'
 import { SECTION_VIEWED_EVENT, dataCatalogSceneLogic } from './dataCatalogSceneLogic'
 
 describe('dataCatalogSceneLogic', () => {
@@ -84,6 +85,16 @@ describe('dataCatalogSceneLogic', () => {
             expect(logic.values.activeTab).toBe(expectedTab)
         }
     )
+
+    it('keeps certificationsLogic mounted after a section that used it unmounts', async () => {
+        logic = dataCatalogSceneLogic()
+        logic.mount()
+        const unmountSection = certificationsLogic.mount()
+        unmountSection()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(certificationsLogic.isMounted()).toBe(true)
+    })
 
     it.each([
         [

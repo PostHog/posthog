@@ -8,8 +8,11 @@ import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
 import { PROPOSED_TABLES_FILTER, TABLES_FILTER_PARAM, TABLES_SEARCH_PARAM } from './catalogTableRows'
+import { certificationsLogic } from './certificationsLogic'
 import { CATALOG_LAYOUT } from './common'
 import { dataCatalogAgentSyncLogic } from './dataCatalogAgentSyncLogic'
+import { metricsLogic } from './metricsLogic'
+import { relationshipsLogic } from './relationshipsLogic'
 
 export type DataCatalogTab =
     | 'overview'
@@ -79,7 +82,7 @@ export type dataCatalogSceneLogicType = MakeLogicType<
 export const dataCatalogSceneLogic = kea<dataCatalogSceneLogicType>([
     path(['products', 'data_catalog', 'frontend', 'dataCatalogSceneLogic']),
     connect(() => ({
-        logic: [dataCatalogAgentSyncLogic],
+        logic: [dataCatalogAgentSyncLogic, metricsLogic, relationshipsLogic, certificationsLogic],
         values: [featureFlagLogic, ['featureFlags', 'receivedFeatureFlags']],
         actions: [featureFlagLogic, ['setFeatureFlags']],
     })),
