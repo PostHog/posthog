@@ -16,7 +16,12 @@ import { WarehouseSection } from '../WarehouseConsole/WarehouseSection'
 import { WarehouseStatusBadge } from '../WarehouseConsole/WarehouseStatusBadge'
 import { WarehouseTime } from '../WarehouseConsole/WarehouseTime'
 import { WarehouseFilterSelect } from './WarehouseFilterSelect'
-import { type HistoryRangeFilter, type HistoryStatusFilter, warehouseQueriesLogic } from './warehouseQueriesLogic'
+import {
+    type HistoryRangeFilter,
+    type HistoryStatusFilter,
+    isCanceledQuery,
+    warehouseQueriesLogic,
+} from './warehouseQueriesLogic'
 import { WarehouseSqlBlock } from './WarehouseSqlBlock'
 
 // pinned: the data-attr values and analytics event names in this file feed autocapture and dashboards, so renaming them breaks both.
@@ -89,7 +94,11 @@ function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
                 <DetailRow label="Queued">{formatDuration(row.queued_ms)}</DetailRow>
                 <DetailRow label="Started">{formatAbsoluteTime(row.created_at) || '-'}</DetailRow>
                 <DetailRow label="Finished">{formatAbsoluteTime(row.completed_at) || '-'}</DetailRow>
-                {row.state === 'FAILED' ? <DetailRow label="Error">{error ?? 'Unknown'}</DetailRow> : null}
+                {isCanceledQuery(row) ? (
+                    <DetailRow label="Outcome">Canceled by a user</DetailRow>
+                ) : row.state === 'FAILED' ? (
+                    <DetailRow label="Error">{error ?? 'Unknown'}</DetailRow>
+                ) : null}
             </dl>
         </div>
     )
@@ -139,11 +148,12 @@ const COLUMNS: DataTableProps<QueryHistoryRowApi, unknown>['columns'] = [
         header: 'Status',
         enableSorting: false,
         cell: ({ row }) => {
-            const failed = row.original.state === 'FAILED'
+            const canceled = isCanceledQuery(row.original)
+            const failed = row.original.state === 'FAILED' && !canceled
             const error = errorSummary(row.original)
             return (
                 <div className="flex items-center gap-2 whitespace-nowrap">
-                    <WarehouseStatusBadge status={row.original.state} />
+                    <WarehouseStatusBadge status={canceled ? 'canceled' : row.original.state} />
                     {failed && error ? (
                         <code className="block max-w-20 truncate font-mono text-xs text-muted-foreground" title={error}>
                             {error}
