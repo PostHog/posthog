@@ -139,7 +139,11 @@ const HogFlowStepConfigs: Partial<{
         },
         renderConfiguration: (node) =>
             'experiment_id' in node.data.config ? (
-                <StepABTestExperiment key={node.id} experimentId={node.data.config.experiment_id} />
+                <StepABTestExperiment
+                    key={node.id}
+                    experimentId={node.data.config.experiment_id}
+                    holdout={node.data.config.holdout}
+                />
             ) : (
                 <StepABTestConfiguration key={node.id} node={node as Node<ABTestDraftAction>} />
             ),

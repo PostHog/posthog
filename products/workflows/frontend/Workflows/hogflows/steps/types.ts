@@ -72,7 +72,10 @@ const AB_TEST_DRAFT_CONFIG = z
     })
 
 // Publishing moves the split, metric and goal into an experiment and leaves only its id.
-const AB_TEST_PUBLISHED_CONFIG = z.object({ experiment_id: z.number().int().positive() })
+const AB_TEST_PUBLISHED_CONFIG = z.object({
+    experiment_id: z.number().int().positive(),
+    holdout: z.boolean().optional(),
+})
 
 export type ABTestDraftConfig = z.infer<typeof AB_TEST_DRAFT_CONFIG>
 

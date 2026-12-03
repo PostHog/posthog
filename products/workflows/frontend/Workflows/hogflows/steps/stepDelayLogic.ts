@@ -199,9 +199,6 @@ export interface stepDelayLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -209,6 +206,10 @@ export interface stepDelayLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {

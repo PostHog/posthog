@@ -125,9 +125,6 @@ export interface stepWaitUntilTimeWindowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -135,6 +132,10 @@ export interface stepWaitUntilTimeWindowLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {
@@ -497,9 +498,6 @@ export interface stepWaitUntilTimeWindowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -507,6 +505,10 @@ export interface stepWaitUntilTimeWindowLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {

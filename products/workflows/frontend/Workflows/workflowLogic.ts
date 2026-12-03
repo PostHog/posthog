@@ -747,6 +747,7 @@ export interface workflowLogicActions {
                             config:
                                 | {
                                       experiment_id: number
+                                      holdout?: boolean | undefined
                                   }
                                 | {
                                       arms: [
@@ -1756,6 +1757,7 @@ export interface workflowLogicActions {
                             config:
                                 | {
                                       experiment_id: number
+                                      holdout?: boolean | undefined
                                   }
                                 | {
                                       arms: [
@@ -2797,9 +2799,6 @@ export interface workflowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -2807,6 +2806,10 @@ export interface workflowLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {
@@ -3272,9 +3275,6 @@ export interface workflowLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -3282,6 +3282,10 @@ export interface workflowLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {
