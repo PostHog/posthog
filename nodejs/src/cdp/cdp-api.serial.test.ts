@@ -1430,6 +1430,51 @@ describe('CDP API', () => {
         expect(allLogText).toContain('***REDACTED***')
     })
 
+    it('gives a function step in a test of an unsaved workflow the workflow id new', async () => {
+        await insertHogFunctionTemplate(hub.postgres, {
+            id: 'template-cdp-api-flow-print-source',
+            name: 'Flow print source',
+            code: `print(f'workflow id: {source.id}, {inputs.note}')`,
+            inputs_schema: [{ key: 'note', type: 'string', label: 'Note', secret: false, required: true }],
+        })
+
+        const res = await supertest(app)
+            .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+            .send({
+                globals,
+                mock_async_functions: true,
+                current_action_id: 'print_node',
+                configuration: {
+                    name: 'Unsaved flow with a function step',
+                    actions: [
+                        {
+                            id: 'trigger_node',
+                            name: 'Trigger',
+                            type: 'trigger',
+                            config: { type: 'event', filters: {} },
+                        },
+                        {
+                            id: 'print_node',
+                            name: 'Print',
+                            type: 'function',
+                            config: {
+                                template_id: 'template-cdp-api-flow-print-source',
+                                inputs: { note: { value: 'printed' } },
+                            },
+                        },
+                        { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                    ],
+                    edges: [
+                        { from: 'trigger_node', to: 'print_node', type: 'continue' },
+                        { from: 'print_node', to: 'exit_node', type: 'continue' },
+                    ],
+                },
+            })
+
+        expect(res.body).toMatchObject({ status: 'success', errors: [] })
+        expect(res.body.logs.map((log: any) => log.message)).toContain('[Action:print_node] workflow id: new, printed')
+    })
+
     it('returns only the next step id from a branch step test run', async () => {
         const SECRET_TOKEN = 'fake-branch-next-step-value-xyz'
         const ALWAYS_TRUE_BYTECODE = ['_H', 1, 29]
