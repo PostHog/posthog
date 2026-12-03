@@ -16,7 +16,7 @@ export type PanelMenuContext<Config> = {
     /** Saves a new config for this panel, as one undo step. */
     setConfig: (config: Config) => void
     disabledReason: string | null
-    boardAnnotations?: AnnotationSettings
+    annotationDefaults?: AnnotationSettings
 }
 
 export type PanelComponentProps<Config = unknown> = {

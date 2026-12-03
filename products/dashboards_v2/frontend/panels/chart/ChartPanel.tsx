@@ -3,6 +3,7 @@ import './ChartPanel.css'
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
+import { AnnotationMarkers } from '../../annotations/AnnotationMarkers'
 import { AnnotationsContext } from '../../annotations/annotationsContext'
 import { mergeAnnotationSettings } from '../../annotations/annotationSettings'
 import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
@@ -131,17 +132,17 @@ function ChartData({
     defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const boardAnnotations = useContext(AnnotationsContext)
+    const annotations = useContext(AnnotationsContext)
     const ownAnnotations = panel.config.annotations
     const chartAnnotations = useMemo(
         () =>
-            boardAnnotations && viz.drawsAnnotations
+            annotations && viz.drawsAnnotations
                 ? {
-                      ...boardAnnotations,
-                      settings: mergeAnnotationSettings(boardAnnotations.settings, ownAnnotations),
+                      ...annotations,
+                      settings: mergeAnnotationSettings(annotations.settings, ownAnnotations),
                   }
                 : null,
-        [boardAnnotations, ownAnnotations, viz.drawsAnnotations]
+        [annotations, ownAnnotations, viz.drawsAnnotations]
     )
     const filterKinds = useContext(FilterControlsContext).filters?.kinds
     const ignoredTypes = useMemo(
@@ -287,6 +288,7 @@ function ChartData({
                                     frames={result.frames}
                                     options={options}
                                     onItemClick={itemsClickable ? onItemClick : undefined}
+                                    overlay={viz.drawsAnnotations ? <AnnotationMarkers /> : undefined}
                                 />
                             </AnnotationsContext.Provider>
                         </Suspense>

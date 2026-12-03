@@ -129,7 +129,7 @@ export function chartMenuActions(
                 dataAttr: 'dashboard-v2-chart-annotations',
                 settings: panel.config.annotations,
                 defaultLabel: 'Default',
-                inherited: context.boardAnnotations,
+                inherited: context.annotationDefaults,
                 disabledReason,
                 onChange: (change) => {
                     const { annotations: _, ...rest } = panel.config

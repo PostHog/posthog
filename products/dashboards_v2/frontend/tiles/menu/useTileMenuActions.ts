@@ -30,7 +30,7 @@ import { backgroundColorAction, colorThemeAction, showAction } from './appearanc
  */
 export function useContentTileActions(id: string, panel: SavedPanel): MenuAction[] {
     const { panels, disabledReasonFor, onEdit, tileActions, refreshTile } = useDashboard()
-    const boardAnnotations = useContext(AnnotationsContext)?.settings
+    const annotationDefaults = useContext(AnnotationsContext)?.settings
     const definition = findPanel(panels, panel.type)
     const actions = useTileImageActions(id)
     if (definition?.refreshable(panel)) {
@@ -69,7 +69,7 @@ export function useContentTileActions(id: string, panel: SavedPanel): MenuAction
                 panel,
                 setConfig: (config) => onEdit({ edit: 'setPanelConfig', id, config }),
                 disabledReason: disabledReasonFor('setPanelConfig'),
-                boardAnnotations,
+                annotationDefaults,
             }) ?? actions
     } catch (error) {
         // pinned: error tracking tag, kept from when panels were called widgets.

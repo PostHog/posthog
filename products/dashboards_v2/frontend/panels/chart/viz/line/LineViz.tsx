@@ -2,12 +2,10 @@ import { useMemo } from 'react'
 
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
-import { AnnotationMarkers } from '../../../../annotations/AnnotationMarkers'
-import type { DataFrame } from '../../../../query/queryTypes'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
-import type { NoOptions } from '../../vizTypes'
+import type { NoOptions, VizProps } from '../../vizTypes'
 
-export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
+export function LineViz({ frames, overlay }: VizProps<NoOptions>): JSX.Element {
     const { labels, series, multiTarget, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames)
     const severalTargets = useMemo(() => new Set(frames.map((frame) => frame.refId)).size > 1, [frames])
     const config = useMemo(
@@ -23,7 +21,7 @@ export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions })
     return (
         <div className={zoomClassName}>
             <TimeSeriesLineChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
-                <AnnotationMarkers />
+                {overlay}
             </TimeSeriesLineChart>
         </div>
     )

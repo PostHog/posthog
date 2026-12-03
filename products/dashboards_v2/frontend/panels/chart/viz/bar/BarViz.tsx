@@ -1,22 +1,30 @@
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
 import { BarChart, TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@posthog/quill-charts'
 
-import { AnnotationMarkers } from '../../../../annotations/AnnotationMarkers'
 import type { DataFrame } from '../../../../query/queryTypes'
 import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
 import { useSharedCategoryColors, useTimeSeriesChart } from '../../data/useTimeSeriesChart'
+import type { VizProps } from '../../vizTypes'
 import type { BarOptions } from './barSpec'
 
-export function BarViz({ frames, options }: { frames: DataFrame[]; options: BarOptions }): JSX.Element {
+export function BarViz({ frames, options, overlay }: VizProps<BarOptions>): JSX.Element {
     return options.orientation === 'horizontal' ? (
         <HorizontalBars frames={frames} />
     ) : (
-        <TimeSeriesBars frames={frames} stacked={!!options.stack} />
+        <TimeSeriesBars frames={frames} stacked={!!options.stack} overlay={overlay} />
     )
 }
 
-function TimeSeriesBars({ frames, stacked }: { frames: DataFrame[]; stacked: boolean }): JSX.Element {
+function TimeSeriesBars({
+    frames,
+    stacked,
+    overlay,
+}: {
+    frames: DataFrame[]
+    stacked: boolean
+    overlay: ReactNode
+}): JSX.Element {
     const { labels, series, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames)
     const config = useMemo(
         (): TimeSeriesBarChartConfig => ({ ...baseConfig, barLayout: stacked ? 'stacked' : 'grouped' }),
@@ -25,7 +33,7 @@ function TimeSeriesBars({ frames, stacked }: { frames: DataFrame[]; stacked: boo
     return (
         <div className={zoomClassName}>
             <TimeSeriesBarChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
-                <AnnotationMarkers />
+                {overlay}
             </TimeSeriesBarChart>
         </div>
     )

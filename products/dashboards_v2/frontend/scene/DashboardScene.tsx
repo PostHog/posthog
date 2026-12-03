@@ -69,12 +69,12 @@ const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => 
 }
 
 // Insight and dashboard annotations belong to v1 objects a board doesn't show.
-const BOARD_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
+const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
     [AnnotationScope.Project]: 'project',
     [AnnotationScope.Organization]: 'organization',
 }
 
-function useBoardAnnotations(timezone: string): {
+function useAnnotations(timezone: string): {
     annotations: ChartAnnotation[]
     annotationActions: AnnotationActions
 } {
@@ -86,7 +86,7 @@ function useBoardAnnotations(timezone: string): {
     const annotations = useMemo(
         (): ChartAnnotation[] =>
             saved.flatMap((annotation) => {
-                const scope = BOARD_SCOPES[annotation.scope]
+                const scope = SHOWN_SCOPES[annotation.scope]
                 if (!annotation.date_marker || !scope) {
                     return []
                 }
@@ -261,7 +261,7 @@ function DashboardV2(): JSX.Element {
         [themes]
     )
     const { currentTeamId, timezone } = useValues(teamLogic)
-    const { annotations, annotationActions } = useBoardAnnotations(timezone)
+    const { annotations, annotationActions } = useAnnotations(timezone)
     // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
     const shownTabId = activeTab?.id ?? activeTabId
     const tabRef = useRef(shownTabId)
