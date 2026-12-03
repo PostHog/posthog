@@ -109,15 +109,14 @@ describe('HogFlowManager', () => {
     })
 
     describe('cache staleness bounds', () => {
-        const fullRowFetches = (querySpy: jest.SpyInstance): string[] =>
-            querySpy.mock.calls.filter((call) => call[3] === 'fetchHogFlows').flatMap((call) => call[2][0])
-
         // Own timeout: the polling window below plus DB round-trips can exceed the suite's 2s default
         it('picks up an edit without a reload notification once the background refresh age passes', async () => {
             const baseNow = Date.now()
             try {
                 let items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
+                const unchangedFlow = items.find((item) => item.id === hogFlows[1].id)
+                expect(unchangedFlow).toBeDefined()
 
                 // Edit WITHOUT dispatching the reload notification - the missed-publish case. The
                 // edit moves neither version nor updated_at, as a queryset update or a backfill can.
@@ -127,7 +126,6 @@ describe('HogFlowManager', () => {
                     [hogFlows[0].id],
                     'testKey'
                 )
-                const querySpy = jest.spyOn(hub.postgres, 'query')
 
                 // Still within the background refresh age: served from cache
                 items = await manager.getHogFlowsForTeam(teamId1)
@@ -149,30 +147,8 @@ describe('HogFlowManager', () => {
                     )
                 }, 1500)
 
-                // The other flow of the team was refreshed too, but it had not changed, so only
-                // the edited flow's full row was read again.
-                expect(fullRowFetches(querySpy)).toEqual([hogFlows[0].id])
-            } finally {
-                jest.spyOn(Date, 'now').mockReturnValue(baseNow)
-            }
-        }, 10000)
-
-        it('reads an unchanged hot flow in full again once its last full read passes the backstop age', async () => {
-            const baseNow = Date.now()
-            const id = hogFlows[0].id
-            try {
-                await manager.getHogFlows([id])
-                const querySpy = jest.spyOn(hub.postgres, 'query')
-
-                // Steps shorter than the 2 min hard cap keep the entry cached, so every step is a
-                // background refresh and none is a load after expiry.
-                for (let now = baseNow + 100_000; now <= baseNow + 12 * 60_000; now += 100_000) {
-                    jest.spyOn(Date, 'now').mockReturnValue(now)
-                    await manager.getHogFlows([id])
-                    await waitForExpect(() => expect(Object.keys(manager['lazyLoader']['pendingLoads'])).toEqual([]))
-                }
-
-                expect(fullRowFetches(querySpy)).toEqual([id])
+                const refreshed = await manager.getHogFlowsForTeam(teamId1)
+                expect(refreshed.find((item) => item.id === hogFlows[1].id)).toBe(unchangedFlow)
             } finally {
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow)
             }
