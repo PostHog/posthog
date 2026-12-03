@@ -71,7 +71,7 @@ DEVBOX_SSH_FIX = "hogli devbox:setup"
 BOX_DOCTOR_FIX = "hogli tasks:doctor"
 LAPTOP_PREFIX = "on the laptop: "
 LAPTOP_FIX_PATTERN = re.compile(r"hogli tasks:funnel up --devbox [\w.-]+")
-BOX_FIX_PATTERN = re.compile(r"keep [A-Z0-9_, ]+ in one file|replace [A-Z0-9_, ]+")
+BOX_FIX_PATTERN = re.compile(r"keep [A-Z0-9_, ]+ in one file")
 BOX_FIXES = frozenset({SETUP_FIX, REFRESH_FIX, PRODUCTS_FIX, REACTIVATE_FIX, ORG_PLAN_FIX, BOX_RESTART_FIX})
 
 HTTP_TIMEOUT_SECONDS = (2.0, 3.0)
@@ -698,9 +698,7 @@ def check_ngrok(env: Env) -> CheckResult:
     if not found:
         return CheckResult("ngrok", CheckStatus.OK, "none")
     listed = ", ".join(f"{key} in {name}" for key, name in found)
-    manual = sorted({key for key, _ in found if key not in FUNNEL_KEYS})
-    fix = f"replace {', '.join(manual)}" if manual else SETUP_FIX
-    return CheckResult("ngrok", CheckStatus.WARNING, f"{listed}", fix)
+    return CheckResult("ngrok", CheckStatus.WARNING, f"{listed}", SETUP_FIX)
 
 
 def _run(
