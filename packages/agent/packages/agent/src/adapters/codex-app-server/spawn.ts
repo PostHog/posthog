@@ -57,7 +57,6 @@ export interface CodexOptions {
   refreshChatgptAuthTokens?: () => Promise<ChatgptAuthTokens>;
   /** Extra codex `-c key=value` config overrides. */
   configOverrides?: Record<string, string | number | boolean>;
-  /** Leaves the model MCP tools only, with no way to run commands or write local files. */
   toolOnly?: boolean;
   /**
    * Additional writable roots. Currently only honored per-thread via prompt
@@ -89,7 +88,6 @@ export interface CodexAppServerProcessOptions {
   httpHeaders?: Record<string, string>;
   /** Extra codex `-c key=value` config overrides (e.g. auto_compact_token_limit). */
   configOverrides?: Record<string, string | number | boolean>;
-  /** Leaves the model MCP tools only, with no way to run commands or write local files. */
   toolOnly?: boolean;
   /** Per-session context wiki mount forwarded to the subprocess env. */
   contextWiki?: ContextWikiEnv;
@@ -157,11 +155,8 @@ function redactBaseUrlArg(arg: string): string {
   return arg.startsWith(BASE_URL_ARG) ? `${BASE_URL_ARG}"[REDACTED]"` : arg;
 }
 
-/**
- * Codex 0.165 has no setting that removes `apply_patch`, so a read-only sandbox with the
- * `never` approval policy makes it reject every patch before it writes. The adapter pins
- * the same pair on every turn, because a turn's policy replaces the process default.
- */
+// Codex has no setting that removes `apply_patch`; under this pair it rejects every patch. A turn's
+// policy replaces the process default, so the adapter sends the pair on every turn too.
 export const TOOL_ONLY_APPROVAL_POLICY = "never";
 export const TOOL_ONLY_SANDBOX_POLICY: CodexSandboxPolicy = {
   type: "readOnly",

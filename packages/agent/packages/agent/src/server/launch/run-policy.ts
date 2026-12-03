@@ -66,7 +66,6 @@ export const RESTRICTIVE_RUN_POLICY: RunPolicy = {
   toolOnly: false,
 };
 
-/** Fails the launch when the run asks for a restriction its runtime cannot enforce. */
 export function assertRuntimeEnforcesRunPolicy(
   policy: RunPolicy,
   runtime: string,

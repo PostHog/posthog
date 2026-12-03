@@ -130,8 +130,7 @@ class AgentPolicy:
     # Browser session auth records no client, so such a task counts as created in the web app.
     web_client_by_default: bool = False
     expects_system_prompt: bool = False
-    # The model may call MCP tools but has no way to run commands or write local files. Only the codex
-    # runtime can enforce this; the agent refuses to start any other runtime for such a run.
+    # MCP tools only, with no commands or local file writes. The agent refuses any runtime but codex.
     tool_only: bool = False
 
 

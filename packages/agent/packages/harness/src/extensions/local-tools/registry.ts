@@ -54,7 +54,6 @@ export interface LocalToolGateMeta {
   background?: boolean;
   finishTool?: boolean;
   reportActivityTool?: boolean;
-  /** The run allows MCP tools only: hides every tool that runs commands or touches files. */
   toolOnly?: boolean;
 }
 
