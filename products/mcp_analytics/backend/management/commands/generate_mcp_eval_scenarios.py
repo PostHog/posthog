@@ -129,7 +129,7 @@ def _writable(out: Path) -> Path:
         raise CommandError(f"--out cannot be written: {error.strerror}") from None
     if out.is_dir():
         raise CommandError("--out cannot be written: it is a directory")
-    if not os.access(out.parent, os.W_OK):
+    if not os.access(out.parent, os.W_OK | os.X_OK) or (out.exists() and not os.access(out, os.W_OK)):
         raise CommandError("--out cannot be written: permission denied")
     return out
 

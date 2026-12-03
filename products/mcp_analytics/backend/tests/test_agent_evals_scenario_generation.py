@@ -323,6 +323,7 @@ class TestGenerateCommand(SimpleTestCase):
         [
             ("a_symlink_in_the_repository_to_a_private_path", "--out is inside this repository"),
             ("a_writable_file_in_a_read_only_directory", "permission denied"),
+            ("a_directory_that_cannot_be_searched", "permission denied"),
         ]
     )
     @override_settings(ANTHROPIC_API_KEY="sk-example")
@@ -333,10 +334,10 @@ class TestGenerateCommand(SimpleTestCase):
         base_dir = settings.BASE_DIR
         if name == "a_symlink_in_the_repository_to_a_private_path":
             out.symlink_to(self.directory / "private.yaml")
-            base_dir = directory
+            base_dir = str(directory)
         else:
             out.touch()
-            directory.chmod(0o500)
+            directory.chmod(0o500 if name == "a_writable_file_in_a_read_only_directory" else 0o200)
             self.addCleanup(directory.chmod, 0o700)
 
         with (
