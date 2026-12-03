@@ -633,14 +633,18 @@ impl Config {
                     .to_string(),
             );
         }
-        // A partial ack that finished nothing does not count as progress, so
-        // it must come back before the stall watchdog fires.
-        if budget_ms.saturating_add(self.pack_latency_budget_ms)
-            >= self.consumer_deferred_flush_timeout_ms
-        {
+        // A partial ack that finished nothing does not count as progress, and
+        // its resend waits the retry interval with nothing in flight. One such
+        // round may use at most half of the stall window, so the resend's answer
+        // also arrives before the stall watchdog can fire.
+        let no_progress_ms = budget_ms
+            .saturating_add(self.parked_retry_interval_ms)
+            .saturating_add(self.pack_latency_budget_ms);
+        if no_progress_ms >= self.consumer_deferred_flush_timeout_ms / 2 {
             return Err(
-                "INGESTION_REQUEST_SOFT_BUDGET_MS plus INGESTION_PACK_LATENCY_BUDGET_MS must be \
-                 below CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS"
+                "INGESTION_REQUEST_SOFT_BUDGET_MS plus INGESTION_PARKED_RETRY_INTERVAL_MS plus \
+                 INGESTION_PACK_LATENCY_BUDGET_MS must be below half of \
+                 CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS"
                     .to_string(),
             );
         }
@@ -784,16 +788,16 @@ mod tests {
     #[case::unset(&[], None)]
     #[case::set(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "250")], Some(250))]
     #[case::at_the_floor(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "100")], Some(100))]
-    #[case::just_below_the_ack_and_stall_timeouts(
-        &[("INGESTION_REQUEST_SOFT_BUDGET_MS", "59999")],
-        Some(59999)
+    #[case::just_below_half_the_stall_timeout_with_the_retry(
+        &[("INGESTION_REQUEST_SOFT_BUDGET_MS", "29799")],
+        Some(29799)
     )]
-    #[case::just_below_the_stall_timeout_with_the_pack_latency(
+    #[case::just_below_half_the_stall_timeout_with_the_pack_latency(
         &[
-            ("INGESTION_REQUEST_SOFT_BUDGET_MS", "49999"),
+            ("INGESTION_REQUEST_SOFT_BUDGET_MS", "19799"),
             ("INGESTION_PACK_LATENCY_BUDGET_MS", "10000"),
         ],
-        Some(49999)
+        Some(19799)
     )]
     fn a_valid_request_budget_is_read(
         #[case] vars: &[(&str, &str)],
@@ -816,10 +820,12 @@ mod tests {
         ("INGESTION_REQUEST_SOFT_BUDGET_MS", "15000"),
         ("INGESTION_WORKER_CONCURRENT_BATCHES", "4"),
     ])]
-    #[case::at_the_stall_timeout_with_the_pack_latency(&[
-        ("INGESTION_REQUEST_SOFT_BUDGET_MS", "50000"),
+    #[case::at_half_the_stall_timeout_with_the_retry(&[
+        ("INGESTION_REQUEST_SOFT_BUDGET_MS", "29800"),
+    ])]
+    #[case::at_half_the_stall_timeout_with_the_pack_latency(&[
+        ("INGESTION_REQUEST_SOFT_BUDGET_MS", "19800"),
         ("INGESTION_PACK_LATENCY_BUDGET_MS", "10000"),
-        ("INGESTION_WORKER_STREAM_ACK_TIMEOUT_MS", "120000"),
     ])]
     fn an_invalid_request_budget_is_rejected(#[case] vars: &[(&str, &str)]) {
         assert!(config(vars).request_budget().is_err());

@@ -769,7 +769,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_partial_response_resends_its_unfinished_messages_at_once_as_replay() {
+    async fn a_resend_after_a_partial_that_finished_nothing_waits_the_busy_delay_with_the_budget() {
         let budget = Duration::from_millis(250);
         let mut h = Harness::budgeted(
             &["w"],
@@ -780,25 +780,31 @@ mod tests {
         );
         h.submit(vec![run("a", &[1])]);
         settle().await;
-        let send = h.take_sent().pop().unwrap();
-        assert_eq!(send.soft_budget, Some(budget));
-
-        send.reply
-            .send(Ok(SendOutcome::Partial {
-                accepted: 0,
-                unfinished: vec![message("a", 0, 1)],
-            }))
-            .unwrap();
-        settle().await;
+        let mut send = h.take_sent().pop().unwrap();
+        let mut budgets = vec![send.soft_budget];
+        for _ in 0..2 {
+            send.reply
+                .send(Ok(SendOutcome::Partial {
+                    accepted: 0,
+                    unfinished: vec![message("a", 0, 1)],
+                }))
+                .unwrap();
+            settle().await;
+            assert!(
+                h.take_sent().is_empty(),
+                "the resend waits for the busy delay"
+            );
+            tokio::time::advance(BUSY_DELAY).await;
+            settle().await;
+            send = h.take_sent().pop().unwrap();
+            assert!(send.replay);
+            assert_eq!(send.offsets, vec![1]);
+            budgets.push(send.soft_budget);
+        }
+        assert_eq!(budgets, vec![Some(budget); 3]);
         assert!(h.completed_offsets().is_empty());
-        assert_eq!(h.workers.outcomes(), vec![(WorkerId::from("w"), false)]);
-        let resend = h.take_sent();
-        assert_eq!(resend.len(), 1, "the resend waits for no retry delay");
-        assert!(resend[0].replay);
-        assert_eq!(resend[0].offsets, vec![1]);
 
-        let resend = resend.into_iter().next().unwrap();
-        resend.reply.send(Ok(SendOutcome::Accepted(1))).unwrap();
+        send.reply.send(Ok(SendOutcome::Accepted(1))).unwrap();
         settle().await;
         assert_eq!(h.completed_offsets(), vec![1]);
     }

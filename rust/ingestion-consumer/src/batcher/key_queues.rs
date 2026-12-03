@@ -112,6 +112,8 @@ pub enum Settlement {
     Done,
     Unfinished {
         messages: Vec<SerializedKafkaMessage>,
+        /// `None` resends at once.
+        retry_at: Option<Instant>,
     },
     Failed {
         messages: Vec<SerializedKafkaMessage>,
@@ -450,7 +452,7 @@ impl KeyQueues {
 
         let (mut requeued, retry_at) = match settlement {
             Settlement::Done => (Vec::new(), None),
-            Settlement::Unfinished { messages } => (messages, None),
+            Settlement::Unfinished { messages, retry_at } => (messages, retry_at),
             Settlement::Failed { messages, retry_at } => (messages, Some(retry_at)),
         };
         let mut settled = Settled::default();

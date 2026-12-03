@@ -202,7 +202,8 @@ impl BatcherStateMachine {
     }
 
     /// The worker finished every message except `unfinished`. Those go back to
-    /// the front of their keys' queues and are sent again as replay at once.
+    /// the front of their keys' queues and are sent again as replay: at once,
+    /// or after the busy delay when the worker finished nothing.
     pub fn on_request_partial(
         self,
         now: Instant,
@@ -485,12 +486,16 @@ impl ActiveState {
                 run.unfinished.as_slice(),
             )
         }));
+        // A frame that waits out its budget for a slot on a saturated worker
+        // finishes nothing, so a resend at once would likely find no slot either.
+        let retry_at = (accepted == 0).then(|| self.retry.retry_at(now, RetryReason::Busy));
         for run in partial_runs {
             let settlement = if run.unfinished.is_empty() {
                 Settlement::Done
             } else {
                 Settlement::Unfinished {
                     messages: run.unfinished,
+                    retry_at,
                 }
             };
             self.settle_key(&run.routing_key, settlement, now, &mut effects)?;
@@ -851,6 +856,7 @@ mod tests {
     const BUSY_DELAY: Duration = Duration::from_millis(20);
     const NO_WORKER_DELAY: Duration = Duration::from_millis(100);
     const STALL: Duration = Duration::from_secs(60);
+    const BUDGET: Duration = Duration::from_millis(250);
     const LATENCY_BUDGET: Duration = Duration::from_secs(1);
     const SLOW_RTT: Duration = Duration::from_secs(2);
 
@@ -888,6 +894,12 @@ mod tests {
         .expect("valid request cap");
         BatcherStateMachine::new(packer, assigner, retry_policy(), STALL, now)
             .expect("valid stall timeout")
+    }
+
+    fn budgeted_batcher(events: usize, now: Instant) -> BatcherStateMachine {
+        packing_batcher(events, Duration::ZERO, 4, now).with_request_budget(Some(RequestBudget {
+            soft_budget: BUDGET,
+        }))
     }
 
     /// One worker with four slots, and a latency budget the slow settlements
@@ -2112,11 +2124,81 @@ mod tests {
             vec![message("a", 0, 1)],
         );
         assert!(effects.fatal.is_none());
+        let (batcher, effects) = batcher.on_wakeup(now + STALL / 2 + BUSY_DELAY, &workers);
         let resend = effects.sends[0].request;
         let (batcher, effects) =
             batcher.on_request_partial(now + STALL, &workers, resend, 0, vec![message("a", 0, 1)]);
         assert!(matches!(batcher, BatcherStateMachine::Failed));
         assert!(effects.fatal.is_some());
+    }
+
+    #[test]
+    fn every_resend_carries_the_budget_and_one_after_nothing_finished_waits_the_busy_delay() {
+        let now = Instant::now();
+        let busy_at = now + BUSY_DELAY;
+        let fault_at = busy_at + FAULT_DELAY;
+        let workers = pool(&["w"]);
+        let (batcher, effects) = budgeted_batcher(4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![run("a", &[1, 2, 3]), run("b", &[4])],
+        );
+        let mut sends = vec![(now, shape(&effects.sends[0]), effects.sends[0].soft_budget)];
+        let a_unfinished = || (1..=3).map(|offset| message("a", 0, offset)).collect();
+        let first = effects.sends[0].request;
+
+        let (batcher, effects) =
+            batcher.on_request_partial(now, &workers, first, 1, a_unfinished());
+        sends.push((now, shape(&effects.sends[0]), effects.sends[0].soft_budget));
+        let second = effects.sends[0].request;
+
+        let (batcher, effects) =
+            batcher.on_request_partial(now, &workers, second, 0, a_unfinished());
+        assert!(effects.sends.is_empty());
+        assert_eq!(effects.next_wakeup, Some(busy_at));
+        let (batcher, effects) = batcher.on_wakeup(busy_at, &workers);
+        sends.push((
+            busy_at,
+            shape(&effects.sends[0]),
+            effects.sends[0].soft_budget,
+        ));
+        let third = effects.sends[0].request;
+
+        let (batcher, _) = batcher.on_request_failed(
+            busy_at,
+            &workers,
+            third,
+            FailureCause::Fault,
+            a_unfinished(),
+        );
+        let (batcher, effects) = batcher.on_wakeup(fault_at, &workers);
+        sends.push((
+            fault_at,
+            shape(&effects.sends[0]),
+            effects.sends[0].soft_budget,
+        ));
+        let fourth = effects.sends[0].request;
+
+        let (_, effects) = batcher.on_request_succeeded(fault_at, &workers, fourth, 3);
+        assert_eq!(
+            effects.completions[0].offsets,
+            vec![Offset(1), Offset(2), Offset(3)]
+        );
+        let a = || vec![("a", vec![1, 2, 3])];
+        assert_eq!(
+            sends,
+            vec![
+                (
+                    now,
+                    vec![("a", vec![1, 2, 3]), ("b", vec![4])],
+                    Some(BUDGET)
+                ),
+                (now, a(), Some(BUDGET)),
+                (busy_at, a(), Some(BUDGET)),
+                (fault_at, a(), Some(BUDGET)),
+            ]
+        );
     }
 
     #[test]
