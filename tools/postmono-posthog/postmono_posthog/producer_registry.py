@@ -31,6 +31,14 @@ INPUTS_NAME = "PRODUCER_INPUTS"
 FACTS = "facts"
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class MarkedStep:
+    # The evidence name, or `facts`.
+    name: str
+    flag: str
+    text: str
+
+
 @dataclass(frozen=True)
 class Producer:
     # The evidence name, or `facts`.
@@ -47,7 +55,8 @@ class ProducerRegistry:
 
     def read(self, evidence_files: dict[str, str], listed_inputs: dict[str, list[str]]) -> list[Producer]:
         producers: dict[str, Producer] = {}
-        for name, flag, run in self._marked_steps():
+        for step in self._marked_steps():
+            name, flag, run = step.name, step.flag, step.text
             if name in producers:
                 raise DiscoveryError(f"the {self.job} job marks two producers of {name}")
             if name != FACTS and name not in evidence_files:
@@ -70,10 +79,9 @@ class ProducerRegistry:
             raise DiscoveryError(f"[producers.inputs] names {', '.join(stale)}, which no marked producer step runs")
         return [producers[name] for name in sorted(producers)]
 
-    def _marked_steps(self) -> list[tuple[str, str, str]]:
-        """(name, output flag, the step's text) for every marked step."""
+    def _marked_steps(self) -> list[MarkedStep]:
         lines = self.workflow.job(self.job)
-        found: list[tuple[str, str, str]] = []
+        found: list[MarkedStep] = []
         for index, line in enumerate(lines):
             match = MARKER.match(line)
             if match is None:
@@ -86,7 +94,7 @@ class ProducerRegistry:
             while end < len(lines) and not (STEP.match(lines[end]) and indent_of(lines[end]) == step_indent):
                 end += 1
             name = match.group(2) or FACTS
-            found.append((name, match.group(3), "\n".join(lines[start:end])))
+            found.append(MarkedStep(name=name, flag=match.group(3), text="\n".join(lines[start:end])))
         return found
 
     def _check_output(self, name: str, flag: str, run: str, file: str) -> None:
