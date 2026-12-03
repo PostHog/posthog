@@ -62784,6 +62784,15 @@ export namespace Schemas {
        * * `failure` - Failure
        * * `struggle` - Struggle
        * * `revenue` - Revenue */
+      highlight_category?: HighlightFeedCategoryEnum;
+      /**
+         * Deprecated: use `highlight_category`, which carries the same value.
+       *
+       * * `failure` - Failure
+       * * `struggle` - Struggle
+       * * `revenue` - Revenue
+         * @deprecated
+         */
       watch_category?: HighlightFeedCategoryEnum;
       /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
@@ -103579,6 +103588,19 @@ export namespace Schemas {
          */
       max_messages_per_day?: number | null;
       /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      spend_limit_usd?: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      spend_limit_window?: CalendarUnitEnum | null;
+      /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
          * @nullable
@@ -122419,6 +122441,26 @@ export namespace Schemas {
       readonly message_cap_default: number;
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      readonly spend_limit_usd: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      readonly spend_limit_window: CalendarUnitEnum | null;
+      /**
+         * What this scout spent in its current spend limit window, in USD. Null when no limit is set, or when spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_in_window_usd: number | null;
+      /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
+      readonly spend_limit_reached: boolean;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -162367,6 +162409,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -162419,11 +162469,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162643,6 +162693,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -162703,11 +162761,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162729,6 +162787,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162782,11 +162848,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162808,6 +162874,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162861,11 +162935,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162911,6 +162985,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162964,11 +163046,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
