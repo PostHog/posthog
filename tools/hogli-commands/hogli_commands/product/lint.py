@@ -84,8 +84,8 @@ def lint_all_products(base: str | None) -> None:
 
     click.echo(f"Linting {len(product_dirs)} products ({len(strict)} strict, {len(lenient)} lenient)")
     click.echo(
-        "Checks: product.yaml, required root files, backend package marker, package.json scripts, "
-        "contract-check task, misplaced files (strict), file/folder conflicts, test file coverage, system checks, "
+        "Checks: product.yaml, required root files, backend package marker, contract-check task, "
+        "misplaced files (strict), file/folder conflicts, test file coverage, system checks, "
         "isolation check against the base\n"
     )
 
