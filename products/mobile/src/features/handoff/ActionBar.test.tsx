@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
 import type { ComponentProps } from 'react'
+import { View, type ViewInstance } from 'react-native'
 
 import { buildDemoFixtures } from '@/demo/fixtures'
 import type { ReportAiAction } from '@/features/aiActions/model'
@@ -45,12 +46,16 @@ const PULL_REQUESTS: PullRequestView[] = [
 
 beforeEach(() => {
     jest.useFakeTimers()
+    jest.spyOn(View.prototype as ViewInstance, 'measureInWindow').mockImplementation((callback) =>
+        callback(0, 0, 390, 800)
+    )
     useHandoffStore.setState({ reports: {} })
     jest.mocked(usePullRequestChecks).mockReturnValue({ status: 'unavailable', isRefreshing: false })
 })
 afterEach(() => {
     act(() => jest.runOnlyPendingTimers())
     jest.useRealTimers()
+    jest.restoreAllMocks()
 })
 
 function props(state: ActionBarState): ComponentProps<typeof ActionBar> {
@@ -107,6 +112,7 @@ test('keeps the PR, activity and real request together, with full question and a
     expect(screen.getByText('PostHog is working')).toBeTruthy()
     expect(screen.queryByText('Which fix should ship?')).toBeNull()
     expect(screen.queryByTestId('decision-option-guard')).toBeNull()
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('view-task-activity'))
     expect(viewProps.onTaskChat).toHaveBeenCalledTimes(1)
     expect(viewProps.onTaskChat).toHaveBeenCalledWith('pr_card')
@@ -169,12 +175,14 @@ test('selects every PR state and keeps selection by URL as activity changes', ()
     )
     expect(screen.getByTestId('pull-request-title')).toHaveTextContent('Check tooltip layout')
     expect(screen.getByTestId('pull-request-state')).toHaveTextContent('Status unavailable')
-    expect(screen.getByTestId('view-task-activity')).toBeTruthy()
+    expect(screen.getByTestId('review-pr')).toBeTruthy()
     expect(screen.queryByTestId('decision-request')).toBeNull()
     fireEvent.press(screen.getByTestId('action-chat'))
     expect(viewProps.onChat).toHaveBeenCalledTimes(1)
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('action-resolve'))
     expect(viewProps.onResolve).toHaveBeenCalledTimes(1)
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('action-dismiss'))
     expect(viewProps.onDismiss).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('action-snooze')).toBeNull()
@@ -245,6 +253,7 @@ test('shows the agent actions row and hides it while a question waits for an ans
         onAiAction,
     }
     const { rerender } = render(<ActionBar {...viewProps} />, { wrapper: OverlayHost })
+    fireEvent.press(screen.getByTestId('report-actions-menu-button'))
     fireEvent.press(screen.getByTestId('ai-action-suggested_prompt:0'))
     expect(onAiAction).toHaveBeenCalledWith(prompt)
     expect(screen.getByText('Get it merged')).toBeTruthy()
@@ -255,5 +264,6 @@ test('shows the agent actions row and hides it while a question waits for an ans
             state={{ ...viewProps.state, request: { id: 'question-1', question: 'Ship it?', options: [] } }}
         />
     )
-    expect(screen.queryByTestId('ai-actions-row')).toBeNull()
+    expect(screen.queryByTestId('ai-action-get_it_merged')).toBeNull()
+    expect(screen.getByTestId('report-actions-menu-button')).toBeTruthy()
 })

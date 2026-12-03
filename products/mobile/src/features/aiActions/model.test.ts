@@ -1,6 +1,6 @@
 import type { ReportTaskActionApi } from '@/api/reports'
 
-import { MAX_SUGGESTED_PROMPTS, reportAiActions } from './model'
+import { MAX_SUGGESTED_PROMPTS, reportActionRequest, reportAiActions } from './model'
 
 function item(overrides: Partial<ReportTaskActionApi>): ReportTaskActionApi {
     return {
@@ -56,4 +56,22 @@ describe('reportAiActions', () => {
         ])
         expect(actions.map((action) => action.suggestedPromptIndex)).toEqual([0, 1, 2])
     })
+})
+
+test('preserves the PR action gate when editing and uses ask for an edited prompt', () => {
+    const [merge, prompt] = reportAiActions([
+        item({ action: 'get_it_merged', text: 'Merge it' }),
+        item({ suggested_prompt_index: 2, text: 'Which browsers?' }),
+    ])
+    if (!merge || !prompt) throw new Error('Expected both fixture actions')
+    expect(reportActionRequest(merge, 'Merge it')).toEqual({ action: 'get_it_merged' })
+    expect(reportActionRequest(merge, ' Wait for review ')).toEqual({
+        action: 'get_it_merged',
+        message: 'Wait for review',
+    })
+    expect(reportActionRequest(prompt, 'Which browsers?')).toEqual({
+        action: 'suggested_prompt',
+        suggested_prompt_index: 2,
+    })
+    expect(reportActionRequest(prompt, 'Which versions?')).toEqual({ action: 'ask', message: 'Which versions?' })
 })

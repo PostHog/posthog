@@ -1,4 +1,4 @@
-import type { ReportTaskActionApi } from '@/api/reports'
+import type { ReportTaskActionApi, ReportTaskActionRequest } from '@/api/reports'
 
 export type PullRequestActionKind = 'get_it_merged' | 'make_it_green' | 'resolve_conflicts'
 export type ReportAiActionKind = PullRequestActionKind | 'suggested_prompt'
@@ -61,4 +61,14 @@ export function reportAiActions(results: readonly ReportTaskActionApi[]): Report
         }
     }
     return actions
+}
+
+export function reportActionRequest(action: ReportAiAction, message: string): ReportTaskActionRequest {
+    const text = message.trim()
+    if (action.kind === 'suggested_prompt') {
+        return text === action.text
+            ? { action: 'suggested_prompt', suggested_prompt_index: action.suggestedPromptIndex }
+            : { action: 'ask', message: text }
+    }
+    return text === action.text ? { action: action.kind } : { action: action.kind, message: text }
 }

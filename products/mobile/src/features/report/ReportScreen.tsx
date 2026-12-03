@@ -397,8 +397,8 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
         setOverlay('ai_action')
     }
     // The run works in the background, so its task chat opens to follow it. Demo mode has no task to open.
-    const confirmAiAction = async (action: ReportAiAction): Promise<void> => {
-        const started = await startAiAction(action)
+    const confirmAiAction = async (action: ReportAiAction, message: string): Promise<void> => {
+        const started = await startAiAction(action, message)
         if (!started) {
             if (demo) {
                 completeOverlay()

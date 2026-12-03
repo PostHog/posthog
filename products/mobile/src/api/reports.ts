@@ -15,6 +15,7 @@ import { ApiError, apiJson, apiUrl, scopedPath } from './client'
 // Shapes follow `products/signals/backend/serializers.py` and `report_read_state.py`, keeping the fields the app reads.
 
 export type ReportTaskActionApi = SignalReportTaskActionApi
+export type ReportTaskActionRequest = SignalReportTaskActionRunRequestApi
 export type ReportTaskActionRunApi = SignalReportTaskActionRunResponseApi
 
 export interface ReportUserApi {

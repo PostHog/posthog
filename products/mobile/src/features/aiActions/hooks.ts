@@ -11,7 +11,7 @@ import { apiErrorKind } from '@/features/report/reportAnalytics'
 import { track } from '@/lib/analytics'
 import { actionErrorMessage } from '@/lib/errors'
 
-import { type ReportAiAction, reportAiActions } from './model'
+import { type ReportAiAction, reportActionRequest, reportAiActions } from './model'
 
 export interface StartedAiAction {
     taskId: string
@@ -43,16 +43,16 @@ function failureReason(error: unknown): string {
  */
 export function useStartReportAiAction(
     reportId: string
-): (action: ReportAiAction) => Promise<StartedAiAction | undefined> {
+): (action: ReportAiAction, message: string) => Promise<StartedAiAction | undefined> {
     const mode = useDataMode()
     const demoStart = useDemoMode((state) => state.startAiAction)
     const queryClient = useQueryClient()
     const scope = useProjectScope()
     const approval = useAiApproval('handoff', reportId, scope?.projectId ?? null)
 
-    return async (action) => {
+    return async (action, message) => {
         if (mode === 'demo') {
-            demoStart(reportId, action.label)
+            demoStart(reportId, message.trim() === action.text ? action.label : message.trim())
             return undefined
         }
         if (!(await approval.request()) || approval.signal.aborted) {
@@ -60,17 +60,7 @@ export function useStartReportAiAction(
         }
         let started: ReportTaskActionRunApi
         try {
-            started = await runReportTaskAction(
-                scope,
-                reportId,
-                {
-                    action: action.kind,
-                    ...(action.suggestedPromptIndex !== undefined
-                        ? { suggested_prompt_index: action.suggestedPromptIndex }
-                        : {}),
-                },
-                approval.signal
-            )
+            started = await runReportTaskAction(scope, reportId, reportActionRequest(action, message), approval.signal)
         } catch (error) {
             track('mobile_report_ai_action_failed', {
                 report_id: reportId,

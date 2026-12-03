@@ -1,45 +1,14 @@
-import { type ReactElement, useEffect, useState } from 'react'
-import { ActivityIndicator, ScrollView, Text, View } from 'react-native'
-
+import { type ReactElement, useEffect, useMemo, useState } from 'react'
+import { ActivityIndicator, Keyboard, ScrollView, Text, TextInput, View } from 'react-native'
+import { Gesture, GestureDetector } from 'react-native-gesture-handler'
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
+import { useAsyncAction } from '@/lib/useAsyncAction'
 import { BottomSheet } from '@/ui/BottomSheet'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
-import { radii, type } from '@/ui/tokens'
+import { inputReset, radii, type } from '@/ui/tokens'
 
-import type { ReportAiAction, ReportAiActionKind } from './model'
-
-interface ActionCopy {
-    title: string
-    description: string
-    confirm: string
-}
-
-const COPY: Record<ReportAiActionKind, Omit<ActionCopy, 'title'>> = {
-    get_it_merged: {
-        description:
-            "PostHog fixes failing CI and merge conflicts on the approved pull request, then merges it with the repository's merge process.",
-        confirm: 'Get it merged',
-    },
-    make_it_green: {
-        description:
-            'PostHog fixes the failing checks and merge conflicts on the pull request, then stops. You review and merge it.',
-        confirm: 'Make it green',
-    },
-    resolve_conflicts: {
-        description:
-            'PostHog updates the pull request from its base branch and resolves the conflicts, then stops. It does not merge.',
-        confirm: 'Resolve conflicts',
-    },
-    suggested_prompt: {
-        description: 'PostHog answers this in a new task that has the report attached.',
-        confirm: 'Ask PostHog',
-    },
-}
-
-export function aiActionCopy(action: ReportAiAction): ActionCopy {
-    const copy = COPY[action.kind]
-    return { ...copy, title: action.kind === 'suggested_prompt' ? 'Ask PostHog' : action.label }
-}
+import type { ReportAiAction } from './model'
 
 interface AiActionSheetProps {
     /** The sheet keeps the last action while it animates closed. */
@@ -47,80 +16,101 @@ interface AiActionSheetProps {
     visible: boolean
     onClose: () => void
     /** A rejection keeps the sheet open with the error under the title. */
-    onConfirm: (action: ReportAiAction) => Promise<void>
+    onConfirm: (action: ReportAiAction, message: string) => Promise<void>
 }
 
 export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionSheetProps): ReactElement | null {
     const colors = useColors()
     const styles = useStyles()
-    const [pending, setPending] = useState(false)
-    const [error, setError] = useState<string | undefined>(undefined)
-
+    const [message, setMessage] = useState('')
+    const [error, setError] = useState<string>()
+    const keyboard = useReanimatedKeyboardAnimation()
+    const scrollGesture = useMemo(() => Gesture.Native(), [])
     useEffect(() => {
         if (visible) {
-            setPending(false)
+            setMessage(action?.text ?? '')
             setError(undefined)
         }
-    }, [visible])
+    }, [visible, action])
 
-    if (!action) {
-        return null
-    }
-    const copy = aiActionCopy(action)
-    const confirm = (): void => {
-        if (pending) {
-            return
-        }
-        setPending(true)
+    const send = useAsyncAction(async () => {
+        if (!action || !message.trim()) return
+        Keyboard.dismiss()
         setError(undefined)
-        onConfirm(action)
-            .catch((confirmError: unknown) => setError((confirmError as Error).message))
-            .finally(() => setPending(false))
+        try {
+            await onConfirm(action, message.trim())
+        } catch (cause) {
+            setError((cause as Error).message)
+        }
+    })
+    if (!action) return null
+    const editedMessageTooLong = message.trim() !== action.text && message.trim().length > 2000
+    const disabled = send.pending || !message.trim() || editedMessageTooLong
+    const close = (): void => {
+        if (!send.pending) {
+            Keyboard.dismiss()
+            onClose()
+        }
     }
-
     return (
         <BottomSheet
             visible={visible}
-            onClose={onClose}
+            onClose={close}
+            keyboardHeight={keyboard.height}
+            scrollGesture={scrollGesture}
             paddingHorizontal={20}
-            accessibilityLabel={copy.title}
+            accessibilityLabel="Ask PostHog AI"
             testID="ai-action-sheet"
         >
-            <Text style={styles.title} accessibilityRole="header">
-                {copy.title}
-            </Text>
-            <Text style={styles.description}>{copy.description}</Text>
-            {error ? (
-                <Text style={styles.error} accessibilityRole="alert" testID="ai-action-error">
-                    {error}
-                </Text>
-            ) : null}
-            <Text style={styles.fieldLabel}>Request</Text>
-            <ScrollView style={styles.request} contentContainerStyle={styles.requestContent}>
-                <Text style={styles.requestText} selectable testID="ai-action-request">
-                    {action.text}
-                </Text>
-            </ScrollView>
-            <Text style={styles.note}>
-                The agent works in the background. When it needs a decision, it stops and adds a note to the report.
-            </Text>
-            <Pressable44
-                onPress={confirm}
-                disabled={pending}
-                haptic="light"
-                accessibilityState={{ busy: pending, disabled: pending }}
-                pressedBackground={colors.accentHover}
-                style={styles.confirm}
-                testID="ai-action-confirm"
-            >
-                {pending ? <ActivityIndicator size="small" color={colors.onAccent} /> : null}
-                <Text style={styles.confirmText}>{copy.confirm}</Text>
-            </Pressable44>
-            <View style={styles.cancelRow}>
-                <Pressable44 onPress={onClose} style={styles.cancel} testID="ai-action-cancel">
-                    <Text style={styles.cancelText}>Cancel</Text>
-                </Pressable44>
-            </View>
+            <GestureDetector gesture={scrollGesture}>
+                <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
+                    <Text style={styles.title} accessibilityRole="header">
+                        Ask PostHog AI
+                    </Text>
+                    <Text style={styles.description}>
+                        {action.kind === 'suggested_prompt' ? 'About this report' : action.label}
+                    </Text>
+                    <TextInput
+                        multiline
+                        value={message}
+                        onChangeText={setMessage}
+                        editable={!send.pending}
+                        maxLength={Math.max(2000, action.text.length)}
+                        accessibilityLabel="Message"
+                        textAlignVertical="top"
+                        style={[inputReset, styles.request]}
+                        testID="ai-action-request"
+                    />
+                    {error ? (
+                        <Text style={styles.error} accessibilityRole="alert">
+                            {error}
+                        </Text>
+                    ) : null}
+                    {editedMessageTooLong ? <Text style={styles.error}>Use 2,000 characters or fewer.</Text> : null}
+                    <Pressable44
+                        onPress={() => void send.run()}
+                        disabled={disabled}
+                        haptic="light"
+                        accessibilityState={{ busy: send.pending, disabled }}
+                        pressedBackground={colors.accentHover}
+                        style={[styles.confirm, disabled && styles.disabled]}
+                        testID="ai-action-confirm"
+                    >
+                        {send.pending ? <ActivityIndicator size="small" color={colors.onAccent} /> : null}
+                        <Text style={styles.confirmText}>Send message</Text>
+                    </Pressable44>
+                    <View style={styles.cancelRow}>
+                        <Pressable44
+                            onPress={close}
+                            disabled={send.pending}
+                            style={styles.cancel}
+                            testID="ai-action-cancel"
+                        >
+                            <Text style={styles.cancelText}>Cancel</Text>
+                        </Pressable44>
+                    </View>
+                </ScrollView>
+            </GestureDetector>
         </BottomSheet>
     )
 }
@@ -144,34 +134,19 @@ const useStyles = createStyles(({ colors }) => ({
         marginTop: 8,
         paddingHorizontal: 4,
     },
-    fieldLabel: {
-        ...type.eyebrow,
-        color: colors.tertiary,
-        textTransform: 'uppercase',
-        marginTop: 18,
-        paddingHorizontal: 4,
-    },
     request: {
-        marginTop: 8,
+        ...type.body,
+        color: colors.ink,
+        backgroundColor: colors.background,
+        minHeight: 96,
         maxHeight: 160,
         borderWidth: 1,
-        borderColor: colors.hairline,
+        borderColor: colors.border,
         borderRadius: radii.card,
-        backgroundColor: colors.background,
+        padding: 12,
+        marginTop: 12,
     },
-    requestContent: {
-        padding: 14,
-    },
-    requestText: {
-        ...type.bodySmall,
-        color: colors.ink,
-    },
-    note: {
-        ...type.meta,
-        color: colors.tertiary,
-        marginTop: 10,
-        paddingHorizontal: 4,
-    },
+    disabled: { backgroundColor: colors.disabledFill },
     confirm: {
         marginTop: 16,
         height: 52,

@@ -276,15 +276,16 @@ shows reconnecting or unavailable, rather than claiming work is running or stopp
 
 ## Agent actions
 
-The report footer shows a scrolling row of agent actions above the hand-off button: **Get it merged**,
-**Make it green** and **Resolve conflicts** for the report's pull request, then up to three of the report's
-suggested prompts. The list comes from `GET signals/reports/{id}/actions/` (`inbox:read`), the same rules the
-web inbox uses, so the app copies no gates. The row leaves out an unavailable action, `implement` (the hand-off
-button) and `ask` (the Chat button). It hides while a decision card waits for an answer.
-Code: `src/features/aiActions/`.
+The report footer shows one suggested action beside a report actions menu and Chat. Available PR actions
+come first. With no PR, the first suggested prompt is the button. It uses a neutral fill when the separate
+hand-off button is visible. The menu includes the other available actions and prompts, Reassign, Resolve
+and Dismiss. With no suggestion, a labeled Report actions button opens the menu. A pending decision
+takes priority over suggestions.
 
-A tap opens a sheet with the request the agent gets. Confirming asks for AI approval, then calls
-`POST signals/reports/{id}/actions/run/` (`inbox:write`, `task:write`) and opens the new task's chat.
+The server lists available agent actions at `GET signals/reports/{id}/actions/` (`inbox:read`). Tapping one
+opens an editable message. **Send message** asks for AI approval, calls
+`POST signals/reports/{id}/actions/run/` (`inbox:write`, `task:write`), then opens the new task's chat.
+An edited suggested prompt sends an `ask` request. Edited PR requests keep their action and its server-side gates.
 The run works in the background: when it needs a decision, it stops and writes a note to the report.
 A failed start or a run that did not start keeps the sheet open with the server's reason.
 Demo mode reads `src/demo/reportActions.ts` and adds a line to the report's activity instead of starting a run.

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native'
 import type { ReactElement, ReactNode } from 'react'
-import { AppState, Dimensions, Platform } from 'react-native'
+import { AppState, Dimensions, Platform, View, type ViewInstance } from 'react-native'
 
 import { setAuthProvider } from '@/api/client'
 import { useDemoMode } from '@/demo/demoMode'
@@ -90,11 +90,15 @@ describe('ReportScreen', () => {
             <QueryClientProvider client={client}>{children}</QueryClientProvider>
         )
         const previous = Dimensions.get('window')
+        const measure = jest
+            .spyOn(View.prototype as ViewInstance, 'measureInWindow')
+            .mockImplementation((callback) => callback(0, 0, 390, 800))
         const view = render(<ReportScreen reportId="demo-report-load-time" from="inbox" />, { wrapper })
         try {
             await waitFor(() => expect(screen.getByTestId('report-screen')).toBeTruthy())
             const report = screen.getByTestId('report-screen')
-            fireEvent.press(screen.getByText('Resolve'))
+            fireEvent.press(screen.getByTestId('report-actions-menu-button'))
+            fireEvent.press(screen.getByTestId('action-resolve'))
             fireEvent.changeText(screen.getByTestId('resolve-sheet-note'), 'Keep this note while resizing')
             for (const size of [
                 { width: 951, height: 669 },
@@ -107,6 +111,7 @@ describe('ReportScreen', () => {
             }
         } finally {
             view.unmount()
+            measure.mockRestore()
             client.clear()
             Dimensions.set({ window: previous })
             useDemoMode.getState().setEnabled(false)
