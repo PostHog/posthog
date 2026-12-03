@@ -19,7 +19,7 @@ from ...models.clustering_job import ClusteringJob
 from .constants import LATEST_RUN_LOOKBACK_DAYS, TRACE_CLUSTERS_EVENT
 from .eligibility_queries import load_clustering_enabled_team_ids
 
-# A job runs once a day, so the lookback holds about 90 scheduled runs and the rest leaves room for manual ones.
+# Runs come newest first and only the newest scheduled one is shown, so the cap drops only older runs.
 JOB_RUNS_LIMIT = 200
 # Parses each cluster's three fields straight out of the run's clusters, so the traces and centroids each cluster
 # carries, most of the property's size, never leave ClickHouse.
@@ -35,7 +35,7 @@ SELECT
     toDateTime(properties.$ai_window_end),
     toInt(properties.$ai_total_items_analyzed)
 FROM events
-WHERE event = {event} AND timestamp >= {since} AND properties.$ai_clustering_job_id = {job_id}
+WHERE event = {event} AND timestamp >= {since} AND properties.$ai_clustering_job_id IN {job_ids}
 ORDER BY timestamp DESC
 LIMIT 1 BY uuid
 LIMIT {limit}
@@ -50,23 +50,18 @@ LIMIT 1
 
 
 @frozen
-class JobKey:
-    name: str
-    analysis_level: str
-
-
-@frozen
 class ClusteringJobRow:
     id: str
     name: str
     enabled: bool
+    created_at: datetime
 
 
 @frozen
 class ClusteringSetupRow:
     # Whether clustering is on for the project and its organization approved AI data processing.
     project_eligible: bool
-    job: ClusteringJobRow | None
+    jobs: tuple[ClusteringJobRow, ...]
 
 
 @frozen
@@ -87,24 +82,23 @@ class RunClusterRow:
     size: int
 
 
-def load_clustering_setup(team: Team, job: JobKey) -> ClusteringSetupRow:
-    """Whether clustering is on for the project, and the job with this name and level. Leaves out the scheduler's
-    feature flag, so a user request never waits on the flag service."""
-    job_row = (
-        ClusteringJob.objects.filter(team_id=team.pk, name=job.name, analysis_level=job.analysis_level)
-        .values("id", "name", "enabled")
-        .first()
+def load_clustering_setup(team: Team, analysis_level: str) -> ClusteringSetupRow:
+    """Whether clustering is on for the project, and its jobs at this level. Leaves out the scheduler's feature flag,
+    so a user request never waits on the flag service."""
+    jobs = ClusteringJob.objects.filter(team_id=team.pk, analysis_level=analysis_level).values(
+        "id", "name", "enabled", "created_at"
     )
     return ClusteringSetupRow(
         project_eligible=team.pk in load_clustering_enabled_team_ids([team.pk]),
-        job=None
-        if job_row is None
-        else ClusteringJobRow(id=str(job_row["id"]), name=job_row["name"], enabled=job_row["enabled"]),
+        jobs=tuple(
+            ClusteringJobRow(id=str(job["id"]), name=job["name"], enabled=job["enabled"], created_at=job["created_at"])
+            for job in jobs
+        ),
     )
 
 
-def load_job_runs(team: Team, user: User | None, job_id: str) -> tuple[JobRunRow, ...]:
-    """The job's runs over the last LATEST_RUN_LOOKBACK_DAYS days, newest first, manual ones included."""
+def load_job_runs(team: Team, user: User | None, job_ids: Sequence[str]) -> tuple[JobRunRow, ...]:
+    """The runs of these jobs over the last LATEST_RUN_LOOKBACK_DAYS days, newest first, manual ones included."""
     results = _execute(
         "ai_cluster_job_runs",
         _JOB_RUNS_QUERY,
@@ -113,7 +107,7 @@ def load_job_runs(team: Team, user: User | None, job_id: str) -> tuple[JobRunRow
         {
             "event": ast.Constant(value=TRACE_CLUSTERS_EVENT),
             "since": ast.Constant(value=timezone.now() - timedelta(days=LATEST_RUN_LOOKBACK_DAYS)),
-            "job_id": ast.Constant(value=job_id),
+            "job_ids": ast.Tuple(exprs=[ast.Constant(value=job_id) for job_id in job_ids]),
             "limit": ast.Constant(value=JOB_RUNS_LIMIT),
         },
     )

@@ -37,7 +37,7 @@ const EXAMPLE_TOPICS = [
 
 function runLabel(run: ClusterRunSummaryApi): string {
     const days = run.windowDays
-    return `Latest run · ${dayjs(run.ranAt).format('MMM D, YYYY')} · last ${days} ${days === 1 ? 'day' : 'days'}`
+    return `Latest run of ${run.jobName} · ${dayjs(run.ranAt).format('MMM D, YYYY')} · last ${days} ${days === 1 ? 'day' : 'days'}`
 }
 
 function percentage(share: number): string {
