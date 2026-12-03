@@ -623,7 +623,7 @@ class DataWarehouseSavedQuerySerializer(
             has_hidden_affected_views=len(visible_names) < len(affected),
         )
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQuery:
         validated_data["team_id"] = self.context["team_id"]
         validated_data["created_by"] = self.context["request"].user
         validated_data["origin"] = DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE
