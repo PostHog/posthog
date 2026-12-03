@@ -7,7 +7,7 @@ import { EmailTrackingCodeSigner } from '~/cdp/services/messaging/helpers/tracki
 import { parseJSON } from '~/common/utils/json-parse'
 
 import { createCertificates } from './certificates'
-import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, isReadThrottle, ruleOf } from './faults'
+import { CardFault, FaultList, FaultRule, SesAnswer, SesStatusAnswer, hitOf, isReadAnswer, ruleOf } from './faults'
 import {
     FeedbackEvent,
     FeedbackPlan,
@@ -33,7 +33,13 @@ import { TRUTH_PAGE_LIMIT, Truth, truthMessageOf } from './truth'
 
 export type { CardFault, FaultRule } from './faults'
 export { FeedbackShares } from './feedback'
-export { AmbiguousParams, ReadThrottleParams, SesRejectParams, SesThrottleParams } from './faults'
+export {
+    AmbiguousParams,
+    ReadPoolExhaustedParams,
+    ReadThrottleParams,
+    SesRejectParams,
+    SesThrottleParams,
+} from './faults'
 export type { SesAttachment, SesMessage } from './ses'
 export { UNIT_EMAIL_DOMAIN } from './ses'
 export type { TruthAttachment, TruthHead, TruthMessage, TruthPage, TruthRecord } from './truth'
@@ -88,9 +94,9 @@ async function appliedBefore(
     }
 }
 
-// A throttle shapes reads that a role makes on its own schedule, so it counts as observed anywhere in its hold.
+// A read fault meets reads that a role makes on its own schedule, so it counts as observed anywhere in its hold.
 export const observedWithinMsOf = (rule: FaultRule): number =>
-    isReadThrottle(rule.answer) ? Infinity : FAULT_OBSERVED_WITHIN_MS
+    isReadAnswer(rule.answer) ? Infinity : FAULT_OBSERVED_WITHIN_MS
 
 export function holdOf(fault: HeldFault, observedWithinMs = FAULT_OBSERVED_WITHIN_MS): FaultHold {
     return {
@@ -500,7 +506,12 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
     // One proxy per read database, opened when a card first routes the events consumer's reads through the edge.
     const pgReaders = new Map<string, Promise<PgProxy>>()
     const pgReaderOf = (upstream: string): Promise<PgProxy> =>
-        opened(pgReaders, upstream, () => startPgProxy(upstream, NO_PG_FAULTS, () => faults.pgReadThrottle()))
+        opened(pgReaders, upstream, () =>
+            startPgProxy(upstream, NO_PG_FAULTS, {
+                throttle: () => faults.pgReadThrottle(),
+                poolExhausted: () => faults.pgReadPoolExhausted(),
+            })
+        )
 
     return {
         url: `http://127.0.0.1:${port}`,

@@ -13,6 +13,7 @@ import type { WriterSample } from '../probe/writer-probe'
 import {
     AmbiguousParams,
     FaultRule,
+    ReadPoolExhaustedParams,
     ReadThrottleParams,
     SesRejectParams,
     SesThrottleParams,
@@ -280,6 +281,19 @@ export const pgReadThrottle: ValveDefinition = {
         }),
 }
 
+export const pgReadPoolExhausted: ValveDefinition = {
+    name: 'pg.read_pool_exhausted',
+    params: ReadPoolExhaustedParams,
+    target: z.literal('reader'),
+    strandsRunningJobs: false,
+    readerThroughEdge: true,
+    apply: ({ environment }, _target, dose) =>
+        environment.actuate({
+            kind: 'edge.fault',
+            rule: ruleOf({ name: 'pg.read_pool_exhausted', params: ReadPoolExhaustedParams.parse(dose) }),
+        }),
+}
+
 export const VALVES: ValveDefinition[] = [
     roleKill,
     roleTerminate,
@@ -295,6 +309,7 @@ export const VALVES: ValveDefinition[] = [
     pgCommitReplyLost,
     pgWriterDown,
     pgReadThrottle,
+    pgReadPoolExhausted,
 ]
 
 export type Routing = { cyclotronThroughEdge: boolean; readerThroughEdge: boolean }

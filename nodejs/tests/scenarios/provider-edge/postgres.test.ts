@@ -390,8 +390,15 @@ describe('the edge in front of the main read database', () => {
     let edge: ProviderEdge
     let reader: Client
 
-    const throttle = (params: { bytesPerSecond: number; latency?: string }) =>
+    const throttle = (params: { bytesPerSecond: number; latency?: string; poolers?: number; throttled?: number }) =>
         edge.hold(ruleOf({ name: 'pg.read_throttle', params }))
+
+    const connected = async (): Promise<Client> => {
+        const client = new Client({ connectionString: await edge.pgReaderOf(READ_UPSTREAM) })
+        client.on('error', () => undefined)
+        await client.connect()
+        return client
+    }
 
     const timedRead = async (client: Client): Promise<{ bytes: number; tookMs: number }> => {
         const startedAt = performance.now()
@@ -454,6 +461,34 @@ describe('the edge in front of the main read database', () => {
         await late.end()
 
         expect(await held.observed(AbortSignal.timeout(100))).toBe(false)
+    })
+
+    test('throttles only the connections that land on a throttled pooler, and keeps each connection on its pooler', async () => {
+        throttle({ bytesPerSecond: 10 ** 9, latency: '60m', poolers: 2, throttled: 1 })
+        const throttledRead = reader.query('SELECT 1').then(
+            () => 'answered',
+            () => 'cut'
+        )
+
+        const other = await connected()
+        await other.query('SELECT 1')
+        await other.query('SELECT 1')
+        await other.end()
+
+        expect(await Promise.race([throttledRead, Promise.resolve('pending')])).toBe('pending')
+    })
+
+    test('answers a query with the pooler wait timeout while the pool is exhausted, after a login it lets through', async () => {
+        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '300ms' } }))
+        const client = await connected()
+
+        const startedAt = performance.now()
+        const error = await client.query('SELECT 1').catch((error: unknown) => error)
+
+        expect(error).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
+        expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300)
+        expect(await held.observed()).toBe(true)
+        await client.end()
     })
 
     test('leaves the Cyclotron proxy unthrottled', async () => {
