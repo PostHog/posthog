@@ -141,6 +141,7 @@ describe('frameShapes', () => {
         const result = splitPrevious([
             series('a', [3, 3]),
             series('b', [100, 100]),
+            { ...series('b (previous)', [1, 1]), meta: { previous: true } },
             { ...series('a (previous)', previous), meta: { previous: true } },
         ])
 

@@ -135,6 +135,20 @@ describe('timeSeriesFromFrames', () => {
         expect(labels).toEqual(['2026-11-01', '2026-11-02'])
         expect(series[2]).toMatchObject({ data: [1, 2], color: series[0].color, stroke: { pattern: [6, 4] } })
     })
+
+    it('lines a monthly previous period up with the current months', () => {
+        const previous = {
+            ...frame('a (previous)', ['2026-12-01', '2027-01-01', '2027-02-01'], [1, 2, 3]),
+            meta: { previous: true },
+        }
+        const { labels, series } = timeSeriesFromFrames([
+            frame('a', ['2027-01-01', '2027-02-01', '2027-03-01'], [4, 5, 6]),
+            previous,
+        ])
+
+        expect(labels).toEqual(['2027-01-01', '2027-02-01', '2027-03-01'])
+        expect(series[1].data).toEqual([1, 2, 3])
+    })
 })
 
 describe('stableSeriesColors', () => {

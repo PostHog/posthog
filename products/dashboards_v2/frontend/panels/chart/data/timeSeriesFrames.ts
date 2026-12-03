@@ -134,8 +134,9 @@ function shiftTime(value: unknown, by: number): unknown {
 
 /**
  * Moves each frame marked `previous` onto its current period's times, so both draw on one x axis, and pairs it with
- * the current frame it repeats: the same target and name without " (previous)", else the same position. The shift is
- * the gap between the pair's first points.
+ * the current frame it repeats: the same target and name without " (previous)", else the same position. Each point takes
+ * the time of the current point at its position, since months differ in length; points past the end shift by the gap
+ * between the pair's first points.
  */
 export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs: Map<number, number> } {
     const pairs = new Map<number, number>()
@@ -156,7 +157,8 @@ export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs
         if (!match) {
             return frame
         }
-        const by = timeOf(String(fieldValues(match.frame, 'time')[0])) - timeOf(String(fieldValues(frame, 'time')[0]))
+        const currentTimes = fieldValues(match.frame, 'time')
+        const by = timeOf(String(currentTimes[0])) - timeOf(String(fieldValues(frame, 'time')[0]))
         if (!Number.isFinite(by)) {
             return frame
         }
@@ -164,7 +166,14 @@ export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs
         return {
             ...frame,
             fields: frame.fields.map((field) =>
-                field.type === 'time' ? { ...field, values: field.values.map((value) => shiftTime(value, by)) } : field
+                field.type === 'time'
+                    ? {
+                          ...field,
+                          values: field.values.map((value, i) =>
+                              i < currentTimes.length ? currentTimes[i] : shiftTime(value, by)
+                          ),
+                      }
+                    : field
             ),
         }
     })
