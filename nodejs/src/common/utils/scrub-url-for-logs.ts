@@ -95,7 +95,10 @@ const looksLikeToken = (token: string): boolean => {
     return /[0-9]/.test(decoded) || (/[a-z]/.test(decoded) && /[A-Z]/.test(decoded.slice(1)))
 }
 
-const secondWordEnd = (text: string, from: number): number => {
+const secondWordEnd = (text: string, valueStart: number, from: number): number => {
+    if (text.startsWith(REDACTED, valueStart) && from - valueStart === REDACTED.length) {
+        return from
+    }
     SECOND_WORD.lastIndex = from
     const word = SECOND_WORD.exec(text)
     if (!word || SCHEME_WORD.test(word[1])) {
@@ -118,15 +121,17 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const end = SEPARATOR.lastIndex
+        // The name is checked before the value is read. A value runs to the next space, so reading it after every
+        // noncredential `name:` would read the same text again for each name in it.
+        const start = credentialNameStart(text, run.index, runEnd)
         VALUE.lastIndex = end
-        const start = VALUE.test(text) ? credentialNameStart(text, run.index, runEnd) : -1
-        if (start < 0) {
+        if (start < 0 || !VALUE.test(text)) {
             continue
         }
         const scheme = separator[1]
         const isAuthorization = decodeOnce(text.slice(start, runEnd)).toLowerCase() === 'authorization'
         const keepsScheme = !scheme || isAuthorization
-        const valueEnd = isAuthorization && !scheme ? secondWordEnd(text, VALUE.lastIndex) : VALUE.lastIndex
+        const valueEnd = isAuthorization && !scheme ? secondWordEnd(text, end, VALUE.lastIndex) : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
         last = NAME_RUN.lastIndex = valueEnd
     }
@@ -151,6 +156,16 @@ export const scrubLogText = (text: string): string => {
     }
 }
 
+const hasEnumerableToJSON = (value: object): boolean => {
+    for (let level: object | null = value; level; level = Object.getPrototypeOf(level)) {
+        const descriptor = Object.getOwnPropertyDescriptor(level, 'toJSON')
+        if (descriptor) {
+            return descriptor.enumerable === true
+        }
+    }
+    return false
+}
+
 const ERROR_FIELDS = ['name', 'message', 'stack', 'cause', 'errors'] as const
 
 const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<object>, serialized = false): unknown => {
@@ -171,7 +186,9 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
     }
     try {
         const errorLike = typeof (value as { message?: unknown }).message === 'string'
-        const pinoSerializesError = depth === 1 && key === 'err' && errorLike
+        // Pino's error serializer copies the enumerable properties of an error, so it keeps a `toJSON` set as a
+        // property and drops one defined as a class method.
+        const pinoSerializesError = depth === 1 && key === 'err' && errorLike && !hasEnumerableToJSON(value)
         const toJSON = serialized || pinoSerializesError ? undefined : (value as { toJSON?: unknown }).toJSON
         if (typeof toJSON === 'function') {
             return walk(key, toJSON.call(value, key), depth, ancestors, true)

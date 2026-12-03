@@ -199,6 +199,9 @@ describe('Logger', () => {
             }
         }
         logger.info('Unavailable', { err: new StatusError('upstream down') })
+        logger.info('Rejected', {
+            err: Object.assign(new Error('rejected'), { diagnostic: 'internal', toJSON: () => ({ status: 401 }) }),
+        })
         expect(records()).toEqual([
             expect.objectContaining({
                 err: expect.objectContaining({
@@ -215,6 +218,7 @@ describe('Logger', () => {
             expect.objectContaining({
                 err: expect.objectContaining({ type: 'StatusError', message: 'upstream down' }),
             }),
+            expect.objectContaining({ err: { status: 401 } }),
         ])
     })
 

@@ -293,6 +293,7 @@
         ["Authorization: Bearer fake0token0value0x1", "Authorization: Bearer [REDACTED]"],
         ["Authorization: Basic ZmFrZTpmYWtlLXB3", "Authorization: Basic [REDACTED]"],
         ["Authorization: Api-Key fake0token0value0x1", "Authorization: [REDACTED]"],
+        ["Authorization: Api-Key fake0token0value0x1 retrying", "Authorization: [REDACTED] retrying"],
         [
             "Rejected: Authorization: Api-Key password=\"fake-pw\"",
             "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
