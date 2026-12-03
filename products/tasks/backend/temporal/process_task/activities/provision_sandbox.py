@@ -680,6 +680,11 @@ def _build_environment_variables(
                     f"Skipped reserved/blocked sandbox environment variable keys from '{sandbox_environment.name}': {', '.join(sorted(skipped_keys))}",
                 )
 
+    run_state = parse_run_state(ctx.state)
+    if task.internal and run_state.internal_sandbox_env:
+        safe_internal_vars, _ = filter_user_sandbox_env_vars(run_state.internal_sandbox_env)
+        environment_variables.update(safe_internal_vars)
+
     if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True:
         environment_variables.pop("GITHUB_TOKEN", None)
         environment_variables.pop("GH_TOKEN", None)
@@ -1322,6 +1327,16 @@ def clone_repository_in_sandbox(input: CloneRepositoryInSandboxInput) -> CloneRe
 
         state = parse_run_state(ctx.state)
         is_resume = bool(state.resume_from_run_id or state.same_run_resume)
+        shallow_clone = input.shallow_clone
+        commit_sha: str | None = None
+        spec_branch: str | None = None
+        for spec_entry in state.repository_clone_specs:
+            if spec_entry.repository.lower() == input.repository.lower():
+                shallow_clone = spec_entry.shallow
+                blobless_clone = spec_entry.blobless
+                commit_sha = spec_entry.commit_sha or None
+                spec_branch = spec_entry.branch or None
+                break
 
         with StepTimer(
             "repository_clone",
@@ -1332,11 +1347,12 @@ def clone_repository_in_sandbox(input: CloneRepositoryInSandboxInput) -> CloneRe
             clone_result = sandbox.clone_repository(
                 input.repository,
                 github_token=github_token,
-                shallow=input.shallow_clone,
-                branch=ctx.branch if is_resume else None,
+                shallow=shallow_clone,
+                branch=ctx.branch if is_resume else spec_branch,
                 blobless=blobless_clone,
-                baked_repo_clone=ctx.baked_repo_clone_enabled,
+                baked_repo_clone=ctx.baked_repo_clone_enabled and commit_sha is None and spec_branch is None,
                 gitlab_token=input.gitlab_token,
+                commit_sha=commit_sha,
             )
 
             if is_resume and ctx.branch and _is_missing_remote_branch_clone_error(clone_result):

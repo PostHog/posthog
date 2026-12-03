@@ -408,6 +408,7 @@ __all__ = [
     "owner_origin_open_task_ids",
     "owner_origin_recent_task_ids",
     "owner_origin_task_ids_with_state_entry",
+    "find_owner_origin_task_with_state_match",
     "create_completed_sandbox_snapshot",
     "create_run",
     "create_sandbox_connection_token",
@@ -2413,6 +2414,41 @@ def owner_origin_task_ids_with_state_entry(
     )
 
 
+StateEntryScalar = str | int | float | bool | None
+
+
+def find_owner_origin_task_with_state_match(
+    *,
+    team_id: int,
+    created_by_id: int,
+    origin_product: str,
+    key: str,
+    entry_match: Mapping[str, StateEntryScalar],
+) -> tuple[UUID, dict[str, StateEntryScalar]] | None:
+    """Most recent task for this owner and origin whose shared ``state[key]`` JSONB contains ``entry_match``."""
+    row = (
+        Task.objects.filter(
+            team_id=team_id,
+            created_by_id=created_by_id,
+            origin_product=origin_product,
+            state__contains={key: dict(entry_match)},
+        )
+        .order_by("-updated_at")
+        .values_list("id", "state")
+        .first()
+    )
+    if row is None:
+        return None
+    task_id, raw_state = row
+    entry = raw_state.get(key) if isinstance(raw_state, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    typed_entry: dict[str, StateEntryScalar] = {
+        str(k): v for k, v in entry.items() if v is None or isinstance(v, (str, int, float, bool))
+    }
+    return task_id, typed_entry
+
+
 def owner_origin_recent_run_ids(
     *, team_id: int, created_by_id: int, origin_product: str, since: datetime, limit: int
 ) -> list[UUID]:
@@ -3550,6 +3586,9 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         AGENT_OTEL_TELEMETRY_STATE_KEY,
         "sandbox_event_ingest_enabled",
         "overlap_clone_boot_enabled",
+        "internal_sandbox_env",
+        "repository_clone_specs",
+        "fail_on_any_clone_failure",
         "stream_presence_gated",
         "stream_thin_tail",
         PR_LOOP_ENABLED_STATE_KEY,

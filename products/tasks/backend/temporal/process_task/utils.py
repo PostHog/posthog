@@ -14,7 +14,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
@@ -380,6 +380,14 @@ def is_resume_snapshot_usable(mount_path: str | None, *, expires_at: str | None,
     return expires_at is None or now < datetime.fromisoformat(expires_at)
 
 
+class RepositoryCloneSpecState(BaseModel, extra="ignore"):
+    repository: str
+    shallow: bool = True
+    blobless: bool = False
+    commit_sha: str | None = None
+    branch: str | None = None
+
+
 class RunState(BaseModel, extra="allow"):
     pr_authorship_mode: PrAuthorshipMode | None = None
     auto_publish: bool | None = None
@@ -415,6 +423,10 @@ class RunState(BaseModel, extra="allow"):
     slack_sent_relay_ids: list[str] | None = None
     sandbox_template: str | None = None
     agent_memory_locked: bool = False
+    internal_sandbox_env: dict[str, str] = Field(default_factory=dict)
+    repository_clone_specs: list[RepositoryCloneSpecState] = Field(default_factory=list)
+    overlap_clone_boot_enabled: bool | None = None
+    fail_on_any_clone_failure: bool = False
 
     @property
     def model_access(self) -> ModelAccess:
