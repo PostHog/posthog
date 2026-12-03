@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use chrono::{DateTime, Utc};
 use common_types::format::parse_datetime_assuming_utc;
@@ -14,10 +17,15 @@ use crate::{
         infer_issue_severity, send_fingerprint_issue_state, send_issue_created_notification,
         send_issue_reopened_notification, Issue, IssueFingerprintOverride,
     },
-    metric_consts::{ISSUE_CREATED, ISSUE_LINKER_OPERATOR},
+    metric_consts::{
+        ISSUE_CREATED, ISSUE_LINKER_OPERATOR, ISSUE_RECEIPT_CHECKS, ISSUE_RECEIPT_CONNECTION_WAIT,
+    },
     modes::processing::rules::assignment::{try_assignment_rules, Assignment},
     modes::processing::rules::severity::try_severity_rules,
-    modes::processing::{batch_budget::record_linked_event, team_db_slots::acquire_connection},
+    modes::processing::{
+        batch_budget::{acquire_before, record_linked_event},
+        team_db_slots::{acquire_connection, ConnectionLimits},
+    },
     stages::linking::LinkingStage,
     teams::TeamManager,
     types::{
@@ -29,10 +37,23 @@ use crate::{
 #[derive(Clone)]
 pub struct IssueLinker;
 
+enum OwnLoad {
+    NotRun,
+    Ran,
+    Resolved(Issue),
+}
+
+#[derive(Clone, Copy)]
+struct LinkingOptions {
+    track_receipt: bool,
+    limits: ConnectionLimits,
+}
+
 impl IssueLinker {
-    pub async fn fetch_or_create_issue(
+    async fn fetch_or_create_issue(
         input: &ExceptionEvent<Fingerprinted>,
-        ctx: Arc<AppContext>,
+        ctx: &AppContext,
+        options: LinkingOptions,
     ) -> Result<Issue, UnhandledError> {
         // Extract name and description for the issue
         let name = input
@@ -55,7 +76,7 @@ impl IssueLinker {
         });
 
         // Resolve issue (create new or find existing)
-        let issue = resolve_issue(ctx.as_ref(), name, description, event_timestamp, input).await?;
+        let issue = resolve_issue(ctx, name, description, event_timestamp, input, options).await?;
         Ok(issue)
     }
 }
@@ -82,6 +103,15 @@ impl IssueLinker {
         ctx: LinkingStage,
     ) -> Result<ExceptionEvent<Linked>, UnhandledError> {
         let key = (input.team_id(), input.fingerprint().value().to_string());
+        let track_receipt = ctx
+            .app_context
+            .team_manager
+            .tracks_issue_receipts(&ctx.app_context.posthog_pool, input.team_id())
+            .await?;
+        let options = LinkingOptions {
+            track_receipt,
+            limits: ctx.limits,
+        };
 
         // Wrap the (large) event in an `Arc` so the cache-loader closures capture a cheap
         // refcount bump instead of a full deep clone. The loaders only ever borrow the
@@ -100,13 +130,24 @@ impl IssueLinker {
         // and `maybe_reopen` never see stale state.
         let input_for_load = input.clone();
         let ctx_for_load = ctx.clone();
-        let issue: Issue = ctx
+        let mut issue: Issue = ctx
             .batch_issue_cache
-            .try_get_with(key, async move {
-                resolve_via_id_cache(input_for_load, &ctx_for_load).await
+            .try_get_with(key.clone(), async move {
+                resolve_via_id_cache(input_for_load, &ctx_for_load, options).await
             })
-            .await
-            .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
+            .await?;
+
+        // A batch cache hit can cross the receipt expiry or a change in team opt-in.
+        if track_receipt
+            && !ctx
+                .app_context
+                .issue_receipts
+                .contains((issue.team_id, issue.id))
+                .await
+        {
+            ctx.batch_issue_cache.invalidate(&key).await;
+            issue = resolve_via_id_cache(input.clone(), &ctx, options).await?;
+        }
 
         // The only `Arc` clones were captured by this call's loader closures, which have
         // all completed (or been dropped when moka deduped them), so we uniquely own the
@@ -126,55 +167,60 @@ impl IssueLinker {
 async fn resolve_via_id_cache(
     input: Arc<ExceptionEvent<Fingerprinted>>,
     ctx: &LinkingStage,
+    options: LinkingOptions,
 ) -> Result<Issue, UnhandledError> {
-    let fingerprint = input.fingerprint().value().to_string();
-    let key = (input.team_id(), fingerprint.clone());
-
-    // `try_get_with` only returns the cached value (`Uuid`), so we stash the freshly
-    // resolved Issue in a slot when we run the loader ourselves. That lets us reuse it
-    // below and skip a redundant `Issue::load` on the cache-miss path.
-    let just_resolved: Arc<std::sync::Mutex<Option<Issue>>> = Default::default();
-    let slot = just_resolved.clone();
-    let app_ctx = ctx.app_context.clone();
-    let cloned_input = input.clone();
-
-    let issue_id: Uuid = ctx
-        .issue_cache
-        .try_get_with(key.clone(), async move {
-            let issue = IssueLinker::fetch_or_create_issue(&cloned_input, app_ctx).await?;
-            let id = issue.id;
-            *slot.lock().expect("just_resolved mutex poisoned") = Some(issue);
-            Ok::<Uuid, UnhandledError>(id)
-        })
-        .await
-        .map_err(|e: Arc<UnhandledError>| UnhandledError::Other(e.to_string()))?;
-
-    // If we ran the loader, the just-resolved Issue is current — return it directly.
-    if let Some(issue) = just_resolved
-        .lock()
-        .expect("just_resolved mutex poisoned")
-        .take()
-    {
-        return Ok(issue);
-    }
-
-    // Cache hit (or we were deduped against a concurrent caller). Refresh by id.
-    match load_and_maybe_reopen(
-        ctx.app_context.as_ref(),
-        input.team_id(),
-        issue_id,
-        &fingerprint,
-        &input,
-    )
-    .await?
-    {
-        Some(issue) => Ok(issue),
-        None => {
-            // Cached id no longer exists in PG. Invalidate and run the slow path.
-            ctx.issue_cache.invalidate(&key).await;
-            IssueLinker::fetch_or_create_issue(&input, ctx.app_context.clone()).await
+    let key = (input.team_id(), input.fingerprint().value().to_string());
+    for _ in 0..2 {
+        match resolve_via_id_cache_once(&input, ctx, &key, options).await {
+            Err(error) if error.is_issue_disappeared() => ctx.issue_cache.invalidate(&key).await,
+            result => return result,
         }
     }
+    Err(UnhandledError::IssueDisappeared)
+}
+
+async fn resolve_via_id_cache_once(
+    input: &Arc<ExceptionEvent<Fingerprinted>>,
+    ctx: &LinkingStage,
+    key: &(i32, String),
+    options: LinkingOptions,
+) -> Result<Issue, UnhandledError> {
+    let issue_id: Uuid = loop {
+        // `try_get_with` returns only the cached `Uuid`, so the loader we run keeps its Issue here
+        // and the cache-miss path skips a second `Issue::load`.
+        let own_load = Arc::new(Mutex::new(OwnLoad::NotRun));
+        let slot = own_load.clone();
+        let app_ctx = ctx.app_context.clone();
+        let cloned_input = input.clone();
+        let loaded = ctx
+            .issue_cache
+            .try_get_with(key.clone(), async move {
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Ran;
+                let issue =
+                    IssueLinker::fetch_or_create_issue(&cloned_input, &app_ctx, options).await?;
+                let id = issue.id;
+                *slot.lock().expect("own_load mutex poisoned") = OwnLoad::Resolved(issue);
+                Ok::<Uuid, UnhandledError>(id)
+            })
+            .await;
+        let own = std::mem::replace(
+            &mut *own_load.lock().expect("own_load mutex poisoned"),
+            OwnLoad::NotRun,
+        );
+        match (loaded, own) {
+            (Ok(_), OwnLoad::Resolved(issue)) => return Ok(issue),
+            (Ok(id), _) => break id,
+            // Another request's loader was shed under its own limits. Loading again keeps an
+            // overflow call from inheriting a main-lane shed, which Node sends to the DLQ.
+            (Err(err), OwnLoad::NotRun) if err.is_shed() => continue,
+            (Err(err), _) => return Err(err.into()),
+        }
+    };
+
+    // Cache hit (or we were deduped against a concurrent caller). Refresh by id.
+    load_and_maybe_reopen(ctx.app_context.as_ref(), key.0, issue_id, input, options)
+        .await?
+        .ok_or(UnhandledError::IssueDisappeared)
 }
 
 // Loads the issue by id (fast PK lookup) and runs the reopen side effects if the issue
@@ -185,13 +231,15 @@ async fn load_and_maybe_reopen(
     context: &AppContext,
     team_id: i32,
     issue_id: Uuid,
-    fingerprint: &str,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    options: LinkingOptions,
 ) -> Result<Option<Issue>, UnhandledError> {
-    let mut conn = context.posthog_pool.acquire().await?;
-    let Some(mut issue) = Issue::load(&mut *conn, team_id, issue_id).await? else {
+    let mut conn = acquire_before(options.limits.deadline, context.posthog_pool.acquire()).await?;
+    let read_started_at = Instant::now();
+    let Some(issue) = Issue::load(&mut *conn, team_id, issue_id).await? else {
         return Ok(None);
     };
+    drop(conn);
 
     let event_timestamp =
         parse_datetime_assuming_utc(event_properties.timestamp()).unwrap_or_else(|e| {
@@ -201,34 +249,18 @@ async fn load_and_maybe_reopen(
             );
             Utc::now()
         });
-    let Some(assignment) =
-        reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
-    else {
-        return Ok(Some(issue));
-    };
-    // Reopened — mirror the side effects from `resolve_issue`'s fast-path reopen branch.
-    send_fingerprint_issue_state(
+    let first_seen = issue.created_at;
+    handle_existing_issue(
         context,
-        &issue,
-        fingerprint,
-        assignment.as_ref(),
-        issue.created_at,
+        issue,
+        first_seen,
+        event_timestamp,
+        event_properties,
+        options,
+        read_started_at,
     )
-    .await?;
-    let processed_properties: ProcessedExceptionProperties =
-        event_properties.processed_properties(&issue);
-    drop(conn);
-    send_issue_reopened_notification(
-        context,
-        &issue,
-        assignment,
-        processed_properties,
-        event_properties.uuid(),
-        &event_timestamp,
-    )
-    .await?;
-
-    Ok(Some(issue))
+    .await
+    .map(Some)
 }
 
 async fn resolve_issue(
@@ -237,6 +269,7 @@ async fn resolve_issue(
     description: String,
     event_timestamp: DateTime<Utc>,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    options: LinkingOptions,
 ) -> Result<Issue, UnhandledError> {
     let team_id = event_properties.team_id();
     let fingerprint = event_properties.fingerprint().value().to_string();
@@ -247,38 +280,25 @@ async fn resolve_issue(
         context.team_db_slots.as_deref(),
         &context.posthog_pool,
         team_id,
+        options.limits,
     )
     .await?;
     // Fast path - just fetch the issue directly, and then reopen it if needed
-    let existing_issue = Issue::load_by_fingerprint(&mut *conn, team_id, &fingerprint).await?;
-    if let Some(result) = existing_issue {
-        let (mut issue, fingerprint_first_seen) = result.into_issue();
-        let first_seen_for_state = fingerprint_first_seen.unwrap_or(issue.created_at);
-        if let Some(assignment) =
-            reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
-        {
-            send_fingerprint_issue_state(
-                context,
-                &issue,
-                &fingerprint,
-                assignment.as_ref(),
-                first_seen_for_state,
-            )
-            .await?;
-            let processed_properties: ProcessedExceptionProperties =
-                event_properties.processed_properties(&issue);
-            drop(conn);
-            send_issue_reopened_notification(
-                context,
-                &issue,
-                assignment,
-                processed_properties,
-                event_properties.uuid(),
-                &event_timestamp,
-            )
-            .await?;
-        }
-        return Ok(issue);
+    let read_started_at = Instant::now();
+    if let Some(result) = Issue::load_by_fingerprint(&mut *conn, team_id, &fingerprint).await? {
+        drop(conn);
+        let (issue, fingerprint_first_seen) = result.into_issue();
+        let first_seen = fingerprint_first_seen.unwrap_or(issue.created_at);
+        return handle_existing_issue(
+            context,
+            issue,
+            first_seen,
+            event_timestamp,
+            event_properties,
+            options,
+            read_started_at,
+        )
+        .await;
     }
 
     // Slow path - insert a new issue, and then insert the fingerprint override, rolling
@@ -321,92 +341,81 @@ async fn resolve_issue(
     // If we actually inserted a new row for the issue override, commit the transaction,
     // saving both the issue and the override. Otherwise, rollback the transaction, and
     // use the retrieved issue override.
-    let was_created = issue_override.issue_id == issue.id;
-    let mut issue = issue;
-    if !was_created {
+    if issue_override.issue_id != issue.id {
         txn.rollback().await?;
-
-        // Replace the attempt issue with the existing one
-        let mut fingerprint_first_seen = None;
-        if let Some(result) = Issue::load_by_fingerprint(&mut *conn, team_id, &fingerprint).await? {
-            let (existing, first_seen) = result.into_issue();
-            issue = existing;
-            fingerprint_first_seen = first_seen;
-        }
-
-        // Since we just loaded an issue, check if it needs to be reopened
-        let first_seen_for_state = fingerprint_first_seen.unwrap_or(issue.created_at);
-        if let Some(assignment) =
-            reopen_with_assignment(context, &mut conn, &mut issue, event_properties).await?
-        {
-            send_fingerprint_issue_state(
-                context,
-                &issue,
-                &fingerprint,
-                assignment.as_ref(),
-                first_seen_for_state,
-            )
-            .await?;
-
-            drop(conn);
-
-            let processed_properties: ProcessedExceptionProperties =
-                event_properties.processed_properties(&issue);
-            send_issue_reopened_notification(
-                context,
-                &issue,
-                assignment,
-                processed_properties,
-                event_properties.uuid(),
-                &event_timestamp,
-            )
-            .await?;
-        }
-    } else {
-        metrics::counter!(ISSUE_CREATED).increment(1);
-        if process_event_severity(
-            &mut txn,
-            &context.team_manager,
-            &mut issue,
-            event_properties,
-        )
-        .await?
-        {
-            severity_source = Some(SeveritySource::Rule);
-        }
-        let assignment =
-            process_event_assignment(&mut txn, &context.team_manager, &issue, event_properties)
-                .await?;
-
-        let processed_properties = event_properties.processed_properties(&issue);
-        // Produce before the commit on purpose. A failure here rolls the transaction back, so the
-        // retry re-runs this whole slow path and produces again. Committing first would leave a
-        // new issue whose fingerprint state never reached ClickHouse: the retry takes the fast
-        // path, finds the issue already active, and `maybe_reopen` returns false, so nothing
-        // re-sends it. Moving this after the commit needs a durable outbox first.
-        send_fingerprint_issue_state(
-            context,
-            &issue,
-            &fingerprint,
-            assignment.as_ref(),
-            event_timestamp,
-        )
-        .await?;
-
-        txn.commit().await?;
+        let read_started_at = Instant::now();
+        let (issue, fingerprint_first_seen) =
+            Issue::load_by_fingerprint(&mut *conn, team_id, &fingerprint)
+                .await?
+                .ok_or(UnhandledError::IssueDisappeared)?
+                .into_issue();
         drop(conn);
-
-        send_issue_created_notification(
+        let first_seen = fingerprint_first_seen.unwrap_or(issue.created_at);
+        return handle_existing_issue(
             context,
-            &issue,
-            assignment,
-            processed_properties,
-            event_properties.uuid(),
-            &event_timestamp,
-            severity_source,
+            issue,
+            first_seen,
+            event_timestamp,
+            event_properties,
+            options,
+            read_started_at,
         )
-        .await?;
-    };
+        .await;
+    }
+
+    let mut issue = issue;
+    metrics::counter!(ISSUE_CREATED).increment(1);
+    if process_event_severity(
+        &mut txn,
+        &context.team_manager,
+        &mut issue,
+        event_properties,
+    )
+    .await?
+    {
+        severity_source = Some(SeveritySource::Rule);
+    }
+    let assignment =
+        process_event_assignment(&mut txn, &context.team_manager, &issue, event_properties).await?;
+
+    let receipt_started_at = Instant::now();
+    let receipt_updated = options.track_receipt && issue.record_receipt(&mut txn).await?;
+    let processed_properties = event_properties.processed_properties(&issue);
+    // Produce before the commit on purpose. A failure here rolls the transaction back, so the
+    // retry re-runs this whole slow path and produces again. Committing first would leave a
+    // new issue whose fingerprint state never reached ClickHouse: the retry takes the fast
+    // path, finds the issue already active, and `maybe_reopen` returns false, so nothing
+    // re-sends it. Moving this after the commit needs a durable outbox first.
+    send_fingerprint_issue_state(
+        context,
+        &issue,
+        &fingerprint,
+        assignment.as_ref(),
+        event_timestamp,
+    )
+    .await?;
+
+    txn.commit().await?;
+    drop(conn);
+    if receipt_updated {
+        metrics::counter!(ISSUE_RECEIPT_CHECKS, "outcome" => "updated").increment(1);
+        let deadline = context.issue_receipts.deadline(receipt_started_at, 0);
+        context
+            .issue_receipts
+            .remember((team_id, issue.id), deadline)
+            .await;
+    }
+
+    send_issue_created_notification(
+        context,
+        &issue,
+        assignment,
+        processed_properties,
+        event_properties.uuid(),
+        &event_timestamp,
+        severity_source,
+    )
+    .await?;
 
     Ok(issue)
 }
@@ -433,26 +442,162 @@ async fn process_event_severity(
     Ok(true)
 }
 
+async fn handle_existing_issue(
+    context: &AppContext,
+    mut issue: Issue,
+    first_seen: DateTime<Utc>,
+    event_timestamp: DateTime<Utc>,
+    event_properties: &ExceptionEvent<Fingerprinted>,
+    options: LinkingOptions,
+    read_started_at: Instant,
+) -> Result<Issue, UnhandledError> {
+    if let Some(assignment) = reopen_with_assignment(
+        context,
+        &mut issue,
+        event_properties,
+        options,
+        read_started_at,
+    )
+    .await?
+    {
+        send_fingerprint_issue_state(
+            context,
+            &issue,
+            event_properties.fingerprint().value(),
+            assignment.as_ref(),
+            first_seen,
+        )
+        .await?;
+        let processed_properties = event_properties.processed_properties(&issue);
+        send_issue_reopened_notification(
+            context,
+            &issue,
+            assignment,
+            processed_properties,
+            event_properties.uuid(),
+            &event_timestamp,
+        )
+        .await?;
+    }
+    Ok(issue)
+}
+
 /// Returns the assignment when the issue was reopened, and None when it was not.
 async fn reopen_with_assignment(
     context: &AppContext,
-    conn: &mut PgConnection,
     issue: &mut Issue,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    options: LinkingOptions,
+    read_started_at: Instant,
 ) -> Result<Option<Option<Assignment>>, UnhandledError> {
-    // Most events land on an active issue, and those must not pay for a transaction.
+    if options.track_receipt {
+        let receipts = &context.issue_receipts;
+        let key = (issue.team_id, issue.id);
+        if !receipts.contains(key).await {
+            let cached_from_read = match issue.receipt_age_ms {
+                Some(age) => {
+                    receipts
+                        .remember(key, receipts.deadline(read_started_at, age))
+                        .await
+                }
+                None => false,
+            };
+            if cached_from_read {
+                metrics::counter!(ISSUE_RECEIPT_CHECKS, "outcome" => "fresh_read").increment(1);
+            } else {
+                loop {
+                    let mut ran = false;
+                    let result = receipts
+                        .record_if_due(key, async {
+                            ran = true;
+                            let write_started_at = Instant::now();
+                            let assignment = Box::pin(persist_issue_event(
+                                context,
+                                issue,
+                                event_properties,
+                                options.limits,
+                                true,
+                            ))
+                            .await?;
+                            let deadline = receipts.deadline(
+                                write_started_at,
+                                issue.receipt_age_ms.expect("locked receipt check sets age"),
+                            );
+                            Ok((assignment, deadline))
+                        })
+                        .await;
+                    match result {
+                        // A coalesced writer may have been shed under a different lane's limits.
+                        Err(error) if !ran && error.is_shed() => continue,
+                        result => {
+                            if let Some(assignment) = result? {
+                                return Ok(assignment);
+                            }
+                            break;
+                        }
+                    }
+                }
+                // A concurrent fingerprint may have reopened this issue while we waited.
+                let mut conn =
+                    acquire_before(options.limits.deadline, context.posthog_pool.acquire()).await?;
+                *issue = Issue::load(&mut *conn, key.0, key.1)
+                    .await?
+                    .ok_or(UnhandledError::IssueDisappeared)?;
+            }
+        }
+    }
     if !issue.can_reopen() {
         return Ok(None);
     }
-    let mut txn = Acquire::begin(&mut *conn).await?;
-    if issue.reopen(&mut *txn).await?.is_none() {
-        txn.rollback().await?;
-        return Ok(None);
+    Box::pin(persist_issue_event(
+        context,
+        issue,
+        event_properties,
+        options.limits,
+        false,
+    ))
+    .await
+}
+
+async fn persist_issue_event(
+    context: &AppContext,
+    issue: &mut Issue,
+    event_properties: &ExceptionEvent<Fingerprinted>,
+    limits: ConnectionLimits,
+    record_receipt: bool,
+) -> Result<Option<Option<Assignment>>, UnhandledError> {
+    let wait_started = Instant::now();
+    let mut conn = acquire_connection(
+        context.team_db_slots.as_deref(),
+        &context.posthog_pool,
+        issue.team_id,
+        limits,
+    )
+    .await?;
+    if record_receipt {
+        metrics::histogram!(ISSUE_RECEIPT_CONNECTION_WAIT)
+            .record(wait_started.elapsed().as_secs_f64());
     }
-    let assignment =
-        process_event_assignment(&mut txn, &context.team_manager, issue, event_properties).await?;
+    let mut txn = conn.begin().await?;
+    let receipt_updated = record_receipt && issue.record_receipt(&mut txn).await?;
+    let assignment = if issue.reopen(&mut *txn).await?.is_some() {
+        Some(
+            process_event_assignment(&mut txn, &context.team_manager, issue, event_properties)
+                .await?,
+        )
+    } else {
+        None
+    };
     txn.commit().await?;
-    Ok(Some(assignment))
+    if record_receipt {
+        let outcome = if receipt_updated {
+            "updated"
+        } else {
+            "not_due"
+        };
+        metrics::counter!(ISSUE_RECEIPT_CHECKS, "outcome" => outcome).increment(1);
+    }
+    Ok(assignment)
 }
 
 async fn process_event_assignment(

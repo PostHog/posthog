@@ -218,7 +218,7 @@ catalog:
     '@posthog/icons': ^0.40.0
     '@posthog/brand': 0.17.7
     '@posthog/react': ^1.11.3
-    posthog-js: ^1.456.6
+    posthog-js: ^1.456.7
     # Build tools
     '@parcel/packager-ts': 2.16.4
     '@parcel/transformer-typescript-types': 2.16.4
@@ -264,6 +264,7 @@ minimumReleaseAgeExclude:
     - posthog-js-lite
     - posthog-node
     - '@posthog/*'
+    - hog
     - kea@4.0.0-pre.6
     - kea-router@3.4.2
     - '@earendil-works/*'

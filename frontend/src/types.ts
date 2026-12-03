@@ -709,15 +709,6 @@ export interface OrganizationMemberType extends BaseMemberType {
     is_2fa_enabled: boolean
 }
 
-export interface OrganizationMemberScopedApiKeysResponse {
-    has_keys: boolean
-    has_keys_active_last_week: boolean
-    keys: {
-        name: string
-        last_used_at: string | null
-    }[]
-}
-
 /**
  * This interface is only used in the frontend for fusing organization member data.
  */
@@ -5503,6 +5494,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -7232,6 +7224,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'

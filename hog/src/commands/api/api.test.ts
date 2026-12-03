@@ -8,6 +8,9 @@ import type {
     ApiToolLibraryOptions,
     ApiToolResult,
     ApiToolSummary,
+    FeatureFlagValues,
+    SkillsLibrary,
+    SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
 import * as providers from '@/ci/providers/registry'
@@ -155,12 +158,21 @@ describe('hog api', () => {
     test.each([
         [
             '--dry-run checks the input without calling',
+            'flag-list',
+            ['--dry-run'],
+            { input: { limit: 2 }, tool: 'flag-list', valid: true },
+            [],
+        ],
+        [
+            'a tool named as skills write it, with the posthog: prefix, is the tool',
+            'posthog:flag-list',
             ['--dry-run'],
             { input: { limit: 2 }, tool: 'flag-list', valid: true },
             [],
         ],
         [
             'an organization override drops the saved project',
+            'flag-list',
             ['--organization-id', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'],
             { ok: 1 },
             [
@@ -180,6 +192,7 @@ describe('hog api', () => {
         ],
         [
             'a call runs as hog in the chosen project',
+            'flag-list',
             ['--project-id', '9'],
             { ok: 1 },
             [
@@ -197,9 +210,9 @@ describe('hog api', () => {
                 },
             ],
         ],
-    ])('call: %s', async (_name, flags, output, calls) => {
+    ])('call: %s', async (_name, toolName, flags, output, calls) => {
         const library = fakeLibrary(['*'])
-        const result = await runHog(['api', 'call', 'flag-list', '{"limit":2}', ...flags], {
+        const result = await runHog(['api', 'call', toolName, '{"limit":2}', ...flags], {
             env: TEST_CREDENTIALS,
             apiTools: library,
         })
@@ -897,5 +910,248 @@ describe('hog api tool catalog', () => {
             expect(result.error().code).toBe(code)
             expect(savedEntry(result.files)?.catalog).toEqual(catalog(['flag-list']))
         })
+    })
+})
+
+describe('hog api feature flags', () => {
+    const CLOUD_KEY = { HOG_PERSONAL_API_KEY: 'phx_test', HOG_PROJECT_ID: '7', HOG_HOST: 'https://us.posthog.com' }
+    const TELEMETRY_ON = { telemetryToken: 'phc_test', sendTelemetryInBackground: async () => true }
+    const FLAGS_URL = 'https://us.i.posthog.com/flags/?v=2'
+    const GATED = tool('gated-tool', 'Data warehouse', ['warehouse_table:read'], 'read')
+
+    const gatedLibrary = async (options: ApiToolLibraryOptions): Promise<ApiToolLibrary> => {
+        const flags = await options.featureFlags?.(['gated-flag'])
+        const tools = flags?.['gated-flag'] === true ? [...TOOLS, GATED] : TOOLS
+        return { ...fakeLibrary([]), tools: () => tools }
+    }
+
+    type FlagsAnswer = { status: number; body: unknown; delayMs?: number }
+    const flagsOn = (on: boolean): FlagsAnswer => ({ status: 200, body: { flags: { 'gated-flag': { enabled: on } } } })
+
+    const ME_URL = 'https://us.posthog.com/api/users/@me/'
+    const posthog =
+        (
+            flags: FlagsAnswer,
+            me: FlagsAnswer = { status: 200, body: { distinct_id: 'user-1', organization: { id: 'org-1' } } }
+        ) =>
+        (url: string): FlagsAnswer => {
+            if (url === FLAGS_URL) {
+                return flags
+            }
+            if (url === ME_URL) {
+                return me
+            }
+            if (url === 'https://us.posthog.com/api/projects/7/') {
+                return { status: 200, body: { organization: 'org-1', uuid: 'project-1' } }
+            }
+            return { status: 404, body: {} }
+        }
+
+    const info = (
+        flags: FlagsAnswer,
+        options: { files?: Record<string, string>; now?: number; respond?: ReturnType<typeof posthog> } = {},
+        args: string[] = []
+    ): Promise<HogRun> =>
+        runHog(['api', 'info', 'gated-tool', ...args], {
+            env: { ...CLOUD_KEY, CLAUDECODE: '1' },
+            ...TELEMETRY_ON,
+            apiTools: gatedLibrary,
+            respond: posthog(flags),
+            ...options,
+        })
+
+    // A skills library whose search asks twice at once for the flag its skill needs, as `hog setup` does.
+    const gatedSkills =
+        (flag: string, seen: FeatureFlagValues[] = []) =>
+        (options: SkillsLibraryOptions): SkillsLibrary => ({
+            search: async () => {
+                const [flags] = await Promise.all([options.featureFlags?.([flag]), options.featureFlags?.([flag])])
+                seen.push(flags ?? {})
+                return { ok: true, value: { skills: [], assets: [] } }
+            },
+            read: async () => ({ ok: false, error: { code: 'unknown_skill', message: 'Unknown skill' } }),
+            catalog: async () => ({ ok: true, value: { skills: [], assets: [], release: { assets: [] } } }),
+            instrumentSkills: async () => ({ ok: true, value: { skills: [], assets: [] } }),
+            install: async () => ({ ok: false, error: { code: 'unknown_skill', message: 'Unknown skill' } }),
+        })
+
+    const shown = (result: HogRun): boolean => {
+        if (result.exitCode !== EXIT_SUCCESS) {
+            expect(result.error().code).toBe('unknown_tool')
+        }
+        return result.exitCode === EXIT_SUCCESS
+    }
+
+    const flagsRequests = (result: HogRun): unknown[] =>
+        result.requests.filter((request) => request.url === FLAGS_URL).map((request) => request.body)
+
+    test.each([
+        ['shows', 'on', true],
+        ['hides', 'off', false],
+    ])(
+        '%s a gated tool when its flag is %s for the user, asked with the identity the MCP server uses',
+        async (_name, _state, on) => {
+            const result = await info(flagsOn(on))
+
+            expect(shown(result)).toBe(on)
+            expect(flagsRequests(result)).toEqual([
+                {
+                    token: 'phc_test',
+                    distinct_id: 'user-1',
+                    groups: { organization: 'org-1', project: 'project-1' },
+                    flag_keys_to_evaluate: ['gated-flag'],
+                    evaluation_runtime: 'server',
+                    geoip_disable: true,
+                },
+            ])
+        }
+    )
+
+    test('keeps the flags for an hour, then asks again', async () => {
+        const first = await info(flagsOn(true))
+
+        const withinTheHour = await info(flagsOn(false), { files: first.files, now: Date.UTC(2026, 0, 1, 0, 59) })
+        const afterTheHour = await info(flagsOn(false), { files: first.files, now: Date.UTC(2026, 0, 1, 1, 0) })
+
+        expect(shown(withinTheHour)).toBe(true)
+        expect(flagsRequests(withinTheHour)).toHaveLength(0)
+        expect(shown(afterTheHour)).toBe(false)
+        expect(flagsRequests(afterTheHour)).toHaveLength(1)
+    })
+
+    test('a skills command adds its flags to the saved answer in one request, so the next api command asks nothing', async () => {
+        const first = await info(flagsOn(true))
+        const skills = await runHog(['skills', 'search', 'replay'], {
+            env: { ...CLOUD_KEY, CLAUDECODE: '1' },
+            ...TELEMETRY_ON,
+            skills: gatedSkills('skill-gate'),
+            respond: posthog(flagsOn(true)),
+            files: first.files,
+            now: Date.UTC(2026, 0, 1, 0, 5),
+        })
+
+        const next = await info(flagsOn(false), { files: skills.files, now: Date.UTC(2026, 0, 1, 0, 10) })
+
+        expect(flagsRequests(skills)).toEqual([
+            expect.objectContaining({ flag_keys_to_evaluate: ['gated-flag', 'skill-gate'] }),
+        ])
+        expect(flagsRequests(next)).toHaveLength(0)
+        expect(shown(next)).toBe(true)
+    })
+
+    test('with telemetry off, hog asks PostHog nothing about the user, and gated tools stay hidden', async () => {
+        const result = await info(flagsOn(true), {}, ['--no-telemetry'])
+
+        expect(shown(result)).toBe(false)
+        expect(result.requests.map((request) => request.url)).not.toContainAnyValues([FLAGS_URL, ME_URL])
+    })
+
+    describe('with a stored login', () => {
+        const US = 'https://us.posthog.com'
+        const TOKEN_URL = `${US}/oauth/token/`
+        const LOGIN = {
+            files: {
+                '/home/test/.config/hog/settings.json': JSON.stringify({
+                    host: US,
+                    logins: {
+                        [US]: {
+                            '7': {
+                                store: 'keychain',
+                                type: 'oauth',
+                                projectId: '7',
+                                host: US,
+                                // Renewed from 00:20, 10 minutes before it ends.
+                                expiresAt: Date.UTC(2026, 0, 1, 0, 30),
+                                scopes: ['openid', 'user:read'],
+                                loginId: 'login-1',
+                            },
+                        },
+                    },
+                }),
+            },
+            keychain: {
+                [`${US}#7`]: JSON.stringify({
+                    accessToken: `pha_${'a'.repeat(43)}`,
+                    refreshToken: `phr_${'r'.repeat(43)}`,
+                }),
+            },
+        }
+
+        const searchAs = async (
+            renewal: FlagsAnswer,
+            options: { files: Record<string, string>; keychain: Record<string, string>; now?: number }
+        ): Promise<{ result: HogRun; flags: FeatureFlagValues[] }> => {
+            const flags: FeatureFlagValues[] = []
+            const result = await runHog(['skills', 'search', 'replay'], {
+                env: { CLAUDECODE: '1' },
+                ...TELEMETRY_ON,
+                skills: gatedSkills('gated-flag', flags),
+                respond: (url) => (url === TOKEN_URL ? renewal : posthog(flagsOn(true))(url)),
+                ...options,
+            })
+            return { result, flags }
+        }
+
+        const renewals = (result: HogRun): number => result.requests.filter(({ url }) => url === TOKEN_URL).length
+
+        test('uses flags cached for the login without renewing it', async () => {
+            const first = await searchAs({ status: 500, body: {} }, LOGIN)
+            const expired = await searchAs(
+                { status: 500, body: {} },
+                { files: first.result.files, keychain: first.result.keychain, now: Date.UTC(2026, 0, 1, 0, 40) }
+            )
+
+            expect(first.flags).toEqual([{ 'gated-flag': true }])
+            expect(expired.flags).toEqual([{ 'gated-flag': true }])
+            expect(renewals(expired.result)).toBe(0)
+        })
+
+        test('stops waiting for a renewal that hangs after 3 seconds, and keeps gated skills hidden', async () => {
+            const { result, flags } = await searchAs(
+                { status: 500, body: {}, delayMs: 60_000 },
+                { ...LOGIN, now: Date.UTC(2026, 0, 1, 0, 40) }
+            )
+
+            expect(result.exitCode).toBe(EXIT_SUCCESS)
+            expect(flags).toEqual([{}])
+            expect(renewals(result)).toBe(1)
+            expect(flagsRequests(result)).toHaveLength(0)
+            expect(result.elapsedMs).toBeLessThanOrEqual(3000)
+        })
+    })
+
+    test.each([
+        ['fails', { status: 500, body: {} }],
+        ['hangs', { ...flagsOn(true), delayMs: 60_000 }],
+        [
+            'reports an error for the flag',
+            {
+                status: 200,
+                body: { errorsWhileComputingFlags: true, flags: { 'gated-flag': { enabled: false, failed: true } } },
+            },
+        ],
+    ])(
+        'when the flags request %s, the command waits at most a second, keeps the last flags, and waits 10 minutes to ask again',
+        async (_name, failure) => {
+            const neverEvaluated = await info(failure)
+            const first = await info(flagsOn(true))
+            const stale = await info(failure, { files: first.files, now: Date.UTC(2026, 0, 1, 2) })
+            const retryWindow = await info(failure, { files: stale.files, now: Date.UTC(2026, 0, 1, 2, 5) })
+
+            expect(shown(neverEvaluated)).toBe(false)
+            expect(neverEvaluated.elapsedMs).toBeLessThanOrEqual(1000)
+            expect(shown(stale)).toBe(true)
+            expect(stale.elapsedMs).toBeLessThanOrEqual(1000)
+            expect(shown(retryWindow)).toBe(true)
+            expect(flagsRequests(retryWindow)).toHaveLength(0)
+        }
+    )
+
+    test('asks who the user is again on the next run when PostHog failed to answer', async () => {
+        const failed = await info(flagsOn(true), { respond: posthog(flagsOn(true), { status: 500, body: {} }) })
+        const recovered = await info(flagsOn(true), { files: failed.files, now: Date.UTC(2026, 0, 1, 0, 15) })
+
+        expect(shown(failed)).toBe(false)
+        expect(shown(recovered)).toBe(true)
     })
 })

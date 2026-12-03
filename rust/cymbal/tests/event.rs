@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, sync::Arc};
+use std::{collections::HashMap, fs, sync::Arc, time::Duration};
 
 use axum::{body::Body, http::Request};
 use chrono::{DateTime, Utc};
@@ -11,7 +11,7 @@ use cymbal::{
     error::UnhandledError,
     fingerprinting::{Fingerprint, FingerprintVersion},
     frames::Frame,
-    modes::processing::ProcessingConfig,
+    modes::processing::{lane::LANE_HEADER, ProcessingConfig},
     router::get_router,
     symbolication::symbol_store::saving::SymbolSetRecord,
     types::{
@@ -26,7 +26,10 @@ use posthog_symbol_data::{write_symbol_data, SourceAndMap};
 use reqwest::StatusCode;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value as JsonValue};
-use sqlx::PgPool;
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool,
+};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -495,6 +498,233 @@ async fn new_issue_only_infers_confident_severity_without_overwriting_existing_s
     assert_eq!(severity.as_deref(), Some("low"));
 }
 
+async fn wait_until_postgres_blocks_on(db: &PgPool, blocking_pid: i32) {
+    loop {
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+             AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocking_pid)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if blocked {
+            return;
+        }
+    }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_reopens_after_sweep_wins_issue_lock(db: PgPool) {
+    use std::time::Duration;
+
+    let harness = TestHarness::new(db.clone());
+    let mut input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, body): (_, SuccessResponse) = harness.post_event(&input).await;
+    assert!(status.is_success());
+    let issue_id = body.take_properties().issue_id();
+    let receipt: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT last_received_at FROM posthog_errortrackingissue WHERE id = $1")
+            .bind(issue_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(receipt, None);
+
+    sqlx::query("INSERT INTO posthog_errortrackingsettings VALUES (1, 7)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut sweep = db.begin().await.unwrap();
+    let sweep_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *sweep)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE posthog_errortrackingissue SET status = 'resolved' WHERE id = $1")
+        .bind(issue_id)
+        .execute(&mut *sweep)
+        .await
+        .unwrap();
+
+    input.uuid = Uuid::now_v7();
+    let request = harness.post_event::<SuccessResponse>(&input);
+    tokio::pin!(request);
+    tokio::select! {
+        result = &mut request => panic!("ingestion returned {} without taking the issue lock", result.0),
+        locked = tokio::time::timeout(Duration::from_secs(10), wait_until_postgres_blocks_on(&db, sweep_pid)) => {
+            locked.expect("receipt must wait for the sweep's issue lock");
+        }
+    }
+    let sweep_commit_starts_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *sweep)
+        .await
+        .unwrap();
+    sweep.commit().await.unwrap();
+    let (status, body) = request.await;
+    assert!(status.is_success());
+    assert_eq!(body.take_properties().issue_id(), issue_id);
+
+    let (status, receipt): (String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT status, last_received_at FROM posthog_errortrackingissue WHERE id = $1",
+    )
+    .bind(issue_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(status, "active");
+    assert!(receipt >= sweep_commit_starts_at);
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_already_fresh_does_not_take_the_issue_lock(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let mut input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, body): (_, SuccessResponse) = harness.post_event(&input).await;
+    assert!(status.is_success());
+    let issue_id = body.take_properties().issue_id();
+    sqlx::query("INSERT INTO posthog_errortrackingsettings VALUES (1, 7)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let receipt: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE posthog_errortrackingissue SET last_received_at = clock_timestamp() WHERE id = $1 RETURNING last_received_at",
+    ).bind(issue_id).fetch_one(&db).await.unwrap();
+    let mut lock = db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM posthog_errortrackingissue WHERE id = $1 FOR UPDATE")
+        .bind(issue_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+
+    input.uuid = Uuid::now_v7();
+    let (status, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        harness.post_event::<SuccessResponse>(&input),
+    )
+    .await
+    .expect("a fresh receipt must not wait for the issue lock");
+    assert!(status.is_success());
+    assert_eq!(body.take_properties().issue_id(), issue_id);
+    lock.rollback().await.unwrap();
+    let last_received_at: DateTime<Utc> =
+        sqlx::query_scalar("SELECT last_received_at FROM posthog_errortrackingissue WHERE id = $1")
+            .bind(issue_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(last_received_at, receipt);
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_failure_fails_the_process_request(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let mut input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, _): (_, SuccessResponse) = harness.post_event(&input).await;
+    assert!(status.is_success());
+
+    sqlx::query("INSERT INTO posthog_errortrackingsettings VALUES (1, 7)")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "ALTER TABLE posthog_errortrackingissue ADD CONSTRAINT reject_receipt CHECK (last_received_at IS NULL)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    input.uuid = Uuid::now_v7();
+    let (status, _) = harness.post_body(true, json!([input]), |_| {}).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_relinks_when_the_issue_disappears_after_lookup(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let mut input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, body): (_, SuccessResponse) = harness.post_event(&input).await;
+    assert!(status.is_success());
+    let issue_id = body.take_properties().issue_id();
+    sqlx::query("INSERT INTO posthog_errortrackingsettings VALUES (1, 7)")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let mut deletion = db.begin().await.unwrap();
+    let deletion_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *deletion)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM posthog_errortrackingissuefingerprintv2 WHERE issue_id = $1")
+        .bind(issue_id)
+        .execute(&mut *deletion)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM posthog_errortrackingissue WHERE id = $1")
+        .bind(issue_id)
+        .execute(&mut *deletion)
+        .await
+        .unwrap();
+
+    input.uuid = Uuid::now_v7();
+    let request = harness.post_event::<SuccessResponse>(&input);
+    tokio::pin!(request);
+    tokio::select! {
+        result = &mut request => panic!("ingestion returned {} without waiting for deletion", result.0),
+        locked = tokio::time::timeout(std::time::Duration::from_secs(10), wait_until_postgres_blocks_on(&db, deletion_pid)) => {
+            locked.expect("receipt must wait for the issue deletion");
+        }
+    }
+    deletion.commit().await.unwrap();
+    let (status, body) = request.await;
+    assert!(status.is_success());
+    let replacement = body.take_properties().issue_id();
+    assert_ne!(replacement, issue_id);
+    let has_receipt: bool = sqlx::query_scalar(
+        "SELECT last_received_at IS NOT NULL FROM posthog_errortrackingissue WHERE id = $1",
+    )
+    .bind(replacement)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(has_receipt);
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_opt_in_dependency_error_returns_503(db: PgPool) {
+    sqlx::raw_sql(
+        "DROP TABLE posthog_errortrackingsettings;
+         CREATE FUNCTION unavailable_receipt_setting() RETURNS int LANGUAGE plpgsql AS $$
+         BEGIN RAISE SQLSTATE '08006' USING MESSAGE = 'database unavailable'; END $$;
+         CREATE VIEW posthog_errortrackingsettings AS
+             SELECT 1 AS team_id, unavailable_receipt_setting() AS auto_resolve_after_days;",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let harness = TestHarness::new(db);
+    let input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, _) = harness.post_body(true, json!([input]), |_| {}).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn issue_receipt_write_dependency_error_returns_503(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let mut input = make_event(vec![make_exception("TypeError", "cannot read property")]);
+    let (status, _): (_, SuccessResponse) = harness.post_event(&input).await;
+    assert!(status.is_success());
+    sqlx::raw_sql(
+        "INSERT INTO posthog_errortrackingsettings VALUES (1, 7);
+         CREATE FUNCTION unavailable_receipt_write() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE SQLSTATE '08006' USING MESSAGE = 'database unavailable'; END $$;
+         CREATE TRIGGER unavailable_receipt_write BEFORE UPDATE OF last_received_at
+             ON posthog_errortrackingissue FOR EACH ROW EXECUTE FUNCTION unavailable_receipt_write();",
+    ).execute(&db).await.unwrap();
+    input.uuid = Uuid::now_v7();
+    let (status, _) = harness.post_body(true, json!([input]), |_| {}).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[sqlx::test(migrations = "./tests/test_migrations")]
 async fn severity_rule_overrides_inference_only_for_new_issue(db: PgPool) {
     let harness = TestHarness::new(db);
@@ -786,6 +1016,190 @@ async fn a_batch_over_its_shadow_budget_still_links_every_event(db: PgPool) {
         "shadow mode dropped the event"
     );
     assert!(!body.take_properties().issue_id().is_nil());
+}
+
+fn lane_request(events: &[AnyEvent], lane: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .header("content-type", "application/json")
+        .header(ITEM_RESULTS_HEADER, ITEM_RESULTS_VERSION)
+        .header(LANE_HEADER, lane)
+        .uri("/process")
+        .body(Body::from(serde_json::to_vec(events).unwrap()))
+        .unwrap()
+}
+
+async fn item_results(response: axum::response::Response) -> Vec<JsonValue> {
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: JsonValue = serde_json::from_slice(&body).unwrap();
+    body["results"].as_array().unwrap().clone()
+}
+
+fn retry_code(result: &JsonValue) -> Option<&str> {
+    (result["result"] == "retry").then(|| result["error"]["code"].as_str().unwrap())
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_on_overflow_past_the_wait(
+    db: PgPool,
+) {
+    // A 1 ms wait has run out before Linking starts, so every overflow call that has to wait is
+    // shed.
+    for (case, (lane, overflow_wait_ms, sheds)) in [
+        ("redirect", 30_000, true),
+        ("consume", 30_000, false),
+        ("consume", 1, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A fingerprint that an earlier case created takes no slot, so each case gets new ones.
+        let events: Vec<AnyEvent> = (0..4)
+            .map(|i| {
+                make_event(vec![make_exception(
+                    &format!("FloodError{case}-{i}"),
+                    "new value",
+                )])
+            })
+            .collect();
+        let ctx = utils::build_context(
+            db.clone(),
+            STORAGE_BUCKET.to_string(),
+            Arc::new(TestHarness::create_s3_mock()),
+            |config| {
+                config.team_db_slots_mode = "enforce".to_string();
+                config.team_db_slots = 1;
+                config.team_db_slots_overflow_wait_ms = overflow_wait_ms;
+            },
+        )
+        .await;
+
+        let response = get_router(ctx)
+            .oneshot(lane_request(&events, lane))
+            .await
+            .unwrap();
+        let results = item_results(response).await;
+
+        let busy = results
+            .iter()
+            .filter(|result| retry_code(result) == Some("team_busy"))
+            .count();
+        let linked = results
+            .iter()
+            .filter(|result| result["result"] == "ok")
+            .count();
+        assert_eq!(busy + linked, events.len(), "{lane}: {results:?}");
+        assert_eq!(busy > 0, sheds, "{lane}: {results:?}");
+        assert!(linked > 0, "{lane}: no event took the one slot");
+    }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn an_enforcing_budget_sheds_events_still_waiting_for_a_connection(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) {
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(connect)
+        .await
+        .unwrap();
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.main_lane_budget_mode = "enforce".to_string();
+            config.main_lane_budget_ms = 1000;
+        },
+    )
+    .await;
+    let known = make_event(vec![make_exception("Error", "known")]);
+    let results = item_results(
+        get_router(ctx.clone())
+            .oneshot(lane_request(std::slice::from_ref(&known), "consume"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(results[0]["result"], "ok", "{results:?}");
+
+    // A known fingerprint skips Grouping's lookup and waits in Linking. A new one waits in
+    // Grouping's lookup.
+    let new = make_event(vec![make_exception("Error", "new")]);
+    let held = db.acquire().await.unwrap();
+    for event in [known, new] {
+        let response = get_router(ctx.clone())
+            .oneshot(lane_request(&[event], "redirect"))
+            .await
+            .unwrap();
+        let results = item_results(response).await;
+        assert_eq!(
+            retry_code(&results[0]),
+            Some("deadline_exceeded"),
+            "{results:?}"
+        );
+    }
+    drop(held);
+
+    let issues: i64 = sqlx::query_scalar("SELECT count(*) FROM posthog_errortrackingissue")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(issues, 1, "a shed event created an issue");
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+#[ignore = "races a real Postgres lock against a wall-clock budget"]
+async fn an_event_holding_its_connection_at_the_deadline_still_links(db: PgPool) {
+    const BUDGET: Duration = Duration::from_millis(300);
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.main_lane_budget_mode = "enforce".to_string();
+            config.main_lane_budget_ms = BUDGET.as_millis() as u64;
+        },
+    )
+    .await;
+    let event = make_event(vec![make_exception("Error", "holds its connection")]);
+
+    // The lock makes the new issue's insert wait inside Linking, after the event took its
+    // connection, until the test commits.
+    let mut locker = db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE posthog_errortrackingissue IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *locker)
+        .await
+        .unwrap();
+    let request = tokio::spawn(get_router(ctx).oneshot(lane_request(&[event], "redirect")));
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'posthog_errortrackingissue'::regclass",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    // The insert waits only after the budget started, so a full budget from here passes the
+    // deadline while the event holds its connection.
+    tokio::time::sleep(BUDGET).await;
+    locker.commit().await.unwrap();
+
+    let results = item_results(request.await.unwrap().unwrap()).await;
+    assert_eq!(results[0]["result"], "ok", "{results:?}");
+    let issues: i64 = sqlx::query_scalar("SELECT count(*) FROM posthog_errortrackingissue")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(issues, 1);
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]

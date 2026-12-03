@@ -40,6 +40,7 @@ export function ToolsListHost(): JSX.Element {
         pageIndex,
         sortedBy,
         nothingCaptured,
+        lastBucketPartial,
         rangeTooLongDetail,
     } = useValues(toolsListLogic)
     const { setPageIndex, setOrder, reload } = useActions(toolsListLogic)
@@ -61,10 +62,11 @@ export function ToolsListHost(): JSX.Element {
                 order: sortedBy,
                 onOrder: setOrder,
                 onOpen: openTool,
+                lastBucketPartial,
                 traceShares,
                 'data-attr': DATA_ATTR,
             }),
-        [maxCalls, sortedBy, setOrder, openTool, traceShares]
+        [maxCalls, sortedBy, setOrder, openTool, lastBucketPartial, traceShares]
     )
 
     return (

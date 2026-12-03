@@ -12,6 +12,8 @@ from __future__ import annotations
 import sys
 import json
 import importlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, time
 from types import ModuleType
 from typing import Any
@@ -715,6 +717,16 @@ class TestFeatureTipsToggle:
         assert mock_slack_client.views_publish.called
 
 
+@contextmanager
+def _slack_mcp(installed: bool) -> Iterator[None]:
+    agent = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
+    with (
+        patch(f"{agent}.slack_mcp_installation_id", return_value="slack-installation" if installed else None),
+        patch(f"{agent}.slack_link_connects_slack_mcp", return_value=True),
+    ):
+        yield
+
+
 class TestDailyFocusRelinkPrompt:
     def test_the_prompt_replaces_the_controls(self):
         view = render_home_view(
@@ -733,43 +745,38 @@ class TestDailyFocusRelinkPrompt:
         )
         assert button["text"]["text"] == "Link again"
 
-    @pytest.mark.parametrize(
-        "scopes, prompts",
-        [("users:read", True), ("search:read.public", False)],
-        ids=["link cannot search", "link can search"],
-    )
-    def test_both_cards_prompt_only_when_the_link_cannot_search(
-        self, slack_integration, flag_on, link_user, scopes, prompts
+    @pytest.mark.parametrize("slack_mcp, prompts", [(False, True), (True, False)], ids=["no slack mcp", "slack mcp"])
+    def test_the_daily_card_prompts_a_new_link_only_without_a_slack_mcp(
+        self, slack_integration, flag_on, link_user, slack_mcp, prompts
     ):
         slack_integration.config = {"scope": "users:read,users:read.email"}
         slack_integration.save()
         user = User.objects.create_and_join(slack_integration.team.organization, "relink@example.com", None)
-        link_user(user, slack_user_id="U001", slack_team_id=SLACK_WORKSPACE_ID, user_scopes=scopes)
+        link_user(user, slack_user_id="U001", slack_team_id=SLACK_WORKSPACE_ID, user_scopes="users:read")
 
-        account = _resolve_account_state(slack_integration, "U001")
-        daily = _resolve_daily_focus_state(slack_integration, "U001")
+        with _slack_mcp(slack_mcp):
+            account = _resolve_account_state(slack_integration, "U001")
+            daily = _resolve_daily_focus_state(slack_integration, "U001")
 
-        assert account.linked_email == "relink@example.com"
-        assert (account.relink_url is not None) is prompts
         assert daily is not None
         assert (daily.relink_url is not None) is prompts
-        assert daily.relink_url == account.relink_url
+        assert daily.relink_url in (None, account.relink_url)
 
 
 class TestDailyFocusControls:
     @pytest.mark.parametrize(
-        "scopes, action, stored, expected_next_run",
+        "slack_mcp, action, stored, expected_next_run",
         [
             (
-                "search:read.public",
+                True,
                 {"selected_options": [{"value": "on"}]},
                 True,
                 datetime(2026, 11, 10, 8, 0, tzinfo=UTC),
             ),
             # Off keeps the row, so a later onboarding does not turn it back on.
-            ("search:read.public", {"selected_options": []}, True, None),
-            # The link cannot search, so a stale view must not turn on a run that cannot work.
-            ("users:read", {"selected_options": [{"value": "on"}]}, False, None),
+            (True, {"selected_options": []}, True, None),
+            # The agent cannot read Slack, so a stale view must not turn on a run that cannot work.
+            (False, {"selected_options": [{"value": "on"}]}, False, None),
         ],
     )
     def test_the_checkbox_turns_the_daily_work_focus_on_and_off(
@@ -778,15 +785,15 @@ class TestDailyFocusControls:
         mock_slack_client,
         flag_on,
         link_user,
-        scopes,
+        slack_mcp,
         action,
         stored,
         expected_next_run,
     ):
-        self._link(slack_integration, link_user, scopes)
+        self._link(slack_integration, link_user)
         action = {"action_id": ACTION_SET_DAILY_FOCUS, **action}
 
-        with time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False):
+        with _slack_mcp(slack_mcp), time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False):
             self._click(action)
 
         row = (
@@ -809,7 +816,7 @@ class TestDailyFocusControls:
     def test_a_new_time_moves_the_next_run(
         self, slack_integration, mock_slack_client, flag_on, link_user, last_run_at, expected_next_run
     ):
-        self._link(slack_integration, link_user, "search:read.public")
+        self._link(slack_integration, link_user)
         SlackDailyFocus.objects.for_team(slack_integration.team_id).create(
             team_id=slack_integration.team_id,
             slack_workspace_id=SLACK_WORKSPACE_ID,
@@ -819,7 +826,7 @@ class TestDailyFocusControls:
             last_run_at=last_run_at,
         )
 
-        with time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False):
+        with _slack_mcp(True), time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False):
             self._click({"action_id": ACTION_SET_DAILY_FOCUS_TIME, "selected_time": "14:30"})
 
         row = SlackDailyFocus.objects.unscoped().get(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id="U001")
@@ -827,13 +834,13 @@ class TestDailyFocusControls:
         assert row.next_run_at == expected_next_run
 
     @pytest.mark.parametrize(
-        "scopes, turned_off_before, expected_next_run",
+        "slack_mcp, turned_off_before, expected_next_run",
         [
-            ("search:read.public", False, datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
-            ("search:read.public", True, None),
-            ("users:read", False, None),
+            (True, False, datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
+            (True, True, None),
+            (False, False, None),
         ],
-        ids=["never chose", "turned it off", "link cannot search"],
+        ids=["never chose", "turned it off", "no slack mcp"],
     )
     def test_opening_home_turns_it_on_only_for_a_person_who_never_chose(
         self,
@@ -841,11 +848,11 @@ class TestDailyFocusControls:
         mock_slack_client,
         flag_on,
         link_user,
-        scopes,
+        slack_mcp,
         turned_off_before,
         expected_next_run,
     ):
-        self._link(slack_integration, link_user, scopes)
+        self._link(slack_integration, link_user)
         if turned_off_before:
             SlackDailyFocus.objects.for_team(slack_integration.team_id).create(
                 team_id=slack_integration.team_id,
@@ -856,10 +863,13 @@ class TestDailyFocusControls:
             )
 
         with (
+            _slack_mcp(slack_mcp),
             time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False),
             patch("products.slack_app.backend.logic.daily_focus.capture_slack_event") as captured,
         ):
             handle_app_home_opened({"user": "U001"}, SLACK_WORKSPACE_ID, integration=slack_integration)
+            # The checkbox shows what runs.
+            state = _resolve_daily_focus_state(slack_integration, "U001")
 
         row = (
             SlackDailyFocus.objects.unscoped()
@@ -870,13 +880,11 @@ class TestDailyFocusControls:
         assert (captured.call_args.kwargs.get("source") if captured.called else None) == (
             "home_default" if expected_next_run else None
         )
-        # The checkbox shows what runs.
-        state = _resolve_daily_focus_state(slack_integration, "U001")
-        assert state is not None and state.enabled is bool(expected_next_run)
+        assert bool(state and state.enabled) is bool(expected_next_run)
 
-    def _link(self, slack_integration, link_user, scopes: str) -> None:
+    def _link(self, slack_integration, link_user) -> None:
         user = User.objects.create_and_join(slack_integration.team.organization, "daily@example.com", None)
-        link_user(user, slack_user_id="U001", slack_team_id=SLACK_WORKSPACE_ID, user_scopes=scopes)
+        link_user(user, slack_user_id="U001", slack_team_id=SLACK_WORKSPACE_ID, user_scopes="users:read")
         # Fresh at the pinned noon below, so the click reads the timezone without calling Slack.
         SlackUserProfileCache.objects.create(
             integration=slack_integration,

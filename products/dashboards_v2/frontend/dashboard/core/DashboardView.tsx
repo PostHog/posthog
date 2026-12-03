@@ -14,19 +14,10 @@ import {
 } from 'react'
 import { useContainerWidth } from 'react-grid-layout'
 
-import { IconDashboard } from '@posthog/icons'
-import {
-    Button,
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
-    IconStack,
-    IconStackItem,
-} from '@posthog/quill'
+import * as ideaPng from '@posthog/brand/hoggies/png/idea'
+import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
+import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
@@ -37,6 +28,7 @@ import {
     appliedFilters,
     filterValue,
     validFilterValues,
+    withDefaultValues,
     withLockedValues,
 } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE, defaultTime, parseTimeRange, pickableTimeFilterId } from '../../filters/time/timeFilterSpec'
@@ -49,9 +41,10 @@ import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
+import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
 import { useDashboardRefresh } from '../actions/useDashboardRefresh'
-import { type Dashboard, GRID, activeGridTab } from '../document/dashboardTypes'
+import { type Dashboard, GRID, activeGridTab, isBlankDashboard } from '../document/dashboardTypes'
 import { allTiles, everyTile } from '../document/tileTree'
 import { withFolds } from '../edits/dashboardEdits'
 import { useUndoShortcut } from '../edits/useUndoShortcut'
@@ -61,11 +54,115 @@ import {
     type DashboardController,
     type DashboardState,
     DashboardStateContext,
+    type RefreshController,
 } from './dashboardContext'
 import { DashboardTabs } from './DashboardTabs'
 import { DashboardTileGrid } from './DashboardTileGrid'
 import { DashboardUnavailable } from './DashboardUnavailable'
-import { useStableController } from './useStableController'
+
+const READ_ONLY = 'This dashboard is read-only'
+
+/** The controller with what a host left out filled in, so the components never check for it. */
+type StableController = Omit<
+    DashboardController,
+    'activeTabId' | 'disabledReasonFor' | 'onEdit' | 'onActiveTabChange'
+> &
+    Required<Pick<DashboardController, 'disabledReasonFor' | 'onEdit' | 'onActiveTabChange'>> & {
+        activeTabId: string | null
+    }
+
+/**
+ * Builds the controller from a host's props, so the host can pass inline event handlers and a new `history` or
+ * `refresh` object on each render without re-rendering every tile. Functions that decide what renders
+ * (`disabledReasonFor`, `tileActions`, `tilePlacementActions`, `dashboardActions`) are used as given, because a new one has to re-render.
+ */
+function useStableController(props: DashboardController): StableController {
+    const latest = useRef(props)
+    useLayoutEffect(() => {
+        latest.current = props
+    })
+
+    const onEdit = useCallback<StableController['onEdit']>((edit, view) => latest.current.onEdit?.(edit, view), [])
+    const [ownTabId, setOwnTabId] = useState(props.activeTabId ?? null)
+    const activeTabId = props.onActiveTabChange ? (props.activeTabId ?? null) : ownTabId
+    const onActiveTabChange = useCallback(
+        (tabId: string) => (latest.current.onActiveTabChange ?? setOwnTabId)(tabId),
+        []
+    )
+    const readOnly = !props.onEdit
+    const hostReason = props.disabledReasonFor
+    const disabledReasonFor = useMemo(
+        () =>
+            (action: DashboardAction): string | null =>
+                readOnly ? READ_ONLY : (hostReason?.(action) ?? null),
+        [readOnly, hostReason]
+    )
+
+    const hasHistory = !!props.history
+    const canUndo = props.history?.canUndo ?? false
+    const canRedo = props.history?.canRedo ?? false
+    const history = useMemo(
+        () =>
+            hasHistory
+                ? {
+                      canUndo,
+                      canRedo,
+                      onUndo: () => latest.current.history?.onUndo(),
+                      onRedo: () => latest.current.history?.onRedo(),
+                  }
+                : undefined,
+        [hasHistory, canUndo, canRedo]
+    )
+
+    const hasRefresh = !!props.refresh
+    const { initialInterval, refreshing } = props.refresh ?? {}
+    // Compared by value, so a host can write the intervals inline.
+    const intervalsKey = props.refresh?.intervals?.join(',')
+    const refresh = useMemo<RefreshController | undefined>(
+        () =>
+            hasRefresh
+                ? {
+                      intervals: intervalsKey?.split(',').filter(Boolean).map(Number),
+                      initialInterval,
+                      refreshing,
+                      onRefresh: () => latest.current.refresh?.onRefresh?.(),
+                  }
+                : undefined,
+        [hasRefresh, intervalsKey, initialInterval, refreshing]
+    )
+
+    const { dashboard, panels, tileActions, tilePlacementActions, dashboardActions, filters } = props
+    return useMemo(
+        () => ({
+            dashboard,
+            activeTabId,
+            panels,
+            disabledReasonFor,
+            onEdit,
+            onActiveTabChange,
+            tileActions,
+            tilePlacementActions,
+            dashboardActions,
+            refresh,
+            filters,
+            history,
+        }),
+        [
+            dashboard,
+            activeTabId,
+            panels,
+            disabledReasonFor,
+            onEdit,
+            onActiveTabChange,
+            tileActions,
+            tilePlacementActions,
+            dashboardActions,
+            refresh,
+            filters,
+            history,
+        ]
+    )
+}
 
 // A stacked column is not the saved layout, so only dragging and resizing tiles in it is blocked.
 const STACKED_REASON = 'Open this dashboard on a wider screen to arrange tiles'
@@ -111,27 +208,21 @@ function DashboardFailed({ history }: { history: DashboardController['history'] 
     )
 }
 
+const HedgehogIdea = pngHoggie(ideaPng)
+
 function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.Element {
     return (
         <Empty className="DashboardView__empty-tab" data-attr="dashboard-v2-empty-tab">
             <EmptyHeader>
                 <EmptyMedia>
-                    <IconStack>
-                        <IconStackItem color="var(--color-product-product-analytics-light)">
-                            <IconDashboard />
-                        </IconStackItem>
-                    </IconStack>
+                    <HedgehogIdea size="8rem" />
                 </EmptyMedia>
-                <EmptyTitle>This tab is empty</EmptyTitle>
-                <EmptyDescription>
-                    {canAdd
-                        ? 'Add a chart, text or section to get started.'
-                        : 'No tiles have been added to this tab yet.'}
-                </EmptyDescription>
+                <EmptyTitle>Every great dashboard starts with one tile</EmptyTitle>
+                {!canAdd && <EmptyDescription>Tiles show up here once someone adds them.</EmptyDescription>}
             </EmptyHeader>
             {canAdd && (
                 <EmptyContent>
-                    <AddTileMenu gridId={gridId} label="Add tile" />
+                    <AddTileMenu gridId={gridId} label="Add tile" variant="primary" />
                 </EmptyContent>
             )}
         </Empty>
@@ -160,6 +251,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
         rootRef,
@@ -179,9 +271,10 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             ...rest,
             dashboard,
             activeTab: activeGridTab(dashboard, activeTabId),
+            isBlank: isBlankDashboard(dashboard),
             sizeOf,
             disabledReasonFor,
-            can: (action) => disabledReasonFor(action) === null,
+            isAbleTo: (action) => disabledReasonFor(action) === null,
             onEdit: (edit) => hostOnEdit(edit, view),
             onSectionFoldedChange,
             downloadImage: (format, tileId) => void downloadImage(format, tileId),
@@ -190,6 +283,8 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            lockingFilters,
+            showLockFilters,
             refresh: refresh.button,
             refreshTile: refresh.refreshTile,
             tileRefreshes: refresh.tileCounts,
@@ -205,6 +300,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         copyImage,
         downloadingImage,
         slideshowTileId,
+        lockingFilters,
         refresh.button,
         refresh.refreshTile,
         refresh.tileCounts,
@@ -239,18 +335,22 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     useEffect(() => () => timing.dispose(), [timing])
     const savedFilters = controller.dashboard.filters
     const rawFilters = controller.filters
-    const canLockFilters = state.can('setFilterLocked')
+    const canLockFilters = state.isAbleTo('setFilterLocked')
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(() => {
         if (!rawFilters) {
             return undefined
         }
-        const picked = withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters)
+        const picked = withDefaultValues(
+            withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters),
+            savedFilters ?? [],
+            rawFilters.kinds
+        )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
     const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
-    const { activeTab, can, history } = state
+    const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
     const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
     const savedDefaultTime = useMemo(() => defaultTime(savedFilters), [savedFilters])
@@ -304,7 +404,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         }
     }, [timing, refresh.count, activeFilters, activeTab.id])
 
-    useUndoShortcut(history, can)
+    useUndoShortcut(history, isAbleTo)
 
     return (
         <DashboardStateContext.Provider value={state}>
@@ -320,44 +420,66 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         className={clsx('DashboardV2', downloadingImage && 'DashboardView--capturing')}
                                     >
                                         {header}
-                                        {filtersOn && filters && (
-                                            <div className="DashboardView__filters">
-                                                <div className="DashboardView__filter-bar">
-                                                    <FilterBar
-                                                        filters={savedFilters ?? []}
-                                                        kinds={filters.kinds}
-                                                        values={filters.values}
-                                                        onValueChange={filters.onValueChange}
-                                                        onAdd={
-                                                            can('addFilter')
-                                                                ? (filter) =>
-                                                                      state.onEdit({
-                                                                          edit: 'addFilter',
-                                                                          filter,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                        onRemove={
-                                                            can('removeFilter')
-                                                                ? (id) => state.onEdit({ edit: 'removeFilter', id })
-                                                                : undefined
-                                                        }
-                                                        onLockedChange={
-                                                            canLockFilters
-                                                                ? (id, value) =>
-                                                                      state.onEdit({
-                                                                          edit: 'setFilterLocked',
-                                                                          id,
-                                                                          value,
-                                                                      })
-                                                                : undefined
-                                                        }
-                                                    />
+                                        {!state.isBlank &&
+                                            filters &&
+                                            filters.kinds.length > 0 && (
+                                                // Stays mounted while hidden, so showing and hiding the bar can animate its height.
+                                                <div
+                                                    className={clsx(
+                                                        'DashboardView__filters',
+                                                        !filtersOn && 'DashboardView__filters--hidden'
+                                                    )}
+                                                >
+                                                    <div className="DashboardView__filter-bar">
+                                                        <FilterBar
+                                                            filters={savedFilters ?? []}
+                                                            kinds={filters.kinds}
+                                                            values={filters.values}
+                                                            onValueChange={filters.onValueChange}
+                                                            onAdd={
+                                                                isAbleTo('addFilter')
+                                                                    ? (filter) =>
+                                                                          state.onEdit({
+                                                                              edit: 'addFilter',
+                                                                              filter,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            onRemove={
+                                                                isAbleTo('removeFilter')
+                                                                    ? (id) => state.onEdit({ edit: 'removeFilter', id })
+                                                                    : undefined
+                                                            }
+                                                            onUpdate={
+                                                                isAbleTo('updateFilter')
+                                                                    ? (id, change) =>
+                                                                          state.onEdit({
+                                                                              edit: 'updateFilter',
+                                                                              id,
+                                                                              ...change,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            onPlace={
+                                                                isAbleTo('setFilterPlacement')
+                                                                    ? (id, placement) =>
+                                                                          state.onEdit({
+                                                                              edit: 'setFilterPlacement',
+                                                                              id,
+                                                                              placement,
+                                                                          })
+                                                                    : undefined
+                                                            }
+                                                            canChangeLocked={canLockFilters}
+                                                            onLockClick={
+                                                                canLockFilters ? () => showLockFilters(true) : undefined
+                                                            }
+                                                        />
+                                                    </div>
                                                 </div>
-                                            </div>
-                                        )}
+                                            )}
 
-                                        <DashboardTabs locked={downloadingImage} />
+                                        {!state.isBlank && <DashboardTabs locked={downloadingImage} />}
                                         <div
                                             ref={containerRef as RefObject<HTMLDivElement>}
                                             className="DashboardView__canvas"
@@ -376,16 +498,17 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                         tiles={tiles}
                                                         cols={GRID.columns}
                                                         width={width}
-                                                        editable={can('placeTiles')}
+                                                        editable={isAbleTo('placeTiles')}
                                                     />
                                                 )}
                                                 {activeTab.tiles.length === 0 && (
-                                                    <EmptyTab gridId={activeTab.id} canAdd={can('addTile')} />
+                                                    <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
                                                 )}
                                             </ErrorBoundary>
                                         </div>
                                     </div>
                                     <TileSlideshow />
+                                    <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>
                         </PanelHostContext.Provider>

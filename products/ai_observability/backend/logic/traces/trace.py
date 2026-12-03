@@ -98,6 +98,10 @@ class Trace:
         return self.error_count > 0
 
     @cached_property
+    def is_slow(self) -> bool:
+        return next((event.row.trace_is_slow for event in self.events), False)
+
+    @cached_property
     def first_error_text(self) -> str | None:
         return next((event.row.error_text for event in self.events if event.has_error and event.row.error_text), None)
 

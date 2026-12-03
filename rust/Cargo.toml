@@ -26,6 +26,7 @@ members = [
   "common/kafka",
   "common/kafka-consumer",
   "common/liveness",
+  "common/log-redaction",
   "common/lifecycle",
   "common/limiters",
   "common/metrics",
@@ -266,7 +267,7 @@ aws-smithy-runtime-api = { version = "1.11.5", features = ["client"] }
 aws-smithy-http-client = { version = "1.1.11", features = ["rustls-aws-lc"] }
 mockall = "0.15.0"
 moka = { version = "0.12.15", features = ["sync", "future"] }
-posthog = { version = "1.9.1", features = ["async-client"] }
+posthog = { version = "1.15.1", features = ["async-client"] }
 redis = { version = "0.32.7", features = [
   "tokio-comp",
   "cluster",

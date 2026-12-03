@@ -205,6 +205,7 @@ const BY_POSTHOG_ICON_TYPES = [
     'marketing_analytics',
     'mcp_analytics',
     'session_replay',
+    'replay_vision',
     'activity',
     'heatmap',
 ] as const

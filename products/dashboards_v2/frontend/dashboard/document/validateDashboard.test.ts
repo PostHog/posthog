@@ -47,7 +47,7 @@ describe('validateDashboard', () => {
     })
 
     test.each<{ name: string; document: unknown; expected: DashboardProblem[] }>([
-        ...['javascript:alert(1)', '//example.com/phish'].map((href) => ({
+        ...['javascript:alert(1)', '//example.com/phish', '/\t/example.com/phish'].map((href) => ({
             name: `a link tab to ${href}`,
             document: {
                 version: 2,

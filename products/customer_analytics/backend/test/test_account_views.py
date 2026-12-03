@@ -27,7 +27,8 @@ from products.customer_analytics.backend.logic.account_views import (
     validate_account_view_content,
     validate_sql_query_widget_config,
 )
-from products.customer_analytics.backend.models import Account, AccountView
+from products.customer_analytics.backend.models import Account, AccountView, DisplayType
+from products.customer_analytics.backend.test.factories import create_custom_property_definition
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -533,10 +534,11 @@ class TestAccountViews(APIBaseTest):
     @parameterized.expand([False, True])
     @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
     def test_sql_widgets_share_one_catalog_per_save(self, use_connection: bool) -> None:
+        create_custom_property_definition(team_id=self.team.id, name="ARR", display_type=DisplayType.NUMBER, key="arr")
         connection_config = {}
         queries = [
             "SELECT name FROM system.accounts WHERE external_id = {account_external_id}",
-            "SELECT external_id FROM system.accounts WHERE external_id = {account_external_id}",
+            "SELECT external_id FROM system.accounts WHERE external_id = {account_external_id} AND {custom_arr} > 0",
         ]
         if use_connection:
             source = self._create_sql_source()
@@ -544,7 +546,7 @@ class TestAccountViews(APIBaseTest):
             connection_config = {"connectionId": str(source.id)}
             queries = [
                 "SELECT account_id FROM engagements WHERE account_id = {account_external_id}",
-                "SELECT count() FROM engagements WHERE account_id = {account_external_id}",
+                "SELECT count() FROM engagements WHERE account_id = {account_external_id} AND {custom_arr} > 0",
             ]
         content = account_view_content(
             *(
