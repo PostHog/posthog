@@ -30,7 +30,6 @@ from products.tasks.backend.logic.services.run_actor import (
     loop_owner_eligible_for_credentials,
 )
 from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, Task, TaskRun
-from products.tasks.backend.state_accessors import OwnershipVersion
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -304,7 +303,7 @@ def create_oauth_access_token_for_run(
             .select_related("created_by", "team")
             .get(id=task.id, team_id=task.team_id)
         )
-        run_ownership_version = OwnershipVersion.raw(state)
+        run_ownership_version = TaskRun.ownership_version_of(run_id, state)
         if run_ownership_version != locked_task.ownership_version:
             raise TaskInvalidStateError(
                 f"Task run for {task.id} belongs to a previous task owner",

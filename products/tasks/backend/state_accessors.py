@@ -35,10 +35,12 @@ class OwnershipVersion:
 
     @staticmethod
     def of(row: "Task | TaskRun") -> str | None:
-        version = OwnershipVersion.read(row.state)
-        if OWNERSHIP_VERSION_FIELD not in row.get_deferred_fields() and row.stored_ownership_version != version:
+        from_state = OwnershipVersion.read(row.state)
+        if OWNERSHIP_VERSION_FIELD in row.get_deferred_fields():
+            return from_state
+        if row.stored_ownership_version != from_state:
             observe_state_shadow_mismatch(key="ownership_version", model=row._meta.model_name or "")
-        return version
+        return row.stored_ownership_version or from_state
 
     @staticmethod
     def rotate(task: "Task") -> str:
@@ -78,10 +80,18 @@ class TaskOptions:
         settings: Collection[str] = tuple(INHERITED_SETTINGS),
     ) -> dict[str, Any]:
         state = dict(run_state or {})
-        if "options" not in task.get_deferred_fields():
-            recorded = task.options or {}
-            from_run = TaskOptions.settings_of(state)
-            differs = any(recorded.get(option) != from_run[option] for option in settings)
-            if differs and (run_id is None or task.takes_settings_from(run_id)):
-                observe_state_shadow_mismatch(key="options", model="task")
+        if "options" in task.get_deferred_fields():
+            return state
+        recorded = task.options or {}
+        from_run = TaskOptions.settings_of(state)
+        differs = any(recorded.get(option) != from_run[option] for option in settings)
+        if differs and (run_id is None or task.takes_settings_from(run_id)):
+            observe_state_shadow_mismatch(key="options", model="task")
+        for option in settings:
+            if option not in recorded:
+                continue
+            if recorded[option] is None:
+                state.pop(INHERITED_SETTINGS[option], None)
+            else:
+                state[INHERITED_SETTINGS[option]] = recorded[option]
         return state

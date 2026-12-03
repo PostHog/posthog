@@ -1854,6 +1854,19 @@ class TestTaskRun(TestCase):
         self.task.refresh_from_db()
         self.assertEqual((self.task.options or {})["reasoning_effort"], "low")
 
+    @parameterized.expand(
+        [
+            ("the_column_wins", "in-column", True, "in-column"),
+            ("state_fills_in_for_an_empty_column", None, True, "in-state"),
+            ("state_alone_without_a_run_id", "in-column", False, "in-state"),
+        ]
+    )
+    def test_ownership_version_of_a_run_id(self, _name, in_column, pass_run_id, expected):
+        state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "in-state"}
+        run = TaskRun.objects.create(task=self.task, team=self.team, state=state, stored_ownership_version=in_column)
+
+        self.assertEqual(TaskRun.ownership_version_of(run.id if pass_run_id else None, state), expected)
+
     def test_ownership_version_read_makes_no_query_when_the_column_is_not_loaded(self):
         self.task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "owner"}
         self.task.save(update_fields=["state", "updated_at"])

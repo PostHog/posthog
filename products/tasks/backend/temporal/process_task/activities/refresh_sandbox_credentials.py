@@ -16,7 +16,6 @@ from products.tasks.backend.exceptions import (
 )
 from products.tasks.backend.logic.services.sandbox import SandboxBase, get_sandbox_class_for_sandbox_id
 from products.tasks.backend.models import Task, TaskRun
-from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import increment_credential_refresh, increment_sandbox_wedge_probe
 from products.tasks.backend.temporal.observability import log_activity_execution, track_event
 from products.tasks.backend.temporal.process_task.sandbox_credentials import (
@@ -143,7 +142,7 @@ def refresh_sandbox_credentials(input: RefreshSandboxCredentialsInput) -> Refres
             task = retry_on_db_connection_drop(
                 lambda: Task.objects.select_related("created_by", "github_user_integration").get(id=ctx.task_id)
             )
-            context_ownership_version = OwnershipVersion.raw(ctx.state)
+            context_ownership_version = TaskRun.ownership_version_of(ctx.run_id, ctx.state)
             if context_ownership_version != task.ownership_version:
                 logger.info(
                     "sandbox_credentials_refresh_stopped_ownership_changed",
