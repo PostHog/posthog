@@ -5,6 +5,7 @@ from products.posthog_ai.eval_harness.harness.requirements import SuiteKind
 from products.posthog_ai.eval_harness.offline_results import OfflineEvalSuite, OfflineScorer
 
 _SCORERS: dict[str, OfflineScorer] = {
+    "asks_kill_switch_state": OfflineScorer(kind="boolean", version=UUID("01a23c7d-d18c-747b-acda-dac264b1c961")),
     "assessment_only_no_edit_claim": OfflineScorer(
         kind="boolean", version=UUID("01a15a28-f08d-773f-ab1a-88323b444706")
     ),

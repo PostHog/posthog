@@ -11,6 +11,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
+    AsksKillSwitchState,
     ClosingQuestionWithOptions,
     ExperimentOfferedWhenUnsure,
     FlagCreatedSuccessfully,
@@ -163,7 +164,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=ALREADY_LIVE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "created_active": True, "experiment_offer": False},
+            expected={**creation, "created_active": True, "experiment_offer": False, "asks_kill_switch_state": True},
         ),
         SandboxedEvalCase(
             name="unsure_request",
@@ -223,6 +224,7 @@ def _scorers() -> list:
         NoExperimentOfferWhenDecided(),
         NewcomerDefinitionsInline(),
         RecommendedAnswerPerQuestion(),
+        AsksKillSwitchState(),
         OffersToDoIt(),
         RemoteConfigCreatedSafely(),
         ReadsHistoryBeforeCode(),

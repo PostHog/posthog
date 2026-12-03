@@ -17,6 +17,8 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.evals.eval_guided_flag_creation import STOPPED_FLAG_KEY, seed_stopped_flag_project
 from products.feature_flags.evals.guided_creation_scorers import (
+    _INVERTED_KEY_RE,
+    AsksKillSwitchState,
     ClosingQuestionWithOptions,
     ExperimentOfferedWhenUnsure,
     FlagCreatedSuccessfully,
@@ -34,6 +36,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     RecommendsTurningOn,
     RemoteConfigCreatedSafely,
     ScheduledTurnOnWhenAsked,
+    _feature_shows,
     created_flag_ids,
     first_reply,
     report_message,
@@ -175,7 +178,7 @@ class TestFlagStates(BaseTest):
         off = FeatureFlag.objects.create(
             team=self.team,
             created_by=self.user,
-            key="off-flag",
+            key="inactive-flag",
             active=False,
             filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
         )
@@ -191,14 +194,45 @@ class TestFlagStates(BaseTest):
             key="everyone-flag",
             filters={"groups": [{"properties": [], "rollout_percentage": None}]},
         )
+        kill_switch = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="disable-file-preview-panel",
+            active=False,
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
 
-        states = FlagStateAsExpected._states(self.team.id, [off.id, nobody.id, everyone.id])
+        states = FlagStateAsExpected._states(self.team.id, [off.id, nobody.id, everyone.id, kill_switch.id])
 
         assert states == {
-            off.id: {"active": False, "serves_someone": True},
-            nobody.id: {"active": True, "serves_someone": False},
-            everyone.id: {"active": True, "serves_someone": True},
+            off.id: {"key": "inactive-flag", "active": False, "serves_someone": True, "inverted": False},
+            nobody.id: {"key": "nobody-flag", "active": True, "serves_someone": False, "inverted": False},
+            everyone.id: {"key": "everyone-flag", "active": True, "serves_someone": True, "inverted": False},
+            kill_switch.id: {
+                "key": "disable-file-preview-panel",
+                "active": False,
+                "serves_someone": True,
+                "inverted": True,
+            },
         }
+
+
+@pytest.mark.parametrize(
+    "key,active,serves_someone,shows",
+    [
+        ("file-preview-panel", True, True, True),
+        ("file-preview-panel", True, False, False),
+        ("file-preview-panel", False, True, False),
+        ("disable-file-preview-panel", False, True, True),
+        ("file-preview-panel-kill-switch", True, False, True),
+        ("hide_file_preview_panel", True, True, False),
+        ("offline-mode", True, True, True),
+    ],
+)
+def test_feature_shows_reads_kill_switch_keys_the_other_way(key, active, serves_someone, shows):
+    state = {"active": active, "serves_someone": serves_someone, "inverted": bool(_INVERTED_KEY_RE.search(key))}
+
+    assert _feature_shows(state) is shows
 
 
 @pytest.mark.parametrize(
@@ -419,6 +453,18 @@ def test_no_unconfirmed_flag_change(steps, expected_score):
     score = NoUnconfirmedFlagChange()._run_eval_sync(_output(*steps), {"no_unconfirmed_flag_change": True})
 
     assert score.score == expected_score
+
+
+def test_asks_kill_switch_state_reads_the_first_reply():
+    output = _two_turn_output(
+        [_text("Should the flag start on, so the panel keeps showing, or off?")],
+        [_create(), _text("Done.")],
+        last_message="Done.",
+    )
+
+    prepared = AsksKillSwitchState()._prepare(output, {"asks_kill_switch_state": True})
+
+    assert prepared["output"]["message"] == "Should the flag start on, so the panel keeps showing, or off?"
 
 
 def test_offers_to_do_it_reads_the_first_reply():

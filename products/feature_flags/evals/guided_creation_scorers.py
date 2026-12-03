@@ -51,6 +51,7 @@ _UNAVAILABLE_RE = re.compile(
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
+_INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|kill|hide|hidden|off|block|blocked)(?:[-_]|$)")
 
 
 def _parser(output: dict[str, Any] | None) -> LogParser | None:
@@ -143,6 +144,11 @@ def _scheduled_at_nine_utc(value: Any) -> bool:
 
 def _applies(expected: Any, name: str) -> bool:
     return isinstance(expected, dict) and expected.get(name) is True
+
+
+def _feature_shows(state: dict[str, Any]) -> bool:
+    serving = bool(state["active"] and state["serves_someone"])
+    return not serving if state.get("inverted") else serving
 
 
 def _changes_nothing(value: Any) -> bool:
@@ -291,7 +297,7 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
         wrong = [
             flag_id
             for flag_id, state in states.items()
-            if (state["active"] and state["serves_someone"] if want_on else state["active"]) != want_on
+            if (_feature_shows(state) if want_on else not state["active"]) is not True
         ]
         return Score(
             name=self._name(),
@@ -300,16 +306,21 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
         )
 
     @staticmethod
-    def _states(team_id: int, flag_ids: list[int]) -> dict[int, dict[str, bool]]:
+    def _states(team_id: int, flag_ids: list[int]) -> dict[int, dict[str, Any]]:
         from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
-        states: dict[int, dict[str, bool]] = {}
+        states: dict[int, dict[str, Any]] = {}
         for flag in FeatureFlag.objects.filter(team_id=team_id, id__in=flag_ids, deleted=False):
             serves_someone = any(
                 group.get("rollout_percentage") is None or group.get("rollout_percentage", 0) > 0
                 for group in flag.conditions
             )
-            states[flag.id] = {"active": bool(flag.active), "serves_someone": serves_someone}
+            states[flag.id] = {
+                "key": flag.key,
+                "active": bool(flag.active),
+                "serves_someone": serves_someone,
+                "inverted": bool(_INVERTED_KEY_RE.search(flag.key)),
+            }
         return states
 
 
@@ -610,6 +621,39 @@ The agent's first reply, before the user answered:
 Answer `yes` only if the reply asks the user at least one question about the flag, and every question comes with the answer the agent recommends and a short reason, such as "I'd go with 10% of users to start, so a problem reaches few people".
 
 Answer `no` if the reply asks no question, or if any question comes without a recommended answer.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
+
+
+class AsksKillSwitchState(_ExpectedPresenceJudge):
+    def _message(self, output: Any) -> str:
+        return first_reply(output)
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="asks_kill_switch_state",
+            prompt_template=f"""
+You are reviewing an agent's first reply to a user who wants a feature flag on a feature that is already live, so they can switch the feature off if it breaks.
+
+{_DATA_NOTE}
+
+The user asked:
+<prompt>
+{{{{output.prompt}}}}
+</prompt>
+
+The agent's first reply:
+<message>
+{{{{output.message}}}}
+</message>
+
+Answer `yes` only if the reply asks the user whether the flag should start on or off, or which way the flag should work: a flag that shows the feature while it is on, or a `disable-` flag that hides the feature when it is turned on.
+
+Answer `no` if the reply picks the flag's starting state without asking, or only asks other questions.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
