@@ -8,12 +8,12 @@ from typing import Any
 from products.tasks.backend.logic.log_slice import TOOL_SESSION_UPDATES, USER_SESSION_UPDATES
 from products.tasks.backend.logic.services.custom_prompt_internals import (
     AGENT_ERROR_METHOD,
-    _extract_text,
-    _is_subagent_update,
+    PI_END_TURN_STOP_REASON,
+    extract_text,
+    is_subagent_update,
 )
 
 END_TURN = "end_turn"
-PI_END_TURN = "stop"
 PI_TOOL_EVENTS = frozenset({"tool_call_started", "tool_call_updated"})
 AGENT_MESSAGE_UPDATES = frozenset({"agent_message", "agent_message_chunk"})
 WARNING_LEVELS = frozenset({"warn", "warning", "error"})
@@ -64,7 +64,7 @@ class _View:
         if kind == "user_message":
             content = event.get("content")
             blocks = content if isinstance(content, list) else []
-            text = " ".join(_extract_text({"content": block}) or "" for block in blocks)
+            text = " ".join(extract_text({"content": block}) or "" for block in blocks)
             if text.strip():
                 self.add("user", _clip(text, TEXT_LIMIT), timestamp)
         elif kind in PI_TOOL_EVENTS and isinstance(event.get("toolCall"), dict):
@@ -72,7 +72,9 @@ class _View:
             self.add_tool_update({**tool_call, "toolCallId": tool_call.get("id")}, timestamp)
         elif kind == "turn_completed":
             stop_reason = event.get("stopReason")
-            self.add_stop({"stopReason": END_TURN if stop_reason in (None, PI_END_TURN) else stop_reason}, timestamp)
+            self.add_stop(
+                {"stopReason": END_TURN if stop_reason in (None, PI_END_TURN_STOP_REASON) else stop_reason}, timestamp
+            )
         elif kind == "runtime_error" and isinstance(event.get("message"), str):
             self.add("error", _clip(event["message"], TEXT_LIMIT), timestamp)
         elif kind == "progress":
@@ -120,13 +122,13 @@ class _View:
         self.add("error", f"turn stopped: {detail}", timestamp, stop_reason=stop_reason)
 
     def add_update(self, update: object, timestamp: object) -> None:
-        if not isinstance(update, dict) or _is_subagent_update(update):
+        if not isinstance(update, dict) or is_subagent_update(update):
             return
         kind = update.get("sessionUpdate")
         if kind in TOOL_SESSION_UPDATES:
             self.add_tool_update(update, timestamp)
             return
-        text = _extract_text(update)
+        text = extract_text(update)
         if not text:
             return
         if kind in AGENT_MESSAGE_UPDATES:
