@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from copy import deepcopy
 from typing import Any
 
@@ -165,12 +166,20 @@ class TestABTestSteps(APIBaseTest):
         if change:
             assert "A/B test steps aren't available" in str(response.json())
 
-    def test_a_workflow_with_an_ab_test_step_cannot_go_live_yet(self):
+    @parameterized.expand([("checked_on_save", False), ("step_added_after_the_enable_validated", True)])
+    def test_a_workflow_with_an_ab_test_step_cannot_go_live_yet(self, _name: str, validated_before_the_step: bool):
+        # Skipping the view check stands in for an enable that validated the actions read before the step was added.
+        view_check = (
+            patch("products.workflows.backend.presentation.views.hog_flow.refuse_ab_test_go_live")
+            if validated_before_the_step
+            else nullcontext()
+        )
         with _flag(True):
             flow_id = self._create(_graph()).json()["id"]
-            response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
-            )
+            with view_check:
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
+                )
 
         assert response.status_code == 400
         assert "can't go live yet" in str(response.json())

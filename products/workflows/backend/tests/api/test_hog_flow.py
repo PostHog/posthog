@@ -3931,6 +3931,8 @@ class TestHogFlowAPI(APIBaseTest):
                 "events": [
                     {"filters": {"events": []}},
                     {"filters": []},
+                    {"filters": False},
+                    {"filters": ""},
                     {"filters": {"actions": [{"id": str(action.id), "type": "actions", "order": 0}], "events": []}},
                 ],
             },

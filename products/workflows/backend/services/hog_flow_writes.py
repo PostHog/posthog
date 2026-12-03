@@ -30,6 +30,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
 )
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
+from products.workflows.backend.services.ab_tests import refuse_ab_test_go_live
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import rate_limit_change_unpaces_batch
 from products.workflows.backend.services.conversion_goals import record_conversion_goals
@@ -182,6 +183,8 @@ def _save_live(
         setattr(instance, attr, value)
     if instance.status == HogFlow.State.ACTIVE:
         require_sandbox_runtime(instance.actions)
+        # Rechecked under the row lock: a status-only enable validated the actions read before it.
+        refuse_ab_test_go_live(instance.actions)
     instance.save()
     # Runs start only while a workflow is active. The outgoing goal is stamped too: runs that started under it
     # keep it after this save replaces it or pauses the workflow.
