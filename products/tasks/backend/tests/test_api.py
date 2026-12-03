@@ -15059,7 +15059,7 @@ class TestTaskHandoffAPI(BaseTaskAPITest):
         self.assertEqual(task.created_by_id, recipient.id)
         self.assertIsNone(task.github_user_integration_id)
         self.assertIsInstance((task.state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY), str)
-        self.assertEqual(task.stored_ownership_version, task.state[TASK_OWNERSHIP_VERSION_STATE_KEY])
+        self.assertEqual(task.stored_ownership_version, (task.state or {})[TASK_OWNERSHIP_VERSION_STATE_KEY])
         conversation.refresh_from_db()
         self.assertIsNone(conversation.task_id)
         self.assertIsNone(conversation.sandbox_task_id)
