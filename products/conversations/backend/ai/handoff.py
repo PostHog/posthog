@@ -1,0 +1,110 @@
+"""Which tickets the AI agent has handed to a teammate, and what it asks of them."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from django.db import models
+from django.db.models import Case, CharField, DateTimeField, Exists, OuterRef, Q, QuerySet, When
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast
+
+from posthog.models.comment import Comment
+
+from products.conversations.backend.ai.human_outcome import ai_drafts, inserted_draft_text
+from products.conversations.backend.models.constants import Status
+from products.conversations.backend.services.messages import public_ticket_message_context
+
+
+class AiHandoffReason(models.TextChoices):
+    REPLY_READY = "reply_ready", "Reply ready"
+    QUESTION_READY = "question_ready", "Question ready"
+    NEEDS_ANSWER = "needs_answer", "Needs your answer"
+
+
+_RESULT_REASONS: dict[str, AiHandoffReason] = {
+    "suggested": AiHandoffReason.REPLY_READY,
+    "escalated_with_best": AiHandoffReason.REPLY_READY,
+    "suggested_clarification": AiHandoffReason.QUESTION_READY,
+    "escalated_with_findings": AiHandoffReason.NEEDS_ANSWER,
+    "escalated_no_reply": AiHandoffReason.NEEDS_ANSWER,
+    "blocked_unsafe_reply": AiHandoffReason.NEEDS_ANSWER,
+}
+
+HANDOFF_STATUSES = (Status.NEW, Status.OPEN)
+NOTE_PREVIEW_MAX_CHARS = 300
+
+# A stored value that is not a timestamp must not reach the cast: one bad row would fail the whole query.
+_ISO_TIMESTAMP_PREFIX = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+
+
+def handoff_reason(ai_triage: Mapping[str, Any] | None) -> AiHandoffReason | None:
+    """What a finished AI run asks of a teammate, or None when it asks nothing."""
+    if not ai_triage or ai_triage.get("status") != "done":
+        return None
+    result = ai_triage.get("result")
+    if result == "persisted":
+        # Runs recorded before `published` existed have no key. Their reply may have reached the customer.
+        return AiHandoffReason.REPLY_READY if ai_triage.get("published") is False else None
+    return _RESULT_REASONS.get(str(result))
+
+
+def reason_q(reason: AiHandoffReason) -> Q:
+    """The SQL form of `handoff_reason(ai_triage) == reason`."""
+    results = [result for result, mapped in _RESULT_REASONS.items() if mapped == reason]
+    reason_filter = Q(ai_triage__result__in=results)
+    if reason == AiHandoffReason.REPLY_READY:
+        reason_filter |= Q(ai_triage__result="persisted", ai_triage__published=False)
+    return Q(ai_triage__status="done") & reason_filter
+
+
+def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | str] | None = None) -> QuerySet:
+    """Keep tickets where the AI run is finished and no teammate has acted since.
+
+    A handoff ends when a teammate replies publicly after the run, or the ticket leaves new/open.
+    """
+    wanted = [AiHandoffReason(reason) for reason in reasons] if reasons else list(AiHandoffReason)
+    reasons_filter = Q()
+    for reason in wanted:
+        reasons_filter |= reason_q(reason)
+
+    teammate_reply_since_run = Comment.objects.filter(
+        team_id=OuterRef("team_id"),
+        scope="conversations_ticket",
+        item_id=Cast(OuterRef("id"), output_field=CharField()),
+        created_by_id__isnull=False,
+        created_at__gt=OuterRef("ai_run_finished_at"),
+    ).filter(
+        public_ticket_message_context(),
+        ~Q(item_context__author_type="customer") | Q(item_context__author_type__isnull=True),
+    )
+
+    return (
+        queryset.filter(status__in=HANDOFF_STATUSES)
+        .filter(reasons_filter)
+        .annotate(
+            ai_run_finished_at=Case(
+                When(
+                    ai_triage__finished_at__regex=_ISO_TIMESTAMP_PREFIX,
+                    then=Cast(KeyTextTransform("finished_at", "ai_triage"), output_field=DateTimeField()),
+                ),
+                default=None,
+                output_field=DateTimeField(),
+            )
+        )
+        .filter(~Exists(teammate_reply_since_run))
+    )
+
+
+def latest_ai_note_previews(*, team_id: int, ticket_ids: Iterable[str]) -> dict[str, str]:
+    """The text a teammate would send or read first from each ticket's latest AI note, keyed by ticket id."""
+    notes = ai_drafts(
+        Comment.objects.filter(team_id=team_id, scope="conversations_ticket", item_id__in=list(ticket_ids))
+    ).order_by("created_at", "id")
+    previews: dict[str, str] = {}
+    for note in notes:
+        text = (inserted_draft_text(note) or note.content or "").strip()
+        if text:
+            previews[str(note.item_id)] = text[:NOTE_PREVIEW_MAX_CHARS]
+    return previews
