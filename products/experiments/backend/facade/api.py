@@ -457,7 +457,7 @@ def get_experiment_definition(*, team_id: int, experiment_id: int) -> Experiment
         return None
     return ExperimentDefinition(
         variant_rollouts={
-            variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment.feature_flag.variants
+            variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment_variants(experiment)
         },
         primary_metric=(experiment.metrics or [None])[0],
     )

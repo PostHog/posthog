@@ -387,8 +387,8 @@ def _tracks_clicks(email: dict[str, Any]) -> bool:
     return config.get("sensitive") is not True
 
 
-def _refuse_holdout_sends(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
-    if any(_SENDS.match(action.get("type") or "") for action in _arm_actions(actions, edges, step, 1)):
+def _refuse_holdout_sends(arm_actions: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    if any(_SENDS.match(action.get("type") or "") for action in arm_actions):
         raise serializers.ValidationError(
             {"actions": f"The holdout arm of '{step['id']}' sends messages. A holdout sends nothing, so remove them."}
         )
@@ -399,7 +399,7 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
     for index, arm in enumerate(config["arms"]):
         arm_actions = _arm_actions(actions, edges, step, index)
         if arm.get("holdout"):
-            _refuse_holdout_sends(actions, edges, step)
+            _refuse_holdout_sends(arm_actions, step)
         if any(action.get("type") == "function_email" and not _tracks_clicks(action) for action in arm_actions):
             raise serializers.ValidationError(
                 {
@@ -433,7 +433,7 @@ def launch_ab_tests(
     # The worker routes a holdout like any challenger, so a step added to its arm after publishing would send.
     for step in actions:
         if step.get("type") == AB_TEST_ACTION_TYPE and (step.get("config") or {}).get("holdout"):
-            _refuse_holdout_sends(actions, edges, step)
+            _refuse_holdout_sends(_arm_actions(actions, edges, step, 1), step)
     drafts = [
         action
         for action in actions
