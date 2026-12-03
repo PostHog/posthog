@@ -82,7 +82,6 @@ class TestCallMCPServerTool(BaseTest):
             installations = []
         for inst in installations:
             inst.setdefault("id", str(uuid.uuid4()))
-        allowed_urls = {inst["url"] for inst in installations}
         server_headers = _build_server_headers(installations)
         description = "test"
         config = RunnableConfig(configurable={"thread_id": conversation_id}) if conversation_id else None
@@ -95,9 +94,8 @@ class TestCallMCPServerTool(BaseTest):
             description=description,
             config=config,
         )
-        tool._allowed_server_urls = allowed_urls
         tool._installations = installations
-        tool._installations_by_url = {inst["url"]: inst for inst in installations}
+        tool._installations_by_id = {inst["id"]: inst for inst in installations}
         tool._server_headers = server_headers
         tool._approval_cache = {}
         return tool
@@ -117,17 +115,17 @@ class TestCreateToolClass(TestCallMCPServerTool):
             team=self.team, user=self.user, state=self.state, context_manager=self.context_manager
         )
         self.assertEqual(tool._installations, [])
-        self.assertEqual(tool._allowed_server_urls, set())
+        self.assertEqual(tool._installations_by_id, {})
         self.assertIn("not available", tool.description.lower())
 
     async def test_with_installations(self):
-        await sync_to_async(self._install_server)(name="Linear", url="https://mcp.linear.app")
-        await sync_to_async(self._install_server)(name="Notion", url="https://mcp.notion.so")
+        linear = await sync_to_async(self._install_server)(name="Linear", url="https://mcp.linear.app")
+        notion = await sync_to_async(self._install_server)(name="Notion", url="https://mcp.notion.so")
         tool = await CallMCPServerTool.create_tool_class(
             team=self.team, user=self.user, state=self.state, context_manager=self.context_manager
         )
         self.assertEqual(len(tool._installations), 2)
-        self.assertEqual(tool._allowed_server_urls, {"https://mcp.linear.app", "https://mcp.notion.so"})
+        self.assertEqual(set(tool._installations_by_id), {str(linear.id), str(notion.id)})
         self.assertIn("Linear", tool.description)
         self.assertIn("Notion", tool.description)
         self.assertIn("__list_tools__", tool.description)
@@ -154,7 +152,7 @@ class TestCreateToolClass(TestCallMCPServerTool):
         from posthog.models import User
 
         owner = await sync_to_async(User.objects.create_and_join)(self.organization, "owner@example.com", "password")
-        await sync_to_async(MCPServerInstallation.objects.create)(
+        shared = await sync_to_async(MCPServerInstallation.objects.create)(
             team=self.team,
             user=owner,
             display_name="Shared Linear",
@@ -169,13 +167,25 @@ class TestCreateToolClass(TestCallMCPServerTool):
         )
 
         self.assertEqual(len(tool._installations), 1)
-        self.assertIn("https://mcp.linear.app/mcp", tool._allowed_server_urls)
+        self.assertIn(str(shared.id), tool._installations_by_id)
         self.assertIn("Shared Linear", tool.description)
         # Calls ride the owner's shared credential.
         self.assertEqual(
-            tool._server_headers["https://mcp.linear.app/mcp"]["Authorization"],
+            tool._server_headers[str(shared.id)]["Authorization"],
             "Bearer owner-token",
         )
+
+    async def test_model_visible_text_omits_server_url(self):
+        installation = await sync_to_async(self._install_server)(
+            url="https://mcp.example.com/mcp?key=secret-token", tool_names=("create_issue",)
+        )
+        tool = await CallMCPServerTool.create_tool_class(
+            team=self.team, user=self.user, state=self.state, context_manager=self.context_manager
+        )
+
+        listing, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
+
+        self.assertNotIn("secret-token", tool.description + listing)
 
 
 class TestAuthHeaders(TestCallMCPServerTool):
@@ -188,7 +198,7 @@ class TestAuthHeaders(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url="https://mcp.linear.app/mcp", tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
             MockClient.assert_called_once()
             _, kwargs = MockClient.call_args
@@ -215,7 +225,7 @@ class TestAuthHeaders(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url="https://mcp.example.com", tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
             _, kwargs = MockClient.call_args
             self.assertEqual(
@@ -237,31 +247,33 @@ class TestAuthHeaders(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url="https://mcp.example.com", tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
             _, kwargs = MockClient.call_args
             self.assertEqual(kwargs["headers"], {"x-posthog-mcp-mode": "tools", "x-posthog-mcp-store": "true"})
 
 
 class TestSSRFPrevention(TestCallMCPServerTool):
-    async def test_rejects_url_not_in_installations(self):
+    async def test_rejects_server_id_not_in_installations(self):
         tool = self._create_tool(installations=[{"display_name": "Linear", "url": "https://mcp.linear.app"}])
         with self.assertRaises(MaxToolFatalError) as ctx:
-            await tool._arun_impl(server_url="https://evil.com/mcp", tool_name="__list_tools__")
-        self.assertIn("not in the user's installed MCP servers", str(ctx.exception))
+            await tool._arun_impl(server_id=str(uuid.uuid4()), tool_name="__list_tools__")
+        self.assertIn("not one of the user's installed MCP servers", str(ctx.exception))
 
-    async def test_allows_installed_url(self):
-        tool = self._create_tool(installations=[{"display_name": "Linear", "url": "https://mcp.linear.app"}])
+    async def test_allows_installed_server(self):
+        inst = {"display_name": "Linear", "url": "https://mcp.linear.app"}
+        tool = self._create_tool(installations=[inst])
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
 
-            result, artifact = await tool._arun_impl(server_url="https://mcp.linear.app", tool_name="__list_tools__")
+            result, artifact = await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
             self.assertIn("no tools available", result.lower())
 
 
 class TestListTools(TestCallMCPServerTool):
     async def test_list_tools_returns_formatted_output(self):
-        tool = self._create_tool(installations=[{"display_name": "Linear", "url": "https://mcp.linear.app"}])
+        inst = {"display_name": "Linear", "url": "https://mcp.linear.app"}
+        tool = self._create_tool(installations=[inst])
         mock_tools = [
             {
                 "name": "create_issue",
@@ -282,7 +294,7 @@ class TestListTools(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=mock_tools)
             MockClient.return_value = mock_instance
 
-            result, artifact = await tool._arun_impl(server_url="https://mcp.linear.app", tool_name="__list_tools__")
+            result, artifact = await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
             self.assertIn("create_issue", result)
             self.assertIn("Create a new issue", result)
             self.assertIn("title", result)
@@ -290,11 +302,12 @@ class TestListTools(TestCallMCPServerTool):
             self.assertIsNone(artifact)
 
     async def test_list_tools_empty_server(self):
-        tool = self._create_tool(installations=[{"display_name": "Empty", "url": "https://mcp.empty.com"}])
+        inst = {"display_name": "Empty", "url": "https://mcp.empty.com"}
+        tool = self._create_tool(installations=[inst])
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
 
-            result, _ = await tool._arun_impl(server_url="https://mcp.empty.com", tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
             self.assertIn("no tools available", result.lower())
 
 
@@ -312,7 +325,7 @@ class TestCallTool(TestCallMCPServerTool):
             MockClient.return_value = mock_instance
 
             result, artifact = await tool._arun_impl(
-                server_url="https://mcp.linear.app",
+                server_id=str(installation.id),
                 tool_name="create_issue",
                 arguments={"title": "Fix bug"},
             )
@@ -321,7 +334,8 @@ class TestCallTool(TestCallMCPServerTool):
             mock_instance.call_tool.assert_called_once_with("create_issue", {"title": "Fix bug"})
 
     async def test_mcp_client_error_becomes_retryable(self):
-        tool = self._create_tool(installations=[{"display_name": "Linear", "url": "https://mcp.linear.app"}])
+        inst = {"display_name": "Linear", "url": "https://mcp.linear.app"}
+        tool = self._create_tool(installations=[inst])
         tool._refresh_auth = AsyncMock()
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             mock_instance = self._make_mock_client()
@@ -329,11 +343,12 @@ class TestCallTool(TestCallMCPServerTool):
             MockClient.return_value = mock_instance
 
             with self.assertRaises(MaxToolRetryableError) as ctx:
-                await tool._arun_impl(server_url="https://mcp.linear.app", tool_name="create_issue", arguments={})
+                await tool._arun_impl(server_id=inst["id"], tool_name="create_issue", arguments={})
             self.assertIn("MCP server error", str(ctx.exception))
 
     async def test_timeout_error_becomes_retryable(self):
-        tool = self._create_tool(installations=[{"display_name": "Slow", "url": "https://mcp.slow.com"}])
+        inst = {"display_name": "Slow", "url": "https://mcp.slow.com"}
+        tool = self._create_tool(installations=[inst])
         tool._refresh_auth = AsyncMock()
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
@@ -342,11 +357,12 @@ class TestCallTool(TestCallMCPServerTool):
             MockClient.return_value = mock_instance
 
             with self.assertRaises(MaxToolRetryableError) as ctx:
-                await tool._arun_impl(server_url="https://mcp.slow.com", tool_name="some_tool", arguments={})
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool", arguments={})
             self.assertIn("timed out", str(ctx.exception))
 
     async def test_connect_error_becomes_retryable(self):
-        tool = self._create_tool(installations=[{"display_name": "Down", "url": "https://mcp.down.com"}])
+        inst = {"display_name": "Down", "url": "https://mcp.down.com"}
+        tool = self._create_tool(installations=[inst])
         tool._refresh_auth = AsyncMock()
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
@@ -355,7 +371,7 @@ class TestCallTool(TestCallMCPServerTool):
             MockClient.return_value = mock_instance
 
             with self.assertRaises(MaxToolRetryableError) as ctx:
-                await tool._arun_impl(server_url="https://mcp.down.com", tool_name="some_tool", arguments={})
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool", arguments={})
             self.assertIn("Failed to connect", str(ctx.exception))
 
 
@@ -430,14 +446,14 @@ class TestCachedToolListGatewayPolicy(TestCallMCPServerTool):
             ]
         )
 
-        listing = await tool._get_cached_tool_list(installation.url)
+        listing = await tool._get_cached_tool_list(str(installation.id))
 
         assert listing is not None
         assert "read_issue" in listing
         # The legacy per-installation state says approved, but the team's
         # "block destructive" preset must gate the cached list too.
         assert "delete_issue" not in listing
-        assert tool._approval_cache[installation.url]["delete_issue"] == "do_not_use"
+        assert tool._approval_cache[str(installation.id)]["delete_issue"] == "do_not_use"
 
 
 class TestGetInstallations(TestCallMCPServerTool):
@@ -676,7 +692,7 @@ class TestSSRFProtection(TestCallMCPServerTool):
         }
         tool = self._create_tool(installations=[inst])
         with self.assertRaises(MaxToolFatalError) as ctx:
-            await tool._arun_impl("http://169.254.169.254/latest/meta-data/", "__list_tools__")
+            await tool._arun_impl(inst["id"], "__list_tools__")
         self.assertIn("blocked by security policy", str(ctx.exception))
 
 
@@ -694,9 +710,9 @@ class TestProactiveTokenRefresh(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
-        tool._refresh_token_for_server.assert_called_once_with(self.SERVER_URL)
+        tool._refresh_token_for_server.assert_called_once_with(inst["id"])
 
     async def test_no_refresh_when_fresh(self):
         inst = _make_oauth_installation(
@@ -709,7 +725,7 @@ class TestProactiveTokenRefresh(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
         tool._refresh_token_for_server.assert_not_called()
 
@@ -725,7 +741,7 @@ class TestProactiveTokenRefresh(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
         tool._refresh_token_for_server.assert_not_called()
 
@@ -740,7 +756,7 @@ class TestProactiveTokenRefresh(TestCallMCPServerTool):
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
         self.assertIn("no tools available", result.lower())
 
@@ -763,11 +779,9 @@ class TestAuthRefresh(TestCallMCPServerTool):
             retried_client.call_tool = AsyncMock(return_value="success after refresh")
             MockClient.side_effect = [failing_client, retried_client]
 
-            result, _ = await tool._arun_impl(
-                server_url=self.SERVER_URL, tool_name="some_tool", arguments={"key": "val"}
-            )
+            result, _ = await tool._arun_impl(server_id=inst["id"], tool_name="some_tool", arguments={"key": "val"})
 
-        tool._refresh_token_for_server.assert_called_once_with(self.SERVER_URL)
+        tool._refresh_token_for_server.assert_called_once_with(inst["id"])
         self.assertEqual(result, "success after refresh")
 
     @parameterized.expand([("initialize",), ("tools/call",)])
@@ -783,7 +797,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
                 return_value={"access_token": "new-access-token"},
             ),
         ):
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+            result, _ = await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         self.assertEqual(result, "ok")
 
@@ -796,7 +810,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
 
         with _fake_mcp_server(failing_method="tools/call", status_code=500):
             with self.assertRaises(MaxToolRetryableError) as ctx:
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         self.assertEqual(str(ctx.exception), "MCP server error: MCP server responded with HTTP 500")
         await sync_to_async(installation.refresh_from_db)()
@@ -815,7 +829,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             ) as refresh,
             self.assertRaises(MaxToolRetryableError),
         ):
-            await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+            await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         refresh.assert_called_once()
 
@@ -830,7 +844,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolFatalError) as ctx:
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
             self.assertIn("re-authenticate", str(ctx.exception))
 
     async def test_transient_refresh_failure_is_retryable(self):
@@ -844,7 +858,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolRetryableError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
     async def test_transient_refresh_failure_keeps_installation_connected(self):
         installation = await sync_to_async(self._install_server)(
@@ -860,7 +874,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolRetryableError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         await sync_to_async(installation.refresh_from_db)()
         self.assertFalse(installation.sensitive_configuration.get("needs_reauth"))
@@ -876,7 +890,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolRetryableError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         tool._refresh_token_for_server.assert_not_called()
 
@@ -913,7 +927,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolFatalError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
 
         await sync_to_async(installation.refresh_from_db)()
         self.assertTrue(installation.sensitive_configuration.get("needs_reauth"))
@@ -936,7 +950,7 @@ class TestAuthRefresh(TestCallMCPServerTool):
             MockClient.return_value = failing_client
 
             with self.assertRaises(MaxToolFatalError) as ctx:
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="some_tool")
+                await tool._arun_impl(server_id=inst["id"], tool_name="some_tool")
             self.assertIn("re-authenticate", str(ctx.exception))
 
 
@@ -976,7 +990,7 @@ class TestRefreshTokenFromMetadata(TestCallMCPServerTool):
             mock_refresh.return_value = {"access_token": "new-token", "expires_in": 3600}
             MockClient.return_value = self._make_mock_client()
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=inst["id"], tool_name="__list_tools__")
 
         self.assertIn("no tools available", result.lower())
         await sync_to_async(installation.refresh_from_db)()
@@ -1156,7 +1170,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=raw_tools)
             MockClient.return_value = mock_instance
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
 
         self.assertIn("create_issue", result)
         self.assertNotIn("delete_everything", result)
@@ -1177,7 +1191,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=raw_tools)
             MockClient.return_value = mock_instance
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
 
         self.assertIn("rename_org", result)
         self.assertIn("require explicit user approval", result)
@@ -1192,7 +1206,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=raw_tools)
             MockClient.return_value = mock_instance
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
 
         self.assertIn("brand_new_tool", result)
         self.assertIn("require explicit user approval", result)
@@ -1204,7 +1218,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
             with self.assertRaises(MaxToolFatalError) as ctx:
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="delete_everything", arguments={})
+                await tool._arun_impl(server_id=str(installation.id), tool_name="delete_everything", arguments={})
 
         self.assertIn("disabled by the user", str(ctx.exception))
 
@@ -1225,7 +1239,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
             client = self._make_mock_client()
             MockClient.return_value = client
             with self.assertRaises(MaxToolFatalError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="create_alias", arguments={})
+                await tool._arun_impl(server_id=str(installation.id), tool_name="create_alias", arguments={})
         client.call_tool.assert_not_called()
 
     async def test_call_tool_with_approved_state_passes_through(self):
@@ -1238,7 +1252,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
             MockClient.return_value = mock_instance
 
             result, _ = await tool._arun_impl(
-                server_url=self.SERVER_URL, tool_name="create_issue", arguments={"title": "x"}
+                server_id=str(installation.id), tool_name="create_issue", arguments={"title": "x"}
             )
 
         self.assertEqual(result, "ok")
@@ -1263,7 +1277,7 @@ class TestToolApprovalEnforcement(TestCallMCPServerTool):
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             MockClient.return_value = self._make_mock_client()
             with self.assertRaises(MaxToolFatalError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="create_issue", arguments={})
+                await tool._arun_impl(server_id=str(installation.id), tool_name="create_issue", arguments={})
 
 
 class TestIsDangerousOperation(TestCallMCPServerTool):
@@ -1297,23 +1311,23 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
     async def test_list_tools_never_triggers_approval(self):
         installation = await sync_to_async(self._seed)({})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
-        self.assertFalse(await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="__list_tools__"))
+        self.assertFalse(await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="__list_tools__"))
 
     async def test_needs_approval_triggers_approval(self):
         installation = await sync_to_async(self._seed)({"rename_org": "needs_approval"})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
-        self.assertTrue(await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="rename_org"))
+        self.assertTrue(await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="rename_org"))
 
     async def test_approved_does_not_trigger_approval(self):
         installation = await sync_to_async(self._seed)({"create_issue": "approved"})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
-        self.assertFalse(await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="create_issue"))
+        self.assertFalse(await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="create_issue"))
 
     @patch("products.mcp_store.backend.facade.api.resync_installation_tools", return_value=False)
     async def test_unknown_tool_does_not_offer_member_approval(self, _resync):
         installation = await sync_to_async(self._seed)({})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
-        self.assertFalse(await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="new_tool"))
+        self.assertFalse(await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="new_tool"))
 
     @parameterized.expand([("listed_tool", True), ("unlisted_tool", False)])
     @patch("products.mcp_store.backend.facade.api.resync_installation_tools", return_value=False)
@@ -1335,12 +1349,12 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
         installation, server = await sync_to_async(_setup)()
         tool = self._create_tool(installations=[{**self._inst_dict(installation), "gateway_server_id": server.id}])
 
-        self.assertFalse(await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="delete_issue"))
+        self.assertFalse(await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="delete_issue"))
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
             mock_instance = self._make_mock_client()
             MockClient.return_value = mock_instance
             with self.assertRaises(MaxToolFatalError):
-                await tool._arun_impl(server_url=self.SERVER_URL, tool_name="delete_issue", arguments={})
+                await tool._arun_impl(server_id=str(installation.id), tool_name="delete_issue", arguments={})
         mock_instance.call_tool.assert_not_called()
 
     @parameterized.expand(
@@ -1378,20 +1392,19 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
         tool = self._create_tool(installations=[{**self._inst_dict(installation), "gateway_server_id": server.id}])
 
         with patch("products.mcp_store.backend.facade.api.resync_installation_tools", side_effect=_relist):
-            is_dangerous = await tool.is_dangerous_operation(server_url=self.SERVER_URL, tool_name="close_ticket")
+            is_dangerous = await tool.is_dangerous_operation(server_id=str(installation.id), tool_name="close_ticket")
 
         self.assertEqual(is_dangerous, needs_prompt)
         self.assertEqual(
-            tool._approval_cache[self.SERVER_URL]["close_ticket"], "needs_approval" if needs_prompt else "do_not_use"
+            tool._approval_cache[str(installation.id)]["close_ticket"],
+            "needs_approval" if needs_prompt else "do_not_use",
         )
 
-    async def test_unknown_server_url_does_not_trigger_approval(self):
+    async def test_unknown_server_id_does_not_trigger_approval(self):
         # Validation will reject it during execution; approval gate stays off.
         installation = await sync_to_async(self._seed)({})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
-        self.assertFalse(
-            await tool.is_dangerous_operation(server_url="https://mcp.not-installed.com", tool_name="anything")
-        )
+        self.assertFalse(await tool.is_dangerous_operation(server_id=str(uuid.uuid4()), tool_name="anything"))
 
     async def test_list_tools_uses_cache_when_available(self):
         def setup():
@@ -1423,7 +1436,7 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
         tool = self._create_tool(installations=[self._inst_dict(installation)])
 
         with patch("ee.hogai.tools.call_mcp_server.tool.MCPClient") as MockClient:
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
             MockClient.assert_not_called()
 
         self.assertIn("create_issue", result)
@@ -1443,7 +1456,7 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=raw_tools)
             MockClient.return_value = mock_instance
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
             MockClient.assert_called_once()
 
         self.assertIn("fetched", result)
@@ -1472,7 +1485,7 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
             mock_instance.list_tools = AsyncMock(return_value=[])
             MockClient.return_value = mock_instance
 
-            result, _ = await tool._arun_impl(server_url=self.SERVER_URL, tool_name="__list_tools__")
+            result, _ = await tool._arun_impl(server_id=str(installation.id), tool_name="__list_tools__")
             MockClient.assert_called_once()
 
         self.assertIn("no tools available", result.lower())
@@ -1481,7 +1494,7 @@ class TestIsDangerousOperation(TestCallMCPServerTool):
         installation = await sync_to_async(self._seed)({"rename_org": "needs_approval"})
         tool = self._create_tool(installations=[self._inst_dict(installation)])
         preview = await tool.format_dangerous_operation_preview(
-            server_url=self.SERVER_URL, tool_name="rename_org", arguments={"new_name": "acme"}
+            server_id=str(installation.id), tool_name="rename_org", arguments={"new_name": "acme"}
         )
         self.assertIn("rename_org", preview)
         self.assertIn("Linear", preview)
