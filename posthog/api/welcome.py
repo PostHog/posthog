@@ -540,7 +540,10 @@ def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list
     for entry in entries:
         entry = dict(entry)
         dashboard_ref = entry.pop(_DASHBOARD_KEY, None)
-        if dashboard_ref is not None and tuple(dashboard_ref) not in viewable_refs:
+        # A dashboard entry cached without its reference can't be checked, so it is left out.
+        if entry.get("type", "").startswith("Dashboard.") and (
+            dashboard_ref is None or tuple(dashboard_ref) not in viewable_refs
+        ):
             continue
         viewable.append(entry)
     return viewable

@@ -1,4 +1,5 @@
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -304,6 +305,29 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.client.force_login(member)
         member_view = self.client.get("/api/organizations/@current/welcome/current/").json()
         self.assertEqual(member_view["popular_dashboards"], [])
+
+    def test_recent_activity_drops_a_cached_dashboard_entry_without_its_reference(self):
+        with patch(
+            "posthog.api.welcome._get_recent_activity",
+            return_value=[
+                {
+                    "type": "Dashboard.updated",
+                    "actor_name": "A",
+                    "entity_name": "Old",
+                    "entity_url": None,
+                    "timestamp": "2026-12-01T00:00:00+00:00",
+                },
+                {
+                    "type": "Insight.updated",
+                    "actor_name": "A",
+                    "entity_name": "Kept",
+                    "entity_url": None,
+                    "timestamp": "2026-12-01T00:00:00+00:00",
+                },
+            ],
+        ):
+            response = self.client.get("/api/organizations/@current/welcome/current/")
+        self.assertEqual([a["entity_name"] for a in response.json()["recent_activity"]], ["Kept"])
 
     def test_products_in_use_from_ingested_events(self):
         self.team.ingested_event = True
