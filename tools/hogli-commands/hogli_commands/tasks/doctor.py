@@ -783,7 +783,7 @@ def _fixes(results: list[CheckResult]) -> list[str]:
 
 
 def _print(results: list[CheckResult]) -> None:
-    _shared.echo(click.style("Local Tasks on Modal", bold=True))
+    _shared.echo(click.style("Tasks", bold=True))
     width = max(len(result.name) for result in results)
     for result in results:
         mark, color = STYLES[result.status]
