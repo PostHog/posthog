@@ -413,7 +413,7 @@ tools:
             `citation_rate` and `mention_rate` (shares of answered checks, 0-1), `prompts` that ran and `prompts_cited`
             (prompts minus prompts_cited is how many prompts were never cited), and `avg_position` (mean rank of the
             first target URL over cited answers; lower is better). `engines` splits the current window per answer
-            engine: Claude (`claude-web-search`), ChatGPT/OpenAI (`openai-web-search`) and Exa (`exa-answer`). `topics`
+            engine: Claude (`claude-web-search`) and ChatGPT/OpenAI (`openai-web-search`). `topics`
             splits it per prompt topic with the same counts, rates and the number of active prompts, so you can rank
             topics by citation or mention rate. `engine_topics` crosses the two: one row per engine and topic with
             `answers` (answered checks), `mentioned` and `mention_rate`; a pair with no answer has no row, so read a
