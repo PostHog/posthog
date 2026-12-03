@@ -18,6 +18,7 @@ UNREADABLE = "unreadable"
 PLAINTEXT = "plaintext"
 EMPTY = "empty"
 NOTHING_TO_REWRAP = (PRIMARY, UNREADABLE, PLAINTEXT, EMPTY)
+MAX_BATCH_SIZE = 10_000
 
 
 class _Column(NamedTuple):
@@ -46,8 +47,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not settings.ENCRYPTION_SALT_KEYS:
             raise CommandError("ENCRYPTION_SALT_KEYS is empty")
-        if options["batch_size"] < 1:
-            raise CommandError("--batch-size must be at least 1")
+        if not 1 <= options["batch_size"] <= MAX_BATCH_SIZE:
+            raise CommandError(f"--batch-size must be between 1 and {MAX_BATCH_SIZE}")
         live_run = options["live_run"]
         if live_run and settings.ENCRYPTION_SALT_KEYS[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY:
             raise CommandError(
@@ -153,13 +154,22 @@ class Command(BaseCommand):
         # A raw cursor hands jsonb back as a JSON string.
         return json.loads(raw) if is_json and isinstance(raw, str) else raw
 
-    def _open(self, token: str) -> tuple[int, str] | None:
+    def _open(self, token: str) -> tuple[int, bytes] | None:
         for index, fernet in enumerate(self.fernets):
             try:
-                return index, fernet.decrypt(token.encode("utf-8")).decode("utf-8")
+                return index, fernet.decrypt(token.encode("utf-8"))
             except InvalidToken:
                 continue
         return None
+
+    @staticmethod
+    def _inner_token(plaintext: bytes) -> str | None:
+        # The plaintext can be any bytes a user saved, so only a UTF-8 token counts as another layer.
+        try:
+            text = plaintext.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        return text if _looks_like_fernet_token(text) else None
 
     def _leaf_bucket(self, leaf: str) -> str:
         if leaf in _EMPTY_MARKERS:
@@ -171,7 +181,8 @@ class Command(BaseCommand):
         opened = self._open(leaf)
         while opened is not None:
             oldest = max(oldest or 0, opened[0])
-            opened = self._open(opened[1]) if _looks_like_fernet_token(opened[1]) else None
+            inner = self._inner_token(opened[1])
+            opened = self._open(inner) if inner else None
         if oldest is None:
             return UNREADABLE
         if oldest == 0:
@@ -200,9 +211,10 @@ class Command(BaseCommand):
         if opened is None:
             return token
         plaintext = opened[1]
-        if _looks_like_fernet_token(plaintext):
-            plaintext = self._rewrap_token(plaintext)
-        return self.fernets[0].encrypt(plaintext.encode("utf-8")).decode("utf-8")
+        inner = self._inner_token(plaintext)
+        if inner:
+            plaintext = self._rewrap_token(inner).encode("utf-8")
+        return self.fernets[0].encrypt(plaintext).decode("utf-8")
 
     def _format(self, counts: Counter) -> str:
         return " ".join(

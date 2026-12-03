@@ -73,10 +73,19 @@ class TestReencryptEncryptedFields(BaseTest):
 
     def test_live_run_moves_old_key_rows_to_the_primary_key(self):
         integration_pk = self._integration(
-            {"access_token": _token(OLD_KEY, "a"), "nested": {"refresh_token": _token(OLD_KEY, "r")}}
+            {
+                "access_token": _token(OLD_KEY, "a"),
+                "nested": {"refresh_token": _token(OLD_KEY, "r")},
+                "scopes": ["read", ""],
+            }
         )
         # A value saved again after a failed decrypt: the outer layer is on the primary key, the inner one is not.
-        layered_pk = self._integration({"access_token": _token(PRIMARY_KEY, _token(OLD_KEY, "l"))})
+        layered_pk = self._integration(
+            {
+                "access_token": _token(PRIMARY_KEY, _token(OLD_KEY, "l")),
+                "binary": _fernet(OLD_KEY).encrypt(_fernet(OLD_KEY).encrypt(b"\xff")).decode("utf-8"),
+            }
+        )
         credential = DataWarehouseCredential.objects.create(team=self.team, access_key="x", access_secret="y")
         self._set_raw(DataWarehouseCredential, "access_key", credential.pk, _token(OLD_KEY, "k"))
 
@@ -86,8 +95,11 @@ class TestReencryptEncryptedFields(BaseTest):
         raw = self._get_raw(Integration, "sensitive_config", integration_pk)
         assert _open(PRIMARY_KEY, raw["access_token"]) == "a"
         assert _open(PRIMARY_KEY, raw["nested"]["refresh_token"]) == "r"
-        layered = self._get_raw(Integration, "sensitive_config", layered_pk)["access_token"]
-        assert _open(PRIMARY_KEY, _open(PRIMARY_KEY, layered)) == "l"
+        assert raw["scopes"] == ["read", ""]
+        layered = self._get_raw(Integration, "sensitive_config", layered_pk)
+        assert _open(PRIMARY_KEY, _open(PRIMARY_KEY, layered["access_token"])) == "l"
+        primary = _fernet(PRIMARY_KEY)
+        assert primary.decrypt(primary.decrypt(layered["binary"].encode("utf-8"))) == b"\xff"
         assert _open(PRIMARY_KEY, self._get_raw(DataWarehouseCredential, "access_key", credential.pk)) == "k"
         assert "before: primary=0 key1=2" in output
         assert "after: primary=2 key1=0" in output
@@ -114,11 +126,35 @@ class TestReencryptEncryptedFields(BaseTest):
 
     @parameterized.expand(
         [
-            ("batch_size_that_scans_nothing", [PRIMARY_KEY, OLD_KEY], ["--batch-size", "0"], "--batch-size"),
-            ("public_default_key_as_primary", [DEFAULT_ENCRYPTION_SALT_KEY, OLD_KEY], ["--live-run"], "public default"),
+            ("batch_size_that_scans_nothing", [PRIMARY_KEY, OLD_KEY], ["--batch-size", "0"], "--batch-size", False),
+            (
+                "batch_size_too_large_for_memory",
+                [PRIMARY_KEY, OLD_KEY],
+                ["--batch-size", "10001"],
+                "--batch-size",
+                False,
+            ),
+            (
+                "public_default_key_as_primary",
+                [DEFAULT_ENCRYPTION_SALT_KEY, OLD_KEY],
+                ["--live-run"],
+                "public default",
+                False,
+            ),
+            (
+                "field_whose_table_is_missing",
+                [PRIMARY_KEY, OLD_KEY],
+                ["--field", "warehouse_sources.DataWarehouseCredential.access_key"],
+                "1 field(s) failed: warehouse_sources.DataWarehouseCredential.access_key",
+                True,
+            ),
         ]
     )
-    def test_refuses_a_run_that_would_mislead_or_downgrade(self, _name, keys, args, message):
+    def test_refuses_a_run_that_would_mislead_or_downgrade(self, _name, keys, args, message, hide_table):
+        if hide_table:
+            connection, table, _, _ = self._column(DataWarehouseCredential, "access_key")
+            with connection.cursor() as cursor:
+                cursor.execute(f"ALTER TABLE {table} RENAME TO hidden_for_test")
         with override_settings(ENCRYPTION_SALT_KEYS=keys):
             with self.assertRaisesMessage(CommandError, message):
                 self._run(*args)
