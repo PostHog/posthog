@@ -16,10 +16,8 @@ const jestOnlyDefaultHandlers = mocksToHandlers({
     get: {
         // teamLogic and projectLogic reload the tab project by id, and the paginated floor is not a project.
         '/api/projects/:team_id/': MOCK_DEFAULT_TEAM,
-        '/api/projects/:team_id/product_tours/': EMPTY_PAGINATED_RESPONSE,
         '/api/projects/:team_id/integrations/': EMPTY_PAGINATED_RESPONSE,
         '/api/environments/:team_id/llm_analytics/evaluation_config/': { active_provider_key: null },
-        '/api/environments/:team_id/taggers/': EMPTY_PAGINATED_RESPONSE,
         '/api/projects/:team_id/event_definitions/primary_properties/': { primary_properties: {} },
         '/api/environments/:team_id/default_release_conditions/': { default_groups: [], enabled: false },
         // The unhandled-request floor (a paginated `{ results: [] }`) is the wrong shape here and

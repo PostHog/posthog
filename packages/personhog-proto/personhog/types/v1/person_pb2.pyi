@@ -68,6 +68,7 @@ class DistinctIdWriteAction(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     DISTINCT_ID_WRITE_ACTION_UNSPECIFIED: _ClassVar[DistinctIdWriteAction]
     DISTINCT_ID_WRITE_ACTION_INSERT: _ClassVar[DistinctIdWriteAction]
     DISTINCT_ID_WRITE_ACTION_RAISE: _ClassVar[DistinctIdWriteAction]
+    DISTINCT_ID_WRITE_ACTION_TOMBSTONE: _ClassVar[DistinctIdWriteAction]
 
 class DistinctIdWriteOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -104,6 +105,7 @@ RESTORE_OUTCOME_NO_DISTINCT_ID: RestoreOutcome
 DISTINCT_ID_WRITE_ACTION_UNSPECIFIED: DistinctIdWriteAction
 DISTINCT_ID_WRITE_ACTION_INSERT: DistinctIdWriteAction
 DISTINCT_ID_WRITE_ACTION_RAISE: DistinctIdWriteAction
+DISTINCT_ID_WRITE_ACTION_TOMBSTONE: DistinctIdWriteAction
 DISTINCT_ID_WRITE_OUTCOME_UNSPECIFIED: DistinctIdWriteOutcome
 DISTINCT_ID_WRITE_OUTCOME_APPLIED: DistinctIdWriteOutcome
 DISTINCT_ID_WRITE_OUTCOME_UNCHANGED: DistinctIdWriteOutcome
@@ -116,8 +118,6 @@ class Person(_message.Message):
         "uuid",
         "team_id",
         "properties",
-        "properties_last_updated_at",
-        "properties_last_operation",
         "created_at",
         "version",
         "is_identified",
@@ -129,8 +129,6 @@ class Person(_message.Message):
     UUID_FIELD_NUMBER: _ClassVar[int]
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_OPERATION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
     IS_IDENTIFIED_FIELD_NUMBER: _ClassVar[int]
@@ -141,8 +139,6 @@ class Person(_message.Message):
     uuid: str
     team_id: int
     properties: bytes
-    properties_last_updated_at: bytes
-    properties_last_operation: bytes
     created_at: int
     version: int
     is_identified: bool
@@ -155,8 +151,6 @@ class Person(_message.Message):
         uuid: _Optional[str] = ...,
         team_id: _Optional[int] = ...,
         properties: _Optional[bytes] = ...,
-        properties_last_updated_at: _Optional[bytes] = ...,
-        properties_last_operation: _Optional[bytes] = ...,
         created_at: _Optional[int] = ...,
         version: _Optional[int] = ...,
         is_identified: bool = ...,
@@ -453,6 +447,26 @@ class UpdatePersonPropertiesResponse(_message.Message):
     updated: bool
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ..., updated: bool = ...) -> None: ...
 
+class RaisePersonVersionRequest(_message.Message):
+    __slots__ = ("team_id", "person_id", "min_version")
+    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
+    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
+    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
+    team_id: int
+    person_id: int
+    min_version: int
+    def __init__(
+        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
+    ) -> None: ...
+
+class RaisePersonVersionResponse(_message.Message):
+    __slots__ = ("person", "raised")
+    PERSON_FIELD_NUMBER: _ClassVar[int]
+    RAISED_FIELD_NUMBER: _ClassVar[int]
+    person: Person
+    raised: bool
+    def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ..., raised: bool = ...) -> None: ...
+
 class DeletePersonsRequest(_message.Message):
     __slots__ = ("team_id", "person_uuids", "mode")
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
@@ -723,24 +737,6 @@ class SetPersonDistinctIdVersionFloorResponse(_message.Message):
     person: Person
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ...) -> None: ...
 
-class SetPersonVersionFloorRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "min_version")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
-    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_id: int
-    min_version: int
-    def __init__(
-        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
-    ) -> None: ...
-
-class SetPersonVersionFloorResponse(_message.Message):
-    __slots__ = ("updated",)
-    UPDATED_FIELD_NUMBER: _ClassVar[int]
-    updated: bool
-    def __init__(self, updated: bool = ...) -> None: ...
-
 class PersonVersionFloor(_message.Message):
     __slots__ = ("person_uuid", "min_version")
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
@@ -847,7 +843,16 @@ class FencedPersonSeal(_message.Message):
     ) -> None: ...
 
 class ReleaseFenceRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "person_uuid", "op_id", "outcome", "sealed_version", "created_at")
+    __slots__ = (
+        "team_id",
+        "person_id",
+        "person_uuid",
+        "op_id",
+        "outcome",
+        "sealed_version",
+        "created_at",
+        "tombstone_version",
+    )
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
@@ -855,6 +860,7 @@ class ReleaseFenceRequest(_message.Message):
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
     SEALED_VERSION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    TOMBSTONE_VERSION_FIELD_NUMBER: _ClassVar[int]
     team_id: int
     person_id: int
     person_uuid: str
@@ -862,6 +868,7 @@ class ReleaseFenceRequest(_message.Message):
     outcome: ReleaseOutcome
     sealed_version: int
     created_at: int
+    tombstone_version: int
     def __init__(
         self,
         team_id: _Optional[int] = ...,
@@ -871,6 +878,7 @@ class ReleaseFenceRequest(_message.Message):
         outcome: _Optional[_Union[ReleaseOutcome, str]] = ...,
         sealed_version: _Optional[int] = ...,
         created_at: _Optional[int] = ...,
+        tombstone_version: _Optional[int] = ...,
     ) -> None: ...
 
 class ReleaseFenceResponse(_message.Message):
@@ -896,21 +904,24 @@ class ReleaseFencesRequest(_message.Message):
     ) -> None: ...
 
 class ReleaseFenceItem(_message.Message):
-    __slots__ = ("person_id", "person_uuid", "sealed_version", "created_at")
+    __slots__ = ("person_id", "person_uuid", "sealed_version", "created_at", "tombstone_version")
     PERSON_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
     SEALED_VERSION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    TOMBSTONE_VERSION_FIELD_NUMBER: _ClassVar[int]
     person_id: int
     person_uuid: str
     sealed_version: int
     created_at: int
+    tombstone_version: int
     def __init__(
         self,
         person_id: _Optional[int] = ...,
         person_uuid: _Optional[str] = ...,
         sealed_version: _Optional[int] = ...,
         created_at: _Optional[int] = ...,
+        tombstone_version: _Optional[int] = ...,
     ) -> None: ...
 
 class ReleaseFencesResponse(_message.Message):
@@ -999,6 +1010,35 @@ class GetDistinctIdRowsResponse(_message.Message):
     ROWS_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[DistinctIdRow]
     def __init__(self, rows: _Optional[_Iterable[_Union[DistinctIdRow, _Mapping]]] = ...) -> None: ...
+
+class ResolvePersonIdsRequest(_message.Message):
+    __slots__ = ("team_id", "distinct_ids", "read_options")
+    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
+    DISTINCT_IDS_FIELD_NUMBER: _ClassVar[int]
+    READ_OPTIONS_FIELD_NUMBER: _ClassVar[int]
+    team_id: int
+    distinct_ids: _containers.RepeatedScalarFieldContainer[str]
+    read_options: _common_pb2.ReadOptions
+    def __init__(
+        self,
+        team_id: _Optional[int] = ...,
+        distinct_ids: _Optional[_Iterable[str]] = ...,
+        read_options: _Optional[_Union[_common_pb2.ReadOptions, _Mapping]] = ...,
+    ) -> None: ...
+
+class ResolvedPersonId(_message.Message):
+    __slots__ = ("distinct_id", "person_id")
+    DISTINCT_ID_FIELD_NUMBER: _ClassVar[int]
+    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
+    distinct_id: str
+    person_id: int
+    def __init__(self, distinct_id: _Optional[str] = ..., person_id: _Optional[int] = ...) -> None: ...
+
+class ResolvePersonIdsResponse(_message.Message):
+    __slots__ = ("results",)
+    RESULTS_FIELD_NUMBER: _ClassVar[int]
+    results: _containers.RepeatedCompositeFieldContainer[ResolvedPersonId]
+    def __init__(self, results: _Optional[_Iterable[_Union[ResolvedPersonId, _Mapping]]] = ...) -> None: ...
 
 class PersonListEntry(_message.Message):
     __slots__ = ("id", "uuid", "version", "is_deleted", "has_live_distinct_ids", "created_at_ms")

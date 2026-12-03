@@ -20,7 +20,7 @@ They return the exact data the UI renders, sourced from ClickHouse `query_log_ar
 and the Postgres `PreaggregationJob` table.
 
 Backend: `posthog/api/debug_ch_queries.py` (`DebugCHQueries` viewset).
-Frontend types (authoritative response shapes): `frontend/src/scenes/instance/QueryPerformance/queryPerformanceLogic.ts`.
+Frontend types (authoritative response shapes): `products/experiments/frontend/scenes/queryPerformanceLogic.ts`.
 
 ## Environment
 
@@ -190,7 +190,7 @@ Check enablement in the UI, or in code via `TeamExperimentsConfig.experiment_pre
 - `experiment_precompute_skip_reason` — set on reads that **never attempted** precompute:
   `override_direct`, `team_disabled`, `min_runtime`, `activation_config`, `cohort_not_calculated`,
   `data_warehouse`, `group_aggregation`
-  (the `PrecomputeSkipReason` enum in `products/experiments/backend/hogql_queries/types.py`).
+  (the `PrecomputeSkipReason` enum in `products/experiments/backend/facade/enums.py`).
   **An empty skip reason on a `direct_scan` read means precompute was attempted but the data wasn't ready**
   (build failed or too slow) — that read paid for the build _and_ the full scan.
   This is the bucket to watch; it should stay near zero.
@@ -255,7 +255,13 @@ re-check the key's scopes before anything else.
 4. **Result-consistency questions** (precomputed vs direct results diverging) are out of scope here —
    these endpoints see performance and failures, not result values.
    That's the precompute result-consistency canary's territory:
-   its Prometheus health gauges and structured divergence logs in Loki (via the Grafana MCP).
+   Use `analyzing-experiment-precompute-canary` for its health gauges and structured divergence logs through the PostHog MCP.
+   Discover names with `posthog:metric-names-list`, then send existing PromQL as written in `posthog:query-metrics`'s `query.promql`.
+   Use `query.instant: true` for current values, or a range with `query.output: "summary"`. Share the returned `_posthogUrl`.
+   Query logs with `posthog:query-logs`, filtered by discovered `service.name`, severity, and an explicit time window.
+   US and EU have separate internal PostHog projects and instances. Use each region's connection and check `environment` where present.
+   **Fallback:** People on managed devices with an existing Grafana MCP connection can use it.
+   See `tools/infra-scripts/mcp/README.md` for its setup.
 5. In any writeup, cite `query_id`, `team_id`, and `experiment_id` so others can reproduce.
 
 ## Known limitations
@@ -271,5 +277,5 @@ re-check the key's scopes before anything else.
 
 This skill documents the `/experiments/staff` API surface.
 When adding a tab, endpoint, filter, or response field to the scene
-(`posthog/api/debug_ch_queries.py` + `frontend/src/scenes/experiments/staff/`),
+(`posthog/api/debug_ch_queries.py` + `products/experiments/frontend/scenes/ExperimentsStaffToolsScene.tsx`),
 update this file in the same PR.

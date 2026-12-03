@@ -1,3 +1,5 @@
+import { Suspense } from 'react'
+
 import * as chart from '@posthog/brand/hoggies/png/chart'
 import * as codeBubble from '@posthog/brand/hoggies/png/code-bubble'
 import * as cursor from '@posthog/brand/hoggies/png/cursor'
@@ -21,15 +23,19 @@ import * as transformer from '@posthog/brand/hoggies/png/transformer'
 import * as workflows from '@posthog/brand/hoggies/png/workflows'
 import * as xRay from '@posthog/brand/hoggies/png/x-ray'
 import { IconGithub } from '@posthog/icons'
+import { PostHogErrorBoundary } from '@posthog/react'
 
-import { Logomark } from 'lib/brand'
 import { pngHoggie } from 'lib/brand/hoggies'
 import { IconSlack } from 'lib/lemon-ui/icons'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { urls } from 'scenes/urls'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import type { ProductPushDisplay } from './navPanelAdShared'
+
+// The logo geometry is large, and only the PostHog Desktop card shows it. Load it when that card renders.
+const Logomark = lazyWithRetry(() => import('lib/brand').then(({ Logomark }) => ({ default: Logomark })))
 
 const HedgehogChart = pngHoggie(chart)
 const HedgehogCodeBubble = pngHoggie(codeBubble)
@@ -231,7 +237,14 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
         href: urls.settings('environment-integrations', 'integration-github'),
     },
     [ProductKey.POSTHOG_DESKTOP]: {
-        Icon: <Logomark size="xl" />,
+        Icon: (
+            // The logo is decorative: if its chunk fails to load, hide it rather than reload the whole app.
+            <PostHogErrorBoundary fallback={<></>}>
+                <Suspense fallback={null}>
+                    <Logomark size="xl" />
+                </Suspense>
+            </PostHogErrorBoundary>
+        ),
         iconUpright: true,
         accentColor: 'var(--color-accent)',
         tagline:
@@ -241,6 +254,10 @@ export const PRODUCT_PUSH_DISPLAY: Partial<Record<ProductKey, ProductPushDisplay
     },
 }
 
+export function findProductPushDisplay(productKey: string | undefined): ProductPushDisplay | undefined {
+    return productKey ? PRODUCT_PUSH_DISPLAY[productKey as ProductKey] : undefined
+}
+
 export function getProductPushDisplay(productKey: string): ProductPushDisplay {
-    return PRODUCT_PUSH_DISPLAY[productKey as ProductKey] ?? DEFAULT_PRODUCT_PUSH_DISPLAY
+    return findProductPushDisplay(productKey) ?? DEFAULT_PRODUCT_PUSH_DISPLAY
 }

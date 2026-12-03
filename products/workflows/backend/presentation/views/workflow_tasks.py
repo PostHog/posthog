@@ -22,6 +22,7 @@ from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskOwnerIneligible,
     WorkflowTaskRateCapped,
     WorkflowTaskRateLimits,
+    WorkflowTaskSandboxEnvironmentInvalid,
     WorkflowTaskSlackContext,
     WorkflowTaskTeamRateCapped,
     WorkflowTaskUsageLimited,
@@ -34,6 +35,7 @@ from products.workflows.backend.facade.api import (
     get_workflow_task_daily_limits,
 )
 from products.workflows.backend.facade.service_jwt import TASKS_CREATE_PURPOSE
+from products.workflows.backend.presentation.views.hog_flow import REPOSITORY_SHAPE
 from products.workflows.backend.presentation.views.workflow_step_auth import WorkflowStepJWTAuthentication
 
 logger = structlog.get_logger(__name__)
@@ -90,7 +92,13 @@ class WorkflowTaskCreateSerializer(serializers.Serializer):
         max_length=255,
         required=False,
         allow_blank=True,
-        help_text="GitHub repository as organization/repo. Omit for a task with no code access.",
+        help_text="Deprecated: use `repositories`. One GitHub repository as organization/repo.",
+    )
+    repositories = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        max_length=20,
+        help_text="GitHub repositories the agent can work in, each as organization/repo. Omit for a task with no code access.",
     )
     channel = serializers.CharField(
         max_length=200,
@@ -112,6 +120,14 @@ class WorkflowTaskCreateSerializer(serializers.Serializer):
         child=serializers.CharField(max_length=64),
         required=False,
         help_text="MCP gateway server IDs the run may mount. Each must be a server shared with everyone in the project.",
+    )
+    sandbox_environment = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "Cloud environment whose network access the agent's sandbox gets. It must be shared with the "
+            "whole project and hold no environment variables. Omit to allow only PostHog and trusted package sources."
+        ),
     )
     skills = serializers.ListField(
         child=serializers.CharField(max_length=64),
@@ -144,18 +160,40 @@ class WorkflowTaskCreateSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
         help_text=(
-            "Fields the agent must return, as {name: string|number|boolean}. They come back on the step "
-            "result as `output.<name>`; text fields are cut at 1500 characters."
+            "Fields the agent must return, as {name: string|number|boolean|json}. They come back on the step "
+            "result as `output.<name>`; text fields are cut at 1500 characters, and a json field holds an "
+            "object or a list."
+        ),
+    )
+    output_field_descriptions = serializers.DictField(
+        child=serializers.CharField(allow_blank=True, trim_whitespace=True),
+        required=False,
+        allow_null=True,
+        help_text=(
+            "What the agent should put in each output field, as {name: description}. Shown to the agent, "
+            "cut at 500 characters."
         ),
     )
 
-    def validate_output_fields(self, value: dict[str, str] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        try:
-            return build_output_schema(value)
-        except WorkflowTaskOutputFieldsInvalid as exc:
-            raise serializers.ValidationError(str(exc))
+    def validate_repository(self, value: str) -> str:
+        if value and not REPOSITORY_SHAPE.fullmatch(value):
+            raise serializers.ValidationError("Repository must be an organization/repo name.")
+        return value
+
+    def validate_repositories(self, value: list[str]) -> list[str]:
+        repositories = [self.validate_repository(repository).lower() for repository in value]
+        if len(set(repositories)) != len(repositories):
+            raise serializers.ValidationError("Repositories must be unique.")
+        return repositories
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        descriptions = attrs.pop("output_field_descriptions", None)
+        if attrs.get("output_fields") is not None:
+            try:
+                attrs["output_fields"] = build_output_schema(attrs["output_fields"], descriptions)
+            except WorkflowTaskOutputFieldsInvalid as exc:
+                raise serializers.ValidationError({"output_fields": str(exc)})
+        return attrs
 
 
 class WorkflowTaskResponseSerializer(serializers.Serializer):
@@ -223,7 +261,7 @@ class WorkflowTaskViewSet(viewsets.GenericViewSet):
                 prompt=data["prompt"].strip(),
                 title=data.get("title"),
                 channel_ref=data.get("channel") or None,
-                repository=data.get("repository") or None,
+                repositories=data.get("repositories") or ([data["repository"]] if data.get("repository") else None),
                 model=data.get("model") or None,
                 reasoning_effort=data.get("reasoning_effort") or None,
                 connector_ids=data.get("connectors"),
@@ -237,7 +275,10 @@ class WorkflowTaskViewSet(viewsets.GenericViewSet):
                 ),
                 rate_limits=rate_limits,
                 output_schema=data.get("output_fields"),
+                sandbox_environment_id=str(data["sandbox_environment"]) if data.get("sandbox_environment") else None,
             )
+        except WorkflowTaskSandboxEnvironmentInvalid as error:
+            raise serializers.ValidationError({"sandbox_environment": str(error)})
         except WorkflowTaskConnectorsInvalid as error:
             raise serializers.ValidationError(
                 {"connectors": f"MCP server(s) not shared with the project or disabled: {error.invalid_ids}"}

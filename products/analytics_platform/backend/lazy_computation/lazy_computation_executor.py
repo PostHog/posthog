@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import time
 import uuid
 import hashlib
@@ -17,17 +18,32 @@ from django.utils import timezone as django_timezone
 import redis as redis_lib
 import structlog
 from clickhouse_driver.errors import ServerException
+from dateutil.relativedelta import relativedelta
 from prometheus_client import Counter
+from temporalio.exceptions import CancelledError
 
 from posthog.schema import HogQLQueryModifiers
 
 from posthog.hogql import ast
-from posthog.hogql.constants import (
-    MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
-    HogQLQuerySettings,
-    get_default_hogql_global_settings,
-)
+from posthog.hogql.constants import MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, get_default_hogql_global_settings
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.models import Table
+from posthog.hogql.database.schema.experiment_exposures_preaggregated import ExperimentExposuresPreaggregatedTable
+from posthog.hogql.database.schema.experiment_metric_events_preaggregated import (
+    ExperimentMetricEventsPreaggregatedTable,
+)
+from posthog.hogql.database.schema.marketing_conversions_preaggregated import MarketingConversionsPreaggregatedTable
+from posthog.hogql.database.schema.marketing_costs_preaggregated import MarketingCostsPreaggregatedTable
+from posthog.hogql.database.schema.marketing_touchpoints_preaggregated import MarketingTouchpointsPreaggregatedTable
+from posthog.hogql.database.schema.preaggregation_results import PreaggregationResultsTable
+from posthog.hogql.database.schema.series_values_preaggregated import SeriesValuesPreaggregatedTable
+from posthog.hogql.database.schema.web_goals_preaggregated import WebGoalsPreaggregatedTable
+from posthog.hogql.database.schema.web_overview_preaggregated import WebOverviewPreaggregatedTable
+from posthog.hogql.database.schema.web_sessions_preaggregated import WebSessionsPreaggregatedTable
+from posthog.hogql.database.schema.web_stats_frustration_preaggregated import WebStatsFrustrationPreaggregatedTable
+from posthog.hogql.database.schema.web_stats_paths_preaggregated import WebStatsPathsPreaggregatedTable
+from posthog.hogql.database.schema.web_stats_preaggregated import WebStatsPreaggregatedTable
+from posthog.hogql.database.schema.web_vitals_paths_preaggregated import WebVitalsPathsPreaggregatedTable
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import replace_placeholders
@@ -37,8 +53,9 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.preaggregation.sql import DISTRIBUTED_PREAGGREGATION_RESULTS_TABLE
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.dataclasses import frozen
-from posthog.models.event.new_events_schema import use_new_events_schema
+from posthog.models.event.new_events_schema import events_read_settings, use_new_events_schema
 from posthog.models.team import Team
+from posthog.models.team.event_retention import events_retention_months_for_team
 from posthog.settings import DEBUG, HOGQL_INCREASED_MAX_EXECUTION_TIME, TEST
 from posthog.utils import relative_date_parse_with_delta_mapping
 
@@ -63,6 +80,12 @@ DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
 # ClickHouse data outlives the PG job by this amount. This prevents races where we fetch a job in PG, use it, but while
 # waiting for something else, it expires and is deleted in clickhouse.
 EXPIRY_BUFFER_SECONDS = 48 * 60 * 60  # 48 hours
+
+# How long a ClickHouse row can survive past its job's expires_at plus EXPIRY_BUFFER_SECONDS. Date-typed tables
+# get one extra day (see `_get_ch_expires_at`), and the TTL drops whole daily parts only (`ttl_only_drop_parts=1`,
+# partitioned by the day of expires_at), which can take up to one more day. The retention cap subtracts this margin
+# so that the rows are gone before their window passes the events-retention floor.
+RETENTION_EXPIRY_MARGIN = timedelta(days=2)
 
 # Waiting configuration for pending jobs
 DEFAULT_WAIT_TIMEOUT_SECONDS = 180  # 3 minutes
@@ -178,10 +201,12 @@ LAZY_COMPUTATION_JOB_CREATE_CONFLICTS_TOTAL = Counter(
 
 def _get_insert_settings(
     team_id: int,
+    table: "LazyComputationTable",
     *,
     spill_to_disk: bool = False,
     read_after_write: bool = True,
     overrides: Mapping[str, int | str] | None = None,
+    modifiers: HogQLQueryModifiers | None = None,
 ) -> dict:
     """Build ClickHouse settings for preaggregation INSERT queries.
 
@@ -199,6 +224,12 @@ def _get_insert_settings(
     minutes later (background builders) gets no consistency from it — only the
     failure mode where a downed or stale-registered replica turns every build
     into TOO_FEW_LIVE_REPLICAS until the cluster is repaired.
+
+    `load_balancing` comes from the HogQL table that reads `table`, so the INSERT and the
+    later SELECT choose replicas the same way. A table that sets none uses the profile default.
+
+    `modifiers` are the ones the INSERT's SELECT was printed with. The native read settings follow the
+    events table that SELECT reads, which a per-query modifier can switch away from the team's default.
     """
     settings = get_default_hogql_global_settings(team_id=team_id).model_dump(exclude_none=True)
     settings.pop("readonly", None)  # INSERTs need write access
@@ -214,9 +245,10 @@ def _get_insert_settings(
             # Uses the legacy name of `distributed_foreground_insert` (renamed in ClickHouse 23.x)
             # for version compatibility.
             "insert_distributed_sync": 1,
-            **HogQLQuerySettings(load_balancing="in_order").model_dump(exclude_none=True),
+            **_read_table_load_balancing(table),
         }
     )
+    settings.update(events_read_settings(use_new_events_schema(team_id, modifiers)))
     if spill_to_disk:
         # Spill heavy GROUP BYs to disk instead of OOMing. This is a spill
         # *threshold*, not a memory reservation — it lowers peak RAM (vs. holding
@@ -228,6 +260,44 @@ def _get_insert_settings(
     if overrides:
         settings.update(overrides)
     return settings
+
+
+def retention_expires_at_cap(window_start: datetime, retention_months: int) -> datetime:
+    """Latest job expires_at for a window under events retention.
+
+    The ClickHouse rows of a job that expires at this cap are dropped by `window_start + retention_months`, which
+    is when the window starts to fall behind the HogQL retention floor. Calendar months match the printer's
+    `toIntervalMonth`.
+    """
+    return (
+        window_start
+        + relativedelta(months=retention_months)
+        - timedelta(seconds=EXPIRY_BUFFER_SECONDS)
+        - RETENTION_EXPIRY_MARGIN
+    )
+
+
+def retention_build_floor(retention_months: int, now: datetime | None = None) -> datetime:
+    """First UTC day boundary whose windows can still be precomputed under events retention.
+
+    Windows from this floor on get a capped expires_at that is still in the future. Earlier windows are neither
+    built nor served from precompute, so readers must send ranges that start before the floor to the live query.
+    """
+    now = (now or django_timezone.now()).astimezone(UTC)
+    earliest = (
+        now
+        - relativedelta(months=retention_months)
+        + timedelta(seconds=EXPIRY_BUFFER_SECONDS)
+        + RETENTION_EXPIRY_MARGIN
+    )
+    floor = datetime(earliest.year, earliest.month, earliest.day, tzinfo=UTC)
+    if floor < earliest:
+        floor += timedelta(days=1)
+    # Month arithmetic clamps to the last day of short months, so subtracting and adding the same number of months
+    # does not always return to `now`. Step forward until a window at the floor gets an expiry in the future.
+    while retention_expires_at_cap(floor, retention_months) <= now:
+        floor += timedelta(days=1)
+    return floor
 
 
 def _ttl_jitter_offset(window_start: datetime, jitter_seconds: int) -> int:
@@ -297,6 +367,16 @@ class TtlSchedule:
     frozen, immutable data: jitter keeps data longer, which is safe only when the data cannot
     change. `None` disables it.
 
+    `source_changed_at` is when the data a job reads last changed, for a caller that knows it (a
+    warehouse table knows when its last sync finished). A job built before that moment did not see
+    the change, so it stops being fresh then, whatever its band TTL says. The clock is only a proxy
+    for this: a short TTL rebuilds windows whose source did not change, and a long one keeps a window
+    whose source did. Stale grace still applies, so a reader keeps its rows until a refresher rebuilds.
+
+    `source_change_max_age_seconds` bounds *which* windows a source change reaches, measured from
+    `time_range_end` to `source_changed_at`. A sync re-reads many more days than it changes, so
+    without the bound each sync would rebuild the whole history. `None` reaches every window.
+
     Use parse_ttl_schedule() to create from user-facing dict format.
     """
 
@@ -308,6 +388,8 @@ class TtlSchedule:
     empty_result_max_age_seconds: int | None = None
     default_ttl_jitter_seconds: int | None = None
     invalidate_at_window_start: bool = False
+    source_changed_at: datetime | None = None
+    source_change_max_age_seconds: int | None = None
 
     def get_ttl(self, window_start: datetime, *, jittered: bool = False) -> int:
         """TTL for a window. `jittered=True` adds the default-band jitter offset.
@@ -339,6 +421,17 @@ class TtlSchedule:
             return None
         return computed_at + timedelta(seconds=self.empty_result_ttl_seconds)
 
+    def source_change_expires_at(self, created_at: datetime, window_end: datetime) -> datetime | None:
+        """When a job built at `created_at` stops being fresh because its source changed, or None."""
+        if self.source_changed_at is None or created_at >= self.source_changed_at:
+            return None
+        if (
+            self.source_change_max_age_seconds is not None
+            and (self.source_changed_at - window_end).total_seconds() > self.source_change_max_age_seconds
+        ):
+            return None
+        return self.source_changed_at
+
     @classmethod
     def from_seconds(
         cls,
@@ -366,6 +459,8 @@ def parse_ttl_schedule(
     empty_result_max_age_seconds: int | None = None,
     default_ttl_jitter_seconds: int | None = None,
     invalidate_at_window_start: bool = False,
+    source_changed_at: datetime | None = None,
+    source_change_max_age_seconds: int | None = None,
 ) -> TtlSchedule:
     """Parse a TTL specification into a TtlSchedule.
 
@@ -385,12 +480,14 @@ def parse_ttl_schedule(
     """
     # Validated like every other TTL on the schedule: 0 would expire a job the instant it is
     # created, leaving the executor to lean on its own no-infinite-loop guard instead.
-    if empty_result_ttl_seconds is not None and empty_result_ttl_seconds <= 0:
-        raise ValueError(f"empty_result_ttl_seconds must be positive, got {empty_result_ttl_seconds}")
-    if empty_result_max_age_seconds is not None and empty_result_max_age_seconds <= 0:
-        raise ValueError(f"empty_result_max_age_seconds must be positive, got {empty_result_max_age_seconds}")
-    if default_ttl_jitter_seconds is not None and default_ttl_jitter_seconds <= 0:
-        raise ValueError(f"default_ttl_jitter_seconds must be positive, got {default_ttl_jitter_seconds}")
+    for name, seconds in (
+        ("empty_result_ttl_seconds", empty_result_ttl_seconds),
+        ("empty_result_max_age_seconds", empty_result_max_age_seconds),
+        ("default_ttl_jitter_seconds", default_ttl_jitter_seconds),
+        ("source_change_max_age_seconds", source_change_max_age_seconds),
+    ):
+        if seconds is not None and seconds <= 0:
+            raise ValueError(f"{name} must be positive, got {seconds}")
 
     if isinstance(ttl, int):
         if ttl <= 0:
@@ -404,6 +501,8 @@ def parse_ttl_schedule(
             empty_result_max_age_seconds=empty_result_max_age_seconds,
             default_ttl_jitter_seconds=default_ttl_jitter_seconds,
             invalidate_at_window_start=invalidate_at_window_start,
+            source_changed_at=source_changed_at,
+            source_change_max_age_seconds=source_change_max_age_seconds,
         )
 
     tz = ZoneInfo(team_timezone)
@@ -436,6 +535,8 @@ def parse_ttl_schedule(
         empty_result_max_age_seconds=empty_result_max_age_seconds,
         default_ttl_jitter_seconds=default_ttl_jitter_seconds,
         invalidate_at_window_start=invalidate_at_window_start,
+        source_changed_at=source_changed_at,
+        source_change_max_age_seconds=source_change_max_age_seconds,
     )
 
 
@@ -484,6 +585,10 @@ def split_ranges_by_ttl(
 # nothing was written and a later attempt can pick the build up where it left off.
 TOO_MANY_SIMULTANEOUS_QUERIES_CODE = 202
 
+# ClickHouse TIMEOUT_EXCEEDED. Under an `insert_deadline` it means the caller's time ran out, not that the
+# build is broken.
+TIMEOUT_EXCEEDED_CODE = 159
+
 # ClickHouse error codes that should NOT be retried.
 # These are errors where retrying will never help - the query itself is broken,
 # or the user needs to change something about their request.
@@ -497,7 +602,7 @@ NON_RETRYABLE_CLICKHOUSE_ERROR_CODES = {
     16,  # NO_SUCH_COLUMN_IN_TABLE
     # Timeout means the query is too expensive - retrying won't help,
     # and we want to surface this to the user so they can adjust their query.
-    159,  # TIMEOUT_EXCEEDED
+    TIMEOUT_EXCEEDED_CODE,
     # Too many simultaneous queries means the cluster is overloaded.
     # Rather than adding to the load with retries, surface the error.
     TOO_MANY_SIMULTANEOUS_QUERIES_CODE,
@@ -545,6 +650,15 @@ def is_non_retryable_error(error: Exception) -> bool:
     return False
 
 
+def _has_clickhouse_error_code(error: BaseException, code: int) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, ServerException) and current.code == code:
+            return True
+        current = current.__cause__
+    return False
+
+
 # ClickHouse MEMORY_LIMIT_EXCEEDED. Surfaced on the result so callers can react to an OOM
 # (e.g. cap a high-cardinality team's future inserts) instead of parsing error text.
 MEMORY_LIMIT_EXCEEDED_CODE = 241
@@ -552,22 +666,17 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241
 
 def is_memory_limit_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse MEMORY_LIMIT_EXCEEDED."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == MEMORY_LIMIT_EXCEEDED_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, MEMORY_LIMIT_EXCEEDED_CODE)
 
 
 def is_capacity_rejected_error(error: Exception) -> bool:
     """True if the error (or any wrapped cause) is a ClickHouse TOO_MANY_SIMULTANEOUS_QUERIES."""
-    current: BaseException | None = error
-    while current is not None:
-        if isinstance(current, ServerException) and current.code == TOO_MANY_SIMULTANEOUS_QUERIES_CODE:
-            return True
-        current = current.__cause__
-    return False
+    return _has_clickhouse_error_code(error, TOO_MANY_SIMULTANEOUS_QUERIES_CODE)
+
+
+def is_timeout_error(error: Exception) -> bool:
+    """True if the error (or any wrapped cause) is a ClickHouse TIMEOUT_EXCEEDED."""
+    return _has_clickhouse_error_code(error, TIMEOUT_EXCEEDED_CODE)
 
 
 class LazyComputationTable(StrEnum):
@@ -585,11 +694,40 @@ class LazyComputationTable(StrEnum):
     WEB_VITALS_PATHS_PREAGGREGATED = "web_vitals_paths_preaggregated"
     WEB_STATS_FRUSTRATION_PREAGGREGATED = "web_stats_frustration_preaggregated"
     WEB_GOALS_PREAGGREGATED = "web_goals_preaggregated"
+    SERIES_VALUES_PREAGGREGATED = "series_values_preaggregated"
     # Fixed-dimension tables driven by the scheduled web_dimensional_precompute
     # Dagster job (the precomputation-framework successor to v2 pre-aggregation).
     WEB_STATS_DIMENSIONAL_PREAGGREGATED = "web_stats_dimensional_preaggregated"
     WEB_BOUNCES_DIMENSIONAL_PREAGGREGATED = "web_bounces_dimensional_preaggregated"
     WEB_SESSIONS_DIMENSIONAL_PREAGGREGATED = "web_sessions_dimensional_preaggregated"
+
+
+# The HogQL table that reads each target table. The two dimensional web tables are read
+# without HogQL, so they have no entry.
+_READ_TABLES: dict[LazyComputationTable, Table] = {
+    LazyComputationTable.PREAGGREGATION_RESULTS: PreaggregationResultsTable(),
+    LazyComputationTable.EXPERIMENT_EXPOSURES_PREAGGREGATED: ExperimentExposuresPreaggregatedTable(),
+    LazyComputationTable.EXPERIMENT_METRIC_EVENTS_PREAGGREGATED: ExperimentMetricEventsPreaggregatedTable(),
+    LazyComputationTable.MARKETING_TOUCHPOINTS_PREAGGREGATED: MarketingTouchpointsPreaggregatedTable(),
+    LazyComputationTable.MARKETING_CONVERSIONS_PREAGGREGATED: MarketingConversionsPreaggregatedTable(),
+    LazyComputationTable.MARKETING_COSTS_PREAGGREGATED: MarketingCostsPreaggregatedTable(),
+    LazyComputationTable.WEB_OVERVIEW_PREAGGREGATED: WebOverviewPreaggregatedTable(),
+    LazyComputationTable.WEB_STATS_PREAGGREGATED: WebStatsPreaggregatedTable(),
+    LazyComputationTable.WEB_STATS_PATHS_PREAGGREGATED: WebStatsPathsPreaggregatedTable(),
+    LazyComputationTable.WEB_VITALS_PATHS_PREAGGREGATED: WebVitalsPathsPreaggregatedTable(),
+    LazyComputationTable.WEB_STATS_FRUSTRATION_PREAGGREGATED: WebStatsFrustrationPreaggregatedTable(),
+    LazyComputationTable.WEB_GOALS_PREAGGREGATED: WebGoalsPreaggregatedTable(),
+    LazyComputationTable.SERIES_VALUES_PREAGGREGATED: SeriesValuesPreaggregatedTable(),
+    LazyComputationTable.WEB_SESSIONS_DIMENSIONAL_PREAGGREGATED: WebSessionsPreaggregatedTable(),
+}
+
+
+def _read_table_load_balancing(table: LazyComputationTable) -> dict[str, str]:
+    read_table = _READ_TABLES.get(table)
+    if read_table is None or read_table.top_level_settings is None:
+        return {}
+    load_balancing = read_table.top_level_settings.load_balancing
+    return {"load_balancing": load_balancing} if load_balancing is not None else {}
 
 
 # Tables where expires_at is a Date (not DateTime64). Date truncates to midnight,
@@ -602,6 +740,13 @@ _DATE_EXPIRES_AT_TABLES: set[LazyComputationTable] = {
     LazyComputationTable.MARKETING_CONVERSIONS_PREAGGREGATED,
     LazyComputationTable.MARKETING_COSTS_PREAGGREGATED,
 }
+
+
+# Tables built from data warehouse sources, not from events. Events retention does not apply to that data,
+# so the executor must not clip or cap these jobs at the events-retention floor.
+_EVENTS_RETENTION_EXEMPT_TABLES: frozenset[LazyComputationTable] = frozenset(
+    {LazyComputationTable.MARKETING_COSTS_PREAGGREGATED}
+)
 
 
 def _get_ch_expires_at(job: "PreaggregationJob", table: LazyComputationTable) -> datetime:
@@ -623,6 +768,13 @@ class LazyComputationQuery:
     # The modifiers of the query that made the job, so an inline build prints against the events table the
     # identity names rather than the one the building request's own switches would pick.
     modifiers: HogQLQueryModifiers | None = None
+
+
+@frozen
+class ServedWindow:
+    start: datetime
+    end: datetime
+    computed_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -651,8 +803,19 @@ class LazyComputationResult:
     freshly_built: bool = False
     # Oldest `computed_at` across the served jobs — the moment the stalest window in the
     # range was last materialized. None when nothing was served (not ready) or a served
-    # job predates the column. Callers surface it as "data as of X".
+    # job predates the column.
     computed_at: datetime | None = None
+    # Every served job's range and computed_at, so a caller can ask how fresh a specific part of the
+    # range is (for example the latest day) instead of only the oldest stamp.
+    served_windows: tuple[ServedWindow, ...] = ()
+    wait_timed_out: bool = False
+    # True if an INSERT failed with ClickHouse TIMEOUT_EXCEEDED. With an `insert_deadline` that is the caller's
+    # time running out, so a caller can tell it apart from a build that failed.
+    insert_timed_out: bool = False
+
+
+def _served_windows(jobs: list[PreaggregationJob]) -> tuple[ServedWindow, ...]:
+    return tuple(ServedWindow(start=j.time_range_start, end=j.time_range_end, computed_at=j.computed_at) for j in jobs)
 
 
 def _oldest_computed_at(jobs: list[PreaggregationJob]) -> datetime | None:
@@ -703,6 +866,13 @@ def get_daily_windows(start: datetime, end: datetime) -> list[tuple[datetime, da
     Each window is [day_start, day_start + 1 day).
     """
     windows = []
+
+    # Windows are UTC days, so a team-local bound must become UTC before its date is taken. Otherwise the
+    # edge hours of a local day fall into UTC windows that are never built or served.
+    if start.tzinfo is not None:
+        start = start.astimezone(UTC)
+    if end.tzinfo is not None:
+        end = end.astimezone(UTC)
 
     # Normalize to start of day in UTC
     current = datetime(start.year, start.month, start.day, tzinfo=UTC)
@@ -794,6 +964,12 @@ def filter_overlapping_jobs(jobs: list[PreaggregationJob]) -> list[Preaggregatio
     return selected
 
 
+def _serve_set(fresh_jobs: list[PreaggregationJob]) -> list[PreaggregationJob]:
+    """The READY jobs a read serves. PENDING jobs are dropped before the overlap filter, so a newer
+    PENDING job cannot hide an older READY job that still holds the data."""
+    return filter_overlapping_jobs([j for j in fresh_jobs if j.status == PreaggregationJob.Status.READY])
+
+
 def find_missing_contiguous_windows(
     existing_jobs: list[PreaggregationJob],
     start_timestamp: datetime,
@@ -870,6 +1046,41 @@ class BuildRange:
     ttl_seconds: int
 
 
+@frozen
+class LazyComputationPlan:
+    """What `execute()` would do for a range at this moment, read from Postgres only.
+
+    When `servable_stale` is True, `execute()` serves `ready_job_ids` stale, so `build_ranges`
+    and `pending_job_ids` are empty. The plan is a snapshot: another executor can create or
+    finish jobs before a later `execute()` runs.
+    """
+
+    ready_job_ids: tuple[uuid.UUID, ...]
+    pending_job_ids: tuple[uuid.UUID, ...]
+    build_ranges: tuple[BuildRange, ...]
+    servable_stale: bool
+
+
+@frozen
+class _Coverage:
+    fresh_jobs: list[PreaggregationJob]
+    pending_jobs: list[PreaggregationJob]
+    build_ranges: list[BuildRange]
+    # The READY jobs that `execute()` serves under the stale grace, or None when it does not serve stale.
+    stale_cover: list[PreaggregationJob] | None
+
+
+def _historical_end(end: datetime, end_is_data_horizon: bool, now_utc: datetime) -> datetime | None:
+    """`end` when it is a data horizon on a past UTC day, so that build ranges are clamped to it.
+
+    A truncated build must not mark unstored hours as covered. Some callers pass a naive `end`;
+    treat it as UTC like the window math does.
+    """
+    today_start_utc = datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC)
+    end_utc = end if end.tzinfo is not None else end.replace(tzinfo=UTC)
+    return end_utc if end_is_data_horizon and end_utc < today_start_utc else None
+
+
 def clamp_ranges_to_data_horizon(
     ttl_ranges: list[tuple[datetime, datetime, int]],
     horizon: datetime | None,
@@ -916,9 +1127,13 @@ def create_lazy_computation_job(
     time_range_start: datetime,
     time_range_end: datetime,
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    expires_at_cap: datetime | None = None,
 ) -> PreaggregationJob | None:
     """Create a new PENDING job with expiry time, or return None when another
     PENDING row already holds the `unique_pending_job_per_range` slot.
+
+    `expires_at_cap` is a ceiling on the TTL expiry. It must apply here, before the
+    INSERT, because the ClickHouse rows take their expires_at from the job.
 
     Uses INSERT .. ON CONFLICT DO NOTHING (`ignore_conflicts`) so losing the
     race is a silent no-op rather than a logged Postgres error with a rolled-back
@@ -926,13 +1141,16 @@ def create_lazy_computation_job(
     conflicts are suppressed: FK and check-constraint violations still raise
     IntegrityError to the caller.
     """
+    expires_at = django_timezone.now() + timedelta(seconds=ttl_seconds)
+    if expires_at_cap is not None:
+        expires_at = min(expires_at, expires_at_cap)
     job = PreaggregationJob(
         team=team,
         query_hash=query_hash,
         time_range_start=time_range_start,
         time_range_end=time_range_end,
         status=PreaggregationJob.Status.PENDING,
-        expires_at=django_timezone.now() + timedelta(seconds=ttl_seconds),
+        expires_at=expires_at,
     )
     # ignore_conflicts emits a bare ON CONFLICT DO NOTHING, which relies on the
     # partial unique index being the only realistic unique conflict on this
@@ -1081,7 +1299,7 @@ def run_lazy_computation_insert(
             sync_execute(
                 insert_sql,
                 values,
-                settings=_get_insert_settings(team.id),
+                settings=_get_insert_settings(team.id, query_info.table, modifiers=query_info.modifiers),
             )
         )
 
@@ -1110,6 +1328,10 @@ class LazyComputationExecutor:
       within the last N seconds — complete-but-stale data, returned immediately with
       `stale=True`. Must stay well under EXPIRY_BUFFER_SECONDS (48h) so the underlying
       ClickHouse rows are guaranteed to still exist.
+    - events_retention_months: The team's enforced events retention, or None. When set, a
+      range that starts before `retention_build_floor` is a miss, and each new job's
+      expires_at is capped with `retention_expires_at_cap`, so no precomputed row outlives
+      the events it was built from.
     """
 
     def __init__(
@@ -1123,6 +1345,7 @@ class LazyComputationExecutor:
         ch_start_grace_period_seconds: float = DEFAULT_CH_START_GRACE_PERIOD_SECONDS,
         stale_while_revalidate_seconds: float | None = None,
         run_inserts: bool = True,
+        events_retention_months: int | None = None,
     ) -> None:
         if stale_while_revalidate_seconds is not None and stale_while_revalidate_seconds >= EXPIRY_BUFFER_SECONDS:
             raise ValueError("stale_while_revalidate_seconds must be below EXPIRY_BUFFER_SECONDS")
@@ -1139,6 +1362,45 @@ class LazyComputationExecutor:
         # revalidate grace) or is told `ready=False` immediately so it can fall
         # back to a live query while something else computes in the background.
         self.run_inserts = run_inserts
+        self.events_retention_months = events_retention_months
+
+    def plan(
+        self,
+        team: Team,
+        query_info: LazyComputationQuery,
+        start: datetime,
+        end: datetime,
+        end_is_data_horizon: bool = False,
+    ) -> LazyComputationPlan | None:
+        """Report what `execute()` would serve, wait on and build for this range, without doing it.
+
+        Reads Postgres only: it creates no job, takes no lock and runs no ClickHouse query, so a
+        caller can size a build before it picks where to run it. Returns None when the range
+        starts before the events-retention floor, where `execute()` misses without a build.
+        """
+        now_utc = django_timezone.now()
+        if self._reaches_retention_floor(start, now_utc):
+            return None
+        coverage = self._read_coverage(
+            team,
+            compute_query_hash(query_info),
+            start,
+            end,
+            _historical_end(end, end_is_data_horizon, now_utc),
+        )
+        if coverage.stale_cover is not None:
+            return LazyComputationPlan(
+                ready_job_ids=tuple(j.id for j in coverage.stale_cover),
+                pending_job_ids=(),
+                build_ranges=(),
+                servable_stale=True,
+            )
+        return LazyComputationPlan(
+            ready_job_ids=tuple(j.id for j in _serve_set(coverage.fresh_jobs)),
+            pending_job_ids=tuple(j.id for j in coverage.pending_jobs),
+            build_ranges=tuple(coverage.build_ranges),
+            servable_stale=False,
+        )
 
     def execute(
         self,
@@ -1188,18 +1450,13 @@ class LazyComputationExecutor:
 
         had_ready_at_start: bool | None = None
 
-        # Set when `end` is a data horizon on a past UTC day; the create loop then
-        # clamps job claims to it so a truncated build cannot mark unstored hours
-        # as covered. Some callers pass a naive `end`; treat it as UTC like the
-        # window math does.
         now_utc = django_timezone.now()
-        today_start_utc = datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC)
-        end_utc = end if end.tzinfo is not None else end.replace(tzinfo=UTC)
-        historical_end = end_utc if end_is_data_horizon and end_utc < today_start_utc else None
+        historical_end = _historical_end(end, end_is_data_horizon, now_utc)
+        reaches_retention_floor = self._reaches_retention_floor(start, now_utc)
 
         def _log_execution(outcome: str, result: LazyComputationResult) -> None:
-            if outcome == "check_miss":
-                # Check-only misses return before any job is created or waited on,
+            if outcome in ("check_miss", "retention_floor_miss", "retention_cap_expired"):
+                # These misses return before any job is created or waited on,
                 # which the branch below would misread as a cache hit.
                 cache_state = "partial_hit" if had_ready_at_start else "miss"
             elif jobs_created == 0 and not waited_job_ids:
@@ -1227,11 +1484,20 @@ class LazyComputationExecutor:
                 time_range_days=(end - start).days,
             )
 
+        if reaches_retention_floor:
+            # Windows before the floor cannot be built, and clipping the range would report partial
+            # coverage as ready. Readers that checked the floor earlier can still land here when the
+            # floor advanced in between, so a miss sends every such range to the live query.
+            result = LazyComputationResult(ready=False, job_ids=[])
+            _log_execution("retention_floor_miss", result)
+            return result
+
         try:
             while True:
                 if time.monotonic() - start_time >= self.wait_timeout_seconds:
                     errors.append("Timeout waiting for computation jobs")
                     result = LazyComputationResult(
+                        wait_timed_out=True,
                         ready=False,
                         job_ids=[],
                         errors=errors,
@@ -1241,52 +1507,23 @@ class LazyComputationExecutor:
                     _log_execution("timeout", result)
                     return result
 
-                # Step 1: See what exists, filter out stale READY jobs
-                existing_jobs = find_existing_jobs(team, query_hash, start, end)
-                fresh_jobs = self._filter_by_freshness(existing_jobs)
-                pending_jobs = [j for j in fresh_jobs if j.status == PreaggregationJob.Status.PENDING]
-
-                # Step 2: Find missing ranges, split at TTL boundaries.
-                # Coverage is checked on the overlap-filtered set because that is
-                # the set the final return serves: the filter drops an older job
-                # that a newer one overlaps, so a window only the older job covered
-                # would read as zero if the unfiltered union counted it as covered.
-                # The filter can also hide a window covered only by an older
-                # PENDING job; recomputing it costs at most one duplicate build.
-                missing_ranges = find_missing_contiguous_windows(filter_overlapping_jobs(fresh_jobs), start, end)
-                build_ranges = clamp_ranges_to_data_horizon(
-                    split_ranges_by_ttl(missing_ranges, self.ttl_schedule), historical_end
-                )
+                coverage = self._read_coverage(team, query_hash, start, end, historical_end)
+                pending_jobs = coverage.pending_jobs
+                build_ranges = coverage.build_ranges
 
                 if had_ready_at_start is None:
-                    had_ready_at_start = any(j.status == PreaggregationJob.Status.READY for j in fresh_jobs)
+                    had_ready_at_start = any(j.status == PreaggregationJob.Status.READY for j in coverage.fresh_jobs)
 
-                # Step 2.5: Serve stale. If this request would otherwise compute inline or
-                # block on another executor's pending jobs, and READY jobs within the grace
-                # fully cover the range, return them immediately — complete-but-stale beats
-                # blocking. Whoever refreshes (the warmer, or a request after the grace)
-                # replaces the data; `filter_overlapping_jobs` always prefers newer jobs.
-                if self.stale_while_revalidate_seconds is not None and (build_ranges or pending_jobs):
-                    graced = find_existing_jobs(
-                        team, query_hash, start, end, expired_grace_seconds=self.stale_while_revalidate_seconds
+                if coverage.stale_cover is not None:
+                    result = LazyComputationResult(
+                        ready=True,
+                        job_ids=[j.id for j in coverage.stale_cover],
+                        stale=True,
+                        computed_at=_oldest_computed_at(coverage.stale_cover),
+                        served_windows=_served_windows(coverage.stale_cover),
                     )
-                    graced_ready = self._filter_by_freshness(
-                        [j for j in graced if j.status == PreaggregationJob.Status.READY],
-                        grace_seconds=self.stale_while_revalidate_seconds,
-                    )
-                    # Coverage must be checked on the overlap-filtered set that will actually
-                    # be returned: the filter prefers newer jobs, so a newer narrow job can
-                    # evict an older broad one and reopen a gap the unfiltered set covered.
-                    covering = filter_overlapping_jobs(graced_ready)
-                    if not find_missing_contiguous_windows(covering, start, end):
-                        result = LazyComputationResult(
-                            ready=True,
-                            job_ids=[j.id for j in covering],
-                            stale=True,
-                            computed_at=_oldest_computed_at(covering),
-                        )
-                        _log_execution("stale_hit", result)
-                        return result
+                    _log_execution("stale_hit", result)
+                    return result
 
                 # Check-only mode: the range isn't fully covered by servable READY
                 # jobs (the stale-serve above would have returned), and this request
@@ -1316,6 +1553,7 @@ class LazyComputationExecutor:
                         if time.monotonic() - start_time >= self.wait_timeout_seconds:
                             errors.append("Timeout waiting for computation jobs")
                             result = LazyComputationResult(
+                                wait_timed_out=True,
                                 ready=False,
                                 job_ids=[],
                                 errors=errors,
@@ -1325,6 +1563,25 @@ class LazyComputationExecutor:
                             _log_execution("timeout", result)
                             return result
 
+                        expires_at_cap = (
+                            retention_expires_at_cap(build_range.start, self.events_retention_months)
+                            if self.events_retention_months is not None
+                            else None
+                        )
+                        if expires_at_cap is not None and expires_at_cap <= django_timezone.now():
+                            # The floor advanced while this call ran. A job created now would expire at
+                            # once, and `find_existing_jobs` would drop it on the next pass, so the loop
+                            # would rebuild the same window until the wait budget runs out.
+                            result = LazyComputationResult(
+                                ready=False,
+                                job_ids=[],
+                                errors=errors,
+                                memory_exceeded=memory_exceeded,
+                                capacity_rejected=capacity_rejected,
+                            )
+                            _log_execution("retention_cap_expired", result)
+                            return result
+
                         # `ttl_seconds` is the band TTL used for merging; the job's real expiry adds the jitter
                         new_job = create_lazy_computation_job(
                             team,
@@ -1332,6 +1589,7 @@ class LazyComputationExecutor:
                             build_range.start,
                             build_range.end,
                             self.ttl_schedule.get_ttl(build_range.start, jittered=True),
+                            expires_at_cap=expires_at_cap,
                         )
                         if new_job is None:
                             # Another executor created a PENDING job for this range; the
@@ -1435,6 +1693,8 @@ class LazyComputationExecutor:
                                 is_retryable=not is_non_retryable_error(e),
                                 failure_number=failures + 1,
                             )
+                            if isinstance(e, CancelledError):
+                                raise
                             if is_non_retryable_error(e):
                                 errors.append(str(e))
                                 result = LazyComputationResult(
@@ -1443,6 +1703,7 @@ class LazyComputationExecutor:
                                     errors=errors,
                                     memory_exceeded=memory_exceeded,
                                     capacity_rejected=capacity_rejected,
+                                    insert_timed_out=is_timeout_error(e),
                                 )
                                 _log_execution("non_retryable_error", result)
                                 return result
@@ -1542,15 +1803,78 @@ class LazyComputationExecutor:
         # All ranges covered — collect READY job IDs
         final_jobs = find_existing_jobs(team, query_hash, start, end)
         final_fresh = self._filter_by_freshness(final_jobs)
-        final_ready = filter_overlapping_jobs([j for j in final_fresh if j.status == PreaggregationJob.Status.READY])
+        final_ready = _serve_set(final_fresh)
         result = LazyComputationResult(
             ready=True,
             job_ids=[j.id for j in final_ready],
             freshly_built=jobs_created > 0 or bool(waited_job_ids),
             computed_at=_oldest_computed_at(final_ready),
+            served_windows=_served_windows(final_ready),
         )
         _log_execution("success", result)
         return result
+
+    def _reaches_retention_floor(self, start: datetime, now_utc: datetime) -> bool:
+        if self.events_retention_months is None:
+            return False
+        # Compare in UTC: daily windows take the calendar date of `start` as given, so a non-UTC
+        # start would select a UTC window for its local date, which can sit before the floor.
+        start_utc = start.astimezone(UTC) if start.tzinfo is not None else start.replace(tzinfo=UTC)
+        return start_utc < retention_build_floor(self.events_retention_months, now_utc)
+
+    def _read_coverage(
+        self,
+        team: Team,
+        query_hash: str,
+        start: datetime,
+        end: datetime,
+        historical_end: datetime | None,
+    ) -> _Coverage:
+        """Steps 1 to 2.5 of `execute()`. `plan()` calls it too, so both apply the same stale grace."""
+        # Step 1: See what exists, filter out stale READY jobs
+        existing_jobs = find_existing_jobs(team, query_hash, start, end)
+        fresh_jobs = self._filter_by_freshness(existing_jobs)
+        pending_jobs = [j for j in fresh_jobs if j.status == PreaggregationJob.Status.PENDING]
+
+        # Step 2: Find missing ranges, split at TTL boundaries.
+        # Coverage is checked on the overlap-filtered set because that is
+        # the set the final return serves: the filter drops an older job
+        # that a newer one overlaps, so a window only the older job covered
+        # would read as zero if the unfiltered union counted it as covered.
+        # The filter can also hide a window covered only by an older
+        # PENDING job; recomputing it costs at most one duplicate build.
+        missing_ranges = find_missing_contiguous_windows(filter_overlapping_jobs(fresh_jobs), start, end)
+        build_ranges = clamp_ranges_to_data_horizon(
+            split_ranges_by_ttl(missing_ranges, self.ttl_schedule), historical_end
+        )
+
+        # Step 2.5: Serve stale. If this request would otherwise compute inline or
+        # block on another executor's pending jobs, and READY jobs within the grace
+        # fully cover the range, return them immediately — complete-but-stale beats
+        # blocking. Whoever refreshes (the warmer, or a request after the grace)
+        # replaces the data; `filter_overlapping_jobs` always prefers newer jobs.
+        stale_cover: list[PreaggregationJob] | None = None
+        if self.stale_while_revalidate_seconds is not None and (build_ranges or pending_jobs):
+            graced = find_existing_jobs(
+                team, query_hash, start, end, expired_grace_seconds=self.stale_while_revalidate_seconds
+            )
+            graced_ready = self._filter_by_freshness(
+                [j for j in graced if j.status == PreaggregationJob.Status.READY],
+                grace_seconds=self.stale_while_revalidate_seconds,
+            )
+            # Coverage must be checked on the overlap-filtered set that will actually
+            # be returned: the filter prefers newer jobs, so a newer narrow job can
+            # evict an older broad one and reopen a gap the unfiltered set covered.
+            covering = filter_overlapping_jobs(graced_ready)
+            if not find_missing_contiguous_windows(covering, start, end):
+                stale_cover = covering
+
+        return _Coverage(
+            fresh_jobs=fresh_jobs,
+            pending_jobs=pending_jobs,
+            build_ranges=build_ranges,
+            stale_cover=stale_cover,
+        )
 
     def _try_fail_expired_pending_job(
         self, team: Team, query_hash: str, range_start: datetime, range_end: datetime
@@ -1639,8 +1963,9 @@ class LazyComputationExecutor:
         window settled (`created_at < time_range_end + settling_period`) captured
         in-motion data and is only fresh until the settling moment (plus grace): it
         recomputes once the data can no longer change instead of sitting on a long band
-        TTL. `grace_seconds` is only non-zero for the serve-stale path and relaxes both
-        caps uniformly.
+        TTL. When the schedule carries a `source_changed_at`, a recent job built before that
+        moment is only fresh until then (plus grace). `grace_seconds` is only non-zero for the
+        serve-stale path and relaxes every cap uniformly.
 
         `invalidate_at_window_start` is a hard boundary: stale grace cannot make a
         snapshot taken before the window began cover data arriving after it began.
@@ -1663,6 +1988,9 @@ class LazyComputationExecutor:
                 settled_at = job.time_range_end + timedelta(seconds=settling_period)
                 if job.created_at < settled_at:
                     fresh_until = min(fresh_until, settled_at + timedelta(seconds=grace_seconds))
+            source_changed_at = self.ttl_schedule.source_change_expires_at(job.created_at, job.time_range_end)
+            if source_changed_at is not None:
+                fresh_until = min(fresh_until, source_changed_at + timedelta(seconds=grace_seconds))
             if fresh_until >= now:
                 result.append(job)
         return result
@@ -1694,6 +2022,7 @@ def ensure_precomputed(
     read_after_write: bool = True,
     database: "Database | None" = None,
     insert_settings: Mapping[str, int | str] | None = None,
+    insert_deadline: float | None = None,
 ) -> LazyComputationResult:
     """
     Ensure lazy-computed data exists for the given query and time range.
@@ -1781,6 +2110,10 @@ def ensure_precomputed(
         insert_settings: ClickHouse settings applied last to every INSERT, over the defaults
                       and `spill_to_disk`. For a precompute kind whose INSERT needs more
                       memory or time than the defaults allow.
+        insert_deadline: A `time.monotonic()` value. Every INSERT gets the time left until it as
+                      its `max_execution_time`, over `insert_settings`. `wait_timeout_seconds`
+                      alone only stops the next INSERT from starting, so an INSERT that starts
+                      late can run far past the caller's budget.
 
     Returns:
         ComputationResult with job_ids that can be used to query the data
@@ -1868,6 +2201,10 @@ def ensure_precomputed(
         }
         if query_type:
             tag_kwargs["query_type"] = query_type
+        overrides = insert_settings
+        if insert_deadline is not None:
+            seconds_left = max(1, math.ceil(insert_deadline - time.monotonic()))
+            overrides = {**(insert_settings or {}), "max_execution_time": seconds_left}
         execute_start = time.monotonic()
         with tags_context(**tag_kwargs):
             rows_written = _written_rows(
@@ -1876,9 +2213,11 @@ def ensure_precomputed(
                     values,
                     settings=_get_insert_settings(
                         t.id,
+                        table,
                         spill_to_disk=spill_to_disk,
                         read_after_write=read_after_write,
-                        overrides=insert_settings,
+                        overrides=overrides,
+                        modifiers=modifiers,
                     ),
                 )
             )
@@ -1912,6 +2251,9 @@ def ensure_precomputed(
         wait_timeout_seconds=wait_timeout_seconds if wait_timeout_seconds is not None else DEFAULT_WAIT_TIMEOUT_SECONDS,
         stale_while_revalidate_seconds=stale_while_revalidate_seconds,
         run_inserts=run_inserts,
+        events_retention_months=(
+            None if table in _EVENTS_RETENTION_EXEMPT_TABLES else events_retention_months_for_team(team, team.pk)
+        ),
     )
     result = executor.execute(
         team,

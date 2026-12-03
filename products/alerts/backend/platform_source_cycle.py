@@ -2,60 +2,112 @@
 
 A parallel run. The production insight fleet evaluates the same alerts against
 `AlertConfiguration` and notifies their destinations. This decides what the platform would have
-said, and asks for a delivery for the alerts the platform owns and for the alerts in
-`LIVE_DELIVERY_INSIGHT_ALERT_IDS`. An owned alert sends without the platform's live delivery flag.
-Every other alert on the list still sends only to projects on that flag.
+said, and asks for a delivery only for the alerts the platform owns.
 
-Each platform row resolves to its production alert through `legacy_configuration_id`, because
-`check_alert_for_insight` reads the insight, the threshold and the condition off that model. The
-query runs the way production runs it, and the verdict comes from the shared machine under
-`INSIGHT_ALERT_POLICY`, applied to the platform's own state. `add_alert_check` is the production
-writer, and nothing here calls it.
+`check_alert_for_insight` takes an unsaved `AlertConfiguration` built from the platform alert's own
+settings, so the insight row of a copy is never read. A copy's alert keeps the row's id, which its
+destinations, earlier checks and chart are keyed by. The query runs the way production runs it,
+and the verdict comes from the shared machine under `insight_alert_policy`, applied to the
+platform's own state. `add_alert_check` is the production writer, and nothing here calls it.
 
 A check that production skips without a query is skipped here too, so both stacks answer the
 same set of checks.
 """
 
+import json
 import time
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
+from uuid import UUID
 
 from django.conf import settings
 
 import structlog
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, RateLimit
+from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags_context
 from posthog.errors import CH_TRANSIENT_ERRORS, QueryErrorCategory, classify_query_error
+from posthog.models.team import Team
+from posthog.query_cache.single_flight import skip_query_single_flight
 from posthog.schema_enums import AlertCalculationInterval
 from posthog.tasks.alerts.schedule_restriction import is_utc_datetime_blocked
-from posthog.tasks.alerts.utils import AlertEvaluationResult, render_alert_insight_chart, skip_because_of_weekend
-from posthog.temporal.alerts.admission import admit_evaluation_slots, release_evaluation_slot
+from posthog.tasks.alerts.utils import (
+    CHART_RENDER_TIMEOUT,
+    AlertEvaluationResult,
+    InsightChartRenderFailed,
+    render_alert_insight_chart_or_raise,
+    skip_because_of_weekend,
+)
+from posthog.temporal.alerts.admission import (
+    admit_evaluation_slots,
+    admit_into_pool,
+    first_turned_away,
+    release_evaluation_slot,
+)
+from posthog.temporal.alerts.retry_policy import alert_timeouts
 
 from products.alerts.backend.evaluation import check_alert_for_insight
-from products.alerts.backend.evaluation.contract import AlertExtractionError
+from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
+from products.alerts.backend.evaluation.comparator import MAX_BREACH_MESSAGES
+from products.alerts.backend.evaluation.contract import AlertDataUnavailableError, AlertExtractionError
 from products.alerts.backend.evaluation.dispatcher import PerSeriesEvaluation, check_alert_per_series
-from products.alerts.backend.insight_alert_state_machine import INSIGHT_ALERT_POLICY, insight_snapshot
+from products.alerts.backend.evaluation.query_slot import QuerySlotFull
+from products.alerts.backend.evaluation.series_values_shadow import (
+    ShadowComparisonRequest,
+    collecting_shadow_comparisons,
+    compare_after_check,
+)
+from products.alerts.backend.facade.contracts import INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION
+from products.alerts.backend.insight_alert_state_machine import (
+    INSIGHT_ALERT_POLICY,
+    insight_alert_policy,
+    insight_snapshot,
+)
 from products.alerts.backend.judge.contract import (
-    LLM_DETECTOR_UNAVAILABLE_ERROR_CODE,
-    LLM_DETECTOR_UNAVAILABLE_MESSAGE,
+    UNAVAILABLE_ERRORS_BY_NAME,
     LLMDetectorMisconfiguredError,
+    LLMDetectorPausedError,
     LLMDetectorUnavailableError,
 )
-from products.alerts.backend.llm_detector_limits import is_llm_detector_config
+from products.alerts.backend.llm_detector_limits import calls_ai_gateway
 from products.alerts.backend.logic.alert_email import INSIGHT_ALERT_ERRORED_EVENT_ID
+from products.alerts.backend.logic.destinations import configured_destination_template_ids
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.alerts.backend.platform_alert_wording import insight_alert_url
 from products.alerts.backend.platform_chart_detail import CHART_PENDING_KEY, RenderedChart
-from products.alerts_platform.backend.facade.api import due_check_ids, due_checks, refresh_settings, slot_of
+from products.alerts.backend.platform_firing_signal import with_firing_signal
+from products.alerts.backend.platform_insight_alert import (
+    RECURRENCE,
+    charted_alert,
+    checked_alert,
+    insight_of,
+    insight_row_settings,
+)
+from products.alerts.backend.platform_investigation import with_investigation
+from products.alerts.backend.platform_series_values_shadow_detail import (
+    SeriesValuesShadowInputs,
+    SeriesValuesShadowRequest,
+    with_shadow_requests,
+)
+from products.alerts_platform.backend.facade.api import (
+    destination_hears_kind,
+    due_check_ids,
+    due_checks,
+    has_incident_destination,
+    slot_of,
+)
 from products.alerts_platform.backend.facade.contracts import (
     SOURCE_CONDITION_KEY,
     AlertDeliveryRequest,
     AlertEventKind,
+    DestinationType,
     GroupingMode,
+    IncidentAction,
     InstanceCheckState,
     PlatformAlertCheckInput,
     PlatformAlertOutcome,
@@ -64,7 +116,6 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertConfigurationRecurrenceUnit as RecurrenceUnit
 from products.alerts_platform.backend.facade.grouping import (
     GroupObservation,
     bounded_grouping_key,
@@ -74,6 +125,7 @@ from products.alerts_platform.backend.facade.grouping import (
 )
 from products.alerts_platform.backend.facade.lifecycle import (
     NOTIFICATION_EVENT_KINDS,
+    AlertPolicy,
     AlertSnapshot,
     AlertState,
     CheckInput,
@@ -83,6 +135,7 @@ from products.alerts_platform.backend.facade.lifecycle import (
     apply_snooze,
     apply_unsnooze,
     decide_firing_episode,
+    decide_incident_action,
     evaluate_alert_check,
 )
 from products.alerts_platform.backend.facade.platform_metrics import (
@@ -90,23 +143,58 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     increment_checks_deferred,
     increment_checks_skipped,
     increment_state_transition,
+    record_missed_ticks,
+    record_pool_free_slots,
     record_scheduler_lag,
     safe_record,
-)
-from products.alerts_platform.backend.facade.scheduling import (
-    REAL_TIME_CADENCE_MINUTES,
-    validate_and_normalize_schedule_start_time,
 )
 from products.cdp.backend.internal_events import LEGACY_INSIGHT_ALERT_EVENT
 
 logger = structlog.get_logger(__name__)
 
+# A member also locks its check, so a later run cannot start the same check while it runs.
 INFLIGHT_KEY = "alerts:platform:insight:evaluations:inflight"
+QUERY_INFLIGHT_KEY = "alerts:platform:insight:queries:inflight"
 CHART_RENDER_INFLIGHT_KEY = "alerts:platform:insight:chart-renders:inflight"
+SHADOW_INFLIGHT_KEY = "alerts:platform:insight:shadows:inflight"
+# A shadow comparison holds its query slot through a build and a read, longer than a check waits for a slot.
+# Shadows may hold this share of the query pool, rounded down, so the rest stays free for checks.
+SHADOW_QUERY_POOL_SHARE = 0.2
+EVALUATION_POOL = "evaluation"
+CHART_RENDER_POOL = "chart_render"
+# A burst at each tick costs some checks one tick, so only the checks that keep losing are logged.
+REPEAT_LOSER_MISSED_TICKS = 2
+# Under the one-minute tick, so a check that gave up is not still waiting when the next tick admits it.
+QUERY_SLOT_WAIT_SECONDS = 45.0
+QUERY_SLOT_POLL_SECONDS = 0.5
+# Outlasts any query, so only a slot whose worker died expires before its release.
+QUERY_SLOT_LEASE_SECONDS = int((alert_timeouts(None).evaluate_start_to_close + timedelta(minutes=2)).total_seconds())
+
+
+class ClickHouseBudgetFull(QuerySlotFull):
+    """No ClickHouse slot came free in time. The check records nothing, so it stays due."""
+
+
+# The size comes from the setting on each call, so the limit follows the live value.
+_QUERY_LIMIT = RateLimit(
+    max_concurrency=1,
+    limit_name="alerts_platform_insight",
+    get_task_name=lambda *_, **__: QUERY_INFLIGHT_KEY,
+    get_task_id=lambda holder, **_: holder,
+    ttl=QUERY_SLOT_LEASE_SECONDS,
+    retry=QUERY_SLOT_POLL_SECONDS,
+    retry_timeout=QUERY_SLOT_WAIT_SECONDS,
+    retry_jitter=True,
+    allow_team_bypass=False,
+)
 
 
 class ChartRenderPoolFull(Exception):
     """Every chart render slot is taken. The activity retries later, holding no worker slot meanwhile."""
+
+
+class ChartRenderTimedOut(Exception):
+    """The export ran out of time, so the firing goes out without its chart."""
 
 
 # How many threads of the shared AI pool the parallel run may hold, so a stalled platform check
@@ -140,11 +228,6 @@ EVALUATED_INTERVALS = frozenset(
 )
 
 
-# The production insight alerts whose platform evaluations ask for a native delivery while production
-# still owns them, as a test. The platform's live delivery flag still has to be on for the project.
-# The list stays short because production also sends for these alerts, so each one sends twice.
-LIVE_DELIVERY_INSIGHT_ALERT_IDS: Final = frozenset({"01a11d6f-598e-0000-8529-4bcb65526f6d"})
-
 # Which event each announced kind's destinations listen on. A resolve is left out, because
 # production never announces one and the analytics platform team has not agreed to start. A kind
 # with no event id reaches no destination.
@@ -162,33 +245,9 @@ def is_evaluated_on_the_platform(alert: AlertConfiguration) -> bool:
     return alert.calculation_interval in EVALUATED_INTERVALS
 
 
-# Minutes for the real-time, 15-minute and hourly cadences, a calendar unit for the rest. A calendar
-# unit reads its cadence from the unit, so its minutes only feed the shard offset, which an anchored
-# unit ignores.
-_RECURRENCE: dict[str, tuple[int, str | None]] = {
-    AlertCalculationInterval.REAL_TIME: (REAL_TIME_CADENCE_MINUTES, None),
-    AlertCalculationInterval.EVERY_15_MINUTES: (15, None),
-    AlertCalculationInterval.HOURLY: (60, None),
-    AlertCalculationInterval.DAILY: (60 * 24, RecurrenceUnit.DAY),
-    AlertCalculationInterval.WEEKLY: (60 * 24 * 7, RecurrenceUnit.WEEK),
-    AlertCalculationInterval.MONTHLY: (60 * 24 * 30, RecurrenceUnit.MONTH),
-}
-
-# What an edit to an insight alert can change on its copy. The check refreshes these, and the due
-# time follows from them, so it is left to the next advance.
-SETTINGS_FIELDS: Final = (
-    "name",
-    "source_config",
-    "schedule_restriction",
-    "check_interval_minutes",
-    "recurrence_unit",
-    "anchor_time",
-)
-
-
 def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
     """The copy of one alert, or None when the platform does not evaluate it in parallel."""
-    recurrence = _RECURRENCE.get(alert.calculation_interval or "")
+    recurrence = RECURRENCE.get(alert.calculation_interval or "")
     if recurrence is None or not is_evaluated_on_the_platform(alert):
         return None
     check_interval_minutes, recurrence_unit = recurrence
@@ -204,7 +263,9 @@ def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
                 "threshold": alert.threshold.configuration if alert.threshold else None,
                 "comparison": alert.condition,
                 "detector": alert.detector_config,
+                **({"threshold_name": alert.threshold.name} if alert.threshold else {}),
             },
+            **insight_row_settings(alert),
         },
         check_interval_minutes=check_interval_minutes,
         recurrence_unit=recurrence_unit,
@@ -215,6 +276,9 @@ def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
         schedule_restriction=alert.schedule_restriction,
         next_check_at=alert.next_check_at,
         snooze_until=alert.snoozed_until,
+        send_resolved=insight_alert_policy(alert.detector_config).notify_resolve,
+        created_by_id=alert.created_by_id,
+        created_at=alert.created_at,
     )
 
 
@@ -238,27 +302,62 @@ def plan_insight_batch(
         slot,
         cutoff,
         exclude=exclude,
-        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS,
+        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS,
     )
     if not candidates:
         return ()
-    admitted = admit_evaluation_slots(
+    admission = admit_into_pool(
         list(candidates),
-        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS,
+        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS,
         expires_at=expires_at,
         key=INFLIGHT_KEY,
     )
-    # Only on a batch's first round, because later rounds of a full pool would repeat it every few seconds.
-    if len(admitted) < len(candidates) and not exclude:
-        logger.info(
-            "Deferred platform insight checks over the pool limit",
-            team_id=team_id,
-            slot=slot,
-            admitted=len(admitted),
-            deferred=len(candidates) - len(admitted),
-        )
-        safe_record(increment_checks_deferred, SourceKind.INSIGHT.value, len(candidates) - len(admitted))
-    return tuple(admitted)
+    safe_record(record_pool_free_slots, SourceKind.INSIGHT.value, EVALUATION_POOL, admission.free_slots_before)
+    admitted = set(admission.admitted)
+    turned_away = [configuration_id for configuration_id in candidates if configuration_id not in admitted]
+    if turned_away:
+        _count_turned_away(team_id, slot, cutoff, turned_away)
+    return tuple(admission.admitted)
+
+
+def _count_turned_away(team_id: int, slot: str, cutoff: datetime, turned_away: list[str]) -> None:
+    try:
+        newly = first_turned_away(turned_away, tick=cutoff.isoformat(), key=INFLIGHT_KEY)
+    except Exception:
+        # The checks stay due whatever this count says, so a Redis failure must not fail the plan.
+        logger.exception("Could not count deferred platform insight checks", team_id=team_id, slot=slot)
+        return
+    if newly:
+        logger.info("Deferred platform insight checks over the pool limit", team_id=team_id, slot=slot, deferred=newly)
+        safe_record(increment_checks_deferred, SourceKind.INSIGHT.value, newly)
+
+
+def missed_ticks(next_check_at: datetime | None, cutoff: datetime) -> int:
+    """How many minute ticks found a check due before the tick at `cutoff`.
+
+    A tick finds a check due when its scheduled minute is at or after `next_check_at`, so the
+    first one is `next_check_at` rounded up to the minute. A configuration that has never been
+    checked belongs to the tick that found it.
+    """
+    if next_check_at is None:
+        return 0
+    first_due_tick = next_check_at.replace(second=0, microsecond=0)
+    if first_due_tick < next_check_at:
+        first_due_tick += timedelta(minutes=1)
+    return max((cutoff.replace(second=0, microsecond=0) - first_due_tick) // timedelta(minutes=1), 0)
+
+
+def record_admitted_missed_ticks(team_id: int, cutoff: datetime, checks: Collection[PlatformAlertCheckInput]) -> None:
+    for check in checks:
+        missed = missed_ticks(check.next_check_at, cutoff)
+        safe_record(record_missed_ticks, SourceKind.INSIGHT.value, missed)
+        if missed >= REPEAT_LOSER_MISSED_TICKS:
+            logger.info(
+                "Admitted a platform insight check after missed ticks",
+                team_id=team_id,
+                configuration_id=str(check.id),
+                missed_ticks=missed,
+            )
 
 
 def attempt_slot_token(held_until: float, attempt: int) -> float:
@@ -276,17 +375,153 @@ def readmit_retried_check(
     A timed-out attempt's thread can still run its query, so the query is killed first, or the retry
     would run beside it. The retry then moves the slot to its own token, so the pool never counts
     the two attempts as one check that either can release.
+
+    The earlier attempt keeps its ClickHouse slot. A kill can fail without an error, and a query that
+    still runs must stay counted. Its thread frees the slot when the query ends, and the lease frees
+    it if the worker died.
     """
     _stop_query(team_id, configuration_id, previous_query_id)
     release_evaluation_slot(configuration_id, held_until=attempt_slot_token(held_until, attempt - 1), key=INFLIGHT_KEY)
     token = attempt_slot_token(held_until, attempt)
     admitted = admit_evaluation_slots(
         [configuration_id],
-        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS,
+        limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS,
         expires_at=token,
         key=INFLIGHT_KEY,
     )
     return token if admitted else None
+
+
+class ClickHouseQuerySlot:
+    """Holds a ClickHouse slot around one attempt's query, and counts how long it waited for one.
+
+    Raises `ClickHouseBudgetFull` when no slot comes free in time. `holder` names one attempt of one
+    check, so a retry never takes over the slot of the attempt before it.
+    """
+
+    def __init__(self, holder: str, *, wait_seconds: float | None = None) -> None:
+        self.holder = holder
+        self.waited_ms = 0
+        # A caller with a budget of its own waits no longer than it, on the same shared cap.
+        self._limit = _QUERY_LIMIT if wait_seconds is None else replace(_QUERY_LIMIT, retry_timeout=wait_seconds)
+
+    @contextmanager
+    def __call__(self) -> Iterator[None]:
+        waiting_since = time.monotonic()
+        try:
+            slot = self._limit.use(self.holder, limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS)
+        except ConcurrencyLimitExceeded as error:
+            raise ClickHouseBudgetFull() from error
+        except Exception as error:
+            # Redis is unreachable. The check stays due rather than recording a failure that is not the alert's.
+            logger.exception("Could not take a ClickHouse slot for a platform insight check", holder=self.holder)
+            raise ClickHouseBudgetFull() from error
+        finally:
+            self.waited_ms += int((time.monotonic() - waiting_since) * 1000)
+        try:
+            yield
+        finally:
+            if slot is not None:
+                try:
+                    self._limit.release(slot)
+                except Exception:
+                    # Best effort, so a Redis failure never replaces the query's result. The lease frees the slot.
+                    logger.exception("Could not release a ClickHouse slot", holder=self.holder)
+
+
+def _with_capacity_retries[T](run: Callable[[], T], alert: AlertConfiguration, query_slot: ClickHouseQuerySlot) -> T:
+    """Runs a check's query, and runs it again after a ClickHouse refusal for load, on the retry
+    policy production evaluates the alert's cadence with.
+
+    Production raises the refusal and Temporal retries its activity. A parallel-run check has one
+    attempt, so it retries inside that attempt instead, and keeps its evaluation slot between tries.
+    The wait between tries counts as slot wait, so the recorded query duration leaves it out.
+    """
+    policy = alert_timeouts(alert.calculation_interval).evaluate_retry_policy
+    delay = policy.initial_interval.total_seconds()
+    # Temporal caps an unset maximum interval at 100 times the initial one.
+    longest = (policy.maximum_interval or 100 * policy.initial_interval).total_seconds()
+    tries = policy.maximum_attempts
+    for tried in range(1, tries + 1):
+        try:
+            return run()
+        except Exception as error:
+            if (
+                tried == tries
+                or classify_query_error(error) != QueryErrorCategory.RATE_LIMITED
+                or not attempt_outlasts(delay)
+            ):
+                raise
+            time.sleep(delay)
+            query_slot.waited_ms += int(delay * 1000)
+            if not attempt_outlasts(0):
+                raise
+        delay = min(delay * policy.backoff_coefficient, longest)
+    raise AssertionError("The retry loop returns or raises on its last try")
+
+
+@contextmanager
+def _shadow_query_slot(holder: str) -> Iterator[None]:
+    """Holds a place in the shadows' share of the query pool and a query slot, without waiting for either.
+
+    Raises `QuerySlotFull` when the share or the pool is full.
+    """
+    limit = int(settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS * SHADOW_QUERY_POOL_SHARE)
+    held_until = time.time() + QUERY_SLOT_LEASE_SECONDS
+    try:
+        admitted = limit > 0 and admit_evaluation_slots(
+            [holder], limit=limit, expires_at=held_until, key=SHADOW_INFLIGHT_KEY
+        )
+    except Exception as error:
+        # Redis is unreachable. A comparison decides nothing, so it is skipped rather than recorded as an error.
+        logger.exception("Could not take a shadow slot for a platform insight check", holder=holder)
+        raise QuerySlotFull() from error
+    if not admitted:
+        raise QuerySlotFull()
+    try:
+        with ClickHouseQuerySlot(holder, wait_seconds=0)():
+            yield
+    finally:
+        release_evaluation_slot(holder, held_until=held_until, key=SHADOW_INFLIGHT_KEY)
+
+
+def _with_shadows(
+    outcome: PlatformAlertOutcome, comparisons: Sequence[ShadowComparisonRequest]
+) -> PlatformAlertOutcome:
+    """The outcome with the stored series values comparisons the check asked for, to run once it is recorded."""
+    requests: list[SeriesValuesShadowRequest] = []
+    for comparison in comparisons:
+        request = comparison.deferred(live_duration_ms=outcome.query_duration_ms)
+        if request is None:
+            continue
+        if outcome.groups:
+            requests.append(request)
+        else:
+            comparison.skip("outcome_without_groups", live_duration_ms=outcome.query_duration_ms)
+    return with_shadow_requests(outcome, tuple(requests))
+
+
+def compare_series_values_after_check(inputs: SeriesValuesShadowInputs, *, holder: str) -> None:
+    """Runs the stored series values comparisons a recorded check asked for.
+
+    Each one takes a slot of its own from the shadows' share of the query pool, so its build and read stay
+    inside the ClickHouse query cap and leave the rest of the pool to checks. It does not wait for one: a
+    comparison decides nothing, so it is skipped when the share or the pool is full.
+    """
+    team = Team.objects.select_related("organization").filter(pk=inputs.team_id).first()
+    if team is None:
+        return
+    for request in inputs.requests:
+        with tags_context(
+            ch_user=ClickHouseUser.ALERTS_PLATFORM_INSIGHT,
+            team_id=team.pk,
+            client_query_id=f"{QUERY_ID_PREFIX}{holder}",
+            alert_config_id=request.alert_id,
+            product=Product.PRODUCT_ANALYTICS,
+            feature=Feature.ALERTING,
+            alert_calculation_interval=request.calculation_interval,
+        ):
+            compare_after_check(team, request, lambda: _shadow_query_slot(holder))
 
 
 def _stop_query(team_id: int, configuration_id: str, query_id: str) -> None:
@@ -299,23 +534,14 @@ def _stop_query(team_id: int, configuration_id: str, query_id: str) -> None:
         logger.exception("Could not stop a timed-out platform insight check", configuration_id=configuration_id)
 
 
-def legacy_alerts_of(
+def admitted_checks(
     team_id: int, slot: str, cutoff: datetime, configuration_ids: Collection[str]
-) -> dict[str, AlertConfiguration]:
-    """The production alert behind each due copy that still has one, keyed by the copy's id."""
+) -> dict[str, PlatformAlertCheckInput]:
+    """The due check of each admitted id, keyed by id, for planning to read its cadence, detector and owner."""
     if not configuration_ids:
         return {}
-    legacy_ids = {
-        check.legacy_configuration_id: str(check.id)
-        for check in due_checks(
-            team_id, SourceKind.INSIGHT.value, slot, cutoff, configuration_ids=list(configuration_ids)
-        )
-        if check.legacy_configuration_id is not None
-    }
-    alerts = AlertConfiguration.objects.filter(team_id=team_id, id__in=list(legacy_ids)).only(
-        "id", "calculation_interval", "detector_config", "owner"
-    )
-    return {legacy_ids[alert.id]: alert for alert in alerts}
+    checks = due_checks(team_id, SourceKind.INSIGHT.value, slot, cutoff, configuration_ids=list(configuration_ids))
+    return {str(check.id): check for check in checks}
 
 
 def evaluate_insight_check(
@@ -334,7 +560,8 @@ def evaluate_insight_check(
 
     Returns the outcome with its delivery, if it asks for one. Returns None when the configuration
     is no longer due, because an earlier attempt already recorded it or it was edited out of the
-    batch, or when its detector no longer matches the worker it was routed to. Writes nothing.
+    batch, when its detector no longer matches the worker it was routed to, or when no ClickHouse
+    slot came free in time. Writes nothing.
 
     `evaluation_id` names the check across its attempts, so the AI detector reuses a verdict an
     earlier attempt paid for. An AI detector that reaches no verdict raises
@@ -352,23 +579,38 @@ def evaluate_insight_check(
             if lag_ms > 0:
                 safe_record(record_scheduler_lag, SourceKind.INSIGHT.value, lag_ms)
         try:
-            outcome = _decide(
-                checks[0],
-                cutoff,
-                evaluation_id=evaluation_id,
-                attempt=attempt,
-                final_attempt=final_attempt,
-                uses_llm_detector=uses_llm_detector,
-            )
+            # Other ClickHouse users, production's included, run this query in flights of their own but write
+            # the same cache entry, so a platform follower can find their entry in place of its leader's.
+            with skip_query_single_flight():
+                outcome = _decide(
+                    checks[0],
+                    cutoff,
+                    evaluation_id=evaluation_id,
+                    attempt=attempt,
+                    final_attempt=final_attempt,
+                    uses_llm_detector=uses_llm_detector,
+                )
         except LLMDetectorUnavailableError:
             retrying = True
             raise
         if outcome is None:
             return None
-        return _evaluation(checks[0], outcome)
+        evaluation = _evaluation(checks[0], outcome)
     finally:
         if not retrying:
             release_evaluation_slot(configuration_id, held_until=held_until, key=INFLIGHT_KEY)
+    # After the slot is free, because the investigation's reads need no ClickHouse slot.
+    try:
+        evaluation = with_investigation(checks[0], evaluation)
+    except Exception:
+        # The firing still goes out, uninvestigated, rather than the check being lost as errored.
+        logger.exception("Failed to decide a platform insight firing's investigation", check_id=configuration_id)
+    try:
+        return with_firing_signal(checks[0], evaluation)
+    except Exception:
+        # The signal is best effort, so the firing goes out without one.
+        logger.exception("Failed to decide a platform insight firing's signal", check_id=configuration_id)
+        return evaluation
 
 
 def fail_insight_check(
@@ -385,19 +627,18 @@ def fail_insight_check(
 
     `error_type` names the class of the last attempt's error, as production reads it to word a
     judge that could not be reached.
-    Returns None when the check is no longer due, or its production alert is gone or switched off.
-    Writes no state.
+    Returns None when the check is no longer due, or its insight is gone. Writes no state.
     """
     checks = due_checks(team_id, SourceKind.INSIGHT.value, slot, cutoff, configuration_ids=[configuration_id])
     if not checks:
         return None
-    alert = _legacy_alert(checks[0])
-    # As production: switching an alert off mid-check is not a failure of the alert.
-    if alert is None or not alert.enabled:
+    alert = checked_alert(checks[0])
+    if alert is None:
         return None
-    if error_type == LLMDetectorUnavailableError.__name__:
+    unavailable = UNAVAILABLE_ERRORS_BY_NAME.get(error_type or "")
+    if unavailable is not None:
         # As production: the raw transport error is not the owner's configuration, so it gets its own wording.
-        error_message = LLM_DETECTOR_UNAVAILABLE_MESSAGE
+        error_message = unavailable.owner_message
     outcome = _verdict(
         checks[0],
         _snapshot(checks[0]),
@@ -425,16 +666,24 @@ def _evaluation(check: PlatformAlertCheckInput, outcome: PlatformAlertOutcome) -
 
 
 def _delivery(check: PlatformAlertCheckInput, outcome: PlatformAlertOutcome) -> AlertDeliveryRequest | None:
+    """The delivery for a recorded outcome, or None when it neither announces nor moves a firing.
+
+    A firing that opens or closes needs a delivery even though no resolve is announced, because a
+    paging destination needs one resolve for every trigger. An alert with no such destination gets
+    no incident action, so its edges start no delivery.
+    """
+    # A source-owned alert is the insight stack's to send.
+    if not check.owned_by_platform:
+        return None
+    alert_id = str(check.destination_alert_id)
     kinds = [group.kind for group in outcome.groups]
     if outcome.failure is not None:
         kinds.append(outcome.failure.kind)
-    if not any(kind.value in _EVENT_IDS_BY_KIND for kind in kinds):
-        return None
-    # Destinations are matched on the legacy alert's id, so a copy without one has nobody to send to.
-    if check.legacy_configuration_id is None:
-        return None
-    legacy_id = str(check.legacy_configuration_id)
-    if not check.owned_by_platform and legacy_id not in LIVE_DELIVERY_INSIGHT_ALERT_IDS:
+    sends_messages = any(kind.value in _EVENT_IDS_BY_KIND for kind in kinds)
+    actions = _incident_actions(check, outcome)
+    if actions and not _has_incident_destination(check):
+        actions = {}
+    if not sends_messages and not actions:
         return None
     return AlertDeliveryRequest(
         source=SourceKind.INSIGHT,
@@ -442,34 +691,58 @@ def _delivery(check: PlatformAlertCheckInput, outcome: PlatformAlertOutcome) -> 
         configuration_id=str(check.id),
         # The recorded key unchanged, so the delivery addresses the row this check wrote.
         evaluation_key=outcome.evaluation_key,
-        destination_alert_id=legacy_id,
+        destination_alert_id=alert_id,
         event_ids_by_kind=_EVENT_IDS_BY_KIND,
-        source_alert_url=_alert_url(check, legacy_id),
-        owned_by_platform=check.owned_by_platform,
+        event_ids_by_incident_action=INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION,
+        incident_actions=actions,
+        sends_messages=sends_messages,
+        source_alert_url=_alert_url(check, alert_id),
+        owned_by_platform=True,
         overflowed=outcome.overflowed,
         overflow_is_lower_bound=outcome.overflow_is_lower_bound,
-        parts=delivery_parts(outcome),
+        parts=delivery_parts(outcome, actions),
     )
 
 
-def _alert_url(check: PlatformAlertCheckInput, legacy_id: str) -> str | None:
+def _has_incident_destination(check: PlatformAlertCheckInput) -> bool:
+    """Whether a destination of this alert follows the incident events, as a HogFunction or as a
+    destination the platform keeps. Read only on a firing edge. It decides only that the edge starts a
+    delivery: which destinations that delivery reaches is the delivery's to decide."""
+    if configured_destination_template_ids(
+        team_id=check.team_id,
+        alert_id=str(check.destination_alert_id),
+        allowed_event_ids=tuple(INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION.values()),
+    ):
+        return True
+    return has_incident_destination(team_id=check.team_id, configuration_id=check.id)
+
+
+def _incident_actions(check: PlatformAlertCheckInput, outcome: PlatformAlertOutcome) -> dict[str, IncidentAction]:
+    """Whether each group's firing opened or closed, read from the states rather than the announcement.
+
+    A failed check moves no instance, so its incident stays open with its firing. Closing it would
+    leave a re-enabled alert that still breaches firing with no incident. The check after it reads
+    ERRORED, so the firing the instance kept is what says that check closes the incident.
+    """
+    policy = _policy(check) if check.grouping.mode == GroupingMode.SINGLE else GROUPED_INSIGHT_ALERT_POLICY
+    actions: dict[str, IncidentAction] = {}
+    for group in outcome.groups:
+        before = check.instance(group.grouping_key)
+        action = decide_incident_action(
+            AlertState(before.state),
+            AlertState(group.new_state),
+            policy=policy,
+            failed_while_firing=before.failed_while_firing,
+        )
+        if action is not None:
+            actions[group.grouping_key] = action
+    return actions
+
+
+def _alert_url(check: PlatformAlertCheckInput, alert_id: str) -> str | None:
     """The alert's page on its insight, so a native message links where the insight stack's does."""
-    insight_short_id = (
-        AlertConfiguration.objects.filter(team_id=check.team_id, id=legacy_id)
-        .values_list("insight__short_id", flat=True)
-        .first()
-    )
-    return insight_alert_url(check.team_id, insight_short_id, legacy_id) if insight_short_id else None
-
-
-def _legacy_alert(check: PlatformAlertCheckInput) -> AlertConfiguration | None:
-    if check.legacy_configuration_id is None:
-        return None
-    return (
-        AlertConfiguration.objects.select_related("insight", "team", "threshold", "created_by")
-        .filter(team_id=check.team_id, id=check.legacy_configuration_id)
-        .first()
-    )
+    insight = insight_of(check.team_id, check.source_config)
+    return insight_alert_url(check.team_id, insight.short_id, alert_id) if insight is not None else None
 
 
 def _snapshot(
@@ -483,8 +756,14 @@ def _snapshot(
         AlertState(instance.state),
         last_notified_at=instance.last_notified_at,
         firing_started_at=instance.firing_started_at,
+        failed_while_firing=instance.failed_while_firing,
         snooze_until=snooze_until,
     )
+
+
+def _policy(check: PlatformAlertCheckInput) -> AlertPolicy:
+    """The policy production runs for the alert, read from the detector the copy stores."""
+    return insight_alert_policy(check.condition.get("detector"))
 
 
 def _evaluation_key(check: PlatformAlertCheckInput, cutoff: datetime) -> str:
@@ -517,13 +796,17 @@ def _decide(
     uses_llm_detector: bool,
 ) -> PlatformAlertOutcome | None:
     snapshot = _snapshot(check)
-    alert = _legacy_alert(check)
-    if alert is None:
-        # The production alert is gone, so this copy can never be compared again.
+    if not check.owned_by_platform:
+        # The insight cutover is final, so a copy insight owns is a leftover shadow copy. Its edits
+        # never reach it, so it would check settings its alert no longer has. It is switched off,
+        # because an enabled one stays on the schedule and keeps the parallel run admitting new copies.
         return _skipped(check, snapshot, now=now, disable=True)
-    # Before any skip, because a skip advances the check by the copy's schedule.
-    check = _following(check, alert)
-    if not alert.enabled or alert.insight.deleted or not is_evaluated_on_the_platform(alert):
+    # Built from the copy alone, so an insight row that is switched off, edited or deleted changes
+    # nothing here. The copy's own `enabled` already decided that the check is due.
+    alert = checked_alert(check)
+    if alert is None:
+        return _skipped(check, snapshot, now=now, disable=True)
+    if not is_evaluated_on_the_platform(alert):
         return _skipped(check, snapshot, now=now)
     # As production: a plan that lost a cadence stops the alert, because the API checks it only on a write.
     entitlement_error = AlertConfiguration.interval_entitlement_error(
@@ -533,14 +816,13 @@ def _decide(
         return _broken(check, snapshot, alert, now=now, message=entitlement_error)
     if skip_because_of_weekend(alert) or is_utc_datetime_blocked(alert, now):
         return _skipped(check, snapshot, now=now)
-    if is_llm_detector_config(alert.detector_config) != uses_llm_detector:
+    if calls_ai_gateway(alert.detector_config) != uses_llm_detector:
         # As production: an edit since the plan means this worker may not hold the model
         # credentials. No outcome keeps the check due, so the next tick plans and routes it again.
         return None
 
     # Production gates evaluation on a snooze and holds the alert in SNOOZED, then clears it to
-    # NOT_FIRING on the first check after the snooze ends. The legacy row is read for the snooze,
-    # because a snooze set after the backfill copied the row lives only there.
+    # NOT_FIRING on the first check after the snooze ends.
     if alert.snoozed_until is not None and alert.snoozed_until > now:
         return _recorded(check, snapshot, apply_snooze(snapshot), now=now, skip=SkipReason.SOURCE_RULE)
     if snapshot.state == AlertState.SNOOZED:
@@ -560,12 +842,20 @@ def _decide(
         alert_calculation_interval=alert.calculation_interval,
         alert_config_type=(alert.config or {}).get("type"),
     )
+    query_slot = ClickHouseQuerySlot(f"{evaluation_id}:{attempt}")
     if check.grouping.mode != GroupingMode.SINGLE:
-        return _decide_grouped(check, snapshot, alert, now=now)
+        return _decide_grouped(check, snapshot, alert, now=now, query_slot=query_slot)
     started_at = time.monotonic()
     try:
-        result = check_alert_for_insight(alert, evaluation_id=evaluation_id)
-    except LLMDetectorUnavailableError:
+        with collecting_shadow_comparisons() as shadow_comparisons:
+            result = _with_capacity_retries(
+                lambda: check_alert_for_insight(alert, evaluation_id=evaluation_id, query_slot=query_slot),
+                alert,
+                query_slot,
+            )
+    except ClickHouseBudgetFull:
+        return None
+    except LLMDetectorUnavailableError as error:
         if not final_attempt:
             # As production: a judge that reached no verdict gets another attempt, and only the
             # last one records the failure.
@@ -573,22 +863,34 @@ def _decide(
         return _verdict(
             check,
             snapshot,
-            CheckInput(threshold_breached=False, error_message=LLM_DETECTOR_UNAVAILABLE_MESSAGE),
+            CheckInput(threshold_breached=False, error_message=error.owner_message),
             now=now,
             skip=SkipReason.QUERY_FAILED,
             context=_context(alert),
             # History shows this reason by its code, and an errored check that repeats announces nothing.
-            check_detail={ERROR_CODE_KEY: LLM_DETECTOR_UNAVAILABLE_ERROR_CODE},
+            check_detail={ERROR_CODE_KEY: error.error_code},
         )
+    except LLMDetectorPausedError as error:
+        # As production: no retry, and the alert stays enabled so it resumes once access or credits return.
+        return _errored_stays_enabled(
+            check,
+            snapshot,
+            alert,
+            now=now,
+            message=str(error),
+            check_detail={ERROR_CODE_KEY: error.error_code},
+        )
+    except AlertDataUnavailableError as error:
+        return _errored_stays_enabled(check, snapshot, alert, now=now, message=str(error))
     except (AlertExtractionError, LLMDetectorMisconfiguredError) as error:
         return _broken(check, snapshot, alert, now=now, message=str(error))
     except Exception as error:
         return _query_failed(check, snapshot, alert, error, now=now)
-    duration_ms = int((time.monotonic() - started_at) * 1000)
+    duration_ms = int((time.monotonic() - started_at) * 1000) - query_slot.waited_ms
 
     if result.skipped_reason is not None:
-        return _skipped(check, snapshot, now=now)
-    return _verdict(
+        return _with_shadows(_skipped(check, snapshot, now=now), shadow_comparisons)
+    outcome = _verdict(
         check,
         snapshot,
         CheckInput(threshold_breached=bool(result.breaches)),
@@ -597,33 +899,9 @@ def _decide(
         query_duration_ms=duration_ms,
         firing=(alert, result.breaches or []),
         check_detail=detector_detail(result) if alert.detector_config else None,
+        breach_details=(result.triggered_metadata or {}).get("breach_details"),
     )
-
-
-def _following(check: PlatformAlertCheckInput, alert: AlertConfiguration) -> PlatformAlertCheckInput:
-    """The check with its alert's settings as they are now, written back to the copy first.
-
-    An edit to the alert never reaches the copy otherwise, so history and messages would quote an
-    old name or condition, and the copy would keep its old cadence until the next backfill.
-    """
-    upsert = platform_upsert_of(alert)
-    if upsert is None:
-        return check
-    try:
-        # The copy stores the anchor normalized, so the alert's start time is compared in that form.
-        upsert = replace(upsert, anchor_time=validate_and_normalize_schedule_start_time(upsert.anchor_time))
-    except ValueError:
-        # The backfill skips an alert whose start time cannot be read, so the copy keeps its own.
-        return check
-    if all(getattr(check, field) == getattr(upsert, field) for field in SETTINGS_FIELDS):
-        return check
-    try:
-        refresh_settings(check.team_id, check.id, upsert)
-    except Exception:
-        # History records the stored copy, so the check evaluates that copy and stays true to it.
-        logger.exception("Failed to bring a platform insight copy up to date", check_id=str(check.id))
-        return check
-    return replace(check, **{field: getattr(upsert, field) for field in SETTINGS_FIELDS})
+    return _with_shadows(outcome, shadow_comparisons)
 
 
 def _broken(
@@ -641,6 +919,31 @@ def _broken(
         skip=SkipReason.BROKEN_CONFIG,
         disable=True,
         source_detail=_context(alert),
+    )
+
+
+def _errored_stays_enabled(
+    check: PlatformAlertCheckInput,
+    snapshot: AlertSnapshot,
+    alert: AlertConfiguration,
+    *,
+    now: datetime,
+    message: str,
+    check_detail: dict[str, Any] | None = None,
+) -> PlatformAlertOutcome:
+    """A check that reached no verdict, but that a later check can, such as one whose history is still short.
+
+    As production, it errors and the copy stays enabled. `AlertDataUnavailableError` subclasses
+    `AlertExtractionError`, so its catch must come before the one that sends the copy to `_broken`.
+    """
+    return _verdict(
+        check,
+        snapshot,
+        CheckInput(threshold_breached=False, error_message=message),
+        now=now,
+        skip=SkipReason.QUERY_FAILED,
+        context=_context(alert),
+        check_detail=check_detail,
     )
 
 
@@ -681,16 +984,31 @@ BREAKDOWN_GROUPING_KEY = "breakdown"
 # and every group's detail rides in the outcome Temporal carries, so a long label must not grow it.
 MAX_DETAIL_BREACHES: Final = 10
 MAX_BREACH_CHARS: Final = 500
+MAX_DETAIL_ROWS: Final = MAX_BREACH_MESSAGES
+MAX_TAGS: Final = 10
+MAX_TAG_CHARS: Final = 100
+# A breakdown alert announces up to `max_instances` groups in one outcome, and each group repeats
+# the card fields. Per-group caps bound one group, not their sum, so the sum is bounded here: once
+# a grouped evaluation has spent this much on detail, the groups after it keep only the fields the
+# message cannot be built without. Well under Temporal's payload limit, which the outcome shares
+# with the rest of the verdicts.
+MAX_TOTAL_DETAIL_CHARS: Final = 200_000
 
 # A breakdown value can be muted on its own, which production cannot express, so the platform's
 # mute applies: the value is still judged and only its announcement is held. A snooze of the
 # production alert never reaches here, because `_decide` records that check without a query.
+# Built on the statistical policy alone, because the AI detector is refused on a breakdown insight.
 GROUPED_INSIGHT_ALERT_POLICY: Final = replace(INSIGHT_ALERT_POLICY, mute_gates_notification_only=True)
 
 
 def _decide_grouped(
-    check: PlatformAlertCheckInput, snapshot: AlertSnapshot, alert: AlertConfiguration, *, now: datetime
-) -> PlatformAlertOutcome:
+    check: PlatformAlertCheckInput,
+    snapshot: AlertSnapshot,
+    alert: AlertConfiguration,
+    *,
+    now: datetime,
+    query_slot: ClickHouseQuerySlot,
+) -> PlatformAlertOutcome | None:
     """One check of a breakdown alert, judged per breakdown value through the platform's decision.
 
     An open value the query no longer returns is judged as not breaching, so it can resolve. When
@@ -703,14 +1021,21 @@ def _decide_grouped(
         )
     started_at = time.monotonic()
     try:
-        evaluated = check_alert_per_series(alert)
+        with collecting_shadow_comparisons() as shadow_comparisons:
+            evaluated = _with_capacity_retries(
+                lambda: check_alert_per_series(alert, query_slot=query_slot), alert, query_slot
+            )
+    except ClickHouseBudgetFull:
+        return None
+    except AlertDataUnavailableError as error:
+        return _errored_stays_enabled(check, snapshot, alert, now=now, message=str(error))
     except AlertExtractionError as error:
         return _broken(check, snapshot, alert, now=now, message=str(error))
     except Exception as error:
         return _query_failed(check, snapshot, alert, error, now=now)
+    duration_ms = int((time.monotonic() - started_at) * 1000) - query_slot.waited_ms
     if not isinstance(evaluated, PerSeriesEvaluation):
-        return _skipped(check, snapshot, now=now)
-    duration_ms = int((time.monotonic() - started_at) * 1000)
+        return _with_shadows(_skipped(check, snapshot, now=now), shadow_comparisons)
 
     decision = decide_groups(
         check,
@@ -733,42 +1058,52 @@ def _decide_grouped(
     if any(verdict.outcome.notification == NotificationAction.FIRE for verdict in decision.verdicts):
         # The row `decide_groups` judged for each key: the first, unless a later one breaches and it did not.
         breaches: dict[str, list[str]] = {}
+        details_by_key: dict[str, list[dict[str, str]]] = {}
         for series in evaluated.series:
             key, found = bounded_grouping_key(series.identity), series.result.breaches or []
             if key not in breaches or (found and not breaches[key]):
                 breaches[key] = found
+                details_by_key[key] = (series.result.triggered_metadata or {}).get("breach_details", [])
         wants_chart = _wants_chart(check, alert)
-        decision = replace(
-            decision,
-            verdicts=tuple(
-                replace(
-                    verdict,
-                    group=replace(
-                        verdict.group,
-                        source_detail=_detail(
-                            alert, breaches.get(verdict.group.grouping_key, []), wants_chart=wants_chart
-                        ),
-                    ),
-                )
-                if verdict.outcome.notification == NotificationAction.FIRE
-                else verdict
-                for verdict in decision.verdicts
-            ),
-        )
-    return decision.as_outcome(
+        # One insight, so its tags are read once rather than once per firing breakdown value.
+        tags = _insight_tags(alert)
+        budget = _DetailBudget()
+        verdicts = []
+        for verdict in decision.verdicts:
+            if verdict.outcome.notification != NotificationAction.FIRE:
+                verdicts.append(verdict)
+                continue
+            key = verdict.group.grouping_key
+            full = budget.allows()
+            detail = _detail(
+                alert,
+                breaches.get(key, []),
+                wants_chart=wants_chart,
+                breach_details=details_by_key.get(key) if full else None,
+                tags=tags if full else [],
+            )
+            budget.charge(detail)
+            verdicts.append(replace(verdict, group=replace(verdict.group, source_detail=detail)))
+        decision = replace(decision, verdicts=tuple(verdicts))
+    outcome = decision.as_outcome(
         configuration_id=check.id,
         evaluation_key=_evaluation_key(check, now),
         grouping=check.grouping,
         query_duration_ms=duration_ms,
         results_cut=evaluated.truncated,
     )
+    return _with_shadows(outcome, shadow_comparisons)
 
 
 def _firing_detail(
-    check: PlatformAlertCheckInput, alert: AlertConfiguration, breaches: Sequence[str]
+    check: PlatformAlertCheckInput,
+    alert: AlertConfiguration,
+    breaches: Sequence[str],
+    *,
+    breach_details: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """What production's `$insight_alert_firing` carries beside the verdict, which only the check can know."""
-    return _detail(alert, breaches, wants_chart=_wants_chart(check, alert))
+    return _detail(alert, breaches, wants_chart=_wants_chart(check, alert), breach_details=breach_details)
 
 
 def _wants_chart(check: PlatformAlertCheckInput, alert: AlertConfiguration) -> bool:
@@ -778,23 +1113,45 @@ def _wants_chart(check: PlatformAlertCheckInput, alert: AlertConfiguration) -> b
 
 
 def render_firing_chart(team_id: int, alert_id: str, *, held_until: float) -> RenderedChart | None:
-    """Render the chart a firing of this alert sends, or None when none applies or the render fails.
+    """Render the chart a firing of this alert sends, or None when none applies.
 
     The evaluation workflow calls this after the check, so the render never holds the check's slot.
-    Raises `ChartRenderPoolFull` when the render pool has no room.
+    Raises `ChartRenderPoolFull` when the render pool has no room, `ChartRenderTimedOut` when the
+    export used its whole time limit and returned nothing, and `InsightChartRenderFailed` when the
+    render fails otherwise.
     """
-    if not admit_evaluation_slots(
+    admission = admit_into_pool(
         [alert_id],
         limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHART_RENDERS,
         expires_at=held_until,
         key=CHART_RENDER_INFLIGHT_KEY,
-    ):
+    )
+    safe_record(record_pool_free_slots, SourceKind.INSIGHT.value, CHART_RENDER_POOL, admission.free_slots_before)
+    if not admission.admitted:
         raise ChartRenderPoolFull()
     try:
-        alert = AlertConfiguration.objects.filter(team_id=team_id, id=alert_id).select_related("team").first()
-        if alert is None:
+        # The id a firing names its chart by, which is the platform alert's own for an alert with no insight row.
+        charted = charted_alert(team_id, UUID(alert_id))
+        if charted is None:
             return None
-        chart = render_alert_insight_chart(alert)
+        alert, configuration_id = charted
+        started = time.monotonic()
+        try:
+            chart = render_alert_insight_chart_or_raise(
+                alert,
+                platform_slack_destination=configuration_id is not None
+                and destination_hears_kind(
+                    team_id=team_id,
+                    configuration_id=configuration_id,
+                    destination_type=DestinationType.SLACK,
+                    event_kind=AlertEventKind.FIRING,
+                ),
+            )
+        except InsightChartRenderFailed as error:
+            # A timed-out export fails like any other, so only its duration tells the two apart.
+            if time.monotonic() - started >= CHART_RENDER_TIMEOUT.total_seconds():
+                raise ChartRenderTimedOut() from error
+            raise
         return (
             RenderedChart(asset_id=chart.asset_id, render_user_id=chart.render_user_id) if chart is not None else None
         )
@@ -811,14 +1168,69 @@ def _clipped(text: str, limit: int = MAX_BREACH_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _detail(alert: AlertConfiguration, breaches: Sequence[str], *, wants_chart: bool) -> dict[str, Any]:
+def _insight_interval(alert: AlertConfiguration) -> str | None:
+    """The insight's own interval, read the way production reads it.
+
+    A stored query can carry an explicit `"source": null`, which a `.get` default never replaces,
+    so the source is bound first and checked. This runs on the firing path, where an `AttributeError`
+    would cost the check rather than the label.
+    """
+    query = alert.insight.query if isinstance(alert.insight.query, dict) else {}
+    source = query.get("source")
+    return (source if isinstance(source, dict) else query).get("interval")
+
+
+class _DetailBudget:
+    """Keeps one grouped evaluation's details inside `MAX_TOTAL_DETAIL_CHARS` in total.
+
+    Each group is built in full while the budget holds. After it runs out the rest are built
+    without the repeated fields, so a wide breakdown announces every group it fired on rather than
+    losing the whole outcome to a payload the activity cannot carry.
+    """
+
+    def __init__(self) -> None:
+        self._spent = 0
+
+    def allows(self) -> bool:
+        return self._spent < MAX_TOTAL_DETAIL_CHARS
+
+    def charge(self, detail: dict[str, Any]) -> None:
+        self._spent += len(json.dumps(detail, default=str))
+
+
+def _insight_tags(alert: AlertConfiguration) -> list[str]:
+    # Sorted and sliced in Python so the prefetch on the insight's tags is used. A `filter()` here
+    # would build a new queryset and go back to the database for every firing.
+    names = sorted(item.tag.name for item in alert.insight.tagged_items.all() if item.tag.team_id == alert.team_id)
+    return [_clipped(name, MAX_TAG_CHARS) for name in names[:MAX_TAGS]]
+
+
+def _detail(
+    alert: AlertConfiguration,
+    breaches: Sequence[str],
+    *,
+    wants_chart: bool,
+    breach_details: list[dict[str, str]] | None = None,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
     # Bounded, because the outcome crosses into Temporal and a breach names user-written labels.
     detail: dict[str, Any] = {
         "breaches": [_clipped(breach) for breach in breaches[:MAX_DETAIL_BREACHES]],
         **_context(alert),
         # The legacy alert's id, which a native message's snooze menu snoozes.
         "alert_id": str(alert.id),
+        # Recorded now so the Slack card is a function of the transition and a later rename or delete cannot change it.
+        "metric_name": _clipped(alert.insight.name or alert.insight.derived_name or "Insight", MAX_TAG_CHARS),
+        "timezone": alert.team.timezone,
+        "is_anomaly": bool(alert.detector_config),
+        "insight_interval": _insight_interval(alert),
+        "tags": _insight_tags(alert) if tags is None else tags,
+        "team_name": _clipped(alert.team.name, MAX_TAG_CHARS),
     }
+    if breach_details:
+        detail["breach_details"] = [
+            {key: _clipped(str(value)) for key, value in row.items()} for row in breach_details[:MAX_DETAIL_ROWS]
+        ]
     if wants_chart:
         detail[CHART_PENDING_KEY] = str(alert.id)
     return detail
@@ -861,13 +1273,14 @@ def _verdict(
     query_duration_ms: int | None = None,
     skip: SkipReason | None = None,
     firing: tuple[AlertConfiguration, Sequence[str]] | None = None,
+    breach_details: list[dict[str, str]] | None = None,
     context: dict[str, Any] | None = None,
     check_detail: dict[str, Any] | None = None,
 ) -> PlatformAlertOutcome:
-    outcome = evaluate_alert_check(snapshot, check_input, now, policy=INSIGHT_ALERT_POLICY)
+    outcome = evaluate_alert_check(snapshot, check_input, now, policy=_policy(check))
     source_detail: dict[str, Any] | None
     if firing is not None and outcome.notification == NotificationAction.FIRE:
-        source_detail = _firing_detail(check, *firing)
+        source_detail = _firing_detail(check, *firing, breach_details=breach_details)
     elif outcome.notification != NotificationAction.NONE:
         source_detail = context
     else:
@@ -954,7 +1367,7 @@ def _recorded(
         new_state=outcome.new_state.value,
         notified=notified,
         failed=failed,
-        firing_episode=decide_firing_episode(snapshot, outcome, now, policy=INSIGHT_ALERT_POLICY),
+        firing_episode=decide_firing_episode(snapshot, outcome, now, policy=_policy(check)),
         value=value,
         error_message=error_message,
         query_duration_ms=query_duration_ms,

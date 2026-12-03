@@ -19,8 +19,6 @@ from django.utils import timezone
 
 import structlog
 import posthoganalytics
-from google.genai.types import GenerateContentConfig
-from posthoganalytics.ai.gemini import genai
 from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
@@ -28,7 +26,16 @@ from posthog.event_usage import groups
 from posthog.models.team import Team
 from posthog.models.team.extensions import get_or_create_team_extension
 
+from products.replay_vision.backend.core.prompt_text import sanitize_prompt_text
+from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
+from products.replay_vision.backend.gemini_client import (
+    REASONING_TEXT_MODEL,
+    StructuredOutputError,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin
@@ -39,15 +46,13 @@ from products.replay_vision.backend.models.replay_vision_learned_ruleset import 
 from products.replay_vision.backend.models.team_replay_vision_config import TeamReplayVisionConfig
 from products.replay_vision.backend.observation_formatting import describe_output, explanation_text, read_output
 from products.replay_vision.backend.scanner_access import snapshot_experiment_scope_q
-from products.replay_vision.backend.temporal.gemini import gemini_api_key
-from products.replay_vision.backend.temporal.team_context import sanitize_prompt_text
 
 from ee.hogai.utils.untrusted import neutralize_markup
 
 logger = structlog.get_logger(__name__)
 
 # Distilling weighs conflicting evidence across scanners, so it gets the reasoning model; it runs rarely.
-_RULES_MODEL = "gemini-3.8-flash"
+_RULES_MODEL = REASONING_TEXT_MODEL
 _MODEL_CALL_TIMEOUT_MS = 120_000
 
 MAX_PROJECT_RULES = 12
@@ -60,7 +65,6 @@ MAX_CONTEXT_RATINGS_PER_SCANNER = 20
 _SCANNER_PROMPT_CHARS = 1200
 # Long enough for most answers whole: without the session, the scanner's own words are all a pattern can rest on.
 _REASONING_CHARS = 2000
-_NOTABILITY_CHARS = 300
 _FEEDBACK_CHARS = 600
 # A first run reads ratings this far back; older ones may describe a scanner that has changed since.
 FIRST_RUN_LOOKBACK = dt.timedelta(days=90)
@@ -695,16 +699,12 @@ def _describe(rating: _Rating, scanner_version: int) -> str:
 
 
 def _output_details(output: dict) -> str:
-    """Confidence, notability and the moment the scanner picked, which a pattern across unexplained ratings
-    can turn on (for example, every rejected answer being low-confidence)."""
+    """Confidence and the moment the scanner picked, which a pattern across unexplained ratings can turn on
+    (for example, every rejected answer being low-confidence)."""
     parts: list[str] = []
     confidence = output.get("confidence")
     if isinstance(confidence, int | float):
         parts.append(f"confidence {confidence:.2f}")
-    notability = output.get("notability")
-    if isinstance(notability, int | float):
-        reason = " ".join(str(output.get("notability_reason") or "").split())[:_NOTABILITY_CHARS]
-        parts.append(f"notability {notability:.2f}" + (f" ({reason})" if reason else ""))
     key_moment_ms = output.get("key_moment_ms")
     if isinstance(key_moment_ms, int):
         parts.append(f"key moment at {key_moment_ms // 1000}s")
@@ -739,7 +739,7 @@ def _build_user_content(
 ) -> str:
     sections: list[str] = []
     for key, scanner in scanner_keys.items():
-        question = str((scanner.scanner_config or {}).get("prompt") or "")[:_SCANNER_PROMPT_CHARS]
+        question = parse_scanner_config(scanner.scanner_type, scanner.scanner_config).prompt[:_SCANNER_PROMPT_CHARS]
         new = [
             _describe(r, scanner.scanner_version) for r in new_ratings if r.label.observation.scanner_id == scanner.id
         ]
@@ -759,38 +759,25 @@ def _build_user_content(
 
 
 def _generate(*, user_content: str, team_id: int, trace_id: str) -> _LlmRules:
-    api_key = gemini_api_key()
     try:
-        client = genai.Client(
-            api_key=api_key,
-            # Privacy mode keeps customer content out of the internal project, where it could not be deleted on request.
-            posthog_privacy_mode=True,
-            posthog_client=posthoganalytics.default_client,
-            http_options={"timeout": _MODEL_CALL_TIMEOUT_MS},
-        )
+        models = gemini_text_models(timeout_ms=_MODEL_CALL_TIMEOUT_MS)
     except Exception as e:
         raise LearnedRulesError("model client unavailable") from e
-    config = GenerateContentConfig(
-        system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmRules.model_json_schema(),
-    )
+    config = json_output_config(_LlmRules, system_instruction=_SYSTEM_PROMPT)
     try:
-        response = client.models.generate_content(
+        response = models.generate_content(
             model=_RULES_MODEL,
             contents=user_content,
             config=config,
             posthog_distinct_id=f"team:{team_id}",
             posthog_trace_id=trace_id,
             posthog_properties={"ai_product": "replay_vision", "feature": "learned_rules", "team_id": team_id},
-            posthog_groups={"project": str(team_id)},
         )
     except Exception as e:
         logger.exception("replay_vision.learned_rules.generate_failed", team_id=team_id)
         raise LearnedRulesError("model call failed") from e
-    if not response.text:
-        raise LearnedRulesError("empty response")
     try:
-        return _LlmRules.model_validate_json(response.text)
-    except Exception as e:
-        raise LearnedRulesError("invalid response") from e
+        return parse_json_output(response, _LlmRules)
+    except StructuredOutputError as e:
+        logger.warning("replay_vision.learned_rules.unusable_output", team_id=team_id, reason=e.reason)
+        raise LearnedRulesError(e.reason) from e

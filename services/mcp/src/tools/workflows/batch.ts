@@ -39,12 +39,13 @@ async function sizeAudience(
     context: Context,
     projectId: string,
     filters: unknown,
-    sendsEmail: boolean
+    sendsEmail: boolean,
+    refresh: boolean
 ): Promise<BlastRadius> {
     return await context.api.request<BlastRadius>({
         method: 'POST',
         path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/user_blast_radius/`,
-        body: { filters, sends_email: sendsEmail },
+        body: { filters, sends_email: sendsEmail, refresh },
     })
 }
 
@@ -54,7 +55,7 @@ async function sizeAudience(
  * the per-team `limit` the blast-radius endpoint returns (HOGFLOW_BATCH_TRIGGER_LIMIT), which the batch
  * consumer also enforces — so the run is rejected here rather than silently truncated downstream.
  */
-function assertAcknowledged(affected: number, acknowledged: number, limit: number): void {
+function assertAcknowledged(affected: number, acknowledged: number, limit: number, sendsEmail: boolean): void {
     if (affected !== acknowledged) {
         throw new Error(
             `Audience size is now ${affected} users (you acknowledged ${acknowledged}). Re-check with ` +
@@ -64,7 +65,13 @@ function assertAcknowledged(affected: number, acknowledged: number, limit: numbe
     if (affected > limit) {
         throw new Error(
             `Audience of ${affected} users exceeds the ${limit}-user cap for this project. Narrow the ` +
-                `workflow's batch trigger filters to reduce the audience, then try again.`
+                `workflow's batch trigger filters to reduce the audience, then try again.` +
+                (sendsEmail
+                    ? ` If workflows-reputation-get shows sending_allowance.enforced with this max_batch_audience, ` +
+                      `the cap comes from the project's email sending tier, which grows with a clean sending ` +
+                      `record. If the user needs a higher cap, tell them they can request one from Workflows > ` +
+                      `Messaging > Reputation with "Request a higher allowance".`
+                    : '')
         )
     }
 }
@@ -79,7 +86,7 @@ export const workflowsBlastRadius = (): ToolBase<typeof BlastRadiusSchema, Blast
     handler: async (context, params) => {
         const projectId = await context.stateManager.getProjectId()
         const { trigger, sendsEmail } = await fetchWorkflow(context, projectId, params.workflow_id)
-        return await sizeAudience(context, projectId, triggerFilters(trigger), sendsEmail)
+        return await sizeAudience(context, projectId, triggerFilters(trigger), sendsEmail, false)
     },
 })
 
@@ -128,8 +135,9 @@ export const workflowsRunBatch = (): ToolBase<typeof RunBatchSchema, unknown> =>
         }
 
         const filters = triggerFilters(trigger)
-        const { affected, limit } = await sizeAudience(context, projectId, filters, sendsEmail)
-        assertAcknowledged(affected, params.acknowledged_affected_count, limit)
+        // The acknowledged count is checked against a fresh count, never a cached one.
+        const { affected, limit } = await sizeAudience(context, projectId, filters, sendsEmail, true)
+        assertAcknowledged(affected, params.acknowledged_affected_count, limit, sendsEmail)
 
         return await context.api.request({
             method: 'POST',
@@ -209,8 +217,14 @@ export const workflowsScheduleCreate = (): ToolBase<typeof ScheduleCreateSchema,
                         'confirm the count with the user, then pass acknowledged_affected_count and confirm_token.'
                 )
             }
-            const { affected, limit } = await sizeAudience(context, projectId, triggerFilters(trigger), sendsEmail)
-            assertAcknowledged(affected, params.acknowledged_affected_count, limit)
+            const { affected, limit } = await sizeAudience(
+                context,
+                projectId,
+                triggerFilters(trigger),
+                sendsEmail,
+                true
+            )
+            assertAcknowledged(affected, params.acknowledged_affected_count, limit, sendsEmail)
             confirmToken = params.confirm_token
         }
 

@@ -4,7 +4,7 @@ import requests
 from google.auth.exceptions import RefreshError
 
 from posthog.exceptions_capture import capture_exception
-from posthog.models.integration import Integration
+from posthog.integrations import IntegrationNotFound
 
 from products.warehouse_sources.backend.facade.codebase_detection import detect
 from products.warehouse_sources.backend.facade.source_config import (
@@ -68,8 +68,8 @@ _LIST_SITES_ERROR = (
 # that no longer works. Telling a user to reconnect covers only the last one.
 _PROPERTY_LIST_QUOTA_ERROR = "Google is rate limiting Search Console requests. Wait a minute, then try again."
 _PROPERTY_LIST_ACCESS_ERROR = (
-    "The connected Google account can't read any Search Console property. Reconnect and allow "
-    "Search Console access, or use the account that owns the property."
+    "The connected Google account can't read any Search Console property. Reconnect, choose the "
+    "account that has access to your property, and allow Search Console access."
 )
 _PROPERTY_LIST_CREDENTIALS_ERROR = (
     "Google rejected the credentials for this connection. Reconnect your Google account, then pick a property."
@@ -122,6 +122,8 @@ class GoogleSearchConsoleSource(
             # references an OAuth integration row that has since been deleted (account disconnected).
             # No retry can recreate the row, so stop and ask the user to reconnect.
             "Integration matching query does not exist": "The Google Search Console connection for this source no longer exists. Please reconnect your Google account.",
+            # `_get_integration` raises `IntegrationNotFound("Integration not found: <id>")` for the same case.
+            "Integration not found": "The Google Search Console connection for this source no longer exists. Please reconnect your Google account.",
             # `RefreshError: invalid_grant` is raised while AuthorizedSession refreshes the OAuth
             # access token — the stored refresh token has been revoked, expired, or invalidated
             # (app access revoked, password change, long inactivity). It never recovers on retry,
@@ -133,8 +135,8 @@ class GoogleSearchConsoleSource(
         # `_query_search_analytics` already retries Search Analytics quota exhaustion in-line with
         # backoff; if it stays exhausted once those retries run out, the property's quota refills
         # over time and the resumable source picks up from the last saved date and row, so let
-        # Temporal retry the activity without paging it as a bug. The three quota raise sites carry a
-        # stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
+        # Temporal retry the activity without paging it as a bug. The quota, 5xx and network raise sites
+        # carry a stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
         return {"(retryable)"}
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -149,6 +151,12 @@ class GoogleSearchConsoleSource(
             "Search Analytics daily quota for": quota_message,
             "Search Analytics quota for": quota_message,
             "Search Console quota exhausted while listing": quota_message,
+            # `GoogleSearchConsoleNetworkError`: Google kept timing out or dropping the connection.
+            "Google Search Console network error": (
+                "Google Search Console kept timing out or dropping the connection, so this sync run did not "
+                "finish. This is usually a short problem on Google's side. The sync will run again on its "
+                "next schedule."
+            ),
         }
 
     def get_oauth_accounts(
@@ -157,7 +165,7 @@ class GoogleSearchConsoleSource(
         # Search Console sites are few, so `search` is ignored here and the endpoint filters the list.
         try:
             session = google_search_console_session(integration_id, team_id)
-        except Integration.DoesNotExist:
+        except IntegrationNotFound:
             raise IntegrationAccountListingError(
                 "The Google Search Console connection for this source no longer exists. "
                 "Please reconnect your Google account."
@@ -298,7 +306,7 @@ class GoogleSearchConsoleSource(
 
         try:
             session = google_search_console_session(config.google_search_console_integration_id, team_id)
-        except Integration.DoesNotExist:
+        except IntegrationNotFound:
             return (
                 False,
                 "The Google Search Console connection for this source no longer exists. Please reconnect your Google account.",
@@ -402,6 +410,7 @@ class GoogleSearchConsoleSource(
                     ),
                     SourceFieldSelectConfig(
                         name="search_types",
+                        sync_setting=True,
                         label="Search types",
                         required=True,
                         defaultValue=DEFAULT_SEARCH_TYPE,

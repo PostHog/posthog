@@ -1,9 +1,11 @@
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import serializers, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
+from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
 
@@ -11,7 +13,6 @@ from products.error_tracking.backend.facade import (
     api as error_tracking_api,
     contracts,
 )
-from products.error_tracking.backend.presentation.pagination import paginate_via_facade
 
 MAX_HASH_ID_LENGTH = 128
 RELEASE_HASH_IN_USE_ERROR_CODE = "release_hash_in_use"
@@ -25,6 +26,13 @@ class ReleaseMetadataField(serializers.JSONField):
 class ErrorTrackingReleaseSerializer(DataclassSerializer):
     class Meta:
         dataclass = contracts.ErrorTrackingRelease
+
+
+class ErrorTrackingReleaseListQuerySerializer(serializers.Serializer):
+    project = serializers.CharField(
+        required=False, trim_whitespace=False, help_text="Exact release name (app or service name)."
+    )
+    version = serializers.CharField(required=False, trim_whitespace=False, help_text="Exact release version.")
 
 
 class ErrorTrackingReleaseCreateRequestSerializer(serializers.Serializer):
@@ -63,6 +71,7 @@ class ErrorTrackingReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     scope_object = "error_tracking"
     scope_object_read_actions = ["list", "retrieve", "by_hash"]
     serializer_class = ErrorTrackingReleaseSerializer
+    pagination_class = FacadeLimitOffsetPagination
 
     def _validated_hash_id(self, hash_id) -> str | None:
         if not hash_id:
@@ -72,11 +81,20 @@ class ErrorTrackingReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             raise ValidationError("Hash id length cannot exceed 128 bytes")
         return hash_id
 
-    def list(self, request, *args, **kwargs) -> Response:
-        return paginate_via_facade(
+    @extend_schema(
+        parameters=[ErrorTrackingReleaseListQuerySerializer], responses={200: ErrorTrackingReleaseSerializer(many=True)}
+    )
+    def list(self, request: Request, *args: object, **kwargs: object) -> Response:
+        filters = ErrorTrackingReleaseListQuerySerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        return facade_page_response(
             self,
-            request,
-            lambda limit, offset: error_tracking_api.list_releases(self.team.id, limit=limit, offset=offset),
+            lambda page: error_tracking_api.list_releases(
+                self.team.id,
+                page=page,
+                project=filters.validated_data.get("project"),
+                version=filters.validated_data.get("version"),
+            ),
         )
 
     def retrieve(self, request, *args, pk=None, **kwargs) -> Response:

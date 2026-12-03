@@ -1,16 +1,16 @@
 """Which messaging setup steps a project has done, in the order the setup wizard asks for them."""
 
+from posthog.integrations import IntegrationManager
 from posthog.models import Team
-from posthog.models.integration import Integration
 
 from products.messaging.backend.facade.api import list_email_templates
 from products.messaging.backend.facade.categories import list_categories
 from products.workflows.backend.facade.contracts import SetupStep
-from products.workflows.backend.facade.enums import SetupStepKey
+from products.workflows.backend.facade.enums import SetupStepKey, WorkflowKind
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.data_suggestions.team_context import has_verified_email_sender
-from products.workflows.backend.services.hog_flow_reads import workflow_type_q
+from products.workflows.backend.services.workflow_classification import kind_q
 
 
 def _frequency_cap_set(team: Team) -> bool:
@@ -33,14 +33,14 @@ def email_sending_paused(team: Team) -> bool:
 
 def get_setup_steps(team: Team) -> tuple[SetupStep, ...]:
     done = {
-        SetupStepKey.CHANNEL: Integration.objects.filter(team_id=team.id, kind="email").exists(),
+        SetupStepKey.CHANNEL: IntegrationManager.email.credentials.exists(team.id),
         SetupStepKey.DOMAIN: has_verified_email_sender(team),
         SetupStepKey.OPT_OUTS: len(list_categories(team.id)) > 0,
         SetupStepKey.SENDING_RULES: _frequency_cap_set(team),
         SetupStepKey.EMAIL_TEMPLATE: len(list_email_templates(team.id, limit=1)) > 0,
         SetupStepKey.FIRST_WORKFLOW: HogFlow.objects.filter(team_id=team.id)
         .exclude(status=HogFlow.State.ARCHIVED)
-        .filter(workflow_type_q({"messaging"}))
+        .filter(kind_q({WorkflowKind.MESSAGING}))
         .exists(),
     }
     return tuple(SetupStep(key=key, done=done[key]) for key in SetupStepKey)

@@ -5,10 +5,14 @@ from typing import Any
 import numpy as np
 
 from posthog.dataclasses import frozen
+from posthog.tasks.alerts.detectors.normalizers import MINMAX, FitError, Normalizer, get_normalizer
 from posthog.tasks.alerts.detectors.preprocessing import preprocess_data
 
 # A change to what `fit` stores or what `score` reads needs a new version, so an older artifact is never read.
-ARTIFACT_SCHEMA_VERSION = 1
+# Signals anomaly scoring keeps its stored models across a new version only through an upgrade function in
+# `ARTIFACT_UPGRADES` (products/signals/backend/anomaly_scores/artifacts.py). Without one, every stored model is
+# refit, which takes days, so a PR that changes this without an upgrade must say so and state the expected refit.
+ARTIFACT_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=False)
@@ -39,10 +43,6 @@ class DetectorArtifact:
     children: tuple["DetectorArtifact", ...] = ()
 
 
-class FitError(ValueError):
-    """The history cannot fit this detector, for example because it is too short."""
-
-
 class BaseDetector(ABC):
     """Abstract base class for all anomaly detectors.
 
@@ -54,15 +54,27 @@ class BaseDetector(ABC):
     # Default anomaly probability threshold. Higher = fewer alerts.
     DEFAULT_THRESHOLD = 0.95
 
+    # Default rolling window size for the statistical detectors.
+    DEFAULT_WINDOW = 30
+
     # Default number of recent points to exclude from training data.
     # Prevents the model from fitting on the points it's about to score.
     # Higher values make the model slower to adapt to recent distribution shifts.
     DEFAULT_TRAINING_OFFSET = 1
 
+    # How raw scores map to 0 to 1 when the config sets no `normalizer`. See `normalizers.py`.
+    DEFAULT_NORMALIZER = MINMAX
+
     def __init__(self, config: dict[str, Any]):
         self.config = config
         self.preprocessing_config = config.get("preprocessing") or {}
         self.training_offset: int = config.get("training_offset_n", self.DEFAULT_TRAINING_OFFSET)
+        # A schema-normalized config keeps an unset field as an explicit None, which `dict.get` does not replace.
+        threshold = config.get("threshold")
+        self.threshold: float = self.DEFAULT_THRESHOLD if threshold is None else threshold
+        window = config.get("window")
+        self.window: int = self.DEFAULT_WINDOW if window is None else window
+        self.normalizer: Normalizer = get_normalizer(config.get("normalizer") or self.DEFAULT_NORMALIZER)
 
     @abstractmethod
     def detect(self, data: np.ndarray) -> DetectionResult:
@@ -155,9 +167,19 @@ class BaseDetector(ABC):
             raise FitError(f"{len(rows)} buckets cannot fit, {min_rows} needed")
         return rows
 
+    def _fit_normalizer(self, raw_scores: np.ndarray) -> dict[str, Any]:
+        """The normalizer fit on the raw scores of the training points. Raises ``FitError`` when they are too few.
+
+        It keeps the method name, so a stored artifact always scores with the method it was fit with.
+        """
+        return {"method": self.normalizer.name, "params": self.normalizer.fit(raw_scores, self.threshold)}
+
+    @staticmethod
+    def _normalize(fitted: dict[str, Any], raw_score: float) -> float:
+        return get_normalizer(fitted["method"]).score(fitted["params"], raw_score)
+
     def _scored_result(self, scores: list[float | None], metadata: list[dict[str, Any]]) -> DetectionResult:
-        threshold = self.config.get("threshold", self.DEFAULT_THRESHOLD)
-        triggered = [i for i, score in enumerate(scores) if score is not None and score > threshold]
+        triggered = [i for i, score in enumerate(scores) if score is not None and score > self.threshold]
         return DetectionResult(
             is_anomaly=bool(triggered) and triggered[-1] == len(scores) - 1,
             score=scores[-1] if scores else None,

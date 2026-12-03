@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 
 from posthog.hogql import ast
@@ -11,10 +11,6 @@ from products.web_analytics.backend.hogql_queries.pre_aggregated.property_transf
     ChannelTypeReplacer,
     PreAggregatedPropertyTransformer,
 )
-
-# V1 tables have been removed - always use v2 tables
-get_stats_table = lambda use_v2: "web_pre_aggregated_stats"
-get_bounces_table = lambda use_v2: "web_pre_aggregated_bounces"
 
 
 @frozen
@@ -30,11 +26,11 @@ class WebAnalyticsPreAggregatedQueryBuilder:
 
     @property
     def stats_table(self) -> str:
-        return get_stats_table(self.runner.use_v2_tables)
+        raise NotImplementedError
 
     @property
     def bounces_table(self) -> str:
-        return get_bounces_table(self.runner.use_v2_tables)
+        raise NotImplementedError
 
     def can_use_preaggregated_tables(self) -> bool:
         query = self.runner.query
@@ -115,7 +111,7 @@ class WebAnalyticsPreAggregatedQueryBuilder:
                     value=(
                         self.runner.query_compare_to_date_range.date_from()
                         if self.runner.query_compare_to_date_range
-                        else self.runner.query_date_range.date_from()
+                        else self.current_date_from()
                     )
                 ),
             ),
@@ -153,8 +149,17 @@ class WebAnalyticsPreAggregatedQueryBuilder:
 
         return ast.And(exprs=filter_exprs)
 
+    def current_date_from(self) -> datetime:
+        date_from = self.runner.query_date_range.date_from()
+        if self.runner.query.dateRange and self.runner.query.dateRange.date_from == "all":
+            # "all" resolves to the first event's timestamp, which usually falls
+            # mid-hour; the hourly tables bucket on the hour, so an untruncated
+            # lower bound excludes the bucket holding that first event.
+            return date_from.replace(minute=0, second=0, microsecond=0)
+        return date_from
+
     def get_date_ranges(self, table_name: Optional[str] = None) -> PeriodFilters:
-        current_date_from = self.runner.query_date_range.date_from()
+        current_date_from = self.current_date_from()
         current_date_to = self.runner.query_date_range.date_to()
 
         if self.runner.query_compare_to_date_range:

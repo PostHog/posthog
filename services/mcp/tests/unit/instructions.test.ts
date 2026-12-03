@@ -121,6 +121,7 @@ describe('buildToolDomainsBlock', () => {
     it('trims lifecycle and capability actions from singleton domains', () => {
         const trailingActions = [
             'accept',
+            'add',
             'archive',
             'calculate',
             'cancel',
@@ -129,6 +130,7 @@ describe('buildToolDomainsBlock', () => {
             'complete',
             'compose',
             'copy',
+            'describe',
             'disable',
             'discard',
             'dismiss',
@@ -142,25 +144,32 @@ describe('buildToolDomainsBlock', () => {
             'freeze',
             'import',
             'launch',
+            'merge',
             'migrate',
             'move',
             'patch',
             'pause',
             'publish',
             'record',
+            'refresh',
+            'remove',
             'rename',
             'reset',
             'restore',
             'resume',
             'revoke',
+            'save',
             'ship',
             'show',
+            'skip',
             'start',
+            'submit',
             'test',
             'transfer',
             'unarchive',
             'unfreeze',
             'upload',
+            'validate',
         ]
         const tools = trailingActions.map((action, index) => ({
             name: `resource${index}-${action}`,
@@ -191,6 +200,17 @@ describe('buildToolDomainsCompact', () => {
 
     it('returns an empty string for an empty array', () => {
         expect(buildToolDomainsCompact([])).toBe('')
+    })
+
+    it('renders a tool set as a line after rendering it as markdown', () => {
+        const tools = [
+            { name: 'experiment-create', category: 'Experiments' },
+            { name: 'survey-create', category: 'Surveys' },
+        ]
+        expect([buildToolDomainsBlock(tools), buildToolDomainsCompact(tools)]).toEqual([
+            '- experiment\n- survey',
+            'experiment|survey',
+        ])
     })
 
     // A tight budget must cost sub-family precision, never whole families: the caller

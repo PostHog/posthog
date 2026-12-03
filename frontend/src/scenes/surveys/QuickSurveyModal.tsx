@@ -13,7 +13,6 @@ import {
 } from '@posthog/lemon-ui'
 
 import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu/LemonMenu'
-import { getExperimentVariants } from 'scenes/experiments/utils'
 import { SdkVersionWarnings } from 'scenes/surveys/components/SdkVersionWarnings'
 import { SurveyAppearancePreview } from 'scenes/surveys/SurveyAppearancePreview'
 import { SurveyEnableToggle } from 'scenes/surveys/SurveySettings'
@@ -23,8 +22,9 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { Survey } from '~/types'
 
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
+
 import { EventSelector } from './quick-create/components/EventSelector'
-import { ExceptionFilters } from './quick-create/components/ExceptionFilters'
 import { FunnelSequence } from './quick-create/components/FunnelSequence'
 import { URLInput } from './quick-create/components/URLInput'
 import { VariantSelector } from './quick-create/components/VariantSelector'
@@ -208,8 +208,6 @@ export function QuickSurveyForm({ context, info, onCancel, showFollowupToggle }:
                             <URLInput />
                         </>
                     )}
-
-                    {context.type === QuickSurveyType.ERROR_TRACKING && <URLInput />}
                 </div>
 
                 <div>
@@ -218,8 +216,6 @@ export function QuickSurveyForm({ context, info, onCancel, showFollowupToggle }:
                     </div>
                 </div>
             </div>
-
-            {context.type === QuickSurveyType.ERROR_TRACKING && <ExceptionFilters />}
 
             <div className="flex flex-col gap-3 mt-4">
                 <SdkVersionWarnings warnings={warnings} />

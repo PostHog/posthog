@@ -28,6 +28,9 @@ from posthog.tasks.alerts.trends import (
 )
 
 from products.alerts.backend.evaluation.contract import (
+    INSIGHT_TYPE_CHANGED_MESSAGE,
+    ONGOING_PERIOD_EXCLUDED_MESSAGE,
+    AlertExtractionError,
     ComparableSeries,
     ExtractionResult,
     SeriesPoint,
@@ -36,8 +39,30 @@ from products.alerts.backend.evaluation.contract import (
 )
 from products.alerts.backend.evaluation.delay import apply_evaluation_delay
 from products.alerts.backend.evaluation.formatting import make_trends_value_formatter
+from products.alerts.backend.evaluation.series_values_shadow import compare_series_values_shadow
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
+
+# The alert is switched off and its owner receives this text, so each message says what to change.
+ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE = (
+    "Check ongoing period needs an upper threshold. "
+    "Edit the alert and add an upper threshold, or turn off Check ongoing period."
+)
+PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE = (
+    "A percentage threshold only works when the alert compares against the previous period. "
+    "Edit the alert and set an absolute threshold."
+)
+RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE = (
+    "The insight no longer shows values over time, so the alert can't compare against the previous period. "
+    "Edit the alert to check the value itself, or change the insight back to a time series."
+)
+
+
+def threshold_filters_override(query: TrendsQuery, condition: AlertCondition, delay: int) -> dict | None:
+    # Non-time-series aggregates over the full interval; time-series looks back N intervals.
+    if _is_non_time_series_trend(query):
+        return None
+    return _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals_for(condition) + delay)
 
 
 class TrendsExtractor:
@@ -50,15 +75,20 @@ class TrendsExtractor:
 
     Execution order per condition is significant and must hold: pre-execution config guards,
     run the query, handle empty/None results, post-execution ongoing-interval guard, then
-    normalize. Relative conditions are invalid for non-time-series insights and raise.
+    normalize. A config that no longer fits the insight raises ``AlertExtractionError``.
     """
 
     def extract(
-        self, alert: AlertConfiguration, insight: Insight, query: Any, execution_mode: ExecutionMode
+        self,
+        alert: AlertConfiguration,
+        insight: Insight,
+        query: Any,
+        execution_mode: ExecutionMode,
+        cache_age_seconds: int | None = None,
     ) -> ExtractionResult:
         query = TrendsQuery.model_validate(query)
         if not (alert.config and "type" in alert.config and alert.config["type"] == "TrendsAlertConfig"):
-            raise ValueError(f"Unsupported alert config type: {alert.config}")
+            raise AlertExtractionError(INSIGHT_TYPE_CHANGED_MESSAGE)
         config = TrendsAlertConfig.model_validate(alert.config)
         condition = AlertCondition.model_validate(alert.condition)
         # Dispatcher short-circuits when threshold/bounds are missing, so both are present here.
@@ -77,25 +107,18 @@ class TrendsExtractor:
         # The query clips the ongoing interval, so the trailing point is complete.
         already_complete = query_excludes_incomplete_periods(query)
         if check_current_interval and already_complete:
-            raise ValueError(
-                "check_ongoing_interval is not supported when the insight excludes incomplete periods "
-                "(DateRange.excludeIncompletePeriods): the ongoing interval is clipped from the query results"
-            )
+            raise AlertExtractionError(ONGOING_PERIOD_EXCLUDED_MESSAGE)
         delay = alert.evaluation_delay_intervals
-        lookback_intervals = lookback_intervals_for(condition) + delay
+        filters_override = threshold_filters_override(query, condition, delay)
         interval_type = None if is_non_time_series else query.interval
 
         match condition.type:
             case AlertConditionType.ABSOLUTE_VALUE:
                 if threshold.type != InsightThresholdType.ABSOLUTE:
-                    raise ValueError("Absolute threshold not configured for alert condition ABSOLUTE_VALUE")
-                # Non-time-series aggregates over the full interval; time-series looks back N intervals.
-                filters_override = (
-                    None
-                    if is_non_time_series
-                    else _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
+                    raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
+                calculation_result = self._calculate(
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
                 )
-                calculation_result = self._calculate(alert, insight, execution_mode, filters_override)
                 if (
                     empty := self._empty_result(
                         calculation_result, alert, has_breakdown, interval_type, value_formatter
@@ -103,18 +126,15 @@ class TrendsExtractor:
                 ) is not None:
                     return empty
                 if check_current_interval and threshold.bounds.upper is None:
-                    raise ValueError(
-                        "check_ongoing_interval is only supported for alert condition ABSOLUTE_VALUE when upper threshold is specified"
-                    )
+                    raise AlertExtractionError(ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE)
                 anchor_is_current = check_current_interval or is_non_time_series
 
             case AlertConditionType.RELATIVE_INCREASE:
                 if is_non_time_series:
-                    raise ValueError("Relative alerts not supported for non time series trends")
-                # When the current interval is incomplete we compare the previous interval
-                # against the one before it, so we need the extra lookback interval.
-                filters_override = _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
-                calculation_result = self._calculate(alert, insight, execution_mode, filters_override)
+                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+                calculation_result = self._calculate(
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
+                )
                 if (
                     empty := self._empty_result(
                         calculation_result, alert, has_breakdown, interval_type, value_formatter
@@ -122,16 +142,15 @@ class TrendsExtractor:
                 ) is not None:
                     return empty
                 if check_current_interval and threshold.bounds.upper is None:
-                    raise ValueError(
-                        "check_ongoing_interval is only supported for alert condition RELATIVE_INCREASE when upper threshold is specified"
-                    )
+                    raise AlertExtractionError(ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE)
                 anchor_is_current = check_current_interval
 
             case AlertConditionType.RELATIVE_DECREASE:
                 if is_non_time_series:
-                    raise ValueError("Relative alerts not supported for non time series trends")
-                filters_override = _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals)
-                calculation_result = self._calculate(alert, insight, execution_mode, filters_override)
+                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+                calculation_result = self._calculate(
+                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
+                )
                 if (
                     empty := self._empty_result(
                         calculation_result, alert, has_breakdown, interval_type, value_formatter
@@ -147,6 +166,7 @@ class TrendsExtractor:
         # more period, while keeping is_current_interval false so breach wording stays "previous".
         series = self._to_series(
             config,
+            query,
             calculation_result,
             has_breakdown,
             is_non_time_series,
@@ -171,19 +191,24 @@ class TrendsExtractor:
         self,
         alert: AlertConfiguration,
         insight: Insight,
+        query: TrendsQuery,
         execution_mode: ExecutionMode,
+        cache_age_seconds: int | None,
         filters_override: dict | None,
     ) -> InsightResult:
-        return calculate_for_query_based_insight(
+        result = calculate_for_query_based_insight(
             insight,
             team=alert.team,
             execution_mode=execution_mode,
+            cache_age_seconds=cache_age_seconds,
             # Scheduled alert check (no request user); attribute the read to the alert owner so
             # warehouse HogQL access control resolves against their access.
             user=alert.created_by,
             filters_override=filters_override,
             analytics_props={"source": EventSource.ALERT},
         )
+        compare_series_values_shadow(alert, query, filters_override, result, alert_kind="threshold")
+        return result
 
     def _empty_result(
         self,
@@ -213,6 +238,7 @@ class TrendsExtractor:
     def _to_series(
         self,
         config: TrendsAlertConfig,
+        query: TrendsQuery,
         calculation_result: InsightResult,
         has_breakdown: bool,
         is_non_time_series: bool,
@@ -223,7 +249,7 @@ class TrendsExtractor:
         if has_breakdown:
             results = cast(list[dict[str, Any]], calculation_result.result)
         else:
-            results = [cast(dict[str, Any], _pick_series_result(config, calculation_result))]
+            results = [cast(dict[str, Any], _pick_series_result(config.series_index, calculation_result, query))]
 
         series: list[ComparableSeries] = []
         for result in results:

@@ -41,6 +41,7 @@ import type {
     PaginatedAutoresearchSuggestionListApi,
     PaginatedAutoresearchTrainingRunListApi,
     PatchedAutoresearchPipelineCreateApi,
+    ProjectLimitsApi,
     RecordIterationApi,
     ResolveTemplateRequestApi,
     ResolvedTemplateApi,
@@ -553,7 +554,7 @@ export const getAutoresearchTrainingRunsIterationsCreateUrl = (projectId: string
 }
 
 /**
- * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle.
+ * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one iteration that refits the current champion's recipe on this run's data.
  * @summary Record a training iteration
  */
 export const autoresearchTrainingRunsIterationsCreate = async (
@@ -602,6 +603,26 @@ export const autoresearchTrainingRunsMaterializeFeaturesCreate = async (
             body: JSON.stringify(materializeFeaturesRequestApi),
         }
     )
+}
+
+export const getAutoresearchTrainingRunsStopCreateUrl = (projectId: string, pipelineId: string, id: string) => {
+    return `/api/projects/${projectId}/autoresearch/${pipelineId}/training_runs/${id}/stop/`
+}
+
+/**
+ * Stop a pending or running training run. The run fails with a 'stopped' error, its sandbox is cancelled, and no model is promoted from it, so the current champion keeps scoring. The iterations it recorded stay. When this was the pipeline's first run, the pipeline goes back to draft and its definition can change again. The run still counts against the project's daily training limit.
+ * @summary Stop a training run
+ */
+export const autoresearchTrainingRunsStopCreate = async (
+    projectId: string,
+    pipelineId: string,
+    id: string,
+    options?: RequestInit
+): Promise<AutoresearchTrainingRunApi> => {
+    return apiMutator<AutoresearchTrainingRunApi>(getAutoresearchTrainingRunsStopCreateUrl(projectId, pipelineId, id), {
+        ...options,
+        method: 'POST',
+    })
 }
 
 export const getAutoresearchTrainingRunsHistoryRetrieveUrl = (
@@ -812,7 +833,7 @@ export const getAutoresearchResumeCreateUrl = (projectId: string, id: string) =>
 }
 
 /**
- * Resume a paused pipeline. Daily scoring and training will restart on the next cadence tick.
+ * Resume a paused pipeline. Daily scoring and training will restart on the next cadence tick. Refused when the project already has its limit of live pipelines, which the limits endpoint reports.
  * @summary Resume a pipeline
  */
 export const autoresearchResumeCreate = async (
@@ -899,6 +920,24 @@ export const autoresearchAgentModelsRetrieve = async (
     options?: RequestInit
 ): Promise<AgentModelOptionsApi> => {
     return apiMutator<AgentModelOptionsApi>(getAutoresearchAgentModelsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAutoresearchLimitsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/autoresearch/limits/`
+}
+
+/**
+ * Return the project's autoresearch limits and how much of each it is using: sandbox training runs against the daily limit, with when the next run can start at the limit, the most experiments per training run, live pipelines against the live pipeline limit, and this UTC calendar month's training spend against the monthly budget, with when it resets. Read-only; it runs no queries.
+ * @summary Read the project's limits
+ */
+export const autoresearchLimitsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<ProjectLimitsApi> => {
+    return apiMutator<ProjectLimitsApi>(getAutoresearchLimitsRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

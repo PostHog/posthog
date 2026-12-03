@@ -338,6 +338,18 @@ describe('integrationsLogic', () => {
         })
     })
 
+    describe('warehouse source credentials rows', () => {
+        it('keeps them in the full list but out of the lists that pick a connection by kind', async () => {
+            const sourceRow = githubIntegration({ id: 43, config: { warehouse_source_type: 'Github' } })
+            integrationsPayload = [githubIntegration(), sourceRow]
+            await expectLogic(logic, () => logic.actions.loadIntegrations()).toFinishAllListeners()
+
+            expect(logic.values.integrations?.map((integration) => integration.id)).toEqual([42, 43])
+            expect(logic.values.githubIntegrations.map((integration) => integration.id)).toEqual([42])
+            expect(logic.values.getIntegrationsByKind(['github']).map((integration) => integration.id)).toEqual([42])
+        })
+    })
+
     describe('polling', () => {
         it('polls integrations only while at least one surface is subscribed', async () => {
             jest.useFakeTimers()
@@ -472,7 +484,9 @@ describe('integrationsLogic', () => {
 
             await expectLogic(logic, () => {
                 logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
-            }).toFinishAllListeners()
+            })
+                .toDispatchActions(['reportIntegrationStateMismatch'])
+                .toFinishAllListeners()
 
             expect(createSpy).not.toHaveBeenCalled()
             expect(router.values.location.pathname).toBe(expectedPathname)
@@ -553,6 +567,30 @@ describe('integrationsLogic', () => {
                 expect(router.values.searchParams.integration_id).toBe(7)
             })
 
+            // A second connect started before the first returns (another tab, a double click) must not
+            // break the first one: each flow keeps its own state cookie, and the used one is cleared.
+            it('verifies a flow against its own state cookie while a later flow is in progress', async () => {
+                const firstToken = 'a'.repeat(66)
+                const secondToken = 'b'.repeat(66)
+                document.cookie = 'ph_oauth_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+                document.cookie = `ph_oauth_state_${firstToken.slice(0, 16)}=${firstToken}; path=/`
+                document.cookie = `ph_oauth_state_${secondToken.slice(0, 16)}=${secondToken}; path=/`
+                const state = `next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=${firstToken}`
+
+                await expectLogic(logic, () => {
+                    logic.actions.handleOauthCallback('slack' as IntegrationKind, { state, code: 'oauth-code' })
+                }).toFinishAllListeners()
+
+                expect(createSpy).toHaveBeenCalledWith(
+                    { kind: 'slack', config: { state, code: 'oauth-code' } },
+                    undefined
+                )
+                expect(document.cookie).not.toContain(firstToken)
+                expect(document.cookie).toContain(secondToken)
+
+                document.cookie = `ph_oauth_state_${secondToken.slice(0, 16)}=; max-age=0; path=/`
+            })
+
             it('falls back to the current team when the OAuth state carries no team_id', async () => {
                 // In-flight flows started before team_id was added to the state keep the old behavior.
                 const state = 'next=%2Fproject%2F228502%2Fsettings%2Fproject-integrations&token=csrf-tok'
@@ -576,6 +614,13 @@ describe('integrationsLogic', () => {
                         ','
                     ),
                     ['files:write', 'users:read'],
+                ],
+                [
+                    'the scopes from before canvases:read and channels:join',
+                    SLACK_INTEGRATION_SCOPES.filter(
+                        (scope) => scope !== 'canvases:read' && scope !== 'channels:join'
+                    ).join(','),
+                    ['canvases:read', 'channels:join'],
                 ],
                 ['no recorded scopes', undefined, null],
             ])('reports a Slack install that granted %s', async (_name, grantedScope, expectedMissing) => {

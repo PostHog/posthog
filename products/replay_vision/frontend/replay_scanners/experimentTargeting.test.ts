@@ -3,10 +3,11 @@ import { Experiment } from '~/types'
 import {
     experimentScannerName,
     experimentScannerParams,
-    legacyTargetingUpgradeParams,
     parseExperimentScannerParams,
     prefillScannerForExperiment,
     reconcileVariantKey,
+    scannerExperimentScope,
+    watchesAnExperiment,
 } from './experimentTargeting'
 import type { ReplayScanner } from './types'
 
@@ -110,27 +111,72 @@ describe('experimentTargeting', () => {
         expect(experimentScannerName(base, experimentName)).toEqual(expected)
     })
 
-    it.each([['test'], [null]])(
-        'rebuilds a legacy-targeted scanner as an experiment scanner on the same variant (%j) and filters',
-        (variant) => {
-            const query = { kind: 'RecordingsQuery', filter_test_accounts: true, properties: [{ key: 'plan' }] }
-            const scanner = {
-                scanner_type: 'classifier',
-                experiment_targeting: { experiment_id: 7, variant },
-                query,
-            } as unknown as ReplayScanner
+    // The three stores a scanner can hold its experiment in. A row carries more than one while the
+    // save mirror keeps them in step; the order decides what the editor shows mid-edit, when only
+    // the older store has what the person just typed.
+    it.each([
+        [
+            'the scope column',
+            { scope: { kind: 'experiment', experiment_id: 7, variants: ['control'] } },
+            { experimentId: 7, variants: ['control'] },
+        ],
+        [
+            'a scope that names no variant',
+            { scope: { kind: 'experiment', experiment_id: 7 } },
+            { experimentId: 7, variants: null },
+        ],
+        [
+            'the experiment type config',
+            { scanner_type: 'experiment', scanner_config: { prompt: 'p', experiment_id: 7, variants: ['test'] } },
+            { experimentId: 7, variants: ['test'] },
+        ],
+        [
+            'the legacy targeting column',
+            { experiment_targeting: { experiment_id: 7, variant: 'control' } },
+            { experimentId: 7, variants: ['control'] },
+        ],
+        [
+            // The form carries an in-progress edit in the older store while the column still holds
+            // what was saved, so the older store wins and the estimate previews what was typed.
+            'a legacy store ahead of the scope column when they disagree',
+            {
+                scope: { kind: 'experiment', experiment_id: 7, variants: ['control'] },
+                experiment_targeting: { experiment_id: 9, variant: 'test' },
+            },
+            { experimentId: 9, variants: ['test'] },
+        ],
+    ])('scannerExperimentScope reads %s', (_label, fields, expected) => {
+        const scanner = { scanner_type: 'monitor', scanner_config: { prompt: 'p' }, ...fields } as ReplayScanner
 
-            const params = legacyTargetingUpgradeParams(scanner)
+        expect(scannerExperimentScope(scanner)).toEqual(expected)
+    })
 
-            expect(parseExperimentScannerParams(params ?? {})).toEqual({ experimentId: 7, variantKey: variant })
-            expect(JSON.parse(params?.filters ?? 'null')).toEqual(query)
-        }
-    )
+    it('watchesAnExperiment follows the scope, not the type', () => {
+        const scoped = {
+            scanner_type: 'summarizer',
+            scanner_config: { prompt: 'p' },
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['control'] },
+        } as ReplayScanner
+        const legacyType = {
+            scanner_type: 'experiment',
+            scanner_config: { prompt: 'p', experiment_id: 7 },
+        } as ReplayScanner
+        const plain = { scanner_type: 'monitor', scanner_config: { prompt: 'p' } } as ReplayScanner
+
+        expect(watchesAnExperiment(scoped)).toBe(true)
+        expect(watchesAnExperiment(legacyType)).toBe(true)
+        expect(watchesAnExperiment(plain)).toBe(false)
+        expect(watchesAnExperiment(null)).toBe(false)
+    })
 
     it.each([
-        [{ scanner_type: 'classifier', experiment_targeting: null }],
-        [{ scanner_type: 'experiment', scanner_config: { experiment_id: 7 }, experiment_targeting: null }],
-    ])('offers no rebuild for a scanner without legacy targeting: %j', (scanner) => {
-        expect(legacyTargetingUpgradeParams(scanner as unknown as ReplayScanner)).toBeNull()
+        ['no scanner', null],
+        ['a scanner watching nothing', {}],
+        ['a scope of an unknown kind', { scope: { kind: 'funnel', experiment_id: 7 } }],
+    ])('scannerExperimentScope answers null for %s', (_label, fields) => {
+        const scanner =
+            fields && ({ scanner_type: 'monitor', scanner_config: { prompt: 'p' }, ...fields } as ReplayScanner)
+
+        expect(scannerExperimentScope(scanner as ReplayScanner | null)).toBeNull()
     })
 })

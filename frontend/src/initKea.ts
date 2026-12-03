@@ -1,4 +1,4 @@
-import { BuiltLogic, KeaPlugin, resetContext } from 'kea'
+import { BuiltLogic, CreateStoreOptions, KeaPlugin, resetContext } from 'kea'
 import { disposablesPlugin } from 'kea-disposables'
 import { formsPlugin } from 'kea-forms'
 import { loadersPlugin } from 'kea-loaders'
@@ -9,14 +9,14 @@ import { waitForPlugin } from 'kea-waitfor'
 import { windowValuesPlugin } from 'kea-window-values'
 import posthog from 'posthog-js'
 
-import { isAccessDeniedError, isUnavailableEndpointError, shouldReportApiFailure } from 'lib/api-error'
+import { ApiError, isAccessDeniedError, isUnavailableEndpointError, shouldReportApiFailure } from 'lib/api-error'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import {
     addProjectIdIfMissing,
     ensureRoutablePathname,
-    removeProjectIdIfPresent,
-    stripTrailingSlash,
+    pathFromWindowToRoutes,
     stripTrailingSlashFromUrl,
+    urlPatternOptions,
 } from 'lib/utils/kea-router'
 import { identifierToHuman } from 'lib/utils/strings'
 
@@ -25,6 +25,12 @@ Actions for which we don't want to show error alerts,
 mostly to avoid user confusion.
 */
 const ERROR_FILTER_ALLOW_LIST = [
+    'loadTagDefinitions',
+    'loadTagDestinations',
+    'loadTagMergePreview',
+    'renameManagedTag',
+    'mergeManagedTag',
+    'deleteManagedTag',
     'loadRecommendations',
     'startAnalysis',
     'loadFacetValues', // Logs and tracing facets show an inline error icon on the failed facet.
@@ -51,6 +57,9 @@ const ERROR_FILTER_ALLOW_LIST = [
     'loadOfflineHistoryPrimaryPage',
     'loadOfflineHistoryComparisonPage',
     'loadPreflight', // Gracefully handled if it fails
+    'loadWarehouseOverviewHealthIssues', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewRecentRuns', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewJobStats', // The warehouse overview renders its own retry state
     'loadUser', // App won't load (unless loading from shared dashboards)
     'loadFunnels', // Special error handling on insights
     'authenticate', // Special error handling on login
@@ -73,7 +82,6 @@ const ERROR_FILTER_ALLOW_LIST = [
     'loadDatasetItemDetails', // Dataset item modals render their own retry state
     'loadDatasetItemVersions', // Dataset item modals render their own retry state
     'exportDataset', // Dataset scenes render their own retry state
-    'generateSummary', // Summary view renders its own retry state
     'loadSelfDrivingEvaluationReports', // The self-driving eval table renders its own retry state
     'loadProductDataEvents',
     'loadInstallRequests', // Polled in the background on Settings → Integrations; the banner just stays hidden
@@ -87,10 +95,11 @@ const ERROR_FILTER_ALLOW_LIST = [
     'addToPlaylist', // The replay collection popover toasts its own add failure
     'removeFromPlaylist', // The replay collection popover toasts its own remove failure
     'onPinnedChange', // The collection scene toasts its own pin/unpin failure
-    'draftScannerFromGoal', // replayScannerLogic's failure listener toasts and routes back to the goal questions
+    'draftScannerFromGoal', // scannerWizardLogic's failure listener toasts and routes back to the goal questions
     'loadRunDiff', // The Wizard run drawer renders its own diff error banner with a retry
     'loadRunArtifacts', // The Wizard run drawer renders its own artifact error banner with a retry
     'loadRuns', // The Wizard runs table shows a persistent stale-data banner; a poll failure must not toast every 10s
+    'checkForFirstCodeSend', // The first-send status line says its checks failed and offers a retry; a poll failure must not toast every 10s
     'loadRunDetails', // The Wizard run drawer shows a stale-state banner with a retry
     'cancelRunRequest', // wizardRunDetailsLogic shows its own cancel-failure toast
     'loadCoreMemory', // The PostHog AI memory setting renders its own load error banner with a retry
@@ -102,6 +111,8 @@ const ERROR_FILTER_ALLOW_LIST = [
     'loadTableDetails', // The model detail summary renders its own error state with a retry
     'loadIntegrationAccounts', // The source wizard's account picker shows the error under the field with a reconnect link
     'loadCredentialAccounts', // Fires while the user types credentials; the account picker shows the error under the field
+    'loadEvalSuggestions', // The suggested evals list shows its own retry line
+    'loadEvalSuggestionEstimate', // The judge suggestion confirm shows the estimate error and still lets the user add the eval
 ]
 
 /*
@@ -109,34 +120,104 @@ Like ERROR_FILTER_ALLOW_LIST, but for an action name that other logics also use.
 whose path is given here handles its own failures, so the same action elsewhere still toasts.
 */
 const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
+    loadRelease: 'products.notebooks.appBuilder.notebookAppViewerLogic',
+    refresh: 'products.notebooks.appBuilder.notebookAppViewerLogic',
+    loadRetention: 'products.ai_observability.frontend.datasets.datasetRetentionLogic',
+    extendRetention: 'products.ai_observability.frontend.datasets.datasetRetentionLogic',
     loadFeatureFlag: 'scenes.feature-flags.featureFlagLogic', // A retry banner, or a retry toast once the flag is on screen
     loadTopReports: 'scenes.project-homepage.today.todayLogic',
+    loadMatrix: 'products.customer_analytics.accountDotMatrixTileLogic',
     loadHighlights: 'scenes.project-homepage.today.todayHighlightsLogic',
     loadFullReport: 'scenes.project-homepage.today.todayReportLogic',
     loadPage: 'scenes.project-homepage.today.todayReportLogic',
     loadReportDiff: 'scenes.inbox.logics.inboxReportDetailLogic',
-    loadMembers: 'products.replay_vision.frontend.replay_scanners.watchFeedGroupLogic', // The feed card shows its own retry
+    loadMembers: 'products.replay_vision.frontend.replay_scanners.highlightFeedGroupLogic', // The feed card shows its own retry
     loadTraceSpans: 'products.tracing.frontend.components.TraceDialog.traceDialogLogic', // The dialog shows its own retry
+    loadTransactionalEmailOptions: 'products.workflows.frontend.Transactional.webhooks.deliveryWebhooksLogic',
+    loadImpact: 'products.workflows.frontend.Transactional.impact.emailImpactLogic', // The funnel card shows its own retry
+    loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic', // The logic toasts its own load failure
+    // The import window shows the refusal, and the run list keeps polling with its own retry
+    startImport: 'products.workflows.providerImportLogic',
+    loadImportRuns: 'products.workflows.providerImportLogic',
+    fetchMatchingCounts: 'products.tracing.frontend.tracingDataLogic', // The matching-count label is hidden when the count fails
     loadPreview: 'products.metrics.frontend.components.metricVariableEditorLogic', // The variable editor shows the error under the preview
-    loadSiteProfiles: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    loadProposals: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    loadOpportunities: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    refreshOpportunities: 'products.webAnalytics.contentAutopilot.contentAutopilotLogic',
-    // The prompts view shows its own error, and falls back to an unfiltered list when topics fail to load
+    loadSiteSnapshot: 'products.surveys.draftReview.surveySiteSnapshotLogic', // The preview falls back to its generic frame
+    // The warehouse console pages render each failure inline with a retry, and the running list and workload poll every 10 to 15 seconds
+    loadRunning: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadMoreHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadOverviewUsage: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadWorkload: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadUsage: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadSettings: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadStorage: 'products.data_warehouse.frontend.scenes.WarehouseStorageScene.warehouseStorageLogic',
+    loadLogins: 'products.data_warehouse.frontend.scenes.WarehouseAccessScene.warehouseLoginsLogic',
+    // The console Performance tab and the warehouse data pages show each failure inline with a retry, and both poll
+    loadMonitoringSeries: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadMonitoringSnapshot: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadManagedWarehouseDataStatus: 'scenes.data-warehouse.scene.managedWarehouseDataStatusLogic',
+    // The prompts view shows its own error
     loadAeoPrompts: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
-    loadAeoPromptTopics: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
+    // The AI visibility filter bar shows a retry in place of the topic filter
+    loadPromptTopics: 'products.webAnalytics.contentAutopilot.aiVisibilityTopicsLogic',
     // The prompt detail modal shows an error state for each section it loads
     loadAeoPrompt: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptStats: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptLatestChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
+    // The brand page shows its own not-found and error states, and leaves out the picker when the brands don't load
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
+    loadPickerBrands: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
     // llmProviderKeysLogic toasts each of these failures itself, or shows a rejected field under its input
     loadProviderKeys: 'products.ai_observability.settings.llmProviderKeysLogic',
     loadEvaluationConfig: 'products.ai_observability.settings.llmProviderKeysLogic',
     createProviderKey: 'products.ai_observability.settings.llmProviderKeysLogic',
     updateProviderKey: 'products.ai_observability.settings.llmProviderKeysLogic',
     deleteProviderKey: 'products.ai_observability.settings.llmProviderKeysLogic',
+    loadTrace: 'products.ai_observability.frontend.redesign.trace.traceViewLogic', // The trace view shows the error in its panel
     loadEvaluationResults: 'products.ai_observability.frontend.redesign.trace.traceViewLogic', // The trace view's Evals tab shows the error
+    loadClusters: 'products.ai_observability.frontend.redesign.trace.traceClustersLogic', // The trace view hides the clusters chip
+    loadTraceFeedback: 'products.ai_observability.frontend.redesign.trace.traceFeedbackLogic', // The trace view's Feedback mode shows the error
+    loadSearchResults: 'products.ai_observability.frontend.redesign.trace.traceSearchLogic', // The trace view's search box shows the error
+    loadReviewStatus: 'products.ai_observability.frontend.redesign.trace.traceReviewLogic', // The trace view keeps the last review state and disables the review actions
+    // The trace view's Summary mode shows the error
+    loadSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
+    requestSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
+    loadDistributedTraces: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace view shows no distributed trace links when the read fails
+    loadTracePullRequest: 'products.ai_observability.frontend.redesign.trace.traceGitPullRequestLogic', // The trace view's git chip stays plain when the read fails
+    loadTracesPage: 'products.ai_observability.frontend.redesign.traces.tracesListLogic', // The traces list shows the error, or toasts its own when rows stay on screen
+    loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
+    loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
+    loadExpensivePeoplePage: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home's most expensive users section shows the error with a retry
+    loadToReview: 'products.ai_observability.frontend.redesign.home.homeToReviewLogic', // Home's To review section shows the error with a retry, or its no access message
+    loadEvalsToInspect: 'products.ai_observability.frontend.redesign.home.homeEvalsLogic', // Home's Evals to inspect section shows the error with a retry, or its no access message
+    loadLatestClusterRun: 'products.ai_observability.frontend.redesign.home.homeTopicsLogic', // Home's Top topics section shows the error with a retry, or its no access message
+    loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
+    loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
+    loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadErrorRecentTraces: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadToolsPage: 'products.ai_observability.frontend.redesign.tools.toolsListLogic', // The tools list shows the error or the range banner, or toasts its own when rows stay on screen
+    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadToolRecentFailures: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadToolRecentCalls: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadPeoplePage: 'products.ai_observability.frontend.redesign.people.peopleListLogic', // The people list shows the error, or toasts its own when rows stay on screen
+    loadPeopleNewCount: 'products.ai_observability.frontend.redesign.people.peopleNewCountLogic', // The New chip shows a failure mark
+    loadPersonDetail: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentTraces: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentSessions: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
+    loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
+    // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up
+    loadRecentCalls: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
+    loadServerTools: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
+    // The CI cost tile shows its own retry, and a pull request the source lacks already fails the whole page
+    loadPrCost: 'products.engineering_analytics.frontend.scenes.pullRequestDetailLogic',
+    // The submission page shows its own retry, and the floating request card stays hidden when the read fails
+    loadSubmission: 'products.agent_transcripts.frontend.agentTranscriptSubmissionLogic',
+    // The logic toasts every failure itself, including network errors that have no HTTP status
+    setIssueSummariesEnabled:
+        'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.
@@ -165,7 +246,40 @@ purpose, so each caller that degrades has to name itself here, next to the toast
 const NOT_FOUND_SELF_HANDLED = new Set([
     'loadRecordingMeta', // The player renders RecordingNotFound off sessionRecordingMetaLogic's isNotFound
     'loadLineage', // A metric has no lineage node until the sync task runs; the panel says so and retries
+    'loadOfflineExperiment', // Offline evaluation views render a stale or deleted link as an inline error
+    'loadOfflineSummaries',
+    'loadOfflineItems',
+    'loadOfflineItem',
+    'loadOfflineItemPayload',
+    'loadOfflineItemResults',
+    'loadOfflineSelectedResult',
+    'loadOfflineResultPayload',
+    'loadDatasetItemDetails', // The dataset item modal renders a deleted, stale, or foreign item as an inline error
+    'loadDatasetItemVersions',
+    'loadPluginConfig', // The legacy plugin page renders NotFound for a deleted or mistyped config id
 ])
+
+// The same as NOT_FOUND_SELF_HANDLED, for an action name that other logics also use and do not handle.
+const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    // The workflow scene and the notebook node views that show the workflow render NotFound
+    loadWorkflow: 'products.workflows.frontend.Workflows.workflowLogic',
+    loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic',
+    loadMetric: 'products.data_catalog.frontend.dataCatalogMetricSceneLogic',
+    // The error drawer says the error has no occurrences in the selected range
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic',
+    // The tool drawer says the tool has no calls in the selected range
+    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic',
+    // The AI visibility brand page says the brand isn't in the catalog
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
+}
+
+function isNotFoundSelfHandled(error: any, actionKey: string, logicPath: string): boolean {
+    return (
+        isUnavailableEndpointError(error) &&
+        (NOT_FOUND_SELF_HANDLED.has(actionKey) ||
+            isOwnedByLogic(NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath))
+    )
+}
 
 /*
 Write actions whose own logic toasts the duplicate-key 400 (code `unique` on attr `key`), so the
@@ -185,13 +299,22 @@ const FIELD_ERROR_SELF_HANDLED: Record<string, Set<string>> = {
 const HAS_DEPENDENTS_SELF_HANDLED = new Set(['deleteDataWarehouseSavedQuery'])
 
 /*
-Write actions whose owning logic toasts the server message of a validation 400. The 400 is a
-response to user input, such as a malformed CSV, so it is not reported as an exception.
-Every other failure on these actions still toasts and reports.
+Actions whose owning logic shows the server message of a validation 400, in a toast or inline. The
+400 is a response to user input, such as a malformed CSV, so it is not reported as an exception.
+Every other failure on these actions goes through the generic handling below.
 */
 const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
-    createTable: 'products.dataWarehouse.selfManagedSourceLogic',
     updateTable: 'products.dataWarehouse.selfManagedSourceLogic',
+    setEnabled: 'scenes.subscriptions.subscriptionSceneLogic', // Toasts the refusal, or offers to take ownership
+    // Shows the rejected field under its input, or toasts the rejection
+    createProviderKey: 'products.ai_observability.settings.llmProviderKeysLogic',
+    updateProviderKey: 'products.ai_observability.settings.llmProviderKeysLogic',
+    loadMatrix: 'products.customer_analytics.accountDotMatrixTileLogic', // Shows SQL mistakes in the tile, so only 5xx are reported
+    startImport: 'products.workflows.providerImportLogic', // Shows the refusal inside the import window
+    // The evaluation preview shows why the server rejected the sampling, Hog code or judge setting
+    loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
+    testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
+    runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
 }
 
 /*
@@ -201,12 +324,55 @@ Owned by inviteLogic's inviteTeamMembersFailure listener.
 */
 const EXISTING_MEMBER_SELF_HANDLED = new Set(['inviteTeamMembers'])
 
+/*
+Loads whose owning logic renders these GitHub error codes inline, with a link to the GitHub integration settings.
+The connection can't reach the PR's repository (404), or its installation is suspended or uninstalled (403).
+Both are setup states, not defects. The backend raises the codes in products/signals/backend/views.py.
+*/
+const GITHUB_SETUP_ERROR_CODES = new Set(['github_repository_inaccessible', 'github_installation_unavailable'])
+const GITHUB_SETUP_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    loadReportDiff: 'scenes.inbox.logics.inboxReportDetailLogic',
+    loadPrChecks: 'scenes.inbox.logics.inboxReportDetailLogic',
+    loadPrComments: 'scenes.inbox.logics.inboxReportDetailLogic',
+}
+
+// projectLogic toasts a duplicate project name 409 from these actions.
+const CONFLICT_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    createProject: 'scenes.projectLogic',
+    updateCurrentProject: 'scenes.projectLogic',
+}
+
+/*
+Loads whose owning logic renders a 403 of any code as an access-denied state and stops asking again.
+A 403 can arrive without the `permission_denied` code, for example with an empty body, so
+`shouldReportApiFailure` would still report it.
+*/
+const PIPELINE_OVERVIEW_LOGIC_PATH =
+    'products.warehouse_sources.frontend.scenes.PipelineOverviewScene.pipelineOverviewSceneLogic'
+const FORBIDDEN_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+    loadJobStats: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadRowsStats: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadHealthIssues: PIPELINE_OVERVIEW_LOGIC_PATH,
+    loadRecentRuns: PIPELINE_OVERVIEW_LOGIC_PATH,
+}
+
+function isExpectedFailureOwnedByLogic(error: any, actionKey: string, logicPath: string): boolean {
+    if (GITHUB_SETUP_ERROR_CODES.has(error?.code)) {
+        return isOwnedByLogic(GITHUB_SETUP_ERROR_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)
+    }
+    if (error?.status === 403 && isOwnedByLogic(FORBIDDEN_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)) {
+        return true
+    }
+    return error?.status === 409 && isOwnedByLogic(CONFLICT_SELF_HANDLED_BY_LOGIC_PATH, actionKey, logicPath)
+}
+
 interface InitKeaProps {
     state?: Record<string, any>
     routerHistory?: any
     routerLocation?: any
     beforePlugins?: KeaPlugin[]
     replaceInitialPathInWindow?: boolean
+    middleware?: CreateStoreOptions['middleware']
 }
 
 // Used in some tests to make life easier
@@ -225,6 +391,7 @@ export function initKea({
     routerLocation,
     beforePlugins,
     replaceInitialPathInWindow,
+    middleware = [],
 }: InitKeaProps = {}): void {
     const plugins = [
         ...(beforePlugins || []),
@@ -234,11 +401,7 @@ export function initKea({
         routerPlugin({
             history: routerHistory,
             location: routerLocation,
-            urlPatternOptions: {
-                // :TRICKY: What chars to allow in named segment values i.e. ":key"
-                // in "/url/:key". Default: "a-zA-Z0-9-_~ %".
-                segmentValueCharset: "a-zA-Z0-9-_~ %.@()!'|:",
-            },
+            urlPatternOptions,
             pathFromRoutesToWindow: (path) => {
                 return addProjectIdIfMissing(path)
             },
@@ -252,9 +415,7 @@ export function initKea({
                 // navigation that runs every `urlToAction` of the scene again.
                 return addProjectIdIfMissing(stripTrailingSlashFromUrl(ensureRoutablePathname(path)))
             },
-            pathFromWindowToRoutes: (path) => {
-                return stripTrailingSlash(removeProjectIdIfPresent(path))
-            },
+            pathFromWindowToRoutes,
             replaceInitialPathInWindow:
                 typeof replaceInitialPathInWindow === 'undefined' ? true : replaceInitialPathInWindow,
         }),
@@ -356,17 +517,23 @@ export function initKea({
                 if (!errorsSilenced) {
                     console.error({ error, reducerKey, actionKey })
                 }
-                const isSelfHandledNotFound =
-                    NOT_FOUND_SELF_HANDLED.has(String(actionKey)) && isUnavailableEndpointError(error)
+                const isSelfHandledNotFound = isNotFoundSelfHandled(error, String(actionKey), logic.pathString)
                 const isSelfHandledExistingMember =
                     error?.code === 'existing_member' && EXISTING_MEMBER_SELF_HANDLED.has(String(actionKey))
                 if (
                     shouldReportApiFailure(error) &&
+                    logic.props.captureQueryTelemetry !== false &&
                     !isSelfHandledNotFound &&
                     !isSelfHandledExistingMember &&
+                    !isExpectedFailureOwnedByLogic(error, actionKey, logic.pathString) &&
                     !isSelfHandledValidationError
                 ) {
-                    posthog.captureException(error)
+                    if (error instanceof ApiError && error.requestId) {
+                        // The request id joins the exception to the backend logs of the request that failed.
+                        posthog.captureException(error, { http_request_id: error.requestId })
+                    } else {
+                        posthog.captureException(error)
+                    }
                 }
             },
         }),
@@ -382,6 +549,7 @@ export function initKea({
     resetContext({
         plugins: plugins,
         createStore: {
+            middleware,
             // Disable redux dev-tools's compose by passing `compose` from redux directly
             compose: ((...funcs: any[]) => {
                 if (funcs.length === 0) {

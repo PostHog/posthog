@@ -18,6 +18,7 @@ also after one of them is deleted or the reader loses access.
 import re
 import json
 import hashlib
+from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
 from typing import Any
@@ -50,9 +51,8 @@ from products.experiments.backend.metric_calculation.config import (
     MetricCalculationConfig,
     build_calculation_configs,
     calculation_metric_name,
-    team_experiments_configs,
 )
-from products.experiments.backend.metric_resolution import build_metric
+from products.experiments.backend.metric_resolution import build_metric, metric_dict_uses_warehouse_native_source
 from products.experiments.backend.models.experiment import Experiment
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 
@@ -88,18 +88,21 @@ _CACHE_SECONDS = {
 _CONFIGURATION_ERRORS = (ValidationError, ExposedHogQLError, HogQLNotImplementedError, pydantic.ValidationError)
 
 
-def load_metric_compiles(experiment: Experiment, *, user: User | None) -> MetricCompiles | None:
+def load_metric_compiles(
+    experiment: Experiment, *, team_config: TeamExperimentsConfig, user: User | None
+) -> MetricCompiles | None:
     """The compile of each metric that the experiment calculates, as `user`, or None when it fails. Never raises: the
     check then reports that it couldn't check. Without a user, a metric that reads the warehouse is not checked."""
     try:
-        return _load_metric_compiles(experiment, user)
+        return _load_metric_compiles(experiment, team_config, user)
     except Exception as error:
         capture_exception(error)
         return None
 
 
-def _load_metric_compiles(experiment: Experiment, user: User | None) -> MetricCompiles:
-    team_config = team_experiments_configs([experiment.team_id])[experiment.team_id]
+def _load_metric_compiles(
+    experiment: Experiment, team_config: TeamExperimentsConfig, user: User | None
+) -> MetricCompiles:
     # Metrics that share a uuid share its first definition, so one compile covers them.
     configs: dict[str, MetricCalculationConfig] = {}
     for calculation_config in build_calculation_configs(experiment, team_config=team_config):
@@ -108,8 +111,12 @@ def _load_metric_compiles(experiment: Experiment, user: User | None) -> MetricCo
     failures: list[MetricCompileFailure] = []
     unknown_count = 0
     no_access_count = 0
+    warehouse_native_count = 0
     exposure_query_fails = False
     for calculation_config in configs.values():
+        if metric_dict_uses_warehouse_native_source(dict(calculation_config.definition)):
+            warehouse_native_count += 1
+            continue
         match _answer(compiler, calculation_config):
             case _Outcome.UNKNOWN:
                 unknown_count += 1
@@ -120,6 +127,7 @@ def _load_metric_compiles(experiment: Experiment, user: User | None) -> MetricCo
             case _Failure(kind=kind, message=message):
                 failures.append(
                     MetricCompileFailure(
+                        metric_id=calculation_config.metric_id,
                         name=calculation_metric_name(experiment, calculation_config),
                         role=calculation_config.role,
                         kind=kind,
@@ -133,16 +141,22 @@ def _load_metric_compiles(experiment: Experiment, user: User | None) -> MetricCo
         unknown_count=unknown_count,
         no_access_count=no_access_count,
         exposure_query_fails=exposure_query_fails,
+        warehouse_native_count=warehouse_native_count,
     )
+
+
+def can_hold_evaluation_rules(definition: Mapping[str, Any]) -> bool:
+    """Whether a HogQL message about the query of a metric with `definition` can quote the team's evaluation rules."""
+    # The compile replaces each marker with the team's evaluation rules, so a HogQL message can quote them.
+    return mentions_evaluation_pass_markers(json.dumps(definition, default=str))
 
 
 def _can_hold_evaluation_rules(
     kind: ExperimentHealthMetricCompileErrorKind, calculation_config: MetricCalculationConfig
 ) -> bool:
-    # The compile replaces each marker with the team's evaluation rules, so a HogQL message can quote them. The query
-    # builder's own messages don't.
-    return kind != ExperimentHealthMetricCompileErrorKind.REJECTED and mentions_evaluation_pass_markers(
-        json.dumps(calculation_config.definition, default=str)
+    # The query builder's own messages don't quote the evaluation rules.
+    return kind != ExperimentHealthMetricCompileErrorKind.REJECTED and can_hold_evaluation_rules(
+        calculation_config.definition
     )
 
 
@@ -230,12 +244,16 @@ def _error_kind(error: Exception) -> ExperimentHealthMetricCompileErrorKind:
 _AVAILABLE_FIELDS = re.compile(r"\. Available fields: .*?\.(?= If |$)", re.DOTALL)
 
 
+def without_available_fields(message: str) -> str:
+    return _AVAILABLE_FIELDS.sub(".", message)
+
+
 def _error_message(error: Exception) -> str:
     if isinstance(error, ValidationError):
         return get_user_friendly_message(error) or str(error)
     if isinstance(error, pydantic.ValidationError):
         return _definition_message(error)
-    return _AVAILABLE_FIELDS.sub(".", str(error))
+    return without_available_fields(str(error))
 
 
 def _definition_message(error: pydantic.ValidationError) -> str:

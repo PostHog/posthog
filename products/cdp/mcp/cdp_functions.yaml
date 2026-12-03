@@ -26,6 +26,14 @@ tools:
             cdp-functions-invocations-create, then enable with cdp-functions-partial-update once the config looks right.
             (Other types, like internal_destination below, create as sent.)
 
+            Email tools: before you create a destination with template_id template-customerio, template-braze,
+            template-klaviyo-user, template-klaviyo-event, template-brevo, template-loops, template-loops-event,
+            template-sendgrid, template-mailgun-send-email, template-mailjet-create-contact,
+            template-mailjet-update-contact-list, template-activecampaign, template-engage-so, template-userlist,
+            template-beehiiv, template-intercom, template-intercom-event, template-onesignal or template-knock, check
+            whether the workflows-email-drafts-create tool is available. If it is, follow its description first. If it
+            is not, create the destination as asked.
+
             Recipe — deliver an insight alert to Slack, a webhook, or Discord (canonical reference; alert-create /
             alert-update point here):
 
@@ -153,7 +161,11 @@ tools:
                     Source code for the function. For most types this is Hog code; for site_destination and site_app
                     types this is TypeScript. Required if no template_id is provided.
             enabled:
-                description: Whether the function is active and processing events.
+                description: >
+                    A destination is always created disabled, even with enabled=true. Always set type: a create without
+                    one counts as a destination here too. Test the destination with cdp-functions-invocations-create,
+                    then enable it with cdp-functions-partial-update. Other types, like internal_destination, can be
+                    created enabled.
             execution_order:
                 description: >
                     Execution priority for transformation functions (lower runs first). Only applies to
@@ -216,9 +228,9 @@ tools:
         description: >
             Test-invoke a function with a mock event payload. Sends the function configuration and test data to the
             plugin server for execution and returns logs and status. Use 'mock_async_functions: true' (default) to
-            simulate external calls like fetch() without making real HTTP requests. To test config that is staged for
-            review, pass 'use_draft: true' instead of a 'configuration' — staged secret inputs are used, so the test
-            exercises exactly what publishing would ship.
+            simulate external calls like fetch() without making real HTTP requests. Omit 'configuration' to test the
+            saved function as it runs now. To test config that is staged for review, pass 'use_draft: true' instead so
+            the test uses the staged secret inputs and exercises exactly what publishing would ship.
     cdp-functions-list:
         operation: hog_functions_list
         enabled: true

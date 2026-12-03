@@ -14,7 +14,10 @@ from posthog.security.outbound_proxy import internal_httpx_async_client
 from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.session_recordings.recordings.errors import RecordingApiConfigurationError
-from posthog.session_recordings.recordings.recording_api_jwt import recording_api_auth_headers
+from posthog.session_recordings.recordings.recording_api_jwt import (
+    recording_api_auth_headers,
+    recording_api_jwt_enabled,
+)
 from posthog.session_recordings.utils import filter_from_params_to_query
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import get_client
@@ -27,8 +30,6 @@ from posthog.temporal.session_replay.delete_recordings.types import (
     LoadChunkInput,
     LoadRecordingError,
     LoadRecordingsPage,
-    PurgeDeletedMetadataInput,
-    PurgeDeletedMetadataResult,
     RecordingsWithPersonInput,
     RecordingsWithQueryInput,
     RecordingsWithTeamInput,
@@ -53,7 +54,7 @@ def _parse_session_recording_list_response(raw_response: bytes) -> list[str]:
 
 @activity.defn(name="load-recordings-with-person")
 async def load_recordings_with_person(input: RecordingsWithPersonInput) -> LoadRecordingsPage:
-    bind_contextvars(distinct_ids=input.distinct_ids, team_id=input.team_id)
+    bind_contextvars(team_id=input.team_id)
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=input.team_id)
     logger = LOGGER.bind()
     logger.info("Loading sessions for distinct IDs", distinct_id_count=len(input.distinct_ids), cursor=input.cursor)
@@ -142,55 +143,6 @@ async def load_recordings_with_query(input: RecordingsWithQueryInput) -> LoadRec
     return LoadRecordingsPage(session_ids=session_ids, next_cursor=next_cursor)
 
 
-@activity.defn(name="purge-deleted-metadata")
-async def purge_deleted_metadata(input: PurgeDeletedMetadataInput) -> PurgeDeletedMetadataResult:
-    """Purge metadata from ClickHouse for recordings that have been deleted.
-
-    This runs nightly to clean up metadata.
-    Uses lightweight DELETE to remove rows where is_deleted=1 and older than the grace period.
-    The grace period provides a safety buffer for recovery if needed.
-    """
-    from posthog.settings.data_stores import CLICKHOUSE_CLUSTER
-
-    started_at = datetime.now(UTC)
-    logger = LOGGER.bind()
-    logger.info(
-        "Starting metadata purge for deleted recordings",
-        grace_period_days=input.grace_period_days,
-    )
-
-    query_id = str(uuid4())
-
-    if not (1 <= input.grace_period_days <= 365):
-        raise ValueError(f"grace_period_days must be between 1 and 365, got {input.grace_period_days}")
-
-    delete_query = f"""
-        DELETE FROM sharded_session_replay_events
-        ON CLUSTER '{CLICKHOUSE_CLUSTER}'
-        WHERE is_deleted = 1
-          AND _timestamp < now() - INTERVAL {{grace_period_days:Int32}} DAY
-    """
-
-    logger.info("Executing delete query", query_id=query_id)
-    async with get_client() as client:
-        await client.execute_query(
-            delete_query,
-            query_id=query_id,
-            query_parameters={"grace_period_days": input.grace_period_days},
-        )
-
-    completed_at = datetime.now(UTC)
-    logger.info(
-        "Metadata purge completed",
-        duration_seconds=(completed_at - started_at).total_seconds(),
-    )
-
-    return PurgeDeletedMetadataResult(
-        started_at=started_at,
-        completed_at=completed_at,
-    )
-
-
 @activity.defn(name="delete-recordings")
 async def delete_recordings(input: DeleteRecordingsInput) -> DeleteRecordingsResult:
     """Delete recordings via the recording API."""
@@ -209,9 +161,9 @@ async def delete_recordings(input: DeleteRecordingsInput) -> DeleteRecordingsRes
 
     url = f"{recording_api_url}/api/projects/{input.team_id}/recordings/delete"
 
+    if not recording_api_jwt_enabled():
+        raise RecordingApiConfigurationError("RECORDING_API_JWT_SECRET is not configured")
     headers = recording_api_auth_headers(input.team_id, "delete")
-    if not headers:
-        raise RecordingApiConfigurationError("Neither INTERNAL_API_SECRET nor RECORDING_API_JWT_SECRET is configured")
 
     async with internal_httpx_async_client(timeout=60.0, headers=headers) as client:
         response = await client.post(url, json={"session_ids": input.session_ids, "deleted_by": input.deleted_by})

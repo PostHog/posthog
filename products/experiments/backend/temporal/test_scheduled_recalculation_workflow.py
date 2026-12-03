@@ -18,7 +18,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from products.experiments.backend.models.experiment import Experiment
-from products.experiments.backend.recalculation import _STALE_RECALC_THRESHOLD
+from products.experiments.backend.recalculation.runs import STALE_RECALC_THRESHOLD
 from products.experiments.backend.temporal.models import ScheduledRecalculationStartResult
 from products.experiments.backend.temporal.scheduled_recalculation_activities import (
     discover_scheduled_recalculation_candidates,
@@ -222,7 +222,7 @@ async def test_retry_backoff_cannot_start_another_attempt_after_the_window(delay
 def test_last_run_ends_before_the_next_hourly_firing():
     worst_case = RUN_START_WINDOW + START_ACTIVITY_TIMEOUT * START_ACTIVITY_MAX_ATTEMPTS + RUN_WAIT_TIMEOUT
 
-    assert RUN_WAIT_TIMEOUT >= _STALE_RECALC_THRESHOLD
+    assert RUN_WAIT_TIMEOUT >= STALE_RECALC_THRESHOLD
     assert worst_case < SCHEDULE_INTERVAL
 
 
@@ -269,6 +269,10 @@ async def test_discovery_failure_fails_the_workflow():
 # an uncommitted test transaction.
 @time_machine.travel("2026-09-15T02:30:00Z", tick=True)
 class TestScheduledRecalculationWorkflowDiscovery(NonAtomicBaseTest):
+    # The flush after each test deletes the team and user, so a pytest rerun or a second
+    # test in this class needs them created again.
+    CLASS_DATA_LEVEL_SETUP = False
+
     def _experiment(self, rollout_percentage: int) -> Experiment:
         flag = FeatureFlag.objects.create(
             team=self.team,

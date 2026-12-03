@@ -14,6 +14,7 @@ describe('Encrypted fields', () => {
         const empty = new EncryptedFields('')
         expect(() => empty.encrypt('test')).toThrow('Encryption keys are not set')
         expect(() => empty.decrypt('test')).toThrow('Encryption keys are not set')
+        expect(() => empty.tryDecrypt('test')).toThrow('Encryption keys are not set')
         expect(() => empty.sign('purpose', 'test')).toThrow('Encryption keys are not set')
     })
 
@@ -88,6 +89,12 @@ describe('Encrypted fields', () => {
                 const token = app(keys).encrypt(PLAINTEXT)
                 expect(app([OLD]).decrypt(token)).toEqual(PLAINTEXT)
                 expect(() => app([NEW]).decrypt(token)).toThrow()
+            })
+
+            it('reads a key list with spaces around its entries, as Django does', () => {
+                const padded = new EncryptedFields(` ${OLD} , ${NEW} ,`)
+                expect(padded.decrypt(app([NEW]).encrypt(PLAINTEXT))).toEqual(PLAINTEXT)
+                expect(padded.signatures('purpose', PLAINTEXT)).toContain(app([NEW]).sign('purpose', PLAINTEXT))
             })
 
             it('step 2 apps encrypt with the new key', () => {

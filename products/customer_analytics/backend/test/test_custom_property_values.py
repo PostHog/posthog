@@ -12,11 +12,13 @@ from parameterized import parameterized
 
 from posthog.models import Team
 from posthog.models.scoping import team_scope
+from posthog.paging import PageRequest
 
 from products.customer_analytics.backend.facade import (
     api as facade,
     contracts,
 )
+from products.customer_analytics.backend.logic import custom_property_values as values_logic
 from products.customer_analytics.backend.logic.custom_property_values import (
     MIN_INTERVAL_BETWEEN_LAST_SLACK_MESSAGE_WRITES,
     VALUE_SUGGESTIONS_LIMIT,
@@ -472,12 +474,42 @@ class TestRecordLastSlackMessageAt(BaseTest):
     def _row_count(self) -> int:
         return CustomPropertyValue.objects.for_team(self.team.id).count()
 
-    def test_first_message_creates_the_canonical_definition(self):
+    @parameterized.expand(
+        [
+            ("no_existing_properties", None, "last_slack_message_at"),
+            ("lookalike_name_holds_the_key", "last slack message at", "last_slack_message_at_2"),
+        ]
+    )
+    def test_first_message_creates_the_canonical_definition(self, _name, existing_name, expected_key):
+        if existing_name:
+            create_custom_property_definition(team_id=self.team.id, name=existing_name, key="last_slack_message_at")
+
         assert self._record(self.at) is True
 
         definition = CustomPropertyDefinition.objects.for_team(self.team.id).get(name=CANONICAL_LAST_SLACK_MESSAGE_AT)
+        assert definition.key == expected_key
         assert definition.display_type == DisplayType.DATETIME
         assert definition.created_by_id is None
+        assert self._active_values() == [self.at]
+
+    def test_first_message_allocates_another_key_when_a_lookalike_takes_it_first(self):
+        allocate_key = values_logic.get_available_custom_property_key
+        allocations: list[str] = []
+
+        def allocate_then_lose_the_first_key(team_id: int, name: str) -> str:
+            key = allocate_key(team_id, name)
+            if not allocations:
+                create_custom_property_definition(team_id=team_id, name="last slack message at", key=key)
+            allocations.append(key)
+            return key
+
+        with patch.object(
+            values_logic, "get_available_custom_property_key", side_effect=allocate_then_lose_the_first_key
+        ):
+            assert self._record(self.at) is True
+
+        definition = CustomPropertyDefinition.objects.for_team(self.team.id).get(name=CANONICAL_LAST_SLACK_MESSAGE_AT)
+        assert definition.key == "last_slack_message_at_2"
         assert self._active_values() == [self.at]
 
     def test_message_within_the_interval_does_not_write(self):
@@ -700,16 +732,16 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
         workflow = self._create_workflow_setting(str(plan.id))
 
         with team_scope(self.team.id):
-            page, _ = facade.list_custom_property_definitions(
-                self.team.id, offset=0, limit=50, user_access_control=self._uac()
+            page = facade.list_custom_property_definitions(
+                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac()
             )
-        by_id = {view.id: view for view in page}
+        by_id = {view.id: view for view in page.results}
 
         assert [(r.id, r.name, r.status, r.type) for r in by_id[plan.id].references] == [
             (str(workflow.id), "Onboarding", "active", "workflow")
         ]
         assert by_id[plan.id].has_workflow_reference is True
-        unused = next(v for v in page if v.name == "Unused")
+        unused = next(v for v in page.results if v.name == "Unused")
         assert unused.references == []
         assert unused.has_workflow_reference is False
 
@@ -719,11 +751,11 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
         self._create_workflow_setting(str(uuid4()))
 
         with team_scope(self.team.id):
-            page, _ = facade.list_custom_property_definitions(
-                self.team.id, offset=0, limit=50, user_access_control=self._uac()
+            page = facade.list_custom_property_definitions(
+                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac()
             )
 
-        assert next(v for v in page if v.id == plan.id).references == []
+        assert next(v for v in page.results if v.id == plan.id).references == []
 
     def test_get_attaches_workflow_references_for_single_definition(self):
         plan = create_custom_property_definition(team_id=self.team.id, name="Plan")
@@ -765,14 +797,14 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
         self._create_workflow_setting(str(plan.id))
 
         with team_scope(self.team.id):
-            page, _ = facade.list_custom_property_definitions(
-                self.team.id, offset=0, limit=50, user_access_control=self._uac(can_read_workflows=False)
+            page = facade.list_custom_property_definitions(
+                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac(can_read_workflows=False)
             )
             view = facade.get_custom_property_definition(
                 self.team.id, str(plan.id), user_access_control=self._uac(can_read_workflows=False)
             )
 
-        list_view = next(v for v in page if v.id == plan.id)
+        list_view = next(v for v in page.results if v.id == plan.id)
         assert list_view.references == []
         assert list_view.has_workflow_reference is True
         assert view is not None

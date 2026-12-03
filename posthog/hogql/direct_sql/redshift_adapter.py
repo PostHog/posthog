@@ -1,7 +1,6 @@
 from typing import TYPE_CHECKING, cast
 
 import psycopg
-import sqlparse
 from opentelemetry import trace
 from sqlparse import tokens as sqlparse_tokens
 from sshtunnel import BaseSSHTunnelForwarderError
@@ -11,7 +10,7 @@ from posthog.hogql.direct_query_metrics import DIRECT_QUERY_ROW_CAP_EXCEEDED_TOT
 from posthog.hogql.direct_sql.adapter import DirectQueryRequest, DirectQueryResult, parse_direct_source_config
 from posthog.hogql.direct_sql.capability import is_direct_capable
 from posthog.hogql.direct_sql.pgwire import postgres_error_to_message, postgres_oid_to_clickhouse_type
-from posthog.hogql.direct_sql.raw_sql import ensure_single_direct_statement
+from posthog.hogql.direct_sql.raw_sql import parse_direct_statements
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.escape_sql import escape_postgres_identifier
 
@@ -81,8 +80,7 @@ def ensure_read_only_raw_redshift_statement(sql: str) -> str:
     so a literal or alias like ``'DELETE'`` or a quoted column ``"pg_cancel_backend"`` is
     unaffected.
     """
-    sql = ensure_single_direct_statement(sql)
-    statements = [statement for statement in sqlparse.parse(sql) if str(statement).strip(" \t\r\n;")]
+    statements = parse_direct_statements(sql, dialect="redshift")
     if len(statements) != 1 or statements[0].get_type() != "SELECT":
         raise ExposedHogQLError(RAW_REDSHIFT_READ_ONLY_ERROR)
     for token in statements[0].flatten():
@@ -133,6 +131,7 @@ class RedshiftAdapter:
         source = request.source
         from products.warehouse_sources.backend.facade.source_management import (
             HostNotAllowedError,
+            SSHTunnelConnectError,
             TemporaryHostResolutionError,
         )
 
@@ -171,6 +170,7 @@ class RedshiftAdapter:
         except (
             psycopg.Error,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,
@@ -185,4 +185,13 @@ class RedshiftAdapter:
             (column.name, postgres_oid_to_clickhouse_type(getattr(column, "type_code", None))) for column in description
         ]
         print_columns = [column.name for column in description]
-        return DirectQueryResult(results=results, types=types, print_columns=print_columns)
+        return DirectQueryResult(
+            results=results,
+            types=types,
+            print_columns=print_columns,
+            json_text_columns=frozenset(
+                column.name for column in description if column.type_code in {1082, 1083, 1114, 1184, 1186, 1266}
+            )
+            if request.settings.max_result_bytes
+            else frozenset(),
+        )

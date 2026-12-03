@@ -13,14 +13,18 @@ from posthog.dataclasses import frozen
 from posthog.llm.managed_decision_model import DEFAULT_DECISION_MODEL
 from posthog.llm.system_one import NoulAnswer, NoulQuestion, SystemOneNotConfigured
 from posthog.llm.system_one_client import build_system_one_client
-from posthog.models.integration import Integration, SlackIntegration
+from posthog.models.integration import SlackIntegration
 from posthog.models.user import User
 from posthog.temporal.common.utils import close_db_connections
 
 from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.models import UntaggedFollowupMode
+from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
 from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
-from products.slack_app.backend.services.slack_settings import resolve_untagged_question_mode
+from products.slack_app.backend.services.workspace_integrations import (
+    WorkspaceIntegration,
+    require_workspace_integration,
+)
 from products.slack_app.backend.temporal.activities.classifiers import CLASSIFIER_PROPERTY, _thread_trace_id
 from products.slack_app.backend.temporal.types import (
     PostHogCodeSlackMentionWorkflowInputs,
@@ -140,12 +144,8 @@ def classify_untagged_question(
     return UntaggedQuestionVerdict(asks_for_information=asks.probability, answerable_by_posthog=answerable.probability)
 
 
-def _load_integration(inputs: PostHogCodeSlackMentionWorkflowInputs) -> Integration:
-    return Integration.objects.select_related("team__organization").get(
-        id=inputs.integration_id,
-        kind="slack",
-        integration_id=inputs.slack_team_id,
-    )
+def _load_integration(inputs: PostHogCodeSlackMentionWorkflowInputs) -> WorkspaceIntegration:
+    return require_workspace_integration(inputs.integration_id, inputs.slack_team_id)
 
 
 @activity.defn
@@ -232,7 +232,8 @@ def request_untagged_question_confirmation_activity(inputs: PostHogCodeSlackMent
 
     inputs = coerce_mention_workflow_inputs(inputs)
     slack_user_id = inputs.event.get("user")
-    mode = resolve_untagged_question_mode(inputs.slack_team_id, slack_user_id)
+    integration = _load_integration(inputs)
+    mode = resolve_channel_untagged_question_mode(integration, slack_user_id, inputs.event.get("channel"))
     logger.info(
         "slack_app_untagged_question_mode_resolved",
         slack_team_id=inputs.slack_team_id,
@@ -243,13 +244,15 @@ def request_untagged_question_confirmation_activity(inputs: PostHogCodeSlackMent
         logger.info("slack_app_untagged_questions_switched_off_mid_run", slack_team_id=inputs.slack_team_id)
         return True
 
-    integration = _load_integration(inputs)
     if mode == UntaggedFollowupMode.AUTO:
         # Nobody clicks before an automatic answer, so the channel's sharing is read again here.
         # The webhook checked the event envelope, which can be stale by the time a worker runs.
         if channel_is_ext_shared(SlackIntegration(integration), str(inputs.event.get("channel") or "")):
             logger.info("slack_app_untagged_question_channel_now_shared", slack_team_id=inputs.slack_team_id)
             return True
+        capture_slack_event(
+            integration, "slack app unprompted answer started automatically", slack_user_id=slack_user_id
+        )
         return False
 
     prompted = _post_untagged_question_prompt(SlackIntegration(integration), integration, inputs.event)

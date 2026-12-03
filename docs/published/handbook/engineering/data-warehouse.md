@@ -10,6 +10,26 @@ Projects with a connected warehouse source or warehouse table use ordinary empty
 
 Onboarding only checks warehouse setup for non-demo projects without events. Source detection returns an existence flag without serializing schemas, and table detection omits columns. Navigation refreshes an empty result so returning after source creation opens the Sources list.
 
+## Warehouse CDP producer
+
+Each team is limited to `ROWS_PER_SECOND` (2,000 rows per second) in `cdp_producer_rate.py`.
+All producer runs of a team share one Redis bucket, across every table.
+
+The producer deletes each staged file only after Kafka confirms delivery of its rows.
+Checkpoints record progress after 10,000 produced rows or 30 seconds while processing rows.
+Each file also has an end checkpoint.
+Activity retries resume from the last heartbeat checkpoint.
+Failed or canceled attempts retain unfinished files, so retries can produce duplicate rows.
+The activity has a five-minute heartbeat timeout and permits up to ten attempts.
+
+## Direct SQL validation
+
+**Send raw query** checks statement boundaries and read-only restrictions using the selected connection's SQL dialect. Quoted strings, identifiers, and comments follow that dialect, including backslashes in LIKE and regex patterns. Queries with unfinished quotes or comments are rejected before execution. For PostgreSQL, Redshift, and MySQL, quoting must have the same boundaries with and without session-level backslash escaping; use doubled quotes when embedding a quote in a string.
+
+## Built-in SQL tables
+
+SQL autocomplete includes qualified table names from the visible schema alongside the existing unqualified shortcuts. Typing a namespace such as `posthog.` completes its tables, including when part of the table name is already entered. Unknown unqualified table names suggest the matching visible `posthog.*` table when one exists.
+
 ## Model namespace reservation
 
 The shared PostHog catalog reserves `models.*` for authored data models. New warehouse tables, endpoint saved queries, and managed viewsets cannot claim that namespace. The bare name `models` is reserved for the namespace container; use a name such as `models.revenue` for a model. Names such as `models_v2` remain available. Saved queries with no origin are treated as authored models for compatibility.
@@ -20,9 +40,32 @@ Direct-connection catalogs contain no authored models and are exempt from the re
 
 This reservation does not add qualified names to existing models or require a namespace on new models.
 
+## Model refresh minimums
+
+Billing sets each plan's minimum as the `limit`, in minutes, of the `data_modeling_refresh_interval` product feature, the same way it sets the `alerts` limit.
+Billing sync stores the feature in `available_product_features`.
+An organization without the feature, or with a feature that has no `limit`, has no minimum.
+A `limit` that is not a cadence rounds up to the next one, and the minimum stops at seven days, the coarsest cadence an endpoint can use.
+
+The proposed limits are `60` for free organizations, `30` for paid organizations without a package, and `15` for Teams, Boost, Scale, and Enterprise.
+A billing feature override only replaces a plan's `limit` when the new value is higher or `null`, so an override can make the minimum stricter or remove it, but can't lower it to `30`.
+Because `15` minutes is the fastest cadence, an override of `null` gives the same cadences as the `15` plans.
+
+The `data-modeling-refresh-floor` flag rolls the minimum out, and no minimum applies while the flag is off for an organization or can't be read.
+The minimum refuses new and faster cadences.
+Each DAG run first rewrites every cadence in that DAG saved faster than the minimum to the minimum and reconciles its schedules, so a flag or plan change reaches a view or endpoint on its next run.
+The rewrite is permanent: an upgrade or turning the flag off does not restore the old cadence, and the person picks a faster one again.
+Each rewrite records the previous cadence, the minimum, and the time on the node under `properties.system.frequency.plan_clamp`, and sends a `data modeling refresh clamped to plan floor` event.
+Saving a different cadence, or clearing it, removes the record.
+Un-materializing a rewritten endpoint uses the previous cadence as its cache duration.
+Managed views keep the cadence their provider declares.
+When an endpoint's query changes while its cadence is still faster than the minimum, the new version is created but not materialized.
+Picking a cadence at or above the minimum materializes it.
+
 ## Model materialization usage
 
 The Models **Usage** tab shows bytes read, CPU time, and run counts for materializations over a preset or custom range of complete UTC days.
+The initial load keeps section titles visible and shows skeletons for the metric values, charts, model table, and job rows. Refreshes keep the loaded data visible while new data loads.
 The totals and model breakdown follow saved-query access controls. The breakdown sorts by bytes read and includes soft-deleted models while their saved queries and job history exist.
 Usage includes schema checks, retries, failed runs, and canceled runs, and is attributed to the UTC day each run finished.
 The date and materialized-view filters apply to the whole tab. The jobs table also has a status filter. Projects with the Trino managed warehouse enabled also get a tab-level engine filter, daily bars stacked by engine, and separate ClickHouse and managed warehouse byte totals per model. Legacy Duckgres runs are not included.
@@ -39,6 +82,16 @@ The totals cover measured runs only; missing measurements and days without measu
 The current UTC day is excluded because usage is updated daily.
 These measurements describe query work and are not billing amounts.
 
+## Table definitions in SQL
+
+Hover over a table name in a SQL `FROM` or `JOIN` clause to see whether it is a table or a saved view.
+Saved views also show their SQL and a link to open the definition.
+
+## SQL table headers
+
+SQL and Trends table headers stay visible while scrolling inside a bounded table, including horizontal scrolling.
+On a full page, headers pin when the table fits its container and the scene is wide enough for sticky controls; wider tables keep horizontal scrolling.
+
 ## SQL editor drafts
 
 Saving a view infers its column types with LIMIT 0 on the outer SELECT branches and explicit IN subqueries.
@@ -46,16 +99,36 @@ Scalar subqueries can still read data, so column inference shares the organizati
 API-key requests and background jobs retain the query runner's existing exemptions from that limit.
 
 The SQL editor keeps unrun edits in browser storage, scoped to the user, project, and saved query. Explicit logout clears these drafts.
-An **Edited** label marks changes to a saved view or insight. **Discard changes** restores the saved copy already loaded in memory, then refreshes it from the server. The refresh preserves edits made after discarding.
-Insights can be saved or updated before running the SQL. Updating a view still requires a successful run of the current SQL so its result types match the saved query. **Continue in a notebook** is in the update button's dropdown for saved views and insights.
+SQL and Business intelligence drafts also retain selected variables and their values when you navigate away, including variables not yet referenced in the query. Saved queries include only referenced variables.
+An **Edited** label marks changes to a saved view or insight. **Discard changes** restores the saved copy already loaded in memory, then refreshes it from the server. The refresh preserves edits made after discarding. Opening a saved query without SQL variables leaves the Edited label hidden until the query changes.
+Views and insights can be saved or updated before running the SQL. Save and update buttons show a warning when the query has not been run successfully. Clicking opens a confirmation near the pointer: **Run latest** runs the current editor SQL without saving, **Show diff** compares it with the saved view or insight (or the latest run for a new query), and **Save anyway** saves without opening a diff. All three choices close the confirmation. The read-only diff lets you review and save the changes or cancel to continue editing. Managed Trino views still require a successful run to determine their columns. View updates use the same change check as the **Edited** label, including saved query filters. **Continue in a notebook** is in the update button's dropdown for saved views and insights.
 
-The data warehouse sidebar lets you rename saved views. The dialog lists references from data model lineage. Renaming does not update SQL references in saved views, materialized views, endpoints, insights, dashboards, notebooks, or external systems.
+Choose **Save as cohort** after running a single query against PostHog. Return a column named `person_id`, `actor_id`, or `distinct_id`. A query on the `persons` table can also return `id`. Give the cohort a name to save a static snapshot with the query's filters and variables.
+
+In a Markdown notebook, open the SQL cell’s **⋯** menu after running it. **Save as warehouse table** saves the returned rows under a new name. To refresh a table created by that cell, choose **Update from this run** and confirm **Replace rows**. **Manage table** opens the table in the warehouse, where you can delete it. **Save as cohort** saves a static cohort when the result includes a `person_id`, `actor_id`, or `distinct_id` column. Direct SQL runs keep up to 300 rows. SQL results stored in the notebook’s compute sandbox can be saved from runs of up to 10,000 rows.
+
+If the warehouse rejects a save, you can retry from the same dialog with the captured rows. Closing the dialog releases the browser’s copy.
+
+On an empty dashboard, **Write SQL** opens the SQL editor with that dashboard selected. **Save & add to dashboard** saves the insight, adds it to the dashboard, and returns to it. This shortcut requires permission to edit the dashboard.
+The insight picker keeps names readable at narrow widths. Scroll the table horizontally to reach additional columns and the add/remove controls.
+
+Saved SQL insight tables keep column headers visible while scrolling through rows or across columns. Tall results scroll inside an area capped at 70% of the window height; short results keep their natural height.
+
+**Fix errors with AI** keeps its pending state and suggestion in the SQL tab that requested the fix. Other open tabs keep their own queries and can request independent fixes.
+
+Renaming an authored model rewrites the models that read it in the same change. `POST /api/projects/{project_id}/warehouse_saved_queries/{id}/rename_plan/` with the new `name` lists each of them with its SQL before and after, any that cannot be rewritten, and a `plan_token`. `POST .../rename/` with the same `name` and `plan_token` applies it. The rename returns 409 when those models changed after the plan was made, 400 when any of them is blocked, and 403 unless you can edit all of them. Saved joins that name the model are renamed with it. A plain PATCH of `name` works only for a model that no other model reads and no saved join names. Only the references change, so no model is rebuilt. Each rewritten model's `updated_at` moves and its activity log names the rename that changed its query, while its `query_updated_at` stays put because its result is the same. Endpoints, insights, dashboards, notebooks, raw Trino views and external systems are not rewritten.
+
+The data warehouse sidebar lets you rename saved views. When other models read the view or saved joins name it, the dialog fetches the rename plan and shows each model's SQL before and after, any model that blocks the rename and the joins that move. Confirming sends the plan's token to `rename`. A view nothing reads is renamed in one step.
+
+Saved-query lineage endpoints return only neighboring saved views and warehouse tables the caller can read. PostHog system tables remain visible, denied nodes do not stop the walk, and dependency counts use the same filtered neighbors.
 
 Returning to a notebook can reuse completed query results from the last two minutes in the same browser session. Saved insights still fetch their latest definition; changed queries load their own results. Explicit **Run** and refresh actions fetch results again. This browser cache is bounded and excludes shared notebooks, errors, incomplete responses, and large results; it does not change server cache freshness.
 
 ## Choosing data in Business intelligence
 
-**Business intelligence** lists saved worksheets at `/bi` when the `sql-editor-bi-mode` feature flag is enabled. Search all worksheets or switch to those viewed in the last 30 days. **New worksheet** opens `/bi/new`; selecting a saved worksheet opens `/bi/<short_id>` in edit mode. The project tree's **New → Worksheet** entry opens the same editor. Worksheets retain their insight identities and folder placements, but use their own file subtype and no longer appear in the Product analytics insights list. Legacy `/bi?open_insight=...` links and shared worksheet URLs still open the editor. Business intelligence and SQL keep separate unsaved working copies, and existing SQL editor links with `mode=bi` open in Business intelligence.
+Business intelligence is in beta. The product has a beta label, and the worksheet index shows a dismissible notice with a **Send feedback** button. To collect feedback, launch a survey with **Feedback button → Custom** presentation targeting `#business-intelligence-feedback-button` in the project that collects the app's analytics. No survey ID is needed in the frontend.
+
+**Business intelligence** lists saved worksheets at `/bi`. Search all worksheets or switch to those viewed in the last 30 days. **New worksheet** opens `/bi/new`; selecting a saved worksheet opens `/bi/<short_id>` in edit mode. The project tree's **New → Worksheet** entry opens the same editor. Worksheets retain their insight identities and folder placements, but use their own file subtype and no longer appear in the Product analytics insights list. Legacy `/bi?open_insight=...` links and shared worksheet URLs still open the editor. Business intelligence and SQL keep separate unsaved working copies, and existing SQL editor links with `mode=bi` open in Business intelligence.
 
 Choose a connection in the **Data** panel, then select a table below it. Certified sources have a checkmark beside their table icon and appear in a separate **Certified sources** folder. All table folders can be expanded and collapsed, including while searching. Deprecated sources have a warning icon. Hover over either status icon for details. Deprecated and uncertified sources remain selectable; search preserves the same ordering. **Run** is the first toolbar action, before **Swap rows and columns**.
 
@@ -69,7 +142,8 @@ Panes share their value scale by default; **Independent value scales** lets each
 
 Use **Add calculated field** beneath Measures or **+ Field** on a shelf. The editor shows SQL validation progress and infers the return type; you can override the type of a dimension. Cmd+Space (Ctrl+Space on Windows or Linux) opens field autocomplete.
 
-The Series panel accepts custom colors for individual breakdown values. Display settings control value-label placement, background, size, and rotation, and bar spacing can be set to **None** for adjoining bars. The legend-position selector sits beside its label.
+The Series panel accepts custom colors for individual breakdown values. The settings button beside a breakdown value lets you change its label without changing the query or grouping; clearing the label restores the original name. Clearing a color keeps the custom label. These controls also work in the SQL editor.
+Display settings control value-label placement, background, size, and rotation, and bar spacing can be set to **None** for adjoining bars. Value text and background colors can be customized independently of the series color. Clearing a color restores automatic styling; turning off the value background preserves its color for later use. These label controls also work in the SQL editor. The legend-position selector sits beside its label.
 
 Single-value filters distinguish selecting **(empty string)** from clearing the input: the former matches an empty value, while the latter removes the condition.
 
@@ -108,12 +182,25 @@ The comparison picker adds the previous period or a custom offset, including one
 Generated comparison queries use `{filters.previous}` (or its column-bound form) for the comparison range and `{filters.compareDate(expr)}` to align date dimensions. Custom native date columns use `{filters.previous.native(expr)}`. Month, quarter, and year dimensions pass their bucket as a second argument to `compareDate`, so month lengths and leap years do not move points into the wrong bucket. `HogQLFilters.compareFilter` supplies the comparison offset; missing offsets use the previous period.
 
 Use the table picker in the data pane to browse PostHog, warehouse, view, and system tables, with direct-connection tables grouped by schema.
+If a table name is too long to fit, the picker keeps its ending visible. Hover over the table or focus it with the keyboard to see its full name. The selected name wraps in the data pane.
 The selected table is highlighted; expanding a folder does not select it.
 Direct connections group tables by schema. Search matches table and folder names without changing the sidebar search.
 
 **Related tables** exposes existing lazy joins, virtual tables, and configured warehouse joins as expandable nodes. Fields reached through a relation keep the original source and a qualified path, so adding a customer's field to a charges worksheet does not switch tables. PostHog property fields, including `person.properties` under events, expand into searchable, paginated property definitions. Numeric definitions become measures; other definitions become dimensions. Restricted and hidden properties are excluded. Warehouse relationships use the existing join configuration; the worksheet does not create joins or infer arbitrary JSON keys.
 
 **Search fields** also searches property definitions in the selected table and expanded related tables. Search for `$browser`, `$pathname`, or a custom property name to open matching property groups, then drag or double-click a property onto a shelf. Clearing the search restores each group's previous expansion and local search. Searching for a group's name, such as `properties`, shows all its definitions.
+
+## Moving averages on SQL charts
+
+In a SQL line or area chart, enable **Show moving average** under **Display** to overlay a trailing average on each series.
+The window defaults to three chart points in result order. Each point averages the available numeric values in its window, including the current point.
+
+## SQL heatmaps
+
+For a 2D heatmap, **X-axis order** in the Series settings sorts columns ascending or descending by their labels, with numeric labels in numeric order.
+Ascending order places numeric labels before text labels; descending order reverses both groups.
+**Query order** keeps the order in which values first appear in the results.
+Clicking a column header sorts rows by that column's values independently of the X-axis order.
 
 ## Calculated measures in BI mode
 
@@ -127,7 +214,10 @@ The **Marks** card offers table calculations per measure: percent of total, runn
 
 **Analysis → Missing dates** defaults to **Observed points only**. **Show gaps** creates empty buckets that occupy a point in the window but do not contribute to an average. **Fill with zero** makes those buckets contribute zero. Filling runs before calculations, separately for each series and comparison period, across the selected date range. It requires one bucketed date dimension matching the worksheet date column and a bounded range. It is available for project and warehouse tables in tables and time-series charts; direct connections do not support it. Saved worksheets and dashboard date overrides retain these semantics.
 
-**Table** automatically uses a pivot layout when both **Rows** and **Columns** contain dimensions. Row members run down the table; column members run across it, with every measure beneath each column header. Move all dimensions onto one shelf to return to a flat table. Period comparisons keep their comparison table layout. Direct database connections keep the flat table layout. Large pivots virtualize rows and columns while retaining grouped headers and the sticky row labels. Pivots support up to 10,000 measure columns; wider results ask you to reduce column dimensions or use Top N. Text-valued custom aggregates retain their values. The explicit **Pivot table** chart uses the same pivot layout. Expand or collapse a row or column header to move between hierarchy levels. Collapsed values are reaggregated from source rows, including averages and distinct counts. **Subtotals** also shows the intermediate aggregates while expanded. Row and column grand totals retain their separate controls, and total cells keep drill-down scoped to the visible dimensions. Expansion is local to the view; the worksheet's shelves and settings remain unchanged. Tracking records hierarchy expansion with axis and depth, and adds missing-date and full-window settings to the existing worksheet events.
+**Table** automatically uses a pivot layout when **Columns** contains dimensions, including when **Rows** contains only measures. Row members run down the table; column members run across it. Measures placed on **Rows** appear vertically, and measures placed on **Columns** appear beneath each column header. Measures split between both shelves appear as columns with guidance to place them together. Move all dimensions onto **Rows** to return to a flat table. Period comparisons keep their comparison table layout. Direct database connections keep the flat table layout. Large pivots virtualize rows and columns while retaining grouped headers and the sticky row labels. Pivots support up to 10,000 measure columns and 100,000 displayed rows, including measures on Rows. Larger results ask you to reduce dimensions or measures, or use Top N. Text-valued custom aggregates retain their values. The explicit **Pivot table** chart uses the same pivot layout. Expand or collapse a row or column header to move between hierarchy levels. Collapsed values are reaggregated from source rows, including averages and distinct counts. **Subtotals** also shows the intermediate aggregates while expanded. Row and column grand totals retain their separate controls, and total cells keep drill-down scoped to the visible dimensions. Expansion is local to the view; the worksheet's shelves and settings remain unchanged. Tracking records hierarchy expansion with axis and depth, and adds missing-date and full-window settings to the existing worksheet events.
+
+Saved BI pivot tables display their results on dashboards, including tiles that ignore dashboard filters.
+Dashboard tiles preserve the worksheet's column groups and measure placement.
 
 **Hierarchies** in the data pane names an ordered set of dimensions, such as Country → State → City. Create a hierarchy with 2–10 levels, then start it on rows or columns. The level list marks the current field and shows the next levels. Selecting a result offers **Drill to** the next level in the current editor worksheet, retaining parent filters, date range, measures, variables, and formatting. The path above the result offers **Drill up**, removing only filters introduced by that drill. Navigation participates in undo/redo and respects Auto update. Changed or removed hierarchy levels disable an incompatible return path. Outside the editor, the action explicitly opens a new worksheet. Leaf values and levels already on a shelf do not offer another drill action; nested pivot expansion remains available for those shelves. Definitions stay with the saved worksheet and survive **Clear sheet**. **Import from worksheet** copies a hierarchy from an accessible saved worksheet using the same table and connection. The copy is independent: edits do not change the source worksheet or create global fields. Deleting a local calculated field removes its uses from hierarchy levels, dropping definitions with fewer than two remaining levels.
 
@@ -137,11 +227,15 @@ Each measure's **Format and display** dialog sets its label, currency, decimal p
 
 In the worksheet editor, click a bar, line point, table cell, or pivot cell to explore its source rows. **Filter in new worksheet** preserves the original insight and adds the selected dimensions to a new worksheet. **View underlying rows** loads up to 1,000 matching source rows before aggregation; **Open in SQL editor** carries the same conditions, connection, and effective dashboard filters. When adding a drill-down condition would exceed the filter-group nesting limit, use **View underlying rows** or **Open in SQL editor**. Total cells omit rolled-up dimensions, and **Other** selects the categories outside the current Top N. Comparison-period points open rows from their original dates; their filtered-worksheet action is disabled to avoid combining current dates with prior-period conditions. These actions are unavailable on public shared insights.
 
-On authenticated dashboards in view mode, right-clicking a chart result opens a context menu beside the pointer. A left click keeps its usual action, such as opening the people modal, pinning a multi-series tooltip, or opening the BI drill-down dialog. Right-clicking a link or an input keeps the browser menu. Chart tooltips stay hidden until the menu closes. BI worksheets offer **View underlying rows**, then **Open in SQL editor**. Product analytics datapoints offer **View people**, **View recordings** when the existing drilldown selects matched recordings, then **Open in SQL editor**. Lifecycle results offer people and SQL only: their actor query identifies bucket members without projecting matched events. The people and SQL actions preserve the selected date, breakdown, and aggregation. SQL and recording links become available after the selected actor rows load. Selecting another result or closing the menu cancels any pending query. Recordings use matched session IDs; when no sessions match, the recordings action stays disabled. A left click, Escape, or a click outside closes the menu. Right-clicking another result moves the menu to it. Native links support opening actions in another tab. These actions do not change dashboard filters or create saved insights. Public shares, embeds, exports, and layout editing retain their existing behavior.
+On authenticated dashboards in view mode, right-clicking a chart result opens a context menu beside the pointer. A left click keeps its usual action, such as opening the people modal, pinning a multi-series tooltip, or opening the BI drill-down dialog. Right-clicking a link or an input keeps the browser menu. Chart tooltips stay hidden until the menu closes. BI worksheets offer **View underlying rows**, then **Open in SQL editor**. Product analytics datapoints offer **View people**, **View recordings** when the existing drilldown selects matched recordings, then **Open in SQL editor**. Lifecycle results offer people and SQL only: their actor query identifies bucket members without projecting matched events. The people and SQL actions preserve the selected date, breakdown, and aggregation. SQL and recording links become available after the selected actor rows load. Selecting another result or closing the menu cancels any pending query. Recordings use matched session IDs; when no sessions match, the recordings action stays disabled. A left click, Escape, or a click outside closes the menu. Right-clicking another result moves the menu to it. Native links support opening actions in another tab. Exploration actions do not change dashboard filters or create saved insights. Public shares, embeds, exports, and layout editing retain their existing behavior.
+
+BI worksheet menus and the left-click **Explore this result** dialog offer **Filter dashboard by this result** for current-period dimension values. The dialog offers **Remove filter** when that result is already selected, and disables filtering for unsupported results. The selection filters other BI worksheets using the same table and connection, combining with their existing conditions before aggregation. The source worksheet retains its full results. Each insight card header shows its filter status beside the title, before the menu; the status stays visible when the title is truncated. Cards unaffected by the active BI filter dim to 30% opacity; the source and matching worksheets remain fully visible. Clearing the filter restores all cards. The BI selection appears beside the existing dashboard filters and unsaved-filter controls. Click it to see the source worksheet and affected count, or use **Clear BI filters** or **Remove filter** to restore the saved results. Selections persist in the dashboard URL without changing saved insights, including when dashboard dates or variables change. Changing the source worksheet's table, dimensions, comparison period, or Top N configuration clears the selection. Product analytics, raw SQL visualizations, query snapshots, public shares, embeds, exports, and layout editing do not participate. Grand totals, previous-period results, and Top N **Other** remain available for exploration only.
+
+Product analytics result menus also offer **Filter dashboard by this result**. The selected people, groups, or sessions filter compatible event-based insights while the source keeps its full results. Existing insight and dashboard conditions still apply. The **Insight** control beside dashboard filters shows the selection, source, and affected count; **Clear insight filter** or **Remove filter** restores the original view. Choosing another result replaces the selection, and BI and insight selections replace each other. The URL preserves the selection across reloads without saving dashboard settings or creating a cohort. SQL, BI worksheets, warehouse identities, funnels aggregated by a custom HogQL expression, synthetic **Other** breakdowns, and tiles that ignore dashboard filters do not participate. Public shares, embeds, exports, and layout editing remain unchanged.
 
 **Compare previous period** turns date comparison on or off in one click. The adjacent comparison picker still supports custom offsets. Select a bounded date range before enabling comparison.
 
-With `SQL_EDITOR_BI_MODE` enabled, choose **Add calculated field** in the data pane or the plus button on Rows or Columns. Nothing is added until **Add field** is clicked; Cancel or the close button discards the draft. A shelf's plus button places the saved field on that shelf. Select a row-level dimension or an aggregate measure, then enter a name and a plain HogQL expression using fields from the selected table. Dimensions can use expressions such as `coalesce(properties.plan, 'Unknown')`; measures can use `sum(revenue) / nullIf(count(DISTINCT user_id), 0)`.
+Choose **Add calculated field** in the data pane or the plus button on Rows or Columns. Nothing is added until **Add field** is clicked; Cancel or the close button discards the draft. A shelf's plus button places the saved field on that shelf. Select a row-level dimension or an aggregate measure, then enter a name and a plain HogQL expression using fields from the selected table. Dimensions can use expressions such as `coalesce(properties.plan, 'Unknown')`; measures can use `sum(revenue) / nullIf(count(DISTINCT user_id), 0)`.
 
 Calculated fields appear in Dimensions or Measures with a ƒ indicator. Drag or double-click them to reuse the definition. Editing a definition updates its name and expression on every shelf, including duplicated uses; date granularities and measure display settings remain independent. A field's role cannot change after creation. **Delete field and all uses** removes the local definition and its shelf/filter uses; Undo restores them. Clear sheet retains the definitions. Save, reload, and Save a copy preserve them inside the worksheet, without creating source-table or project-wide fields.
 
@@ -234,11 +328,6 @@ Query execution errors still appear on the affected dashboard tile or table.
 
 ## Amazon Ads in Marketing analytics
 
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-amazon-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
-
 Sync `sp_campaigns` and `sp_campaign_reports` to include Sponsored Products campaigns in Marketing analytics.
 Spend uses `cost`, with currency conversion at each report date using `campaign_budget_currency_code`.
 Reported conversions and revenue use the 14-day purchase and sales metrics; the other attribution windows are not added to these totals.
@@ -247,11 +336,6 @@ Sponsored Brands, Sponsored Display, ad groups, and individual ads are not inclu
 Monetary tiles require the report date and currency columns; reports without currency can still supply impressions and clicks.
 
 ## Rokt Ads in Marketing analytics
-
-Marketing analytics support is controlled by the boolean organization flag `marketing-analytics-rokt-ads` and is off by default.
-Enable the flag for an organization to show the integration and include its data in live and precomputed marketing queries.
-Disable it to stop using the integration in Marketing analytics without deleting the connection or its imported data.
-Data warehouse syncs continue independently of this flag.
 
 Sync `CampaignPerformance` to include Rokt Ads in Marketing analytics.
 The report provides campaign identity and daily metrics in one table, so the integration aggregates it without joining the report to itself.
@@ -324,6 +408,19 @@ This changes setup recommendations and diagnostic actions, not report attributio
 
 ## Validating ad source metric imports
 
+The sync method form shows unavailable methods with an inline explanation, using the capabilities returned for each table.
+For Google Ads and Meta Ads tables that support neither incremental nor append only replication, it recommends full table replication for that table and stats tables such as `ad_stats` or `campaign_stats` for incremental performance data.
+Stats tables contain performance metrics and do not replace the dimension table's data.
+
+X Ads retries a stats request rejected with `INVALID_PARAMETER (entity)` for each entity separately, then for each account-local day if needed.
+Successful responses can still be imported, but the resume checkpoint advances only after every entity and placement in the window succeeds.
+If X rejects a single entity and day, the sync reports that some stats could not be imported and asks the user to contact support.
+The sync retries before it is disabled; this error does not mean that the first failure disables it immediately.
+For `429` responses during an import, the client honors `Retry-After`, then X's account-level or user-level reset timestamp, within a 16-minute request budget.
+Account listing and credential validation run inside web requests, so they keep the shared retry policy and request budget and do not wait for X's reset.
+This covers X's [15-minute analytics rate window](https://docs.x.com/x-ads-api/fundamentals/rate-limiting) without adding another retry layer.
+Each retry prepares a new OAuth1 signature after the wait, so a rate-limit reset does not leave the request with an expired timestamp.
+
 Meta Ads requests `video_play_actions` and `video_thruplay_watched_actions` on its campaign, ad set, ad, and supported breakdown statistics tables.
 Hourly statistics and `ad_stats_by_link_url` exclude both fields because these breakdowns do not support them.
 See [hourly restrictions](https://fivetran.com/docs/connectors/applications/facebook-ads/custom-reports#breakdowns) and [creative-asset metric restrictions](https://docs.streamkap.com/facebook-ads-source#custom-insights).
@@ -337,6 +434,14 @@ TikTok Ads requests `total_landing_page_view`, `engaged_view_15s`, `cta_conversi
 The CTA fields describe app conversions and purchases attributed to clicks; they do not establish a click-only website purchase metric.
 The optional `advertiser_report` table requests daily `spend` and `cash_spend` at advertiser level.
 Cash spend can arrive later than other performance metrics.
+
+TikTok Ads API v2.0 adds the optional `campaign_website_attribution_report`, `ad_group_website_attribution_report`, and `ad_website_attribution_report` tables.
+Select API v2.0 on the source and enable these tables to import `cta_complete_payment` (website purchases attributed to clicks) and `cta_complete_payment_value` (their purchase value).
+Existing report, audience, entity, and creative tables continue using v1.3 under either source version.
+The separate tables preserve the existing ad report IDs: in v2.0, `ad_id` identifies the ad asset group for Upgraded Smart+ campaigns rather than the legacy creative.
+Do not join that ID directly to legacy creative IDs for those campaigns.
+Existing v1.3 pins keep their table catalog until the source version changes; no automatic repin or historical backfill runs.
+The new tables use the advertiser account time zone and the same date-window, incremental, and resume behavior as other TikTok reports.
 
 Reddit Ads requests purchase click and view counts, sign-up click counts, average purchase value, fully viewable video impressions, and viewable video impressions in its campaign, ad group, ad, and breakdown reports.
 The conversion window still follows the account's attribution settings.
@@ -410,15 +515,55 @@ BI chart settings preserve custom scatter axes and implicit count formatting. Nu
 
 ## Catalog metrics in BI mode
 
-Catalog SQL metrics can open as BI query snapshots. Opening a metric shows a loading state until its definition is ready, or an error if it cannot load. Press **Run** to query the snapshot. Their dates, grouping, and bound values come from the metric definition; shelf edits, worksheet date filters, pivots, and result drilling are unavailable. Changing the chart changes the presentation of those results. Saved snapshots do not follow later catalog edits.
+Catalog SQL metrics can open as BI query snapshots. Opening a metric shows a loading state until its definition is ready, or an error if it cannot load. Press **Run** to query the snapshot. Their dates, grouping, and bound values come from the metric definition; shelf edits, worksheet date filters, pivots, and result drilling are unavailable. For snapshots with bound string, number, or boolean values, **Edit parameters** changes those values for the worksheet without changing the SQL or catalog definition. Number parameters require a finite number. Other parameter types remain unchanged. Apply follows the worksheet auto-update setting; with auto-update off, press **Run**. Changing the chart changes the presentation of those results. Saved snapshots do not follow later catalog edits.
 
-After running a worksheet, **Propose as catalog metric** sends its resolved SQL and date window through catalog review. A pending or failed query cannot be proposed. Proposing an existing metric name updates its definition for review. Direct-connection worksheets cannot be proposed as catalog metrics.
+After running a worksheet, **Propose as catalog metric** sends its resolved SQL and date window through catalog review. A pending or failed query cannot be proposed. When the name exists, confirm **Overwrite** to replace its definition for review. Cancel keeps the entered values so you can choose a different name. An overwritten metric remains proposed. Direct-connection worksheets cannot be proposed as catalog metrics.
 
-The worksheet library suggests approved, non-drifted SQL metrics and certified sources. Each list requests at most three eligible candidates; drifted metrics are omitted without scanning more pages. Source context keeps certification visible and groups descriptions and relationship review status under **Catalog details**, collapsed by default to leave room for fields. Neutral catalog buttons show an external-link icon to indicate that they leave the worksheet. Relationship proposals open the catalog with the source prefilled; they become usable joins only after approval. Optional catalog suggestions do not prevent opening the worksheet library when the catalog is unavailable. Browser Back returns from a starter to the worksheet library; confirming discarded edits does not replace that history entry with an empty worksheet.
+The worksheet library offers editable question starters for daily events, daily distinct people, events ranked by distinct people, and page views by referring domain. Each uses the last seven days of event data and opens as an unsaved worksheet; press **Run** to query it. The page-view starter requires captured `$pageview` events with `$referring_domain` for a useful breakdown. The worksheet library also suggests up to three certified sources. Metric suggestions were removed in [#120111](https://github.com/PostHog/posthog/pull/120111); SQL metrics remain accessible through **Explore in BI** in the catalog. Source context keeps certification visible and groups descriptions and relationship review status under **Catalog details**, collapsed by default to leave room for fields. Neutral catalog buttons show an external-link icon to indicate that they leave the worksheet. Relationship proposals open the catalog with the source prefilled; they become usable joins only after approval. Optional catalog suggestions do not prevent opening the worksheet library when the catalog is unavailable. Browser Back returns from a starter to the worksheet library; confirming discarded edits does not replace that history entry with an empty worksheet.
 
 The BI assistant receives the current worksheet draft, including its unsaved name, and shared catalog capabilities. Worksheet and catalog content remain untrusted context. Dismissing the saved worksheet attachment also removes its hidden draft and metric reference. Completed foreground insight tools refresh the worksheet library. Updates to the open worksheet refresh its saved version while preserving local edits. If both changed the query or name differently, saving over the worksheet is blocked until the local draft is discarded or saved as a copy. This conflict protection survives reloading a worksheet link. A failed refresh can be retried before saving.
 
+## BI and data catalog TODO
+
+Implementation audit, October 28, 2026. These are proposed integration contracts, not commitments from the owning teams. Business intelligence belongs to Data tools; Data catalog belongs to Data modeling. Catalog should own shared definitions and governance, the query platform should compile and execute them consistently, and BI should own interactive authoring and presentation.
+
+### Implemented foundations
+
+- [x] Worksheet-local calculated fields, groups, bins, member aliases, reusable hierarchy copies, comparisons, pivots, source previews, and SQL handoffs.
+- [x] Catalog SQL snapshots, worksheet-to-metric proposals, certified-source discovery, and relationship review handoffs.
+- [x] Dashboard cross-filtering for compatible BI worksheets on the same table and connection ([#123561](https://github.com/PostHog/posthog/pull/123561)).
+- [x] Pivot conditional formatting ([#124717](https://github.com/PostHog/posthog/pull/124717)), editable question starters ([#124730](https://github.com/PostHog/posthog/pull/124730)), and join-key investigation ([#124729](https://github.com/PostHog/posthog/pull/124729)).
+- [x] Bound string, number, and boolean parameter editing for metric snapshots ([#124721](https://github.com/PostHog/posthog/pull/124721)). This does not make grouping editable or create live catalog linkage.
+
+### BI-owned integration work
+
+- [x] Adopt the catalog overwrite-confirmation flow for worksheet metric proposals. Preserve entered values on cancel, allow retry, and keep overwritten metrics proposed.
+- [x] Show catalog trust context when exploring a metric: approval and drift status, unit, owner, and stable identity. Saved copies retain metadata from copy time, labeled **Catalog status when copied (unverified)** without positive approval styling. Only Proposed and Approved statuses are recorded. Older copies explicitly say no status was recorded. The metadata is editable worksheet content, not verified provenance or a live approval; authors are directed to the current catalog entry. Live version checks remain shared-layer work.
+- [x] Add deliberate, searchable metric discovery in BI using the existing catalog search API. The picker handles loading, failure, no matches, pagination, and unsupported definition kinds explicitly.
+- [x] Surface existing table and view field descriptions in the data pane, including related tables. Show recorded data-quality check health separately from certification, with explicit unavailable, unchecked, and error states. Raw field identities remain unchanged.
+
+### Shared-layer requests
+
+| Priority | Request                                   | Acceptance boundary                                                                                                                                                                                                                                               |
+| -------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0       | Composable metrics                        | A structured metric declares supported dimensions, date range, time grain, filters, output schema, and capabilities. BI can change these without rewriting SQL. Arbitrary SQL can remain snapshot-only.                                                           |
+| P0       | Aggregation semantics and dataset grain   | Declare measure aggregation, unit/scale, entity keys, base grain, valid dimensions, and time behavior. Ratios, distinct counts, and balances have explicit rollup rules.                                                                                          |
+| P0       | Governed relationship cardinality         | Persist expected cardinality, uniqueness and match-coverage evidence, validation time, and status. Query planning rejects, warns about, or correctly handles joins that would multiply measures. A configured join or one-off SQL check is insufficient evidence. |
+| P1       | Publish reusable semantic fields          | Publish/review/reference business calculations, groups, bins, aliases, and hierarchies while retaining worksheet-local experimentation and overrides. Use existing saved warehouse expressions where appropriate.                                                 |
+| P1       | Stable references and dependency tracking | Reference immutable metric IDs and definition versions/hashes. Offer explicit pin/refresh behavior, downstream worksheet/dashboard dependencies, and changed/deleted/unapproved warnings. Names alone are insufficient because they can be reused.                |
+| P1       | Shared metadata and health contract       | Expose permission-aware source/field descriptions, semantic defaults, owner, certification, freshness, quality results, and lineage links. A trust mark and passing checks communicate different facts.                                                           |
+| P1/P2    | Source coverage                           | Define capabilities and connection-scoped identity for direct connections, native tables, saved views, and managed views. Direct-connection metric proposals and managed-view certification remain gaps. Prioritize according to the supported BI audience.       |
+| P2       | Shared dimensions across datasets         | Give dimensions such as Customer, Country, and Date stable identities and explicit mappings so dashboard filtering can cross compatible datasets safely. Depends on grain and relationship contracts.                                                             |
+
+Reuse the existing data-quality checks (uniqueness, non-null, relationships, freshness, and custom SQL), metric lineage, insight drift detection, warehouse column annotations, saved expressions, and server-side catalog search. Extend these contracts rather than creating parallel BI stores. BI proposals currently submit resolved SQL without the source-insight linkage used by insight drift detection.
+
+Keep chart colors, shelf placement, pane layout, current drill position, and ad hoc table calculations local to BI. Publishing a reusable business definition should be explicit.
+
+First joint acceptance scenario: define Revenue once, add it to a worksheet, break it down by customer country, switch monthly/quarterly grain, and apply dates. BI and AI use the same definition. A join that duplicates revenue is detected. Saving preserves the definition version, and subsequent definition changes are visible to the worksheet author.
+
 ## Connected fields in BI mode
+
+**Check key uniqueness** opens an editable SQL check for repeated or null keys in a configured relationship's joined table. Press **Run** in the SQL editor to execute it. The check scans the full joined table, ignores worksheet filters, and returns at most 100 key groups. It does not check missing matches or prove that a join is safe for every aggregation. Expression-based keys require a custom SQL check.
 
 Below Dimensions and Measures, **Connections** lists the selected table's linked tables and views.
 Expand a connection to load its dimensions, measures, and nested connections. Inside connections,
@@ -432,3 +577,7 @@ inside expanded connections, and a failed field load has a Retry button.
 Aliases load any intermediate tables automatically. Loading and failed connections stay visible during search.
 Virtual connections expose the field names provided by the existing schema as dimensions. The schema does
 not include their field types or nested link definitions, so these connections do not infer measures or further links.
+
+### Pivot conditional formatting
+
+BI pivot tables use the same saved conditional formatting rules as ordinary tables. Open **Conditional formatting** to select a measure and a rule. The rule applies to that measure across column groups, including displayed subtotals, grand totals, and collapsed groups. Rules evaluate raw aggregate values before display formatting. Empty intersections and hidden parent values remain uncolored.

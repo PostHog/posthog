@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
@@ -14,6 +15,9 @@ from products.tasks.backend.exceptions import (
     SandboxControlPlaneUnavailableError,
     SandboxNotRunningError,
     SandboxRateLimitedError,
+    TaskRunEnrollmentUnavailableError,
+    TaskRunNotReadyError,
+    is_transient_failure_error_type,
 )
 
 
@@ -42,6 +46,23 @@ def test_expected_errors_are_not_reported_by_the_activity_interceptor(error: Exc
 
 
 @pytest.mark.parametrize(
+    "error",
+    [
+        TaskRunNotReadyError("TaskRun x not found", {"run_id": "x"}),
+        ApplicationError("TaskRun x no longer exists", non_retryable=True, type="TaskRunDeletedError"),
+    ],
+    ids=["run_not_ready", "run_deleted"],
+)
+def test_deleted_run_errors_are_not_reported_by_the_activity_interceptor(error: Exception) -> None:
+    assert is_expected_activity_failure(error) is True
+
+
+def test_lost_git_egress_enrollment_stays_reportable() -> None:
+    error = TaskRunEnrollmentUnavailableError("This run requires Git egress enrollment", {"run_id": "x"})
+    assert is_expected_activity_failure(error) is False
+
+
+@pytest.mark.parametrize(
     "attempt,expected_floor,expected_ceiling",
     [
         (1, 22.5, 45.0),
@@ -60,3 +81,19 @@ def test_rate_limit_backoff_follows_the_activity_attempt(attempt: int, expected_
     assert error.value.non_retryable is False
     assert error.value.next_retry_delay is not None
     assert timedelta(seconds=expected_floor) <= error.value.next_retry_delay <= timedelta(seconds=expected_ceiling)
+
+
+@pytest.mark.parametrize(
+    "error_type,expected",
+    [
+        ("RepositoryCloneError", True),
+        ("SandboxRateLimitedError", True),
+        ("start_to_close", True),
+        ("RepositoryAccessError", False),
+        ("CredentialUnavailableError", False),
+        ("unspecified", False),
+        (None, False),
+    ],
+)
+def test_transient_failure_error_types_cover_transient_subclasses_and_timeouts(error_type: str | None, expected: bool):
+    assert is_transient_failure_error_type(error_type) is expected

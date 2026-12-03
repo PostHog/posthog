@@ -9,6 +9,7 @@ from posthog.dataclasses import frozen
 from posthog.models.utils import convert_legacy_metric, convert_legacy_metrics
 
 from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
+from products.experiments.backend.facade.contracts import LegacyMigrationError
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings, stamp_calculation_keys
 from products.experiments.backend.metric_resolution import MetricRole
 from products.experiments.backend.models.experiment import (
@@ -22,10 +23,6 @@ from products.experiments.backend.models.experiment import (
 # original's feature flag, name, dates and results window. The rules v2 link and its snapshot
 # belong to the source flag's rule, and the rule id is globally unique, so a copy starts unlinked.
 _NOT_COPIED_FIELDS = ("id", "created_at", "key", "feature_flag_rule_id", "feature_flag_rule_snapshot")
-
-
-class LegacyMigrationError(Exception):
-    """Raised with a message meant for the person who asked for the migration."""
 
 
 @frozen
@@ -86,10 +83,11 @@ def migrate_experiment(
     as part of this call; without it, an unmigrated one raises LegacyMigrationError.
     """
     with transaction.atomic():
-        original = Experiment.objects.select_for_update().get(pk=experiment_id, team_id=team_id)
+        experiments = Experiment.objects.for_team(team_id)
+        original = experiments.select_for_update().get(pk=experiment_id)
 
         migrated_to = (original.stats_config or {}).get("migrated_to")
-        existing = Experiment.objects.filter(pk=migrated_to, team_id=team_id).first() if migrated_to else None
+        existing = experiments.filter(pk=migrated_to).first() if migrated_to else None
         if existing:
             return ExperimentMigration(
                 experiment=existing,

@@ -16,7 +16,7 @@ import PropertyFiltersDisplay from 'lib/components/PropertyFilters/components/Pr
 import { Link } from 'lib/lemon-ui/Link'
 import { CURRENCY_SYMBOL_TO_EMOJI_MAP, CURRENCY_SYMBOL_TO_NAME_MAP } from 'lib/utils/currency'
 import { isObject } from 'lib/utils/guards'
-import { pluralize } from 'lib/utils/strings'
+import { capitalizeFirstLetter, pluralize } from 'lib/utils/strings'
 import { ExperimentsConfig } from 'scenes/settings/environment/experimentsConfigLogic'
 import { urls } from 'scenes/urls'
 
@@ -172,7 +172,11 @@ const TEAM_PROPERTIES_MAPPING: Record<
     | keyof ExperimentsConfig
     | 'heatmaps_screenshot_allowed_hostnames'
     | 'conversations_signing_secret'
-    | 'conversations_signing_secret_previous',
+    | 'conversations_signing_secret_previous'
+    | 'events_retention_months'
+    // Retired fields (#66179) kept so historical activity log entries still render.
+    | 'secret_api_token'
+    | 'secret_api_token_backup',
     (change: ActivityChange) => ChangeMapping | null
 > = {
     // API-related tokens
@@ -290,16 +294,18 @@ const TEAM_PROPERTIES_MAPPING: Record<
         }
     },
     session_recording_masking_config: (change) => {
-        const maskAllInputsBefore = isObject(change.before) ? change.before.maskAllInputs : !!change.before
-        const maskAllInputsAfter = isObject(change.after) ? change.after.maskAllInputs : !!change.after
+        // posthog-js masks inputs unless maskAllInputs is explicitly false.
+        const inputsMasked = (value: unknown): boolean => !isObject(value) || value.maskAllInputs !== false
+        const maskAllInputsBefore = inputsMasked(change.before)
+        const maskAllInputsAfter = inputsMasked(change.after)
         const maskAllInputsChanged = maskAllInputsBefore !== maskAllInputsAfter
 
         const blockSelectorBefore = isObject(change?.before) ? change?.before.blockSelector : undefined
         const blockSelectorAfter = isObject(change?.after) ? change?.after.blockSelector : undefined
         const blockSelectorChanged = blockSelectorBefore !== blockSelectorAfter
 
-        const maskTextSelectorBefore = isObject(change?.before) ? change?.before.maskTextSelector : !!change?.before
-        const maskTextSelectorAfter = isObject(change?.after) ? change?.after.maskTextSelector : !!change?.after
+        const maskTextSelectorBefore = isObject(change?.before) ? change?.before.maskTextSelector : undefined
+        const maskTextSelectorAfter = isObject(change?.after) ? change?.after.maskTextSelector : undefined
         const maskTextSelectorChanged = maskTextSelectorBefore !== maskTextSelectorAfter
 
         const descriptions = []
@@ -322,6 +328,24 @@ const TEAM_PROPERTIES_MAPPING: Record<
                     {change?.action === 'created' ? 'set' : 'changed'} blocking selector to "{blockSelectorAfter}"
                 </>
             )
+        }
+
+        const mobileFlag = (value: unknown, key: 'maskAllText' | 'maskAllImages'): boolean =>
+            isObject(value) && isObject(value.mobile) && !!value.mobile[key]
+
+        for (const [key, label] of [
+            ['maskAllText', 'text'],
+            ['maskAllImages', 'images'],
+        ] as const) {
+            const before = mobileFlag(change.before, key)
+            const after = mobileFlag(change.after, key)
+            if (before !== after) {
+                descriptions.push(
+                    <>
+                        {after ? 'enabled' : 'disabled'} masking all {label} in mobile session replay
+                    </>
+                )
+            }
         }
 
         return descriptions.length
@@ -448,6 +472,19 @@ const TEAM_PROPERTIES_MAPPING: Record<
         return { description: descriptions }
     },
 
+    // Events retention
+    events_retention_months: (change) => ({
+        description: [
+            change.after === null ? (
+                <>removed the project's events retention window</>
+            ) : (
+                <>
+                    set the events retention window to <em>{String(change.after)} months</em>
+                </>
+            ),
+        ],
+    }),
+
     // Logs
     logs_settings: () => {
         return { description: [<>updated logs settings</>] }
@@ -501,6 +538,8 @@ const TEAM_PROPERTIES_MAPPING: Record<
         const lists = [
             ['blocked_hosts', 'blocked domains for feature flag requests'],
             ['blocked_ips', 'blocked IP addresses for feature flag requests'],
+            ['allowed_hosts', 'allowed domains for feature flag requests'],
+            ['allowed_ips', 'allowed IP addresses for feature flag requests'],
         ] as const
         for (const [field, label] of lists) {
             const beforeEntries = (before[field] ?? []) as string[]
@@ -845,6 +884,9 @@ const TEAM_PROPERTIES_MAPPING: Record<
     web_analytics_pre_aggregated_tables_version: () => null,
     managed_viewsets: () => null,
     flag_evaluations_mode: () => null,
+    flag_calls_only_in_flag_evaluations: () => null,
+    realtime_cohorts: () => null,
+    available_error_tracking_ai_features: () => null,
     workflows_config: () => null,
 }
 
@@ -868,6 +910,33 @@ function describeWorkflowEmailSuspension(logItem: ActivityLogItem): HumanizedCha
     }
 }
 
+function describeWorkflowEmailTierChange(logItem: ActivityLogItem): HumanizedChange {
+    const changes = logItem.detail?.changes || []
+    const tierChange = changes.find((change) => change.field === 'email_sending_tier')
+    const pinChange = changes.find((change) => change.field === 'email_sending_tier_pinned')
+    const contextReason = logItem.detail?.context?.reason as string | undefined
+    // A staff-set tier has no decision behind it, so the row says "set" and shows no reason.
+    const setByStaff = contextReason === 'staff_set'
+    const reason = setByStaff ? undefined : contextReason
+    const target = shortIdActivityLink(logItem, urls.notebook)
+    const pinVerb = pinChange ? (pinChange.after ? 'pinned' : 'unpinned') : null
+    const verb = tierChange ? (setByStaff ? 'set' : 'moved') : (pinVerb ?? 'changed')
+    const tierMove = tierChange ? ` from ${String(tierChange.before)} to ${String(tierChange.after)}` : ''
+    const pinSuffix = tierChange && pinVerb ? ` and ${pinVerb === 'pinned' ? 'pinned it there' : 'unpinned it'}` : ''
+    const action = `${verb} the workflow email sending tier`
+    return {
+        summary: activityLogSummary(logItem, `${capitalizeFirstLetter(action)}${tierMove}${pinSuffix}`, target, reason),
+        description: (
+            <>
+                <ActivityLogUserName logItem={logItem} /> {action} on {target}
+                {tierMove}
+                {pinSuffix}
+                {reason ? <> (reason: {reason})</> : null}
+            </>
+        ),
+    }
+}
+
 export function teamActivityDescriber(logItem: ActivityLogItem, asNotification?: boolean): HumanizedChange {
     if (logItem.scope !== ActivityScope.TEAM) {
         console.error('team describer received a non-Team activity')
@@ -876,6 +945,10 @@ export function teamActivityDescriber(logItem: ActivityLogItem, asNotification?:
 
     if (logItem.activity === 'email_sending_suspended' || logItem.activity === 'email_sending_unsuspended') {
         return describeWorkflowEmailSuspension(logItem)
+    }
+
+    if (logItem.activity === 'email_sending_tier_changed') {
+        return describeWorkflowEmailTierChange(logItem)
     }
 
     if (logItem.activity == 'changed' || logItem.activity == 'updated') {

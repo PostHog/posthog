@@ -2,10 +2,10 @@ version: 1
 owners: []
 rules:
     - match:
-          - '/auditing-llm-gateway-parity/'
-          - '/finding-llm-gateway-migration-candidates/'
-          - '/migrating-llm-gateway-callers/'
+          - '/calling-the-ai-gateway/'
       owners: team-agent-infrastructure
       sensitive: true
-    - match: '/ingestion-*/'
+    - match:
+          - '/ingestion-*/'
+          - '/building-on-capture-v1/'
       owners: team-ingestion

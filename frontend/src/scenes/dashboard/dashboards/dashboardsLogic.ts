@@ -8,8 +8,8 @@ import { Sorting } from 'lib/lemon-ui/LemonTable/sorting'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { trackedActionToUrl } from 'lib/logic/scenes/trackedActionToUrl'
-import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { objectClean, objectsEqual } from 'lib/utils/objects'
+import { reportDashboardMoveInitiated } from 'scenes/dashboard/dashboardEvents'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
@@ -19,6 +19,7 @@ import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectT
 import { dashboardsModel, getRemovedDashboardIds } from '~/models/dashboardsModel'
 import { FileSystemEntry } from '~/queries/schema/schema-general'
 import { ActivityScope, Breadcrumb, DashboardBasicType } from '~/types'
+import type { DashboardType } from '~/types'
 
 import type { DashboardBulkDeleteResponseApi } from 'products/dashboards/frontend/generated/api.schemas'
 
@@ -160,13 +161,6 @@ export interface dashboardsLogicActions {
             onStillSelected: (ids: number[]) => void
         }
     } // dashboardsModel
-    reportDashboardMoveInitiated: (
-        method: 'bulk' | 'single',
-        count: number
-    ) => {
-        count: number
-        method: 'bulk' | 'single'
-    } // eventUsageLogic
     openMoveToModal: (items: FileSystemEntry[]) => {
         items: FileSystemEntry[]
     } // moveToLogic
@@ -281,8 +275,8 @@ export interface dashboardsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         isFiltering: (filters: DashboardsFilters) => boolean
         dashboards: (
-            nameSortedDashboards: (DashboardBasicType | import('~/types').DashboardType)[],
-            rawDashboards: Record<string, DashboardBasicType | import('~/types').DashboardType>,
+            nameSortedDashboards: (DashboardBasicType | DashboardType)[],
+            rawDashboards: Record<string, DashboardBasicType | DashboardType>,
             searchedDashboards: DashboardBasicType[] | null,
             filters: DashboardsFilters,
             currentTab: DashboardsTab,
@@ -316,8 +310,6 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
             ['bulkDeleteDashboards', 'bulkDeleteDashboardsSuccess', 'reloadDashboardsSuccess'],
             moveToLogic,
             ['openMoveToModal'],
-            eventUsageLogic,
-            ['reportDashboardMoveInitiated'],
             projectTreeDataLogic,
             ['movedItem'],
         ],
@@ -775,7 +767,7 @@ export const dashboardsLogic = kea<dashboardsLogicType>([
             if (moving.length === 0) {
                 return
             }
-            actions.reportDashboardMoveInitiated(method, moving.length)
+            reportDashboardMoveInitiated(method, moving.length)
             actions.openMoveToModal(moving)
             cache.awaitingMove = { ids: new Set(ids), onStillSelected }
         },

@@ -20,6 +20,12 @@ export const EngineeringAnalyticsBrokenTestsParams = () => zod.object({
 })
 
 export const EngineeringAnalyticsBrokenTestsQueryParams = () => zod.object({
+    branch: zod
+        .string()
+        .optional()
+        .describe(
+            'Optional exact branch name. Keeps only tests that failed on it, but the counts still cover every branch, so a row shows whether the test also fails elsewhere. Applied before the limit.'
+        ),
     repo: zod
         .string()
         .optional()
@@ -30,7 +36,13 @@ export const EngineeringAnalyticsBrokenTestsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
+        ),
+    test: zod
+        .string()
+        .optional()
+        .describe(
+            "Optional case-insensitive substring of the test id to keep, e.g. 'test_cohort' or 'posthog\/api\/test\/test_user.py'. Applied before the limit, so a test past the cap is still found."
         ),
 })
 
@@ -52,7 +64,7 @@ export const EngineeringAnalyticsCiFailureLogsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -68,19 +80,34 @@ export const EngineeringAnalyticsFlakyTestsParams = () => zod.object({
 })
 
 export const EngineeringAnalyticsFlakyTestsQueryParams = () => zod.object({
+    branch: zod
+        .string()
+        .optional()
+        .describe(
+            'Optional exact branch name. Keeps only tests that failed on it, but the counts still cover every branch, so a row shows whether the test also fails elsewhere. Applied before the limit.'
+        ),
     date_from: zod
         .string()
         .optional()
         .describe(
             "Window start: relative ('-7d', '-30d') or ISO8601. Defaults to -7d; the window may span at most 30 days."
         ),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     limit: zod.number().optional().describe('Maximum number of tests to return (1-200). Defaults to 50.'),
     min_failed_prs: zod
         .number()
         .optional()
         .describe(
             'A test with no recorded recovery qualifies once it failed on at least this many distinct pull requests in the window. Minimum 1. Defaults to 3.'
+        ),
+    pr_number: zod
+        .number()
+        .optional()
+        .describe(
+            "Optional pull request number. Keeps only tests that failed in that PR's CI runs, but the counts still cover every PR. Pass min_failed_prs=1 too, so a test that failed on this PR alone qualifies. Applied before the limit."
         ),
     repo: zod
         .string()
@@ -93,7 +120,13 @@ export const EngineeringAnalyticsFlakyTestsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
+        ),
+    test: zod
+        .string()
+        .optional()
+        .describe(
+            "Optional case-insensitive substring of the test id to keep, e.g. 'test_cohort' or 'posthog\/api\/test\/test_user.py'. Applied before the limit, so a test past the cap is still found."
         ),
 })
 
@@ -115,7 +148,7 @@ export const EngineeringAnalyticsPrCostQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -137,7 +170,7 @@ export const EngineeringAnalyticsPrLifecycleQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -154,7 +187,10 @@ export const EngineeringAnalyticsPullRequestsParams = () => zod.object({
 
 export const EngineeringAnalyticsPullRequestsQueryParams = () => zod.object({
     author: zod.string().optional().describe("Optional GitHub login to scope the list to one author's pull requests."),
-    date_from: zod.string().optional().describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d."),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400."),
     date_to: zod
         .string()
         .optional()
@@ -178,7 +214,7 @@ export const EngineeringAnalyticsPullRequestsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
     state: zod
         .enum(['closed', 'merged', 'open'])
@@ -215,7 +251,7 @@ export const EngineeringAnalyticsRunFailureLogsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -248,7 +284,10 @@ export const EngineeringAnalyticsTeamCiHealthQueryParams = () => zod.object({
         .describe(
             "Window start: relative ('-14d', '-7d') or ISO8601. Defaults to -14d; the window may span at most 30 days. An equal-length prior window is scanned for the \*_prior twins; near the 30-day ceiling that prior window can reach past Traces retention, deflating \*_prior counts and overstating deltas."
         ),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     limit: zod.number().optional().describe('Maximum number of teams to return (1-200). Defaults to 100.'),
     min_failed_prs: zod
         .number()
@@ -272,7 +311,7 @@ export const EngineeringAnalyticsTeamCiHealthQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -294,8 +333,14 @@ export const EngineeringAnalyticsWorkflowHealthQueryParams = () => zod.object({
         .describe(
             "Optional exact git branch (head_branch) to scope results to, e.g. 'main'. Omit or leave blank to aggregate across all branches."
         ),
-    date_from: zod.string().optional().describe("Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h."),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400."),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     repo: zod
         .string()
         .optional()
@@ -312,18 +357,16 @@ export const EngineeringAnalyticsWorkflowHealthQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
     workflow_name: zod
         .string()
         .optional()
-        .describe(
-            "Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice."
-        ),
+        .describe("Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow."),
 })
 
 /**
- * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet.
+ * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet. An unknown run returns 404, unless the request passes both run_attempt and ci_engine, which skips the run lookup.
  */
 export const EngineeringAnalyticsWorkflowJobsParams = () => zod.object({
     project_id: zod
@@ -355,7 +398,7 @@ export const EngineeringAnalyticsWorkflowJobsQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
 })
 
@@ -377,8 +420,14 @@ export const EngineeringAnalyticsWorkflowRunnerCostsQueryParams = () => zod.obje
         .describe(
             "Optional exact git branch (head_branch) to scope results to, e.g. 'main'. Omit or leave blank to aggregate across all branches."
         ),
-    date_from: zod.string().optional().describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d."),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400."),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     repo: zod.string().describe("'owner\/name' repository the workflow belongs to."),
     run_scope: zod
         .enum(['all', 'default_branch', 'merge_queue', 'pull_request'])
@@ -390,7 +439,7 @@ export const EngineeringAnalyticsWorkflowRunnerCostsQueryParams = () => zod.obje
         .string()
         .optional()
         .describe(
-            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.'
+            'Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.'
         ),
     workflow_name: zod.string().describe('Workflow name to break down cost for.'),
 })

@@ -4,6 +4,8 @@ import { router } from 'kea-router'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { createSceneRenderedMark } from 'lib/utils/bootTiming'
+import { SceneRenderedMarkContext } from 'scenes/SceneContentFallback'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 
@@ -41,8 +43,17 @@ const tabScopedEmptyState: SceneProductEmptyState = {
     scenes: [{ scene: Scene.Workflows, tabs: [undefined, 'workflows'] }],
 }
 
+const mockMarkBootPhase = jest.fn()
+jest.mock('lib/utils/bootTiming', () => ({
+    ...jest.requireActual('lib/utils/bootTiming'),
+    markBootPhase: (...args: unknown[]) => mockMarkBootPhase(...args),
+}))
+
+const bootPhasesByFirstMark = (): string[] => [...new Set(mockMarkBootPhase.mock.calls.map(([phase]) => phase))]
+
 describe('ProductEmptyStateGate', () => {
     beforeEach(() => {
+        mockMarkBootPhase.mockClear()
         useMocks({
             get: {
                 '/_preflight/': { cloud: false },
@@ -56,6 +67,47 @@ describe('ProductEmptyStateGate', () => {
     })
 
     afterEach(() => cleanup())
+
+    it('holds scene readiness until setup detection resolves', async () => {
+        const setup = productSetupStatusLogic({ productKey: ProductKey.EXPERIMENTS })
+        setup.actions.setDetectedStatus('loading')
+        const scene = createSceneRenderedMark(() => {})
+        scene.sceneCommitted()
+        render(
+            <SceneRenderedMarkContext.Provider value={scene}>
+                <ProductEmptyStateGate emptyState={emptyState}>
+                    <div>the real scene</div>
+                </ProductEmptyStateGate>
+            </SceneRenderedMarkContext.Provider>
+        )
+        await act(async () => {})
+        expect(scene.getReadyVersion()).toBeNull()
+        expect(screen.queryByText('the real scene')).toBeNull()
+        expect(bootPhasesByFirstMark()).toEqual(['empty_state_gate_mounted', 'empty_state_gate_flags_ready'])
+
+        await act(async () => setup.actions.setDetectedStatus('has-data'))
+        expect(scene.getReadyVersion()).not.toBeNull()
+        expect(screen.getByText('the real scene')).not.toBeNull()
+        expect(mockMarkBootPhase).toHaveBeenLastCalledWith('empty_state_gate_resolved', {
+            empty_state_gate_render: 'scene',
+        })
+    })
+
+    it.each([
+        [
+            'a status known at mount',
+            emptyState,
+            ['empty_state_gate_mounted', 'empty_state_gate_flags_ready', 'empty_state_gate_resolved'],
+        ],
+        ['an inactive gate', tabScopedEmptyState, ['empty_state_gate_mounted', 'empty_state_gate_flags_ready']],
+    ])('marks the gate phases in order for %s', (_, gatedEmptyState, expectedPhases) => {
+        render(
+            <ProductEmptyStateGate emptyState={gatedEmptyState}>
+                <div>the real scene</div>
+            </ProductEmptyStateGate>
+        )
+        expect(bootPhasesByFirstMark()).toEqual(expectedPhases)
+    })
 
     it.each([
         ['metrics', 'on'],
@@ -84,10 +136,10 @@ describe('ProductEmptyStateGate', () => {
             const setup = productSetupStatusLogic({ productKey: ProductKey.EXPERIMENTS })
             setup.actions.setDetectedStatus('loading')
             setup.actions.setDetectedStatus(status)
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD]: true })
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: true })
             const { rerender } = render(
                 <ProductEmptyStateGate
-                    emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD }}
+                    emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP }}
                 >
                     <div>the real scene</div>
                 </ProductEmptyStateGate>
@@ -102,7 +154,7 @@ describe('ProductEmptyStateGate', () => {
             expect(setup.values.skipped).toBe(false)
             act(() =>
                 featureFlagLogic.actions.setFeatureFlags([], {
-                    [FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD]: true,
+                    [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: true,
                 })
             )
             rerender(
@@ -118,7 +170,7 @@ describe('ProductEmptyStateGate', () => {
         productSetupStatusLogic({ productKey: ProductKey.EXPERIMENTS }).actions.setDetectedStatus('needs-setup')
         render(
             <ProductEmptyStateGate
-                emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD }}
+                emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP }}
             >
                 <div>the real scene</div>
             </ProductEmptyStateGate>
@@ -126,9 +178,7 @@ describe('ProductEmptyStateGate', () => {
         expect(noopStatusLogic.findMounted()).toBeNull()
         expect(screen.queryByText('Set up experiments')).toBeNull()
         expect(screen.queryByText('the real scene')).toBeNull()
-        act(() =>
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD]: true })
-        )
+        act(() => featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: true }))
         expect(screen.getByText('the real scene')).not.toBeNull()
         expect(noopStatusLogic.findMounted()).toBeNull()
     })
@@ -143,12 +193,12 @@ describe('ProductEmptyStateGate', () => {
         ['?empty_state=0', false],
         ['', false],
     ])('renders the setup screen for %s: %s', (search, expectedForced) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD]: true })
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP]: true })
         router.actions.push(`/experiments${search}`)
 
         render(
             <ProductEmptyStateGate
-                emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_NEW_DASHBOARD }}
+                emptyState={{ ...emptyState, bypassFeatureFlag: FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP }}
             >
                 <div>the real scene</div>
             </ProductEmptyStateGate>

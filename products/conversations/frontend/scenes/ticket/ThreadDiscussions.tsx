@@ -4,9 +4,8 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { IconChat } from '@posthog/icons'
 import { LemonTag } from '@posthog/lemon-ui'
 
-import { getCommentAuthorName } from 'lib/components/Comments/Comment'
 import { CommentWithRepliesType, commentsLogic } from 'lib/components/Comments/commentsLogic'
-import { getCommentText } from 'lib/components/Comments/commentUtils'
+import { getCommentAuthorName, getCommentText } from 'lib/components/Comments/commentUtils'
 import { TZLabel } from 'lib/components/TZLabel'
 import { IconSlack } from 'lib/lemon-ui/icons'
 import { ProfileBubbles } from 'lib/lemon-ui/ProfilePicture/ProfileBubbles'
@@ -15,7 +14,7 @@ import { pluralize } from 'lib/utils/strings'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { ActivityScope, CommentType, SidePanelTab } from '~/types'
 
-import type { TimelineExtra } from '../../components/Chat/MessageList'
+import type { TimelineExtra } from '../../components/Chat/messageTimeline'
 import { TeamOnlyBadge } from '../../components/Chat/TeamOnlyBadge'
 
 /**

@@ -6,18 +6,24 @@ import { Suspense, lazy } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { markBootPhase } from 'lib/utils/bootTiming'
+import { applyDeferredAppContext, watchEarlyUserContextReads } from 'lib/utils/deferredAppContext'
 import { retryBootImport } from 'lib/utils/retryImport'
+
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
 
 import { RootErrorBoundary } from './RootErrorBoundary'
 import { ChunkLoadErrorBoundary } from './scenes/ChunkLoadErrorBoundary'
 
-markBootPhase('entry')
+markBootPhase('entry', { deferred_app_context: !!window.POSTHOG_APP_CONTEXT_REQUEST })
+watchEarlyUserContextReads()
 
 type AppModules = [typeof import('scenes/App'), typeof import('scenes/bootApp')]
 
 let appModulesPromise: Promise<AppModules> | undefined
 
 function loadAppModules(): Promise<AppModules> {
+    // The user's data can arrive after these modules load, so they must not read it at load time.
+    // scenes/bootModules.test.ts checks this.
     return (appModulesPromise ??= Promise.all([
         retryBootImport(() => import('scenes/App')),
         retryBootImport(() => import('scenes/bootApp')),
@@ -36,7 +42,7 @@ function loadAppModules(): Promise<AppModules> {
 // React Fast Refresh boundary.
 // boot() also starts the module imports while CSS loads; runtime initialization stays behind the render gate.
 const App = lazy(() =>
-    loadAppModules().then(([appModule, bootModule]) => {
+    Promise.all([loadAppModules(), applyDeferredAppContext()]).then(([[appModule, bootModule]]) => {
         bootModule.bootApp()
         markBootPhase('app_booted')
         return { default: appModule.App }
@@ -69,9 +75,13 @@ function renderApp(): void {
             <ChunkLoadErrorBoundary>
                 <Suspense
                     fallback={
-                        <div className="Preloader" role="status" aria-label="Loading PostHog">
-                            <div className="Preloader__inner" />
-                        </div>
+                        <TodayBootFallback
+                            fallback={
+                                <div className="Preloader" role="status" aria-label="Loading PostHog">
+                                    <div className="Preloader__inner" />
+                                </div>
+                            }
+                        />
                     }
                 >
                     <App />

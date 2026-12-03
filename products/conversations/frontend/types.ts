@@ -20,10 +20,11 @@ export type TicketChannelDetail =
     | 'github_issue'
 export type TicketSlaState = 'on-track' | 'at-risk' | 'breached'
 export type TicketPriority = 'low' | 'medium' | 'high' | 'critical'
-export type SceneTabKey = 'tickets' | 'settings'
+export type SceneTabKey = 'tickets' | 'overview' | 'settings'
 export type MessageAuthorType = 'customer' | 'AI' | 'human'
 export type MessageDeliveryStatus = 'sent' | 'read'
 export type SidePanelViewState = 'list' | 'ticket' | 'new' | 'restore'
+export type TicketsLoadState = 'unknown' | 'loaded' | 'failed'
 export type RestoreFlowState = 'idle' | 'sending' | 'sent' | 'error'
 /** Legacy single-value shape, still present in old saved views and persisted filter state. */
 export type AssigneeFilterValue = 'all' | 'unassigned' | TicketAssignee
@@ -141,6 +142,8 @@ export interface TicketPerson {
     is_identified?: boolean
 }
 
+export type TicketLastMessageFrom = 'customer' | 'teammate' | 'ai' | 'workflow'
+
 export interface Ticket {
     id: string
     ticket_number: number
@@ -159,6 +162,10 @@ export interface Ticket {
     message_count: number
     last_message_at: string | null
     last_message_text: string | null
+    /** Who wrote the latest customer-visible message. Only the ticket list returns it. */
+    last_message_from?: TicketLastMessageFrom | null
+    /** The teammate who wrote the latest customer-visible message. */
+    last_message_author_id?: number | null
     unread_team_count: number
     unread_customer_count: number
     session_id?: string
@@ -179,6 +186,8 @@ export interface Ticket {
     github_repo?: string | null
     github_issue_number?: number | null
     zendesk_ticket_id?: number | null
+    intercom_conversation_id?: string | null
+    pylon_issue_id?: string | null
     organization_id?: string | null
     organization_id_source?: string | null
     person?: TicketPerson | null
@@ -234,12 +243,15 @@ export interface ChatMessage {
     createdBy?: MessageAuthor | null
     createdAt: string
     isPrivate?: boolean
+    automatedUpdate?: boolean
     /** Edit count from the comment row. 0 means never edited. */
     version?: number
     emailDeliveryStatus?: EmailDeliveryStatus
-    /** Imported from an external tool (e.g. Zendesk). Such content is untrusted, so its Markdown
+    /** Imported from an external tool (Zendesk, Intercom, Pylon). Such content is untrusted, so its Markdown
      * is rendered with external image auto-loading disabled. */
-    fromZendesk?: boolean
+    fromExternalImport?: boolean
+    /** Synced from a GitHub issue. Its content is GitHub-flavored Markdown, where HTML is markup. */
+    fromGithub?: boolean
     hasFullEmailContent?: boolean
     citations?: string[]
     confidence?: number

@@ -7,11 +7,14 @@ import type {
     ExperimentHealthFinding,
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingOpenKind,
+    ExperimentHealthFindingRating,
 } from './experimentHealthFindingEvents'
 
 export interface HealthFindingReporters {
     reportOpened: (openKind: ExperimentHealthFindingOpenKind) => void
     reportActedOn: (actionKind: ExperimentHealthFindingActionKind) => void
+    reportRated: (rating: ExperimentHealthFindingRating) => void
+    reportNoteSent: (note: string) => void
 }
 
 /**
@@ -24,36 +27,59 @@ export function useHealthFindingReporting(
     isShown: boolean = true
 ): HealthFindingReporters {
     const { experimentLoadCount } = useValues(experimentLogic)
-    const { reportHealthFindingShown, reportHealthFindingOpened, reportHealthFindingActedOn } =
-        useActions(experimentLogic)
+    const {
+        reportHealthFindingShown,
+        reportHealthFindingOpened,
+        reportHealthFindingActedOn,
+        reportHealthFindingRated,
+        reportHealthFindingNoteSent,
+    } = useActions(experimentLogic)
     const code = finding?.code
-    const variant = finding?.variant
+    const subcode = finding?.subcode
     const severity = finding?.severity
     const reason = finding?.reason
 
     useEffect(() => {
         if (code && isShown) {
-            reportHealthFindingShown({ code, variant, severity, reason })
+            reportHealthFindingShown({ code, subcode, severity, reason })
         }
-    }, [code, variant, severity, reason, isShown, experimentLoadCount, reportHealthFindingShown])
+    }, [code, subcode, severity, reason, isShown, experimentLoadCount, reportHealthFindingShown])
 
     const reportOpened = useCallback(
         (openKind: ExperimentHealthFindingOpenKind): void => {
             if (code) {
-                reportHealthFindingOpened({ code, variant, severity, reason }, openKind)
+                reportHealthFindingOpened({ code, subcode, severity, reason }, openKind)
             }
         },
-        [code, variant, severity, reason, reportHealthFindingOpened]
+        [code, subcode, severity, reason, reportHealthFindingOpened]
     )
 
     const reportActedOn = useCallback(
         (actionKind: ExperimentHealthFindingActionKind): void => {
             if (code) {
-                reportHealthFindingActedOn({ code, variant, severity, reason }, actionKind)
+                reportHealthFindingActedOn({ code, subcode, severity, reason }, actionKind)
             }
         },
-        [code, variant, severity, reason, reportHealthFindingActedOn]
+        [code, subcode, severity, reason, reportHealthFindingActedOn]
     )
 
-    return { reportOpened, reportActedOn }
+    const reportRated = useCallback(
+        (rating: ExperimentHealthFindingRating): void => {
+            if (code) {
+                reportHealthFindingRated({ code, subcode, severity, reason }, rating)
+            }
+        },
+        [code, subcode, severity, reason, reportHealthFindingRated]
+    )
+
+    const reportNoteSent = useCallback(
+        (note: string): void => {
+            if (code) {
+                reportHealthFindingNoteSent({ code, subcode, severity, reason }, note)
+            }
+        },
+        [code, subcode, severity, reason, reportHealthFindingNoteSent]
+    )
+
+    return { reportOpened, reportActedOn, reportRated, reportNoteSent }
 }

@@ -8,13 +8,16 @@ from django.utils import timezone
 
 import structlog
 
+from posthog.paging import Page, PageRequest
+from posthog.queryset_paging import select_page
+
 from products.wizard.backend.facade.config import WIZARD_RUN_DEADLINE
 from products.wizard.backend.facade.contracts import (
     ListWizardRunsInput,
     WizardProgram,
+    WizardRunAppSelectionDTO,
     WizardRunCreationResult,
     WizardRunDTO,
-    WizardRunPage,
     WizardRunTaskDTO,
     WizardWorkspace,
 )
@@ -26,6 +29,7 @@ from products.wizard.backend.facade.enums import (
 )
 from products.wizard.backend.facade.errors import WizardRunNotFoundError
 from products.wizard.backend.logic.programs import program_to_mapping
+from products.wizard.backend.logic.runs.app_selection import selection_to_record
 from products.wizard.backend.logic.runs.config import (
     DISPATCH_RETRY_BASE_DELAY,
     DISPATCH_RETRY_MAX_ATTEMPTS,
@@ -166,6 +170,16 @@ def set_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> WizardRu
     return record_to_run(run)
 
 
+def set_run_app_selection(team_id: int, run_id: UUID, selection: WizardRunAppSelectionDTO | None) -> WizardRunDTO:
+    run = _get_run_record(team_id, run_id)
+
+    run.app_selection = selection_to_record(selection) if selection is not None else None
+    run.save(update_fields=["app_selection", "updated_at"])
+    publish_run_update(team_id, run_id)
+
+    return record_to_run(run)
+
+
 def get_run(team_id: int, run_id: UUID) -> WizardRunDTO:
     return record_to_run(_get_run_record(team_id, run_id))
 
@@ -178,15 +192,17 @@ def get_run_for_update(team_id: int, run_id: UUID) -> WizardRunDTO:
     return record_to_run(run)
 
 
-def list_runs(params: ListWizardRunsInput) -> WizardRunPage:
+def list_runs(params: ListWizardRunsInput, page: PageRequest) -> Page[WizardRunDTO]:
     runs = WizardRun.objects.for_team(params.team_id).select_related("created_by").order_by("-created_at")
     if params.statuses:
         runs = runs.filter(status__in=params.statuses)
     if params.created_after is not None:
         runs = runs.filter(created_at__gt=params.created_after)
-    page = runs[params.offset : params.offset + params.limit]
+    if params.created_by_id is not None:
+        runs = runs.filter(created_by_id=params.created_by_id)
+    rows = select_page(runs, page)
     results: list[WizardRunDTO] = []
-    for run in page:
+    for run in rows.results:
         try:
             results.append(record_to_run(run))
         except ValueError:
@@ -195,7 +211,7 @@ def list_runs(params: ListWizardRunsInput) -> WizardRunPage:
                 team_id=params.team_id,
                 run_id=str(run.id),
             )
-    return WizardRunPage(results=tuple(results), count=runs.count())
+    return Page(results=results, count=rows.count)
 
 
 def set_run_status(

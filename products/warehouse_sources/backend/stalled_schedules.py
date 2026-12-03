@@ -122,11 +122,11 @@ def stalled_schema_queryset(
     five-minute schema and a daily one. A daily schema therefore needs days of silence to
     qualify, which is the cost of not flagging every schema that merely ran slowly.
 
-    The window runs from the later of `last_synced_at` and `last_full_run_at`, because a run
-    that imports nothing advances only the second (see `ExternalDataSchema.last_run_at`).
+    The window runs from the latest run stamp, because a run that imports nothing leaves
+    `last_synced_at` alone (see `ExternalDataSchema.last_run_at`).
     """
     # NULL for a missing or unusable stamp. Postgres GREATEST skips NULLs, so `latest_run_at` then
-    # falls back to `last_synced_at`.
+    # falls back to the other stamps.
     last_full_run = Case(
         When(
             sync_type_config__last_full_run_at__regex=_AWARE_ISO_TIMESTAMP,
@@ -157,12 +157,19 @@ def stalled_schema_queryset(
         )
         .exclude(source__access_method=ExternalDataSource.AccessMethod.DIRECT)
         .exclude(status__in=SELF_REPORTING_STATUSES)
+        # The lock activity stands these runs down before a job exists, so no stamp moves. Only an
+        # explicit False counts, as in `acquire_v3_pipeline_lock_activity`; Django keeps NULL rows here.
+        .exclude(team__organization__is_active=False)
         # cdc_halted is excluded in `find_stalled_schemas` in Python, not
         # here: a JSON key lookup against a schema whose `sync_type_config` does not have that
         # key evaluates to SQL NULL, and `.exclude()` compiles to `NOT (...)` — NOT NULL is NULL,
         # not TRUE, so Postgres drops the row from the result entirely instead of keeping it.
         # That silently wipes out every schema without the key, not just the ones carrying it.
-        .annotate(latest_run_at=Greatest(F("last_synced_at"), last_full_run, output_field=DateTimeField()))
+        .annotate(
+            latest_run_at=Greatest(
+                F("last_checked_at"), F("last_synced_at"), last_full_run, output_field=DateTimeField()
+            )
+        )
         .annotate(
             stalled_after=ExpressionWrapper(
                 F("latest_run_at") + stall_window,
@@ -187,7 +194,7 @@ def find_stalled_schemas(
     if source_type is not None:
         queryset = queryset.filter(source__source_type__iexact=source_type)
 
-    queryset = queryset.select_related("source").order_by("latest_run_at")
+    queryset = queryset.select_related("source").order_by(F("latest_run_at"))
     if limit is not None:
         queryset = queryset[:limit]
 
@@ -308,13 +315,10 @@ def repair_stalled_schema(stalled: StalledSchema) -> bool:
             REPAIRED_SCHEMA_ERROR,
             logger,
         )
-        # get_team_ids_with_recent_sync_failures renotifies a FAILED schema once
-        # last_error_notified_at is more than RENOTIFY_STILL_FAILING_AFTER old, with no newer
-        # failed job required. A schema that failed long ago, was notified, and has since been
-        # healthy for a while still carries that old stamp, so this repaint would otherwise read
-        # as "still failing" and send the failure digest instead of the informational message
-        # above. Stamping it here starts that window fresh; a genuinely new failure still notifies,
-        # because its job's finished_at is newer than this stamp.
+        # The failure digest lists a FAILED schema that has no notification stamp, so without
+        # one this repaint would read as a sync failure in the team's next digest instead of
+        # the informational message above. A genuinely new failure still notifies, because its
+        # job's finished_at is newer than this stamp.
         ExternalDataSchema.objects.filter(id=schema.id, team_id=schema.team_id).update(
             last_error_notified_at=timezone.now()
         )

@@ -73,8 +73,8 @@ export function EngineeringAnalyticsPullRequests(): JSX.Element {
                       'Median created-to-merged time, bots and drafts excluded. Coarse: draft and ready time are fused.',
               }
 
-    // A 400 means no GitHub source — prompt to connect. A non-400 failure of this scene's data (cards or
-    // the PR list) shows a retryable error, never the misleading "connect" state.
+    // A 400 means no GitHub source, so prompt to connect. Any other failure of this scene's data shows a
+    // retryable error, never the "connect" state.
     if (notConnected) {
         return <ConnectGitHubSource />
     }
@@ -151,7 +151,7 @@ export function EngineeringAnalyticsPullRequests(): JSX.Element {
                                 <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-2">
                                     <WindowComparisonCard
                                         title="Merges retried in the queue"
-                                        tooltip="Share of queue-landed merges that needed more than one gate attempt. Bisection branches count toward the attempt they investigate."
+                                        tooltip="Share of queue-landed merges that needed more than one gate attempt. A bisection probe counts as its own attempt."
                                         value={timing?.merge_queue_multi_attempt_merge_share}
                                         previousValue={timing?.merge_queue_multi_attempt_merge_share_prev}
                                         formatValue={percent}

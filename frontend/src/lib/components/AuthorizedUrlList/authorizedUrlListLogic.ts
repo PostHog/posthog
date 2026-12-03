@@ -20,8 +20,16 @@ import { encodeParams, urlToAction } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 
 import api from 'lib/api'
+import {
+    checkUrlIsAuthorized,
+    sanitizePossibleWildCardedURL,
+} from 'lib/components/AuthorizedUrlList/authorizedUrlMatching'
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
+import { TeamMembershipLevel } from 'lib/constants'
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { hogql } from 'lib/utils/hogql'
+import { isOAuthMode } from 'lib/utils/oauthClient'
 import { addProductIntent } from 'lib/utils/product-intents'
 import { isDomain, isURL } from 'lib/utils/url'
 import { sceneLogic } from 'scenes/sceneLogic'
@@ -30,8 +38,14 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
-import { hogql } from '~/queries/utils'
-import { ExperimentIdType, ToolbarParams, ToolbarUserIntent } from '~/types'
+import {
+    AccessControlLevel,
+    AccessControlResourceType,
+    AvailableFeature,
+    ExperimentIdType,
+    ToolbarParams,
+    ToolbarUserIntent,
+} from '~/types'
 
 import type { TeamPublicType, TeamType, UserType } from '../../../types'
 
@@ -44,15 +58,6 @@ export enum AuthorizedUrlListType {
     RECORDING_DOMAINS = 'RECORDING_DOMAINS',
     WEB_ANALYTICS = 'WEB_ANALYTICS',
     WEB_EXPERIMENTS = 'WEB_EXPERIMENTS',
-}
-
-/**
- * Firefox does not allow you construct a new URL with e.g. https://*.example.com (which is to be fair more standards compliant than Chrome)
- * when used to probe for e.g. for authorized urls we only care if the proposed URL has a path so we can safely replace the wildcard with a character
- */
-export function sanitizePossibleWildCardedURL(url: string): URL {
-    const deWildCardedURL = url.replace(/\*/g, 'x')
-    return new URL(deWildCardedURL)
 }
 
 /**
@@ -116,7 +121,6 @@ export const validateProposedUrl = (
 interface BuildToolbarParamsOptions {
     actionId?: number | null
     experimentId?: ExperimentIdType
-    productTourId?: string | null
     userIntent?: ToolbarUserIntent
     toolbarFlagsKey?: string
 }
@@ -131,12 +135,6 @@ const _buildToolbarUserIntent = (options?: BuildToolbarParamsOptions): ToolbarUs
     if (options?.experimentId) {
         return 'edit-experiment'
     }
-    if (options?.productTourId) {
-        if (options.productTourId !== 'new') {
-            return 'edit-product-tour'
-        }
-        return 'add-product-tour'
-    }
 
     return 'add-action'
 }
@@ -147,7 +145,6 @@ function buildToolbarParams(options?: BuildToolbarParamsOptions): ToolbarParams 
         uiHost: window.location.origin,
         ...(options?.actionId ? { actionId: options.actionId } : {}),
         ...(options?.experimentId ? { experimentId: options.experimentId } : {}),
-        ...(options?.productTourId && options.productTourId !== 'new' ? { productTourId: options.productTourId } : {}),
         ...(options?.toolbarFlagsKey ? { toolbarFlagsKey: options.toolbarFlagsKey } : {}),
     }
 }
@@ -158,7 +155,6 @@ export function appEditorUrl(
     options?: {
         actionId?: number | null
         experimentId?: ExperimentIdType
-        productTourId?: string | null
         userIntent?: ToolbarUserIntent
         generateOnly?: boolean
         toolbarFlagsKey?: string
@@ -198,53 +194,6 @@ export function directToolbarUrl(
     }
     const state = encodeURIComponent(JSON.stringify(params))
     return `${appUrl}#__posthog=${state}`
-}
-
-/** Treat www.domain.com and domain.com as equivalent. */
-const stripWww = (host: string): string => (host.startsWith('www.') ? host.slice(4) : host)
-
-export const checkUrlIsAuthorized = (url: string | URL, authorizedUrls: string[]): boolean => {
-    try {
-        const parsedUrl = typeof url === 'string' ? sanitizePossibleWildCardedURL(url) : url
-        const urlWithoutPath = parsedUrl.protocol + '//' + parsedUrl.host
-        const hostNormalized = stripWww(parsedUrl.hostname)
-
-        return authorizedUrls.some((authorizedUrl) => {
-            // Wildcard entries (subdomain or port wildcards, e.g. `https://*.example.com`). Anchor the
-            // pattern with ^…$ so a `*` cannot match a suffix of an unrelated origin such as
-            // `https://app.example.com.evil.com`.
-            if (authorizedUrl.includes('*')) {
-                try {
-                    const regex = new RegExp('^' + authorizedUrl.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$')
-                    return regex.test(urlWithoutPath)
-                } catch {
-                    return false
-                }
-            }
-
-            // Exact entries: compare by origin (protocol + host) instead of a substring check, so a
-            // different domain cannot be authorized merely by being a prefix/substring of an entry
-            // (e.g. `https://example.co` against `https://example.com`).
-            try {
-                const authorizedUrlParsed = sanitizePossibleWildCardedURL(authorizedUrl)
-                if (authorizedUrlParsed.protocol + '//' + authorizedUrlParsed.host === urlWithoutPath) {
-                    return true
-                }
-                // www-equivalence: same protocol, hostnames equal with www. stripped. The protocol
-                // check keeps an http origin from matching an https-only authorized entry.
-                return (
-                    authorizedUrlParsed.protocol === parsedUrl.protocol &&
-                    stripWww(authorizedUrlParsed.hostname) === hostNormalized
-                )
-            } catch {
-                return false
-            }
-        })
-    } catch {
-        // Ignore invalid URLs
-    }
-
-    return false
 }
 
 /**
@@ -303,8 +252,6 @@ export interface KeyedAppUrl {
 export interface AuthorizedUrlListLogicProps {
     actionId: number | null
     experimentId: ExperimentIdType | null
-    productTourId: string | null
-    userIntent?: ToolbarUserIntent
     type: AuthorizedUrlListType
     allowWildCards?: boolean
 }
@@ -312,14 +259,13 @@ export interface AuthorizedUrlListLogicProps {
 export const defaultAuthorizedUrlProperties = {
     actionId: null,
     experimentId: null,
-    productTourId: null,
-    userIntent: undefined,
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface authorizedUrlListLogicValues {
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     currentTeamId: number | null // teamLogic
+    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean // userLogic
     user: UserType | null // userLogic
     authorizedUrls: string[]
     checkUrlIsAuthorized: (url: string) => boolean
@@ -345,6 +291,7 @@ export interface authorizedUrlListLogicValues {
     suggestionsLoading: boolean
     urlToEdit: string
     urlsKeyed: KeyedAppUrl[]
+    writeDisabledReason: string | null
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
@@ -458,14 +405,17 @@ export interface authorizedUrlListLogicMeta {
             currentTeam: TeamPublicType | TeamType | null,
             user: UserType | null,
             actionId: number | null,
-            experimentId: ExperimentIdType | null,
-            productTourId: string | null,
-            arg: ToolbarUserIntent | undefined
+            experimentId: ExperimentIdType | null
         ) => (url: string) => string
         isAddUrlFormVisible: (editUrlIndex: number | null) => boolean
         onlyAllowDomains: (type: AuthorizedUrlListType) => boolean
         checkUrlIsAuthorized: (authorizedUrls: string[]) => (url: string) => boolean
         checkUrlIsSafeToFrame: (authorizedUrls: string[]) => (url: string) => boolean
+        writeDisabledReason: (
+            currentTeam: TeamPublicType | TeamType | null,
+            hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean,
+            type: AuthorizedUrlListType
+        ) => string | null
     }
 }
 
@@ -478,10 +428,10 @@ export type authorizedUrlListLogicType = MakeLogicType<
 
 export const authorizedUrlListLogic = kea<authorizedUrlListLogicType>([
     path((key) => ['lib', 'components', 'AuthorizedUrlList', 'authorizedUrlListLogic', key]),
-    key((props) => `${props.type}-${props.experimentId}-${props.actionId}-${props.productTourId}`), // Some will be undefined but that's ok, this avoids experiment/action with same ID sharing same store
+    key((props) => `${props.type}-${props.experimentId}-${props.actionId}`), // Some will be undefined but that's ok, this avoids experiment/action with same ID sharing same store
     props({ ...defaultAuthorizedUrlProperties } as AuthorizedUrlListLogicProps),
     connect(() => ({
-        values: [teamLogic, ['currentTeam', 'currentTeamId'], userLogic, ['user']],
+        values: [teamLogic, ['currentTeam', 'currentTeamId'], userLogic, ['user', 'hasAvailableFeature']],
         actions: [teamLogic, ['updateCurrentTeam']],
     })),
     actions(() => ({
@@ -726,21 +676,12 @@ export const authorizedUrlListLogic = kea<authorizedUrlListLogicType>([
             },
         ],
         launchUrl: [
-            (s, p) => [
-                s.currentTeam,
-                s.user,
-                p.actionId,
-                p.experimentId,
-                p.productTourId,
-                p.userIntent ?? (() => undefined),
-            ],
+            (s, p) => [s.currentTeam, s.user, p.actionId, p.experimentId],
             (
                 currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType,
                 user: null | import('~/types').UserType,
                 actionId: number | null,
-                experimentId: ExperimentIdType | null,
-                productTourId: string | null,
-                userIntent: ToolbarUserIntent | undefined
+                experimentId: ExperimentIdType | null
             ) =>
                 (url: string) => {
                     const commonOptions = {
@@ -751,9 +692,6 @@ export const authorizedUrlListLogic = kea<authorizedUrlListLogicType>([
                     }
                     if (experimentId) {
                         return directToolbarUrl(url, { ...commonOptions, experimentId })
-                    }
-                    if (productTourId) {
-                        return directToolbarUrl(url, { ...commonOptions, productTourId, userIntent })
                     }
                     return directToolbarUrl(url, { ...commonOptions, actionId })
                 },
@@ -775,6 +713,37 @@ export const authorizedUrlListLogic = kea<authorizedUrlListLogicType>([
             (s) => [s.authorizedUrls],
             (authorizedUrls: string[]) => (url: string) => {
                 return checkUrlIsSafeToFrame(url, authorizedUrls)
+            },
+        ],
+
+        // Mirrors `validate_team_attrs`: `app_urls` needs project admin, or web analytics editor when access
+        // controls are on. `recording_domains` needs project admin even when access controls are on.
+        writeDisabledReason: [
+            (s, p) => [s.currentTeam, s.hasAvailableFeature, p.type],
+            (
+                currentTeam: TeamPublicType | TeamType | null,
+                hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean,
+                type: AuthorizedUrlListType
+            ): string | null => {
+                if (
+                    type !== AuthorizedUrlListType.RECORDING_DOMAINS &&
+                    hasAvailableFeature(AvailableFeature.ACCESS_CONTROL)
+                ) {
+                    // OAuth mode has no app context to read the access level from, so only the backend enforces it there.
+                    return isOAuthMode()
+                        ? null
+                        : getAccessControlDisabledReason(
+                              AccessControlResourceType.WebAnalytics,
+                              AccessControlLevel.Editor
+                          )
+                }
+                if (
+                    currentTeam?.effective_membership_level != null &&
+                    currentTeam.effective_membership_level < TeamMembershipLevel.Admin
+                ) {
+                    return 'Only project admins can change authorized URLs. Ask a project admin to do it.'
+                }
+                return null
             },
         ],
     }),

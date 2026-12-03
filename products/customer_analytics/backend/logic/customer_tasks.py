@@ -1,24 +1,35 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
 from datetime import datetime
+from functools import cached_property
 from typing import cast
 from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
-from django.db.models import Case, CharField, F, IntegerField, Q, QuerySet, Value, When
+from django.db import IntegrityError, transaction
+from django.db.models import Case, CharField, F, IntegerField, Prefetch, Q, QuerySet, Value, When
 from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
 from posthog.models import OrganizationMembership, Team, User
+from posthog.models.tag import Tag, tag_assignment_transaction, tagify
+from posthog.models.tagged_item import TaggedItem
+from posthog.paging import Page, PageRequest
+from posthog.queryset_paging import select_page
+from posthog.tag_management import delete_unused_tags
 
 from products.access_control.backend.facade import (
     api as access_control_api,
     contracts as access_control_contracts,
 )
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.customer_analytics.backend.constants import CUSTOMER_TASK_MAX_TAGS
 from products.customer_analytics.backend.facade import contracts
 from products.customer_analytics.backend.facade.contracts import (
     CustomerTaskAccessDenied,
@@ -28,6 +39,7 @@ from products.customer_analytics.backend.facade.contracts import (
     CustomerTaskAssigneeInvalid,
     CustomerTaskInvalidTransition,
     CustomerTaskRoleNotFound,
+    CustomerTaskTagLimitExceeded,
 )
 from products.customer_analytics.backend.models import Account, CustomerTask, CustomerTaskActivity
 from products.customer_analytics.backend.models.customer_task import CustomerTaskActivityType, CustomerTaskStatus
@@ -38,9 +50,16 @@ CUSTOMER_TASK_STATUS_CHOICES = CustomerTaskStatus.choices
 
 @frozen
 class _CustomerTaskActivityPage:
-    activities: list[CustomerTaskActivity]
-    total_count: int
+    activities: Page[CustomerTaskActivity]
     visible_account_ids: frozenset[str]
+
+
+@frozen
+class _CustomerTaskWrite:
+    task: CustomerTask
+    before_assignee: User | None
+    activity: CustomerTaskActivity
+    tag_names: list[str] | None = None
 
 
 _ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -55,8 +74,79 @@ _ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 
-def _task_queryset(team_id: int) -> QuerySet[CustomerTask]:
-    return CustomerTask.objects.for_team(team_id).select_related("account", "assigned_to", "completed_by", "created_by")
+def _task_queryset(team_id: int, *, tag_db: str | None = None) -> QuerySet[CustomerTask]:
+    return (
+        CustomerTask.objects.for_team(team_id)
+        .select_related("account", "assigned_to", "completed_by", "created_by")
+        .prefetch_related(
+            Prefetch(
+                "tagged_items",
+                queryset=TaggedItem.objects.using(tag_db).select_related("tag"),
+                to_attr="prefetched_tags",
+            )
+        )
+    )
+
+
+def _get_customer_task_tagged_items(task: CustomerTask, *, using: str | None = None) -> list[TaggedItem]:
+    tagged_items = getattr(task, "prefetched_tags", None)
+    return tagged_items if tagged_items is not None else list(task.tagged_items.using(using).select_related("tag"))
+
+
+def list_customer_task_tag_names(task: CustomerTask) -> list[str]:
+    return sorted(item.tag.name for item in _get_customer_task_tagged_items(task))
+
+
+def _parse_tag_names(tags: Iterable[str]) -> list[str]:
+    return sorted({name for name in (tagify(tag) for tag in tags) if name})
+
+
+def _resolve_tag_names(current: list[str], tags: Iterable[str], tags_mode: str) -> list[str]:
+    requested = set(_parse_tag_names(tags))
+    if tags_mode == "add":
+        resolved = set(current) | requested
+        if len(resolved) > max(len(current), CUSTOMER_TASK_MAX_TAGS):
+            raise CustomerTaskTagLimitExceeded()
+        return sorted(resolved)
+    if tags_mode == "remove":
+        return sorted(set(current) - requested)
+    return sorted(requested)
+
+
+def _set_customer_task_tags(
+    team_id: int, updates: Iterable[tuple[CustomerTask, list[str]]], *, using: str | None
+) -> None:
+    pending: list[tuple[CustomerTask, dict[str, TaggedItem], set[str]]] = []
+    names_to_add: set[str] = set()
+    removed_ids: set[UUID] = set()
+    removed_tag_ids: set[UUID] = set()
+    for task, names in updates:
+        requested = set(names)
+        kept = {}
+        for item in _get_customer_task_tagged_items(task, using=using):
+            if item.tag.name in requested:
+                kept[item.tag.name] = item
+            else:
+                removed_ids.add(item.pk)
+                removed_tag_ids.add(item.tag_id)
+        missing = requested - kept.keys()
+        names_to_add.update(missing)
+        pending.append((task, kept, missing))
+
+    tags = {
+        name: Tag.objects.using(using).get_or_create(name=name, team_id=team_id)[0] for name in sorted(names_to_add)
+    }
+    added: list[TaggedItem] = []
+    for task, kept, missing in pending:
+        new_items = [TaggedItem.for_content_object(tags[name], task) for name in missing]
+        added.extend(new_items)
+        task.prefetched_tags = [*kept.values(), *new_items]  # type: ignore[attr-defined]
+
+    if added:
+        TaggedItem.objects.using(using).bulk_create(added)
+    if removed_ids:
+        TaggedItem.objects.using(using).filter(team_id=team_id, pk__in=removed_ids).delete()
+        delete_unused_tags(team_id, removed_tag_ids)
 
 
 def _visible_account_queryset(team_id: int, user_access_control: UserAccessControl) -> QuerySet[Account]:
@@ -71,11 +161,15 @@ def _task_by_id(queryset: QuerySet[CustomerTask], task_id: UUID | str) -> Custom
         return None
 
 
-def _visible_task_queryset(team_id: int, user_access_control: UserAccessControl) -> QuerySet[CustomerTask]:
+def _visible_task_queryset(
+    team_id: int, user_access_control: UserAccessControl, *, tag_db: str | None = None
+) -> QuerySet[CustomerTask]:
     visible_account_ids = _visible_account_queryset(team_id, user_access_control).values("id")
     account_filter = Q(account__isnull=True) | Q(account_id__in=visible_account_ids)
-    return user_access_control.filter_queryset_by_access_level(
-        _task_queryset(team_id), resource="customer_task"
+    return filter_queryset(
+        _task_queryset(team_id, tag_db=tag_db),
+        resource=Resource(type=ResourceType.CUSTOMER_TASK, project_id=team_id),
+        subject=Subject(user_id=user_access_control.user.id),
     ).filter(account_filter)
 
 
@@ -86,6 +180,13 @@ def _account_for_write(team_id: int, account_id: UUID | None, user_access_contro
     if account is None:
         raise CustomerTaskAccountNotFound()
     return account
+
+
+def _validate_assignee_access(*, team: Team, account: Account | None, access: UserAccessControl) -> None:
+    if not access.check_access_level_for_object(team, required_level="member"):
+        raise CustomerTaskAssigneeInvalid()
+    if account is not None and not access.check_access_level_for_object(account, required_level="viewer"):
+        raise CustomerTaskAssigneeCannotViewAccount()
 
 
 def _validate_assignee(
@@ -104,12 +205,55 @@ def _validate_assignee(
     assignee = User.objects.filter(id=assignee_id).first()
     if assignee is None:
         raise CustomerTaskAssigneeInvalid()
-    assignee_access = UserAccessControl(user=assignee, team=team)
-    if not assignee_access.check_access_level_for_object(team, required_level="member"):
-        raise CustomerTaskAssigneeInvalid()
-    if account is not None and not assignee_access.check_access_level_for_object(account, required_level="viewer"):
-        raise CustomerTaskAssigneeCannotViewAccount()
+    _validate_assignee_access(team=team, account=account, access=UserAccessControl(user=assignee, team=team))
     return assignee
+
+
+class _CustomerTaskBulkValidation:
+    def __init__(
+        self,
+        *,
+        team: Team,
+        visible_tasks: list[CustomerTask],
+        input: contracts.UpdateCustomerTaskInput,
+        user_access_control: UserAccessControl,
+    ) -> None:
+        self.team = team
+        self.user_access_control = user_access_control
+        self.accounts = {task.account.id: task.account for task in visible_tasks if task.account is not None}
+        self.assignee_ids = {task.assigned_to_id for task in visible_tasks if task.assigned_to_id is not None}
+        if input.assigned_to_id_provided and input.assigned_to_id is not None:
+            self.assignee_ids.add(input.assigned_to_id)
+        self.validated_pairs: set[tuple[UUID | None, int]] = set()
+
+    @cached_property
+    def assignee_access(self) -> dict[int, UserAccessControl]:
+        return UserAccessControl.for_user_ids(user_ids=self.assignee_ids, team=self.team)
+
+    def can_edit(self, task: CustomerTask) -> bool:
+        return self.user_access_control.check_access_level_for_object(task, required_level="editor")
+
+    def get_account(self, account_id: UUID | None) -> Account | None:
+        if account_id is None:
+            return None
+        if account_id not in self.accounts:
+            account = _account_for_write(self.team.id, account_id, self.user_access_control)
+            if account is None:
+                raise CustomerTaskAccountNotFound()
+            self.accounts[account_id] = account
+        return self.accounts[account_id]
+
+    def get_assignee(self, account: Account | None, assignee_id: int | None) -> User | None:
+        if assignee_id is None:
+            return None
+        access = self.assignee_access.get(assignee_id)
+        if access is None:
+            raise CustomerTaskAssigneeInvalid()
+        pair = (account.id if account is not None else None, assignee_id)
+        if pair not in self.validated_pairs:
+            _validate_assignee_access(team=self.team, account=account, access=access)
+            self.validated_pairs.add(pair)
+        return access.user
 
 
 def _set_customer_task_assignee_access(
@@ -187,6 +331,8 @@ def _changes(
     after_assignee: User | None,
     before_due_at: datetime | None,
     after_due_at: datetime | None,
+    before_tags: list[str] | None,
+    after_tags: list[str] | None,
 ) -> list[dict[str, object | None]]:
     values: Iterable[tuple[str, object | None, object | None]] = (
         ("account", _snapshot_account(before_account), _snapshot_account(after_account)),
@@ -195,6 +341,7 @@ def _changes(
         ("status", before_status, after_status),
         ("assigned_to", _snapshot_user(before_assignee), _snapshot_user(after_assignee)),
         ("due_at", _timestamp(before_due_at), _timestamp(after_due_at)),
+        ("tags", before_tags or None, after_tags or None),
     )
     before_account_id = str(before_account.id) if before_account is not None else None
     after_account_id = str(after_account.id) if after_account is not None else None
@@ -263,7 +410,11 @@ def _apply_ordering(queryset: QuerySet[CustomerTask], ordering: str) -> QuerySet
 
 
 def remove_customer_task_assignee_access_for_account(*, team: Team, account_id: UUID) -> None:
-    tasks = _task_queryset(team.id).filter(account_id=account_id, assigned_to__isnull=False)
+    tasks = (
+        CustomerTask.objects.for_team(team.id)
+        .select_related("assigned_to")
+        .filter(account_id=account_id, assigned_to__isnull=False)
+    )
     for task in tasks.iterator():
         _set_customer_task_assignee_access(
             task=task,
@@ -288,9 +439,8 @@ def list_customer_tasks(
     team_id: int,
     user_access_control: UserAccessControl,
     filters: contracts.CustomerTaskListFilters,
-    offset: int,
-    limit: int,
-) -> tuple[list[CustomerTask], int]:
+    page: PageRequest,
+) -> Page[CustomerTask]:
     queryset = _visible_task_queryset(team_id, user_access_control)
     if filters.search:
         queryset = queryset.filter(Q(name__icontains=filters.search) | Q(description__icontains=filters.search))
@@ -318,13 +468,15 @@ def list_customer_tasks(
         queryset = queryset.filter(due_at__lt=filters.due_before)
     if filters.has_due_at is not None:
         queryset = queryset.filter(due_at__isnull=not filters.has_due_at)
+    if tag_names := _parse_tag_names(filters.tags):
+        tagged_task_ids = CustomerTask.objects.for_team(team_id).filter(tagged_items__tag__name__in=tag_names)
+        queryset = queryset.filter(id__in=tagged_task_ids.values("id"))
 
     if filters.ordering is None:
         queryset = queryset.order_by(F("due_at").asc(nulls_last=True), "-updated_at", "id")
     else:
         queryset = _apply_ordering(queryset, filters.ordering)
-    count = queryset.count()
-    return list(queryset[offset : offset + limit]), count
+    return select_page(queryset, page)
 
 
 def get_customer_task(
@@ -334,9 +486,9 @@ def get_customer_task(
 
 
 def _task_for_write(
-    *, team_id: int, task_id: UUID | str, user_access_control: UserAccessControl
+    *, team_id: int, task_id: UUID | str, user_access_control: UserAccessControl, tag_db: str | None = None
 ) -> CustomerTask | None:
-    queryset = _visible_task_queryset(team_id, user_access_control).select_for_update(of=("self",))
+    queryset = _visible_task_queryset(team_id, user_access_control, tag_db=tag_db).select_for_update(of=("self",))
     return _task_by_id(queryset, task_id)
 
 
@@ -352,7 +504,8 @@ def create_customer_task(
     assignee = _validate_assignee(team=team, account=account, assignee_id=input.assigned_to_id)
     completed_at = timezone.now() if input.status == CustomerTaskStatus.COMPLETED else None
     completed_by = actor if completed_at is not None and actor is not None else assignee if completed_at else None
-    with transaction.atomic():
+    tag_names = _parse_tag_names(input.tags)
+    with transaction.atomic(), tag_assignment_transaction([team.id]) if tag_names else nullcontext() as tag_db:
         task = CustomerTask.objects.for_team(team.id).create(
             **({"id": task_id} if task_id is not None else {}),
             team_id=team.id,
@@ -366,6 +519,8 @@ def create_customer_task(
             completed_by=completed_by,
             created_by=actor,
         )
+        if tag_names:
+            _set_customer_task_tags(team.id, [(task, tag_names)], using=tag_db)
         _set_customer_task_assignee_access(
             task=task,
             organization_id=team.organization_id,
@@ -390,9 +545,167 @@ def create_customer_task(
                 after_assignee=assignee,
                 before_due_at=None,
                 after_due_at=task.due_at,
+                before_tags=None,
+                after_tags=tag_names,
             ),
         )
     return task
+
+
+def _prepare_customer_task_update(
+    *,
+    team: Team,
+    task: CustomerTask,
+    input: contracts.UpdateCustomerTaskInput,
+    actor: User | None,
+    user_access_control: UserAccessControl,
+    validation: _CustomerTaskBulkValidation | None = None,
+) -> _CustomerTaskWrite | None:
+    can_edit = (
+        validation.can_edit(task)
+        if validation is not None
+        else can_access_customer_task_object(task=task, user_access_control=user_access_control, write=True)
+    )
+    if not can_edit:
+        raise CustomerTaskAccessDenied()
+    if task.archived_at is not None:
+        raise CustomerTaskArchived()
+
+    before_account = task.account
+    before_name = task.name
+    before_description = task.description
+    before_status = task.status
+    before_assignee = task.assigned_to
+    before_due_at = task.due_at
+    before_tags = list_customer_task_tag_names(task)
+    after_tags = _resolve_tag_names(before_tags, input.tags, input.tags_mode) if input.tags_provided else before_tags
+    semantic_change = (
+        (input.account_id_provided and input.account_id != task.account_id)
+        or (input.name_provided and input.name != task.name)
+        or (input.description_provided and input.description != task.description)
+        or (input.assigned_to_id_provided and input.assigned_to_id != task.assigned_to_id)
+        or (input.due_at_provided and input.due_at != task.due_at)
+        or (input.status_provided and input.status != task.status)
+        or after_tags != before_tags
+    )
+    if not semantic_change:
+        return None
+
+    account_id = input.account_id if input.account_id_provided else task.account_id
+    assignee_id = input.assigned_to_id if input.assigned_to_id_provided else task.assigned_to_id
+    if validation is not None:
+        account = validation.get_account(account_id)
+        assignee = validation.get_assignee(account, assignee_id)
+    else:
+        account = _account_for_write(team.id, account_id, user_access_control)
+        assignee = _validate_assignee(team=team, account=account, assignee_id=assignee_id)
+    requested_status = input.status if input.status_provided else task.status
+    if requested_status is None:
+        raise CustomerTaskInvalidTransition(task.status, "")
+    if (
+        input.status_provided
+        and requested_status != task.status
+        and requested_status not in _ALLOWED_TRANSITIONS[task.status]
+    ):
+        raise CustomerTaskInvalidTransition(task.status, requested_status)
+
+    if requested_status == CustomerTaskStatus.COMPLETED and task.status != CustomerTaskStatus.COMPLETED:
+        completed_at = timezone.now()
+        completed_by = actor if actor is not None else assignee
+    elif requested_status == CustomerTaskStatus.OPEN and task.status == CustomerTaskStatus.COMPLETED:
+        completed_at = None
+        completed_by = None
+    else:
+        completed_at = task.completed_at
+        completed_by = task.completed_by
+
+    task.account = account
+    if input.name_provided:
+        task.name = cast(str, input.name)
+    task.description = input.description if input.description_provided else task.description
+    task.assigned_to = assignee
+    task.due_at = input.due_at if input.due_at_provided else task.due_at
+    task.status = requested_status
+    task.completed_at = completed_at
+    task.completed_by = completed_by
+    changes = _changes(
+        before_account=before_account,
+        after_account=task.account,
+        before_name=before_name,
+        after_name=task.name,
+        before_description=before_description,
+        after_description=task.description,
+        before_status=before_status,
+        after_status=task.status,
+        before_assignee=before_assignee,
+        after_assignee=task.assigned_to,
+        before_due_at=before_due_at,
+        after_due_at=task.due_at,
+        before_tags=before_tags,
+        after_tags=after_tags,
+    )
+    return _CustomerTaskWrite(
+        task=task,
+        before_assignee=before_assignee,
+        tag_names=after_tags if after_tags != before_tags else None,
+        activity=CustomerTaskActivity(
+            team_id=team.id,
+            task=task,
+            actor=actor,
+            activity_type=CustomerTaskActivityType.UPDATED,
+            changes=changes,
+        ),
+    )
+
+
+def _update_customer_task_access(*, team: Team, write: _CustomerTaskWrite, actor: User | None) -> None:
+    _set_customer_task_assignee_access(
+        task=write.task,
+        organization_id=team.organization_id,
+        before_assignee=write.before_assignee,
+        after_assignee=write.task.assigned_to,
+        actor=actor,
+    )
+
+
+def _bulk_update_customer_task_access(*, team: Team, writes: list[_CustomerTaskWrite], actor: User | None) -> None:
+    assignment_changes = [write for write in writes if write.before_assignee != write.task.assigned_to]
+    if not assignment_changes:
+        return
+    user_ids = {
+        assignee.id
+        for write in assignment_changes
+        for assignee in (write.before_assignee, write.task.assigned_to)
+        if assignee is not None
+    }
+    membership_ids = dict(
+        OrganizationMembership.objects.filter(organization_id=team.organization_id, user_id__in=user_ids).values_list(
+            "user_id", "id"
+        )
+    )
+    inputs: list[access_control_contracts.SetObjectAccessControlInput] = []
+    for write in assignment_changes:
+        for assignee, access_level in ((write.before_assignee, None), (write.task.assigned_to, "editor")):
+            if assignee is None:
+                continue
+            membership_id = membership_ids.get(assignee.id)
+            if membership_id is None:
+                if access_level is not None:
+                    raise CustomerTaskAssigneeInvalid()
+                continue
+            inputs.append(
+                access_control_contracts.SetObjectAccessControlInput(
+                    resource="customer_task",
+                    resource_id=str(write.task.id),
+                    organization_member_id=membership_id,
+                    access_level=access_level,
+                    created_by_id=actor.id if actor is not None else None,
+                )
+            )
+    try:
+        access_control_api.bulk_set_object_access_controls(team_id=team.id, inputs=inputs)
+    except access_control_api.InvalidObjectAccessControlError as error:
+        raise CustomerTaskAssigneeInvalid() from error
 
 
 def update_customer_task(
@@ -403,91 +716,108 @@ def update_customer_task(
     actor: User | None,
     user_access_control: UserAccessControl,
 ) -> CustomerTask | None:
-    with transaction.atomic():
-        task = _task_for_write(team_id=team.id, task_id=task_id, user_access_control=user_access_control)
+    with (
+        transaction.atomic(),
+        tag_assignment_transaction([team.id]) if input.tags_provided else nullcontext() as tag_db,
+    ):
+        task = _task_for_write(team_id=team.id, task_id=task_id, user_access_control=user_access_control, tag_db=tag_db)
         if task is None:
             return None
-        if not can_access_customer_task_object(task=task, user_access_control=user_access_control, write=True):
-            raise CustomerTaskAccessDenied()
-        if task.archived_at is not None:
-            raise CustomerTaskArchived()
-
-        before_account = task.account
-        before_name = task.name
-        before_description = task.description
-        before_status = task.status
-        before_assignee = task.assigned_to
-        before_due_at = task.due_at
-        semantic_change = (
-            (input.account_id_provided and input.account_id != task.account_id)
-            or (input.name_provided and input.name != task.name)
-            or (input.description_provided and input.description != task.description)
-            or (input.assigned_to_id_provided and input.assigned_to_id != task.assigned_to_id)
-            or (input.due_at_provided and input.due_at != task.due_at)
-            or (input.status_provided and input.status != task.status)
+        write = _prepare_customer_task_update(
+            team=team, task=task, input=input, actor=actor, user_access_control=user_access_control
         )
-        if not semantic_change:
-            return task
-
-        account = _account_for_write(
-            team.id, input.account_id if input.account_id_provided else task.account_id, user_access_control
-        )
-        assignee_id = input.assigned_to_id if input.assigned_to_id_provided else task.assigned_to_id
-        assignee = _validate_assignee(team=team, account=account, assignee_id=assignee_id)
-        requested_status = input.status if input.status_provided else task.status
-        if requested_status is None:
-            raise CustomerTaskInvalidTransition(task.status, "")
-        if (
-            input.status_provided
-            and requested_status != task.status
-            and requested_status not in _ALLOWED_TRANSITIONS[task.status]
-        ):
-            raise CustomerTaskInvalidTransition(task.status, requested_status)
-
-        if requested_status == CustomerTaskStatus.COMPLETED and task.status != CustomerTaskStatus.COMPLETED:
-            completed_at = timezone.now()
-            completed_by = actor if actor is not None else assignee
-        elif requested_status == CustomerTaskStatus.OPEN and task.status == CustomerTaskStatus.COMPLETED:
-            completed_at = None
-            completed_by = None
-        else:
-            completed_at = task.completed_at
-            completed_by = task.completed_by
-
-        task.account = account
-        if input.name_provided:
-            task.name = cast(str, input.name)
-        task.description = input.description if input.description_provided else task.description
-        task.assigned_to = assignee
-        task.due_at = input.due_at if input.due_at_provided else task.due_at
-        task.status = requested_status
-        task.completed_at = completed_at
-        task.completed_by = completed_by
-        task.save()
-        _set_customer_task_assignee_access(
-            task=task,
-            organization_id=team.organization_id,
-            before_assignee=before_assignee,
-            after_assignee=assignee,
-            actor=actor,
-        )
-        changes = _changes(
-            before_account=before_account,
-            after_account=task.account,
-            before_name=before_name,
-            after_name=task.name,
-            before_description=before_description,
-            after_description=task.description,
-            before_status=before_status,
-            after_status=task.status,
-            before_assignee=before_assignee,
-            after_assignee=task.assigned_to,
-            before_due_at=before_due_at,
-            after_due_at=task.due_at,
-        )
-        if changes:
-            _record_activity(task=task, activity_type=CustomerTaskActivityType.UPDATED, actor=actor, changes=changes)
+        if write is not None:
+            task.save()
+            if write.tag_names is not None:
+                _set_customer_task_tags(team.id, [(task, write.tag_names)], using=tag_db)
+            _update_customer_task_access(team=team, write=write, actor=actor)
+            write.activity.save()
         return task
+
+
+def bulk_update_customer_tasks(
+    *,
+    team: Team,
+    task_ids: list[UUID],
+    input: contracts.UpdateCustomerTaskInput,
+    archived: bool | None,
+    actor: User | None,
+    user_access_control: UserAccessControl,
+) -> int | None:
+    try:
+        with (
+            transaction.atomic(),
+            tag_assignment_transaction([team.id]) if input.tags_provided else nullcontext() as tag_db,
+        ):
+            tasks = list(
+                _visible_task_queryset(team.id, user_access_control, tag_db=tag_db)
+                .filter(id__in=task_ids)
+                .order_by("id")
+                .select_for_update(of=("self",))
+            )
+            if len(tasks) != len(task_ids):
+                return None
+            validation = _CustomerTaskBulkValidation(
+                team=team, visible_tasks=tasks, input=input, user_access_control=user_access_control
+            )
+            writes: list[_CustomerTaskWrite] = []
+            now = timezone.now()
+            for task in tasks:
+                if archived is None:
+                    write = _prepare_customer_task_update(
+                        team=team,
+                        task=task,
+                        input=input,
+                        actor=actor,
+                        user_access_control=user_access_control,
+                        validation=validation,
+                    )
+                    if write is None:
+                        continue
+                else:
+                    if not validation.can_edit(task):
+                        raise CustomerTaskAccessDenied()
+                    if (task.archived_at is not None) == archived:
+                        continue
+                    task.archived_at = now if archived else None
+                    write = _CustomerTaskWrite(
+                        task=task,
+                        before_assignee=task.assigned_to,
+                        activity=CustomerTaskActivity(
+                            team_id=team.id,
+                            task=task,
+                            actor=actor,
+                            activity_type=CustomerTaskActivityType.ARCHIVED
+                            if archived
+                            else CustomerTaskActivityType.RESTORED,
+                            changes=[],
+                        ),
+                    )
+                task.updated_at = now
+                writes.append(write)
+            CustomerTask.objects.for_team(team.id).bulk_update(
+                [write.task for write in writes],
+                [
+                    "account",
+                    "assigned_to",
+                    "due_at",
+                    "status",
+                    "completed_at",
+                    "completed_by",
+                    "archived_at",
+                    "updated_at",
+                ],
+            )
+            _set_customer_task_tags(
+                team.id,
+                ((write.task, write.tag_names) for write in writes if write.tag_names is not None),
+                using=tag_db,
+            )
+            _bulk_update_customer_task_access(team=team, writes=writes, actor=actor)
+            CustomerTaskActivity.objects.for_team(team.id).bulk_create([write.activity for write in writes])
+            return len(writes)
+    except IntegrityError as error:
+        raise contracts.CustomerTaskBulkUpdateConflict() from error
 
 
 def archive_customer_task(
@@ -558,7 +888,7 @@ def _list_visible_historical_account_ids(
 
 
 def list_customer_task_activities(
-    *, team_id: int, task_id: UUID | str, user_access_control: UserAccessControl, offset: int, limit: int
+    *, team_id: int, task_id: UUID | str, user_access_control: UserAccessControl, page: PageRequest
 ) -> _CustomerTaskActivityPage | None:
     task = get_customer_task(team_id=team_id, task_id=task_id, user_access_control=user_access_control)
     if task is None or not can_access_customer_task_object(
@@ -566,18 +896,13 @@ def list_customer_task_activities(
     ):
         return None
     queryset = CustomerTaskActivity.objects.for_team(team_id).filter(task_id=task.id).select_related("actor")
-    count = queryset.count()
-    activities = list(queryset.order_by("-created_at", "-id")[offset : offset + limit])
+    activities = select_page(queryset.order_by("-created_at", "-id"), page)
     visible_account_ids = _list_visible_historical_account_ids(
         team_id=team_id,
-        activities=activities,
+        activities=activities.results,
         user_access_control=user_access_control,
     )
-    return _CustomerTaskActivityPage(
-        activities=activities,
-        total_count=count,
-        visible_account_ids=visible_account_ids,
-    )
+    return _CustomerTaskActivityPage(activities=activities, visible_account_ids=visible_account_ids)
 
 
 def can_access_customer_task_object(*, task: CustomerTask, user_access_control: UserAccessControl, write: bool) -> bool:

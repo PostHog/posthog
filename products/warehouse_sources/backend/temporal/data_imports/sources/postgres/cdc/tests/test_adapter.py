@@ -1,20 +1,28 @@
 import uuid
+import socket
 
 import pytest
 from unittest.mock import MagicMock, patch
 
+import psycopg
 import psycopg.errors
 from parameterized import parameterized
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import (
     PostgresCDCAdapter,
     _slot_setup_error_message,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.client_deadline import (
+    ClientDeadlineExceededError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import SSLRequiredError
 
 _ADAPTER = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter"
 _POSTGRES = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
+_CLIENT_DEADLINE = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.client_deadline"
 
 
 def _source(**cdc_overrides):
@@ -204,8 +212,25 @@ class TestSlotSetupErrorMessage:
         error = _slot_setup_error_message(RuntimeError("connection reset"))
         assert error == "Failed to create replication slot: connection reset"
 
+    def test_undefined_table_points_at_renamed_or_dropped_table(self) -> None:
+        # ALTER PUBLICATION ADD TABLE raises this when the table no longer exists on the
+        # source database, e.g. it was renamed or dropped after PostHog last synced the schema.
+        error = _slot_setup_error_message(psycopg.errors.UndefinedTable('relation "public.orders" does not exist'))
+        assert 'relation "public.orders" does not exist' in error
+        assert "doesn't exist on your database" in error
 
-class TestRecreateSlot:
+    def test_undefined_publication_points_at_repair_cdc(self) -> None:
+        # ALTER PUBLICATION ADD TABLE raises this when the publication itself was dropped on the
+        # source database. Without this branch the raw driver text falls through to the generic
+        # "Failed to create replication slot" message and gets reported as a platform error.
+        error = _slot_setup_error_message(
+            psycopg.errors.UndefinedObject('publication "posthog_pub_abc123" does not exist')
+        )
+        assert 'publication "posthog_pub_abc123" does not exist' in error
+        assert "Repair CDC" in error
+
+
+class TestRecreateStream:
     @patch(f"{_ADAPTER}.create_slot_and_publication")
     @patch(f"{_ADAPTER}.create_slot", return_value="0/AA")
     @patch(f"{_ADAPTER}.publication_exists", return_value=True)
@@ -221,7 +246,7 @@ class TestRecreateSlot:
             cdc_publication_name="posthog_pub",
         )
 
-        fields = PostgresCDCAdapter().recreate_slot(source, tables=["users", "orders"])
+        fields = PostgresCDCAdapter().recreate_stream(source, tables=["users", "orders"])
 
         assert fields == {"cdc_consistent_point": "0/AA"}
         mock_drop.assert_called_once()
@@ -256,7 +281,7 @@ class TestRecreateSlot:
             cdc_publication_name="posthog_pub",
         )
 
-        fields = PostgresCDCAdapter().recreate_slot(source, tables=tables)
+        fields = PostgresCDCAdapter().recreate_stream(source, tables=tables)
 
         assert fields == {"cdc_consistent_point": "0/BB"}
         mock_create_slot_and_pub.assert_called_once()
@@ -280,7 +305,7 @@ class TestRecreateSlot:
         )
 
         with pytest.raises(RuntimeError, match="does not exist"):
-            PostgresCDCAdapter().recreate_slot(source, tables=["users"])
+            PostgresCDCAdapter().recreate_stream(source, tables=["users"])
 
         mock_create.assert_not_called()
         mock_create_slot_and_pub.assert_not_called()
@@ -288,7 +313,7 @@ class TestRecreateSlot:
     def test_raises_without_slot_name(self) -> None:
         source = _source(cdc_enabled=True)
         with pytest.raises(RuntimeError, match="no slot name"):
-            PostgresCDCAdapter().recreate_slot(source, tables=[])
+            PostgresCDCAdapter().recreate_stream(source, tables=[])
 
     @patch(f"{_POSTGRES}.time.sleep")
     @patch(f"{_ADAPTER}.create_slot")
@@ -311,7 +336,7 @@ class TestRecreateSlot:
             cdc_publication_name="posthog_pub",
         )
 
-        fields = PostgresCDCAdapter().recreate_slot(source, tables=["users"])
+        fields = PostgresCDCAdapter().recreate_stream(source, tables=["users"])
 
         assert fields == {"cdc_consistent_point": "0/CC"}
         assert mock_create_slot.call_count == 2
@@ -341,7 +366,7 @@ class TestRecreateSlot:
             cdc_publication_name="posthog_pub",
         )
 
-        fields = PostgresCDCAdapter().recreate_slot(source, tables=["users"])
+        fields = PostgresCDCAdapter().recreate_stream(source, tables=["users"])
 
         assert fields == {"cdc_consistent_point": "0/DD"}
         assert mock_create_slot.call_count == 2
@@ -404,6 +429,8 @@ class TestGetStatus:
         source = _source(cdc_enabled=True, cdc_slot_name="slot", cdc_publication_name="pub")
         status = PostgresCDCAdapter().get_status(source)
         assert status == {
+            "slot_name": "slot",
+            "publication_name": "pub",
             "slot_exists": True,
             "publication_exists": True,
             "lag_bytes": 42,
@@ -424,6 +451,84 @@ class TestGetStatus:
         mock_tables.assert_not_called()
 
 
+class TestGetLag:
+    @parameterized.expand([("slot_reports_a_position", 4096, 2048), ("slot_missing", None, None)])
+    @patch(f"{_ADAPTER}.get_max_slot_wal_keep_size_mb")
+    @patch(f"{_ADAPTER}.get_slot_lag_bytes")
+    def test_reads_the_lag_and_the_retention_cap_of_the_stored_slot(
+        self, _name, lag_bytes, cap_mb, mock_lag, mock_cap
+    ) -> None:
+        mock_lag.return_value = lag_bytes
+        mock_cap.return_value = cap_mb
+        conn = object()
+
+        lag = PostgresCDCAdapter().get_lag(conn, _source(cdc_enabled=True, cdc_slot_name="slot"))
+
+        mock_lag.assert_called_once_with(conn, "slot")
+        assert lag == (None if lag_bytes is None else CDCLag(behind_bytes=lag_bytes, retention_cap_mb=cap_mb))
+
+    @patch(f"{_ADAPTER}.get_max_slot_wal_keep_size_mb", return_value=None)
+    def test_a_lag_query_the_server_never_answers_ends_at_the_deadline(self, _cap) -> None:
+        client_end, server_end = socket.socketpair()
+        client_end.settimeout(5)
+        conn = MagicMock()
+        conn.fileno.return_value = client_end.fileno()
+
+        def stalled_query(_conn, _slot):
+            # Returns only once the deadline shuts the socket down, as a blocked libpq read does.
+            client_end.recv(1)
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+        try:
+            with (
+                patch(f"{_ADAPTER}.LAG_CHECK_CLIENT_DEADLINE_SECONDS", 0.01),
+                patch(f"{_CLIENT_DEADLINE}.CANCEL_GRACE_SECONDS", 0.01),
+                patch(f"{_ADAPTER}.get_slot_lag_bytes", side_effect=stalled_query),
+                pytest.raises(ClientDeadlineExceededError),
+            ):
+                PostgresCDCAdapter().get_lag(conn, _source(cdc_enabled=True, cdc_slot_name="slot"))
+        finally:
+            client_end.close()
+            server_end.close()
+
+
+class TestValidatePrerequisites:
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.prerequisite_validator.validate_cdc_prerequisites",
+        return_value=[],
+    )
+    @patch(f"{_ADAPTER}.cdc_pg_connection", new_callable=_fake_conn)
+    def test_reads_the_slot_and_publication_from_the_setup_fields(self, _conn, mock_validate) -> None:
+        PostgresCDCAdapter().validate_prerequisites(
+            _source(),
+            management_mode="self_managed",
+            tables=[],
+            schema="public",
+            setup={"cdc_slot_name": "", "cdc_publication_name": "customer_pub"},
+        )
+
+        assert mock_validate.call_args.kwargs["slot_name"] is None
+        assert mock_validate.call_args.kwargs["publication_name"] == "customer_pub"
+
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.prerequisite_validator.validate_cdc_prerequisites",
+        return_value=[],
+    )
+    @patch(f"{_ADAPTER}.cdc_pg_connection", new_callable=_fake_conn)
+    def test_resolves_the_default_publication_for_posthog_managed_mode(self, _conn, mock_validate) -> None:
+        source = _source()
+
+        PostgresCDCAdapter().validate_prerequisites(
+            source,
+            management_mode="posthog",
+            tables=[],
+            schema="public",
+            setup={"cdc_slot_name": "", "cdc_publication_name": None},
+        )
+
+        assert mock_validate.call_args.kwargs["publication_name"] == f"posthog_pub_{source.id.hex[:12]}"
+
+
 class TestIsConnectionError:
     # A connect-time timeout to an unreachable source DB is the failure `cdc_status` reports as a
     # degraded state; it must classify as a connection error so the endpoint doesn't capture it.
@@ -433,6 +538,7 @@ class TestIsConnectionError:
             ("operational", psycopg.OperationalError("connection refused"), True),
             ("ssh_tunnel", BaseSSHTunnelForwarderError("could not open tunnel"), True),
             ("host_policy", HostNotAllowedError("resolves to a private address"), True),
+            ("ssl_required", SSLRequiredError("SSL/TLS connection is required"), True),
             ("programming_bug", ValueError("unexpected status shape"), False),
         ]
     )

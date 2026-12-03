@@ -5,6 +5,7 @@ describe('shouldWarnBeforeLeavingNotebook', () => {
         isLocalOnly: false,
         isEditable: true,
         syncStatus: 'unsaved' as const,
+        hasMountedEditor: true,
         currentPathname: '/project/1/notebooks/abc',
     }
 
@@ -25,13 +26,15 @@ describe('shouldWarnBeforeLeavingNotebook', () => {
         expect(shouldWarnBeforeLeavingNotebook({ ...baseInput, isEditable: false })).toBe(false)
     })
 
-    it('does not warn for in-page URL updates (same pathname)', () => {
-        expect(
-            shouldWarnBeforeLeavingNotebook({
-                ...baseInput,
-                newPathname: '/project/1/notebooks/abc',
-            })
-        ).toBe(false)
+    it.each(['/project/1/notebooks/abc', '/notebooks/abc'])(
+        'keeps the current notebook open when navigation uses %s',
+        (newPathname) => {
+            expect(shouldWarnBeforeLeavingNotebook({ ...baseInput, newPathname })).toBe(false)
+        }
+    )
+
+    it('warns when navigating to the same notebook identifier in another project', () => {
+        expect(shouldWarnBeforeLeavingNotebook({ ...baseInput, newPathname: '/project/2/notebooks/abc' })).toBe(true)
     })
 
     it('warns when navigating to a different pathname', () => {
@@ -45,5 +48,13 @@ describe('shouldWarnBeforeLeavingNotebook', () => {
 
     it('warns when no newPathname is provided (browser tab close)', () => {
         expect(shouldWarnBeforeLeavingNotebook(baseInput)).toBe(true)
+    })
+
+    it.each([
+        [false, '/project/1/dashboard', false],
+        [true, '/project/1/dashboard', true],
+        [false, undefined, true],
+    ])('guards navigation with mounted editor %s to %s: %s', (hasMountedEditor, newPathname, expected) => {
+        expect(shouldWarnBeforeLeavingNotebook({ ...baseInput, hasMountedEditor, newPathname })).toBe(expected)
     })
 })

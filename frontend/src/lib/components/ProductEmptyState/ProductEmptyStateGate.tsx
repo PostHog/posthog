@@ -6,7 +6,10 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { markBootPhase } from 'lib/utils/bootTiming'
+import { SceneLoadingFallback } from 'scenes/SceneLoadingFallback'
 import { sceneLogic } from 'scenes/sceneLogic'
+import { useSceneContentReady } from 'scenes/useSceneContentReady'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
@@ -59,15 +62,19 @@ export function ProductEmptyStateGate({ emptyState, params, children }: ProductE
         receivedFeatureFlags,
         forcedMode,
     })
+    useSceneContentReady(activation !== 'awaiting-flags')
+    // Mark during render, not in layout effects, because the inner gate's layout effects run before
+    // this component's and would record `resolved` before `mounted`. markBootPhase keeps the first
+    // mark of each phase, so later renders change nothing.
+    markBootPhase('empty_state_gate_mounted')
+    if (activation !== 'awaiting-flags') {
+        markBootPhase('empty_state_gate_flags_ready')
+    }
     if (activation === 'off') {
         return <>{children}</>
     }
     if (activation === 'awaiting-flags') {
-        return (
-            <ProductSceneFrame config={emptyState.config} SceneNav={emptyState.SceneNav}>
-                <SpinnerOverlay sceneLevel />
-            </ProductSceneFrame>
-        )
+        return <ProductSceneLoading config={emptyState.config} SceneNav={emptyState.SceneNav} />
     }
     return <ProductEmptyStateGateInner emptyState={emptyState}>{children}</ProductEmptyStateGateInner>
 }
@@ -87,22 +94,21 @@ function ProductEmptyStateGateInner({ emptyState, children }: ProductEmptyStateG
     const skipHonored = skipped && config.skippable !== false
     const gateRender = activeProductEmptyStateGateRender({ config, forcedMode, status, skipped })
 
+    useSceneContentReady(gateRender !== 'loading')
+
+    if (gateRender === 'loading') {
+        // One consistent loading treatment app-wide, the same placeholder shown while scene chunks
+        // load. `productSetupPreloadLogic` answers this ahead of time only for
+        // products that declare a `setupProbe` in their manifest, which is an event-based
+        // signal. Entity-count products have none, so the spinner shows until their detection
+        // answers, unless `cacheHasData` remembered a has-data answer from an earlier visit.
+        return <ProductSceneLoading config={config} SceneNav={emptyState.SceneNav} />
+    }
+    markBootPhase('empty_state_gate_resolved', { empty_state_gate_render: gateRender })
     if (gateRender === 'setup') {
         return (
             <ProductSceneFrame config={config} SceneNav={emptyState.SceneNav}>
                 <ProductEmptyState config={config} mode={forcedMode ?? mode} preview={!!forcedMode} />
-            </ProductSceneFrame>
-        )
-    }
-    if (gateRender === 'loading') {
-        // One consistent loading treatment app-wide, the same scene-level spinner shown while
-        // scene chunks load. `productSetupPreloadLogic` answers this ahead of time only for
-        // products that declare a `setupProbe` in their manifest, which is an event-based
-        // signal. Entity-count products have none, so the spinner shows until their detection
-        // answers, unless `cacheHasData` remembered a has-data answer from an earlier visit.
-        return (
-            <ProductSceneFrame config={config} SceneNav={emptyState.SceneNav}>
-                <SpinnerOverlay sceneLevel />
             </ProductSceneFrame>
         )
     }
@@ -142,6 +148,24 @@ function ProductEmptyStateGateInner({ emptyState, children }: ProductEmptyStateG
  * Keeps the product header above the empty state, sourced from the scene's own
  * `SceneConfig` (name, description, iconType from the product manifest).
  */
+function ProductSceneLoading({
+    config,
+    SceneNav,
+}: {
+    config: ProductEmptyStateConfig
+    SceneNav?: ComponentType
+}): JSX.Element {
+    return (
+        <SceneLoadingFallback
+            fallback={
+                <ProductSceneFrame config={config} SceneNav={SceneNav}>
+                    <SpinnerOverlay sceneLevel />
+                </ProductSceneFrame>
+            }
+        />
+    )
+}
+
 function ProductSceneFrame({
     config,
     SceneNav,

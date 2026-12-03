@@ -25,7 +25,6 @@ function Separator(): JSX.Element {
     )
 }
 
-/** Where the camera is: the commit's workflows, then each node it has zoomed into. The last one carries its elapsed time. */
 export function CIExplorerTrail(): JSX.Element {
     const { focusLevels, pushDurationSeconds, activePush, onOlderCommit } = useValues(ciExplorerLogic)
     const { setFocus, setView } = useActions(ciExplorerLogic)
@@ -52,7 +51,7 @@ export function CIExplorerTrail(): JSX.Element {
                     <strong>{root}</strong>
                     <Elapsed
                         seconds={pushDurationSeconds}
-                        title="First workflow start to last workflow finish on this commit"
+                        title="From the start of the first run that did CI work to the end of the last one on this commit"
                     />
                 </>
             )}

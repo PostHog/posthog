@@ -1,6 +1,7 @@
 import dataclasses
 from typing import TYPE_CHECKING, Any, Optional
 
+from django.db import transaction
 from django.db.models import CharField, Exists, F, Model, OuterRef, Q, QuerySet
 from django.db.models.functions import Cast
 from django.db.models.signals import post_delete, post_save
@@ -25,7 +26,7 @@ class FileSystemSyncMixin(Model):
     class Meta:
         abstract = True
 
-    def __init__(self, *args, _create_in_folder: Optional[str] = None, **kwargs):
+    def __init__(self, *args: Any, _create_in_folder: object = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._create_in_folder = _create_in_folder
 
@@ -35,11 +36,32 @@ class FileSystemSyncMixin(Model):
 
         @receiver(post_save, sender=cls, weak=False)
         def _file_system_post_save(sender, instance: "FileSystemSyncMixin", created, **kwargs):
-            from posthog.models.file_system.file_system import create_or_update_file, delete_file
+            instance.sync_file_system()
+
+        @receiver(post_delete, sender=cls, weak=False)
+        def _file_system_post_delete(sender, instance: "FileSystemSyncMixin", **kwargs):
+            from posthog.models.file_system.file_system import delete_file
+            from posthog.models.team import Team
 
             fs_data = instance.get_file_system_representation()
             try:
                 team = instance.team  # type: ignore
+                with transaction.atomic():
+                    delete_file(team=team, file_type=fs_data.type, ref=fs_data.ref, surface=fs_data.surface)
+            except Team.DoesNotExist:
+                # Team was already deleted
+                pass
+            except Exception as e:
+                # Don't raise exceptions in signals
+                capture_exception(e, additional_properties=dataclasses.asdict(fs_data))
+
+    def sync_file_system(self) -> None:
+        from posthog.models.file_system.file_system import create_or_update_file, delete_file
+
+        fs_data = self.get_file_system_representation()
+        try:
+            with transaction.atomic():
+                team = self.team  # type: ignore
                 if fs_data.should_delete:
                     delete_file(team=team, file_type=fs_data.type, ref=fs_data.ref, surface=fs_data.surface)
                 else:
@@ -51,29 +73,13 @@ class FileSystemSyncMixin(Model):
                         ref=fs_data.ref,
                         href=fs_data.href,
                         meta=fs_data.meta,
-                        created_at=fs_data.meta.get("created_at") or getattr(instance, "created_at", None),
-                        created_by_id=fs_data.meta.get("created_by") or getattr(instance, "created_by_id", None),
+                        created_at=fs_data.meta.get("created_at") or getattr(self, "created_at", None),
+                        created_by_id=fs_data.meta.get("created_by") or getattr(self, "created_by_id", None),
                         surface=fs_data.surface,
                     )
-            except Exception as e:
-                # Don't raise exceptions in signals
-                capture_exception(e, additional_properties=dataclasses.asdict(fs_data))
-
-        @receiver(post_delete, sender=cls, weak=False)
-        def _file_system_post_delete(sender, instance: "FileSystemSyncMixin", **kwargs):
-            from posthog.models.file_system.file_system import delete_file
-            from posthog.models.team import Team
-
-            fs_data = instance.get_file_system_representation()
-            try:
-                team = instance.team  # type: ignore
-                delete_file(team=team, file_type=fs_data.type, ref=fs_data.ref, surface=fs_data.surface)
-            except Team.DoesNotExist:
-                # Team was already deleted
-                pass
-            except Exception as e:
-                # Don't raise exceptions in signals
-                capture_exception(e, additional_properties=dataclasses.asdict(fs_data))
+        except Exception as e:
+            # Don't raise exceptions in signals
+            capture_exception(e, additional_properties=dataclasses.asdict(fs_data))
 
     @classmethod
     def get_file_system_unfiled(cls, team: "Team", surface: str = DEFAULT_SURFACE) -> QuerySet[Any]:
@@ -122,8 +128,4 @@ class FileSystemSyncMixin(Model):
         else:
             raise ValueError("Either 'type' or 'type__startswith' must be provided")
 
-        # Annotate a 'ref_id' from the chosen model field (e.g. 'id', 'short_id')
-        annotated_qs = qs.annotate(ref_id=Cast(F(ref_field), output_field=CharField())).annotate(
-            already_saved=Exists(already_saved)
-        )
-        return annotated_qs.filter(already_saved=False)
+        return qs.annotate(ref_id=Cast(F(ref_field), output_field=CharField())).filter(~Exists(already_saved))

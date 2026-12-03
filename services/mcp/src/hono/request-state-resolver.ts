@@ -1,10 +1,12 @@
+import { classifyAuthMethod } from '@/lib/auth-method'
 import type { StateLookupCache } from '@/lib/cache/StateLookupCache'
 import { MCPClientProfile } from '@/lib/client-detection'
 import { isCloudApi, isLocalApi, MCP_GATEWAY_FLAG } from '@/lib/constants'
 import { env } from '@/lib/env'
 import { McpSessionResetRequiredError } from '@/lib/errors'
 import { EVENT_SOURCE, resolveEventSource } from '@/lib/event-source'
-import { MCP_NO_DATA_INSTALL_NOTICE_FLAG, type NoDataAction } from '@/lib/no-data-guard'
+import { METRIC_LIST_TOOL } from '@/lib/metric-catalog'
+import { isChatGptAppConnection } from '@/lib/oauth-constants'
 import { buildMCPAnalyticsGroups, type MCPAnalyticsContext } from '@/lib/posthog/analytics'
 import {
     type EvaluatedFlags,
@@ -16,6 +18,7 @@ import {
 import type { RequestProperties } from '@/lib/request-properties'
 import { filterStaffOnlyTools } from '@/lib/staff-only-tools'
 import type { McpMode } from '@/lib/utils'
+import { getServedSkillFeatureFlags } from '@/skills/served-skills'
 import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import {
     type FlagGatedTool,
@@ -24,11 +27,30 @@ import {
     getScopeGatedTools,
     type ScopeGatedTool,
 } from '@/tools/toolDefinitions'
-import type { Context, Env, PinnedActiveContext, Tool, ZodObjectAny } from '@/tools/types'
+import type {
+    BusinessKnowledgeContent,
+    Context,
+    Env,
+    MetricCatalogContent,
+    PinnedActiveContext,
+    Tool,
+    ZodObjectAny,
+} from '@/tools/types'
 
 import { McpSessionRedisStore } from './cache/McpSessionRedisStore'
 import type { RedisLike } from './cache/RedisCache'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG } from './constants'
+import {
+    MCP_CURSOR_EXEC_MODE_FLAG,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+    MCP_SERVED_SKILLS_LIST_FLAG,
+    MCP_TIME_SERIES_CHARTS_FLAG,
+} from './constants'
+import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
+import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
+import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
+import { isInboxNudgeEligible } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -44,6 +66,7 @@ import {
     type MCPRequestContext,
     type MCPSessionContext,
 } from './mcp-context'
+import { resolveProjectSecretKeyProjectId } from './project-secret-key-project'
 import { RequestContext } from './request-context'
 import type { ToolCatalog } from './tool-catalog'
 
@@ -53,8 +76,11 @@ export interface ResolvedState {
     reqCtx: RequestContext
     context: Context
     useSingleExec: boolean
+    splitWrites: boolean
     viaMcpStore?: boolean | undefined
     toolFeatureFlags: EvaluatedFlags | undefined
+    guidanceFlagPayloads?: Record<string, unknown>
+    reportFlagExposure?: (flagKey: string) => void
     interviewRecruitmentConfig?: InterviewRecruitmentConfig
     intentPrompt?: string
     interviewRecruitmentUnavailableReason?: InterviewRecruitmentUnavailableReason
@@ -62,21 +88,32 @@ export interface ResolvedState {
     apiKeyScopes: string[]
     isImpersonated?: boolean
     suppressAnalytics?: boolean
-    projectHasData?: boolean | undefined
     /**
-     * The workspace context that the flags and `projectHasData` were resolved against.
+     * The workspace context that the flags were resolved against.
      * A handler such as `switch-project` changes the live context, so tool-call analytics
      * read this snapshot to keep the project group consistent with the variant.
      */
     analyticsContext?: MCPAnalyticsContext | undefined
-    /** Set on the per-call state when the no-data notice blocked or warned this call. */
-    noDataAction?: NoDataAction | undefined
+    /** Set on the per-call state: whether the client sent a session or conversation handle. */
+    carriedContextHandle?: boolean | undefined
+    suppliedHandleHadNoSavedSelection?: boolean
+    /** The client-carried handle before the SDK can mint one for this call. */
+    carriedContextSessionKey?: string | undefined
+    isTaskBound?: boolean | undefined
+    taskOriginProduct?: string | undefined
+    /** The organization's AI data processing consent; undefined when the org could not be read. */
+    aiConsentGiven?: boolean | undefined
+    /** Read only when a business knowledge search tool is advertised; undefined when unread. */
+    businessKnowledgeContent?: BusinessKnowledgeContent | undefined
+    metricCatalog?: MetricCatalogContent | undefined
+    inboxWaitingCount?: number | undefined
     oauthClientId: string | undefined
     clientProfile: MCPClientProfile
     requestContext: MCPRequestContext
     sessionContext: MCPSessionContext | null
     allTools: Tool<ZodObjectAny>[]
     scopeGatedTools: ScopeGatedTool[]
+    findScopeGatedTool: (name: string) => ScopeGatedTool | undefined
     flagGatedTools: FlagGatedTool[]
     /**
      * The tools a scout run with a picked tool list holds, from token introspection.
@@ -86,6 +123,7 @@ export interface ResolvedState {
     heldTools?: ReadonlySet<string> | undefined
     /** The task a sandbox token is bound to, from token introspection. */
     sandboxTaskId?: string | undefined
+    supportsStepUp: boolean
     /**
      * Whether the caller's team may reach third-party MCP tools through `exec`.
      * Gated on the same flag as the gateway UI — the tools are the gateway's payoff,
@@ -101,19 +139,39 @@ export interface ResolvedState {
     gatewayToolFilter?: Pick<RequestProperties, 'tools' | 'features' | 'excludeTools'> | undefined
     distinctId: string
     renderUiEnabled: boolean
+    stepSeconds: Partial<Record<ResolveStep, number>>
 }
+
+type ResolveStep =
+    | 'pinned_context'
+    | 'stored_context'
+    | 'default_context'
+    | 'analytics_context'
+    | 'flags'
+    | 'api_key'
+    | 'distinct_id'
+    | 'ai_consent'
+    | 'available_features'
+    | 'tool_filter'
+    | 'business_knowledge'
+    | 'metric_catalog'
+    | 'inbox_waiting_count'
 
 // ─── Pure helpers ───
 
-export function resolveMode(args: { mode: McpMode | undefined; clientProfile: MCPClientProfile }): {
+export function resolveMode(args: {
+    mode: McpMode | undefined
+    clientProfile: MCPClientProfile
+    cursorExecMode?: boolean | undefined
+}): {
     mode: McpMode
     useSingleExec: boolean
 } {
-    const { mode, clientProfile } = args
+    const { mode, clientProfile, cursorExecMode } = args
     // CLI (single-exec) is the default; only allow-listed clients (Cursor) keep
     // the full per-tool roster, and an explicit ?mode= / x-posthog-mcp-mode
     // header always wins over auto-detection.
-    const resolved: McpMode = mode ?? (clientProfile.isToolsModeClient() ? 'tools' : 'cli')
+    const resolved: McpMode = mode ?? (clientProfile.isToolsModeClient() && !cursorExecMode ? 'tools' : 'cli')
     return { mode: resolved, useSingleExec: resolved === 'cli' }
 }
 
@@ -153,6 +211,11 @@ export function switchToolsToExclude(pinned: { organizationId?: string | undefin
 // run uses, so instructions learned on one path silently fail on the other.
 const DIRECT_GATEWAY_MOUNT_ORIGINS: ReadonlySet<string> = new Set(['signals_scout'])
 
+const BUSINESS_KNOWLEDGE_SEARCH_TOOLS: ReadonlySet<string> = new Set([
+    'business-knowledge-documents-search',
+    'business-knowledge-repositories-search',
+])
+
 function mountsGatewayServersDirectly(taskOriginProduct: string | undefined): boolean {
     return taskOriginProduct !== undefined && DIRECT_GATEWAY_MOUNT_ORIGINS.has(taskOriginProduct)
 }
@@ -161,62 +224,104 @@ export class RequestStateResolver {
     private readonly catalog: ToolCatalog
     private readonly redis: RedisLike
     private readonly env: Env
+    private readonly servedSkillFeatureFlags: () => string[]
 
-    constructor(catalog: ToolCatalog, redis: RedisLike, env: Env) {
+    constructor(
+        catalog: ToolCatalog,
+        redis: RedisLike,
+        env: Env,
+        servedSkillFeatureFlags: () => string[] = getServedSkillFeatureFlags
+    ) {
         this.catalog = catalog
         this.redis = redis
         this.env = env
+        this.servedSkillFeatureFlags = servedSkillFeatureFlags
     }
 
     async resolve(props: RequestProperties, lookups?: StateLookupCache): Promise<ResolvedState> {
         const requestContext = buildMCPRequestContext(props)
         const reqCtx = new RequestContext(this.redis, this.env, props, requestContext, lookups)
 
+        const usesProjectSecretKey = classifyAuthMethod(props.apiToken) === 'project_secret_key'
+        if (usesProjectSecretKey) {
+            // The key decides the project. An ID the caller sent is dropped, so it cannot pin another one.
+            props.projectId = await resolveProjectSecretKeyProjectId(props, reqCtx.tokenCache)
+            props.organizationId = undefined
+            requestContext.projectId = props.projectId
+            requestContext.organizationId = undefined
+        }
+
+        const stepSeconds: ResolvedState['stepSeconds'] = {}
+        const timed = async <T>(step: ResolveStep, work: () => Promise<T>): Promise<T> => {
+            const startedAt = performance.now()
+            try {
+                return await work()
+            } finally {
+                stepSeconds[step] = (performance.now() - startedAt) / 1000
+            }
+        }
+
         const { features, tools, organizationId, projectId, readOnly } = props
-        const pinned = await this.resolvePinnedContext(reqCtx, { organizationId, projectId })
+        const pinned = await timed('pinned_context', () =>
+            this.resolvePinnedContext(reqCtx, { organizationId, projectId })
+        )
         reqCtx.setPinnedContext(pinned)
 
         // Start Redis reads only when Promise.all can observe their timeout rejections.
         // A pinned request never writes a default into the token selection that other sessions share.
-        const [context, sessionContext, storedProjectId] = await Promise.all([
-            reqCtx.getContext(),
-            this.resolveSessionContext(requestContext),
-            pinned ? undefined : reqCtx.tokenCache.get('projectId'),
-        ])
+        const [context, sessionContext, storedProjectId] = await timed('stored_context', () =>
+            Promise.all([
+                reqCtx.getContext(),
+                this.resolveSessionContext(requestContext),
+                pinned ? undefined : reqCtx.tokenCache.get('projectId'),
+            ])
+        )
         const needsDefaultContext = pinned
             ? pinned.sessionScoped && !pinned.orgId && !pinned.projectId
             : !storedProjectId
         if (needsDefaultContext) {
-            await context.stateManager.setDefaultOrganizationAndProject()
+            await timed('default_context', () => context.stateManager.setDefaultOrganizationAndProject())
         }
         const clientContext = getEffectiveMCPClientContext(requestContext, sessionContext)
 
         // MCP_GATEWAY_FLAG gates no tool of its own — it gates the third-party tools `exec`
         // resolves — so the tool-definition scan can't discover it; join it in explicitly.
-        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands the same way.
+        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_INBOX_FIRST_FLAG and
+        // MCP_SELF_DRIVING_NUDGE_FLAG a prompt section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
+        // MCP_SERVED_SKILLS_LIST_FLAG limits `learn` to the served skills, and each served skill can name a flag of its own.
         const allFlagKeys = [
             ...new Set([
                 ...getRequiredFeatureFlags(),
+                ...this.servedSkillFeatureFlags(),
                 MCP_GATEWAY_FLAG,
                 MCP_EXEC_SKILLS_FEATURE_FLAG,
+                MCP_SERVED_SKILLS_LIST_FLAG,
+                MCP_CURSOR_EXEC_MODE_FLAG,
                 MCP_INTERVIEW_RECRUITMENT_FLAG,
                 MCP_INTENT_PROMPT_FLAG,
-                MCP_NO_DATA_INSTALL_NOTICE_FLAG,
+                MCP_INBOX_FIRST_FLAG,
+                MCP_SELF_DRIVING_NUDGE_FLAG,
+                MCP_TIME_SERIES_CHARTS_FLAG,
+                ...GUIDANCE_RULE_FLAGS,
             ]),
         ]
 
-        const flagAnalyticsContext = await reqCtx.safelyGetAnalyticsContext(context)
+        const flagAnalyticsContext = await timed('analytics_context', () => reqCtx.safelyGetAnalyticsContext(context))
         const flagGroups = flagAnalyticsContext ? buildMCPAnalyticsGroups(flagAnalyticsContext) : undefined
 
-        const [{ flags: allFlags, payloads }, _apiKey, distinctId] = await Promise.all([
-            this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups),
-            context.stateManager.getApiKey(),
-            reqCtx.getDistinctId(),
-        ])
-        const [oauthClientName, oauthClientId] = await Promise.all([
-            reqCtx.tokenCache.get('clientName'),
-            reqCtx.tokenCache.get('oauthClientId'),
-        ])
+        const [{ flags: allFlags, payloads, reportExposure }, _apiKey, distinctId, aiConsentGiven, availableFeatures] =
+            await Promise.all([
+                timed('flags', () =>
+                    usesProjectSecretKey
+                        ? Promise.resolve<FlagEvaluation>({ flags: {}, payloads: {} })
+                        : this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups)
+                ),
+                timed('api_key', () => context.stateManager.getApiKey()),
+                timed('distinct_id', () => reqCtx.getDistinctId()),
+                timed('ai_consent', () => context.stateManager.getAiConsentGiven()),
+                timed('available_features', () => context.stateManager.getAvailableFeatures()),
+            ])
+        const oauthClientId = await reqCtx.tokenCache.get('oauthClientId')
         props.suppressAnalytics = _apiKey?.suppress_analytics === true
         const liveClient = getEffectiveMCPClientIdentity(requestContext, sessionContext)
         const source = resolveEventSource({
@@ -228,7 +333,10 @@ export class RequestStateResolver {
 
         // Dev/test-only overrides win over evaluated values (no-op in production).
         const overrides = resolveFeatureFlagOverrides(props.featureFlagOverrides)
-        const mergedFlags = { ...allFlags, ...overrides }
+        const mergedFlags: EvaluatedFlags = {
+            ...allFlags,
+            ...overrides,
+        }
         let recruitmentPayload = payloads[MCP_INTERVIEW_RECRUITMENT_FLAG]
         if (
             recruitmentPayload === undefined &&
@@ -274,36 +382,36 @@ export class RequestStateResolver {
 
         const clientProfile = new MCPClientProfile({
             clientName: clientContext.mcpClientName,
-            clientVersion: clientContext.mcpClientVersion,
             consumer: clientContext.mcpConsumer,
-            oauthClientName: oauthClientName || undefined,
             vendorClient: clientContext.mcpVendorClient,
             userAgent: props.clientUserAgent,
+            uiSupported: requestContext.mcpUiSupported ?? sessionContext?.mcpUiSupported,
         })
 
-        // `render-ui` is only meaningful for MCP Apps hosts (Claude web/desktop) that can
-        // mount its iframe. Single-exec CLI clients like Claude Code can't mount it, so the
-        // tool's advertisement and execution stay gated on the UI-host check.
-        const renderUiEnabled = clientProfile.isClaudeUiHost()
+        const renderUiEnabled = clientProfile.isRenderUiHost()
 
         const { mode: resolvedMode, useSingleExec } = resolveMode({
-            mode: requestContext.mode,
+            mode: requestContext.mode ?? (usesProjectSecretKey ? 'tools' : undefined),
             clientProfile,
+            cursorExecMode: mergedFlags[MCP_CURSOR_EXEC_MODE_FLAG] === true,
         })
         requestContext.mode = resolvedMode
         reqCtx.setMcpContexts(requestContext, sessionContext)
         props.mode = resolvedMode
+        // Wrappers gate writes on the `exec` name, so they never get `exec-write`.
+        const splitWrites =
+            useSingleExec && props.splitWrites === true && !readOnly && clientProfile.consumer === undefined
 
         const apiKeyScopes = _apiKey?.scopes ?? []
         const apiKeyScopedTeams = _apiKey?.scoped_teams ?? []
-        const aiConsentGiven = await context.stateManager.getAiConsentGiven()
-        const availableFeatures = await context.stateManager.getAvailableFeatures()
         const isCloud = isCloudApi()
 
         const excludeTools = [
             ...switchToolsToExclude({ organizationId }),
             ...tasksContextToolsToExclude(clientProfile, props.taskId),
             ...(apiKeyScopes.includes('internal_run:read') ? ['tasks-run-create', 'tasks-create-and-run'] : []),
+            // The API refuses to create an organization for a key scoped to specific organizations.
+            ...(_apiKey?.scoped_organizations?.length ? ['organization-create'] : []),
             ...(props.excludeTools ?? []),
         ]
 
@@ -325,16 +433,79 @@ export class RequestStateResolver {
 
         // Staff-only tools (OAuth-hidden scopes) need the extra explicit-scope +
         // is_staff gate on top of the catalog's plain scope filter.
-        const allTools = (
-            await filterStaffOnlyTools(
-                this.catalog.getFilteredTools({ ...filterOptions, scopes: apiKeyScopes }),
-                _apiKey ?? { scopes: [] },
-                () => context.stateManager.getUser()
+        const filteredTools = (
+            await timed('tool_filter', () =>
+                filterStaffOnlyTools(
+                    this.catalog.getFilteredTools({ ...filterOptions, scopes: apiKeyScopes }),
+                    _apiKey ?? { scopes: [] },
+                    () => context.stateManager.getUser()
+                )
             )
         ).filter(isHeld)
+        const caller = {
+            apiKeyScopes,
+            distinctId,
+            isImpersonated: _apiKey?.is_impersonated === true,
+            suppressAnalytics: props.suppressAnalytics,
+            aiConsentGiven: aiConsentGiven ?? undefined,
+            oauthClientId: oauthClientId || undefined,
+            clientProfile,
+            requestContext,
+            sandboxTaskId: _apiKey?.sandbox_task_id,
+            isTaskBound: Boolean(props.taskId || props.taskOriginProduct),
+        } satisfies SelfDrivingGuidanceCaller
+        const inboxNudge = {
+            flag: toolFeatureFlags[MCP_SELF_DRIVING_NUDGE_FLAG],
+            tools: filteredTools,
+            claudeChatHost: clientProfile.isClaudeChatHost(),
+            surface: () => ({
+                mcpConsumer: clientProfile.consumer,
+                clientUserAgent: requestContext.clientUserAgent,
+                apiKeyScopes,
+                oauthClientId: oauthClientId || undefined,
+                taskOriginProduct: props.taskOriginProduct,
+            }),
+        }
+        const inboxNudgeEligible = isInboxNudgeEligible(inboxNudge)
+        // OpenAI caches the exec schema, which carries the inbox line, across accounts of its PostHog app, so a
+        // person's own count must not reach it. The client id has its own cache entry, so an OAuth token whose
+        // client id is gone counts as that app.
+        const mayBeOpenAiApp =
+            classifyAuthMethod(props.apiToken) === 'oauth' && (!oauthClientId || isChatGptAppConnection(oauthClientId))
+        // Every surface that shows a tool description reads it from `allTools`, so the note reaches tools mode and exec `info` and `search` alike.
+        const [allTools, businessKnowledgeContent, metricCatalog, inboxWaitingCount] = await Promise.all([
+            withSelfDrivingStatusNotes(this.redis, context, toolFeatureFlags, filteredTools, caller),
+            filteredTools.some(({ name }) => BUSINESS_KNOWLEDGE_SEARCH_TOOLS.has(name))
+                ? timed('business_knowledge', () => this.resolveBusinessKnowledgeContent(context))
+                : undefined,
+            filteredTools.some(({ name }) => name === METRIC_LIST_TOOL)
+                ? timed('metric_catalog', () => this.resolveMetricCatalog(context))
+                : undefined,
+            inboxNudgeEligible && !mayBeOpenAiApp
+                ? timed('inbox_waiting_count', () => this.resolveInboxWaitingCount(context))
+                : undefined,
+        ])
+        // Both arms of an experiment report where the line could show, so they cover the same people. An inbox known to
+        // hold no reports shows no line, so it reports nothing.
+        if (
+            inboxNudgeEligible &&
+            typeof inboxNudge.flag === 'string' &&
+            inboxWaitingCount !== 0 &&
+            !(_apiKey?.is_impersonated || props.suppressAnalytics)
+        ) {
+            reportExposure?.(MCP_SELF_DRIVING_NUDGE_FLAG)
+        }
         // Scope-gated hints are only consumed by the exec `search` command, which
         // only exists in single-exec mode — skip the extra scan otherwise.
         const scopeGatedTools = useSingleExec ? getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld) : []
+        // A call to a gated tool reports the missing scope before the tool runs. Tools mode builds
+        // the list only on the first miss instead of scanning the catalog on every request.
+        let toolsModeScopeGatedTools: ScopeGatedTool[] | undefined
+        const findScopeGatedTool = (name: string): ScopeGatedTool | undefined =>
+            (useSingleExec
+                ? scopeGatedTools
+                : (toolsModeScopeGatedTools ??= getScopeGatedTools(apiKeyScopes, filterOptions).filter(isHeld))
+            ).find((tool) => tool.name === name)
         // Only exec redirects a call to a gated tool; tools mode just omits it.
         const flagGatedTools = useSingleExec ? getFlagGatedTools(filterOptions).filter(isHeld) : []
 
@@ -342,33 +513,38 @@ export class RequestStateResolver {
             reqCtx,
             context,
             useSingleExec,
+            splitWrites,
             viaMcpStore: props.viaMcpStore,
             toolFeatureFlags,
+            guidanceFlagPayloads: Object.fromEntries(
+                GUIDANCE_RULE_FLAGS.filter((flag) => flag in payloads).map((flag) => [flag, payloads[flag]])
+            ),
+            reportFlagExposure: _apiKey?.is_impersonated || props.suppressAnalytics ? undefined : reportExposure,
             interviewRecruitmentConfig,
             intentPrompt,
             interviewRecruitmentUnavailableReason,
-            apiKeyScopes,
-            isImpersonated: _apiKey?.is_impersonated === true,
-            suppressAnalytics: props.suppressAnalytics,
-            projectHasData: flagAnalyticsContext?.projectHasData,
+            ...caller,
             analyticsContext: flagAnalyticsContext,
-            oauthClientId: oauthClientId || undefined,
-            clientProfile,
-            requestContext,
+            businessKnowledgeContent,
+            metricCatalog,
+            inboxWaitingCount,
+            suppliedHandleHadNoSavedSelection: pinned?.hasSavedSelection === false,
             sessionContext,
             allTools,
             scopeGatedTools,
+            findScopeGatedTool,
             flagGatedTools,
             gatewayToolFilter: { tools, features, excludeTools },
             heldTools,
-            sandboxTaskId: _apiKey?.sandbox_task_id,
+            supportsStepUp: _apiKey?.supports_step_up === true,
+            taskOriginProduct: props.taskOriginProduct,
             gatewayToolsEnabled:
                 useSingleExec &&
                 !readOnly &&
                 mergedFlags[MCP_GATEWAY_FLAG] === true &&
                 !mountsGatewayServersDirectly(props.taskOriginProduct),
-            distinctId,
             renderUiEnabled,
+            stepSeconds,
         }
     }
 
@@ -380,7 +556,7 @@ export class RequestStateResolver {
     private async resolvePinnedContext(
         reqCtx: RequestContext,
         pin: { organizationId?: string | undefined; projectId?: string | undefined }
-    ): Promise<PinnedActiveContext | undefined> {
+    ): Promise<(PinnedActiveContext & { hasSavedSelection?: boolean }) | undefined> {
         const { organizationId, projectId } = pin
         const hasPin = Boolean(organizationId || projectId)
 
@@ -429,6 +605,7 @@ export class RequestStateResolver {
             return {
                 pin: { organizationId: appliedPinOrg, projectId: appliedPinProject },
                 sessionScoped: true,
+                hasSavedSelection: hasSessionState,
                 orgId:
                     activeOrg !== undefined
                         ? (activeOrg ?? undefined)
@@ -462,8 +639,36 @@ export class RequestStateResolver {
         return {
             pin,
             sessionScoped: true,
+            hasSavedSelection: hasSessionState,
             orgId: overrideOrg !== undefined ? (overrideOrg ?? undefined) : organizationId,
             projectId: overrideProject !== undefined ? (overrideProject ?? undefined) : projectId,
+        }
+    }
+
+    private async resolveBusinessKnowledgeContent(context: Context): Promise<BusinessKnowledgeContent | undefined> {
+        try {
+            const projectId = await context.stateManager.getProjectId()
+            return await context.stateManager.getOrFetchBusinessKnowledgeContent(projectId)
+        } catch {
+            return undefined
+        }
+    }
+
+    private async resolveMetricCatalog(context: Context): Promise<MetricCatalogContent | undefined> {
+        try {
+            const projectId = await context.stateManager.getProjectId()
+            return await context.stateManager.getOrFetchMetricCatalog(projectId)
+        } catch {
+            return undefined
+        }
+    }
+
+    private async resolveInboxWaitingCount(context: Context): Promise<number | undefined> {
+        try {
+            const projectId = await context.stateManager.getProjectId()
+            return await context.stateManager.getOrFetchInboxForYouCount(projectId)
+        } catch {
+            return undefined
         }
     }
 
@@ -483,13 +688,18 @@ export class RequestStateResolver {
             return { flags: {}, payloads: {} }
         }
         // Enable product surfaces locally because the analytics flag client is disabled there.
-        // Recruitment and intent experiments stay off so ordinary development keeps the default behavior.
+        // Recruitment, intent, guidance, Inbox-first, Inbox nudge and chart experiments stay off so ordinary development keeps the default behavior.
         if (isLocalApi()) {
             return {
                 flags: Object.fromEntries(
                     flagKeys.map((key) => [
                         key,
-                        key !== MCP_INTERVIEW_RECRUITMENT_FLAG && key !== MCP_INTENT_PROMPT_FLAG,
+                        key !== MCP_INTERVIEW_RECRUITMENT_FLAG &&
+                            key !== MCP_INTENT_PROMPT_FLAG &&
+                            key !== MCP_INBOX_FIRST_FLAG &&
+                            key !== MCP_SELF_DRIVING_NUDGE_FLAG &&
+                            key !== MCP_TIME_SERIES_CHARTS_FLAG &&
+                            !GUIDANCE_RULE_FLAGS.includes(key),
                     ])
                 ),
                 payloads: {},

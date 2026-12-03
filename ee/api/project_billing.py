@@ -21,14 +21,13 @@ from rest_framework.response import Response
 
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.models import Team
-from posthog.permissions import PostHogFeatureFlagPermission
 from posthog.rate_limit import BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle
 
 from ee.api.billing import BillingExportThrottle, BillingQueryTimeout, BillingUsageRequestSerializer
 from ee.api.organization_billing import (
-    BETA_NOTICE,
     BillingPeriodSerializer,
     BillingReadViewSet,
+    PaginatedBillingSpendTimeSeriesListSerializer,
     PaginatedBillingTimeSeriesPointListSerializer,
     _billing_period,
 )
@@ -96,7 +95,7 @@ class ProjectBillingViewSet(BillingReadViewSet):
     psak_allowed_actions = PROJECT_BILLING_READ_ACTIONS
     scope_object_read_actions = PROJECT_BILLING_READ_ACTIONS
     # The routing mixin adds the project membership check for project routes.
-    permission_classes = [permissions.IsAuthenticated, PostHogFeatureFlagPermission]
+    permission_classes = [permissions.IsAuthenticated]
 
     def _project_team_ids(self) -> list[int]:
         """Every team in the project. Billing reports usage per team, and a project's environments are
@@ -110,7 +109,6 @@ class ProjectBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_project_usage_retrieve",
         summary="Get a project's usage so far this billing period",
-        description=BETA_NOTICE,
         responses={200: OpenApiResponse(response=ProjectUsageSummarySerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="usage")
@@ -151,7 +149,6 @@ class ProjectBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_project_usage_timeseries_retrieve",
         summary="A project's usage over time",
-        description=BETA_NOTICE,
         parameters=[ProjectTimeseriesRequestSerializer],
         responses={200: OpenApiResponse(response=PaginatedBillingTimeSeriesPointListSerializer)},
     )
@@ -164,9 +161,8 @@ class ProjectBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_project_spend_timeseries_retrieve",
         summary="A project's share of spend over time",
-        description=BETA_NOTICE,
         parameters=[ProjectTimeseriesRequestSerializer],
-        responses={200: OpenApiResponse(response=PaginatedBillingTimeSeriesPointListSerializer)},
+        responses={200: OpenApiResponse(response=PaginatedBillingSpendTimeSeriesListSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="spend/timeseries")
     def spend_timeseries(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -177,7 +173,6 @@ class ProjectBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_project_usage_export_download",
         summary="Export a project's usage as CSV",
-        description=BETA_NOTICE,
         parameters=[ProjectTimeseriesRequestSerializer],
         responses={(200, "text/csv"): OpenApiResponse(response=bytes)},
     )
@@ -190,7 +185,6 @@ class ProjectBillingViewSet(BillingReadViewSet):
     @extend_schema(
         operation_id="billing_project_spend_export_download",
         summary="Export a project's share of spend as CSV",
-        description=BETA_NOTICE,
         parameters=[ProjectTimeseriesRequestSerializer],
         responses={(200, "text/csv"): OpenApiResponse(response=bytes)},
     )

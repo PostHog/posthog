@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    connect,
+    isBreakpoint,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { combineUrl, router } from 'kea-router'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -20,11 +33,11 @@ import {
     OBSERVATION_RETURN_PATH_PARAM,
     POSTHOG_AI_ORIGIN,
     RECORDING_ORIGIN,
-    WATCH_FEED_ORIGIN,
+    HIGHLIGHT_FEED_ORIGIN,
     isObservationOrigin,
     safeReturnPath,
     scannerBreadcrumb,
-    watchFeedBreadcrumb,
+    highlightFeedBreadcrumb,
 } from '../utils/breadcrumbs'
 import { hasScannerPage, scannerLabel } from '../utils/observation'
 import { parseNumericParam } from '../utils/urlParams'
@@ -115,8 +128,8 @@ function recordingBreadcrumb(observation: ReplayObservationApi, returnPath: stri
 function parentBreadcrumbFor(observation: ReplayObservationApi, searchParams: Record<string, unknown>): Breadcrumb {
     const origin = searchParams[OBSERVATION_ORIGIN_PARAM]
     const returnPath = safeReturnPath(searchParams[OBSERVATION_RETURN_PATH_PARAM])
-    if (origin === WATCH_FEED_ORIGIN) {
-        return watchFeedBreadcrumb()
+    if (origin === HIGHLIGHT_FEED_ORIGIN) {
+        return highlightFeedBreadcrumb()
     }
     if (origin === RECORDING_ORIGIN) {
         return recordingBreadcrumb(observation, returnPath)
@@ -142,7 +155,7 @@ export function observationParentBreadcrumb(
 }
 
 /** Canonical link to an observation's detail page, carrying list filters so prev/next honors them. */
-export function observationDetailUrl(id: string, filterParams: Record<string, string | number>): string {
+export function observationDetailUrl(id: string, filterParams: Record<string, string | number | boolean>): string {
     return combineUrl(urls.replayVisionObservation(id), filterParams).url
 }
 
@@ -349,13 +362,18 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             const inFlight = values.observation?.status === 'pending' || values.observation?.status === 'running'
             scheduleObservationPoll(cache.disposables, inFlight, actions.loadObservation)
         }
-        const setParentBreadcrumb = (observation: ReplayObservationApi): void => {
-            replayObservationSceneLogic().actions.setParentBreadcrumb(
-                parentBreadcrumbFor(observation, router.values.searchParams)
-            )
+        const syncScene = (observation: ReplayObservationApi): void => {
+            const sceneLogic = replayObservationSceneLogic()
+            // A late response for an observation the user has left must not change the one on screen.
+            if (sceneLogic.values.observationId && sceneLogic.values.observationId !== props.id) {
+                return
+            }
+            const sceneActions = sceneLogic.actions
+            sceneActions.setParentBreadcrumb(parentBreadcrumbFor(observation, router.values.searchParams))
+            sceneActions.setObservationStatus(observation.status)
         }
         return {
-            loadObservation: async () => {
+            loadObservation: async (_, breakpoint) => {
                 const teamId = teamLogic.values.currentTeamId
                 if (!teamId) {
                     actions.loadObservationFailure() // Clear the loading flag; a bare return spins forever.
@@ -368,9 +386,15 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                         props.id,
                         values.pageNeighbors ? undefined : values.neighborParams
                     )
+                    // The poll and the stream both reload, so a slow in-flight response must not land over a settled one.
+                    breakpoint()
                     actions.loadObservationSuccess(response)
-                    setParentBreadcrumb(response)
+                    syncScene(response)
                 } catch (error: any) {
+                    if (isBreakpoint(error)) {
+                        throw error
+                    }
+                    breakpoint()
                     // Only toast the initial load — background poll retries would otherwise spam one toast per tick.
                     if (!values.loadedObservation) {
                         lemonToast.error(`Failed to load observation${error.detail ? `: ${error.detail}` : ''}`)
@@ -388,7 +412,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             },
             loadObservationFailure: reschedulePoll,
 
-            seedObservation: ({ observation }) => setParentBreadcrumb(observation),
+            seedObservation: ({ observation }) => syncScene(observation),
 
             markViewed: async () => {
                 const teamId = teamLogic.values.currentTeamId

@@ -280,7 +280,7 @@ It never replaces the required live query.
 - **Never author a snapshot-only or queryless row.** Those shapes are legacy or malformed, and the server always redacts them.
 - **Leave `comparison` unset.** The server does not yet keep an adjacent comparison window live, so an authored comparison is stored and never shown.
 
-A refresh replaces `value`, `value_at`, and `series`, and clears `comparison`.
+A refresh replaces `value`, `value_at`, and `series`, records each bucket's label in `series_buckets`, and clears `comparison`.
 It runs only when a client posts to the report's `refresh_metrics` endpoint; reading a report does not refresh anything on its own.
 Listing reports never executes a metric query: a row carries the metric metadata and any readable cached snapshot, but no query definition.
 
@@ -411,7 +411,7 @@ Cap is **20 charts per report** (and a combined query-size budget), which is far
 ### Suggesting follow-up prompts
 
 `suggested_prompts` are prompts the inbox offers above the report's `Ask AI` box: follow-up questions, and next-step actions the reader can send as a request.
-Clicking one fills the box with it; nothing is sent on the click, so the reader can send it as written or edit it first.
+Clicking one sends it at once to an agent run that gets the report as context. The reader cannot edit it first, so write each prompt as the exact request to send.
 You did the research and know which threads you left open and what should happen next, so this hands the reader that knowledge instead of leaving them to invent a prompt from an empty box.
 
 Optional, and worth it only when you can name a prompt worth an agent run.
@@ -440,7 +440,7 @@ Cap is **3 prompts per report**, each **≤200 characters**, and duplicates are 
 
 When a report would have had better evidence from a product the project does not use, record a `source_suggestion` artefact on it.
 After `emit_report` or `edit_report` returns the report id, call `inbox-report-artefacts-create` with `artefact_type: "source_suggestion"` and `content: {"product": ..., "reason": ...}`.
-The tool needs the `task:write` scope. If the session does not have it, continue without the suggestion.
+The tool needs the `inbox:write` scope. If the session does not have it, continue without the suggestion.
 `product` is one of `logs`, `session_replay`, `error_tracking`, or `llm_analytics`.
 The inbox shows the suggestion under the report's evidence with a link to that product, and hides it once the project uses the product.
 
@@ -456,19 +456,20 @@ It's opt-in per report via three more `emit_report` fields; supply them only whe
 
 | Field                  | Type        | Notes                                                                                                                                                                       |
 | ---------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repository`           | string      | `"owner/repo"` targets that repo; **omitting it** falls back to free-form selection; the `NO_REPO` sentinel opts out. See _Choosing a repository_ below.                    |
+| `repository`           | string      | `"owner/repo"` targets that repo; **omitting it** records no repository for autostart; the `NO_REPO` sentinel opts out. See _Choosing a repository_ below.                  |
 | `priority`             | `P0`-`P4`   | Required for a PR. Pair with `priority_explanation`.                                                                                                                        |
 | `priority_explanation` | string      | Required when `priority` is set.                                                                                                                                            |
 | `suggested_reviewers`  | list of obj | Reviewers to consider, each `{github_login?, user_uuid?}` (at least one per entry; see the section below). A PR opens only if at least one clears their autonomy threshold. |
 
-**Choosing a repository.** Prefer `owner/repo` whenever you can say where a fix would land, including on a `requires_human_input` report — a repository does not open a PR by itself, it is what lets a person open one from the inbox later.
-Omit the field when your team has several repositories and you can't tell which one, so selection can find it; that is the slow path on a many-repo team, since it spawns a selection sandbox.
+**Choosing a repository.** The repository is your decision, like the reviewers and the priority. Nothing selects one for you.
+Before you emit a report, decide where a fix would land and pass it as `owner/repo`, also on a `requires_human_input` report — a repository does not open a PR by itself, it is what lets autostart or a person open one.
+Use the evidence you already hold: the `gh` CLI when the run has it (`gh api /installation/repositories` lists the repositories you can reach), a pinned checkout, and the `repository` on comparable reports.
+A report that must open a draft PR on its own must name a repository.
+Omit the field when you cannot tell. The report still surfaces, and a person picks the repository when they open a PR.
 Keep `NO_REPO` for the rare report where nothing under version control could change, such as a staffing finding or a data question with no artifact.
 A skill body, a config file, and a doc all live in a repository, so "not code" is not the test.
 
-Full repo selection only runs when you signal PR intent — an explicit `repository`, or both `priority` and `suggested_reviewers`.
-A report that supplies none of these just surfaces in the inbox: no repo sandbox, and no PR.
-It still gets a repo target when its own text links exactly one repository the team has connected on GitHub, so someone reading it can click Create PR.
+A report with no `repository` gets a repo target only when its own text links exactly one repository the team has connected on GitHub, so someone reading it can click Create PR.
 That inferred target is for a person to act on — it never opens a PR by itself, and rewriting the report's title or summary to link a different connected repository moves it.
 Adding a qualifying reviewer later is a person asking for the PR, so the report can open a draft one from then on.
 Autostart itself still no-ops unless the report is `immediately_actionable`, has a repo + priority, and a reviewer qualifies — so these fields are safe to omit for an informational report.
@@ -498,7 +499,7 @@ Otherwise resolve a `github_login`, cheapest source first:
 2. **Inbox precedent.** `inbox-reports-list` for a similar/related report on the same surface (same `source_product`, plus a free-text `search` for the area), then `inbox-reports-retrieve` / `inbox-report-artefacts-list` to see who comparable reports were routed to.
    Reuse that reviewer for the same area — the safest general recipe, available to every scout.
 3. **CODEOWNERS / git** (only if the scout has a repo checkout).
-   `.github/CODEOWNERS` for the owning path, or the last `git log` author for the file.
+   Check `.github/CODEOWNERS` for the owning path. Use `git blame` on the affected lines or `git log -S'<symbol-or-literal>' -- <file>` to find who introduced the behavior, then inspect substantive changes to the file when no exact author remains active.
    Neither hands you a reviewer directly: CODEOWNERS entries are often **team** slugs (`@your-org/team-name`) and `git log` gives a name + email. A reviewer is always an individual, so resolve either to people with `scout-members-list` before you write it.
 4. **`scout-members-list`** — the in-run roster lookup, for the cold-start case where the cheaper paths above don't resolve an owner, and the way a team slug becomes reviewers.
    It returns this project's members, each with `user_uuid`, email, name, a resolved `github_login`, and the `teams` they're on. Pass `search=` to narrow by name or email. Match the owner and route with `user_uuid`.
@@ -506,8 +507,8 @@ Otherwise resolve a `github_login`, cheapest source first:
 
 **Resolving a team slug to reviewers.** Call `scout-members-list` with `team=<slug>` (bare slug, no `@your-org/` prefix, case-insensitive). It returns the members of that team with its maintainers first, so:
 
-- Take the **first 1 to 3** rows and route them. Three is the cap `suggested_reviewers` enforces anyway, and past the maintainers the order carries no ownership signal, so a longer list dilutes rather than widens.
-- Prefer **one** reviewer when a maintainer is clearly the owner of the area. Add the next one or two only when the work spans the team.
+- Check the rows against the affected behavior. Roster order and maintainer status alone do not establish ownership.
+- Route up to **three** supported reviewers when the work spans several responsibilities. If no exact owner is known, route only the team member with the strongest relevant activity as a best match; use maintainer status only as a tie-breaker.
 - Route each with `user_uuid`, the same as any other reviewer.
 
 Two things the roster can't tell you, which change what you should do rather than what you should report:
@@ -515,7 +516,8 @@ Two things the roster can't tell you, which change what you should do rather tha
 - **A slug with no rows means "not synced here", not "no such team".** The GitHub `teams` and `team_members` schemas are off by default and need the organization Members permission, so coverage is partial on most projects. The tool returns an error saying which case it hit. Fall back to matching the owner by name or email, and don't write a report claiming the team doesn't exist.
 - **The roster is a snapshot, so it can lag the live team.** Someone who joined or left since the last sync is wrong here. Treat a surprising result as stale data, and cross-check against a recent author or an inbox precedent before routing on it alone.
 
-**If you can't confidently identify a reviewer, leave `suggested_reviewers` empty** — the report still surfaces for a human to grab.
+**For a code report, use one best match when exact ownership is unknown.** Prefer a project member who authored a substantive change to the affected file. If none qualifies, use one member of the team that owns the path or product. Start the reason with `Best match:` and name the signal. Leave `suggested_reviewers` empty only when no relevant signal exists or human corrections exclude every candidate.
+For a report without code evidence, route to the most plausible owner from the affected entity, the skill body, or a human correction.
 **Never guess a handle**: a wrong login mis-assigns the report (or silently fails to assign), which is worse than leaving it open.
 And remember `edit_report` can set reviewers on a report later — so a report that surfaced routed to no one isn't stuck; once you resolve an owner, edit it in (which also re-runs autostart).
 

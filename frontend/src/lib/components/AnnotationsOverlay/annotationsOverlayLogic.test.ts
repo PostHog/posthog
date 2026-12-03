@@ -29,6 +29,7 @@ const BASE_MOCK_ANNOTATION: Pick<
 > = {
     creation_type: 'USR',
     created_by: {
+        type: 'human',
         id: 5,
         uuid: '0182cb27-8dfc-0000-1f45-c16dc0de95ea',
         distinct_id: 'XoBG3ygtKV8635pAFkEWHKboT6me1MTVaJETde7dm8V',
@@ -895,6 +896,12 @@ describe('annotationsOverlayLogic', () => {
                 interval: 'week',
                 dates: ['2022-08-08', '2022-08-15', '2022-08-22', '2022-08-29', '2022-09-05', '2022-09-12'],
                 expected: { '2022-08-10 00:00:00+0000': 2 / 7, '2022-09-10 00:00:00+0000': 4 + 5 / 7 },
+            },
+            {
+                // Regression: SQL charts default to a day interval but can have sparser points.
+                interval: 'day',
+                dates: ['2022-08-01', '2022-08-08', '2022-08-15'],
+                expected: { '2022-08-10 00:00:00+0000': 1 + 2 / 7, '2022-08-11 00:00:00+0000': 1 + 3 / 7 },
             },
         ])('$interval chart → fractional indices', async ({ interval, dates, expected }) => {
             useInsightMocks(interval)

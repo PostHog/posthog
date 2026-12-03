@@ -4,6 +4,9 @@ from django.utils import timezone
 
 from rest_framework import serializers
 
+from products.wizard.backend.facade.config import WIZARD_APP_PATH_MAX_LENGTH
+from products.wizard.backend.presentation.discovery import WizardAppDiscoverySerializer
+
 MAX_TOOLS_PER_SCAN = 300
 MAX_SIGNALS_PER_TOOL = 50
 # The wizard stamps `scanned_at` with the client clock. A day of slack covers clock skew, and anything
@@ -39,6 +42,13 @@ class WizardScanToolSerializer(serializers.Serializer):
         max_length=MAX_SIGNALS_PER_TOOL,
         help_text="The signals that matched this tool.",
     )
+    app = serializers.CharField(
+        max_length=WIZARD_APP_PATH_MAX_LENGTH,
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="Path of the app that uses the tool, from the workspace root. `.` is that root.",
+    )
 
 
 class RecordWizardScanRequestSerializer(serializers.Serializer):
@@ -63,6 +73,12 @@ class RecordWizardScanRequestSerializer(serializers.Serializer):
         default=True,
         help_text="False when the scan could not read the whole workspace. Tools it did not find are then kept.",
     )
+    discovery = WizardAppDiscoverySerializer(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="The apps the scan found, their traits, and the app the run works in.",
+    )
 
     def validate_scanned_at(self, value: datetime) -> datetime:
         if value > timezone.now() + MAX_SCANNED_AT_SKEW:
@@ -75,3 +91,19 @@ class WizardScanResultSerializer(serializers.Serializer):
     created = serializers.BooleanField(
         help_text="False when this session had already reported its scan, so nothing changed."
     )
+
+
+class ListDetectedWarehouseSourcesQuerySerializer(serializers.Serializer):
+    seen_since = serializers.DateTimeField(
+        required=False,
+        help_text="Only return sources a scan found at or after this time, such as the start of a wizard run.",
+    )
+
+
+class WizardDetectedWarehouseSourceSerializer(serializers.Serializer):
+    kind = serializers.CharField(help_text="The tool's kind in the wizard tool catalog, such as `Stripe`.")
+    warehouse_source_type = serializers.CharField(
+        help_text="The data warehouse source type that imports this tool's data, such as `Stripe` or `Postgres`."
+    )
+    first_seen_at = serializers.DateTimeField(help_text="When a wizard scan first found the tool.")
+    last_seen_at = serializers.DateTimeField(help_text="When a wizard scan last found the tool.")

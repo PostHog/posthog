@@ -1,0 +1,30 @@
+import { useValues } from 'kea'
+
+import { ElementInfoWindow } from '~/toolbar/floating/components/elements/ElementInfoWindow'
+import { ElementOverlays } from '~/toolbar/shared/elements/ElementOverlays'
+
+import { toolbarLogic } from '../../../shared/bar/toolbarLogic'
+
+export function Elements(): JSX.Element {
+    const { visibleMenu, theme } = useValues(toolbarLogic)
+
+    // KLUDGE: if we put theme directly on the div then
+    // linting and typescript complain about it not being
+    // a valid attribute. So we put it in a variable and
+    // spread it in. 🤷‍
+    const themeProps = { theme }
+
+    return (
+        <>
+            <div
+                id="posthog-infowindow-container"
+                className="w-full h-full absolute top-0 left-0 pointer-events-none z-[2147483021]"
+                {...themeProps}
+            >
+                <ElementInfoWindow />
+            </div>
+
+            <ElementOverlays showHeatmapCanvas={visibleMenu === 'heatmap'} />
+        </>
+    )
+}

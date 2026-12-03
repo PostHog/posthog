@@ -1,9 +1,11 @@
 import type { ReplayObservationApi } from '../generated/api.schemas'
+import { parseCitedSegments } from './citations'
 import {
     VERDICT_LABEL,
     isFlaggedObservation,
     isSummaryObservation,
     readModelOutput,
+    readReasoning,
     readScore,
     readTags,
     readVerdict,
@@ -68,35 +70,21 @@ export function timelineGapPx(deltaMs: number): number {
     return Math.min(TIMELINE_GAP_MAX_PX, Math.max(0, (deltaMs / 1000) * TIMELINE_GAP_PX_PER_SECOND))
 }
 
-function readNumber(value: unknown): number | null {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function readChapters(summary: ReplayObservationApi): TimelineChapter[] {
-    const raw = readModelOutput(summary)?.chapters
-    if (!Array.isArray(raw)) {
-        return []
-    }
+export function readChapters(summary: ReplayObservationApi): TimelineChapter[] {
     const framePositions = new Set(
         (summary.media ?? []).filter((entry) => entry.kind === 'chapter').map((entry) => entry.position)
     )
     const chapters: TimelineChapter[] = []
-    raw.forEach((entry: unknown, position) => {
-        if (!entry || typeof entry !== 'object') {
-            return
-        }
-        const chapter = entry as Record<string, unknown>
-        const startMs = readNumber(chapter.start_ms)
-        const endMs = readNumber(chapter.end_ms)
+    ;(readModelOutput(summary)?.chapters ?? []).forEach((chapter, position) => {
         // Summaries written before inactive periods existed list idle as chapters; the gaps carry it now.
-        if (chapter.kind === 'idle' || startMs === null || endMs === null || endMs <= startMs) {
+        if (chapter.kind === 'idle' || chapter.end_ms <= chapter.start_ms) {
             return
         }
         chapters.push({
             position,
-            startMs,
-            endMs,
-            title: typeof chapter.title === 'string' ? chapter.title : '',
+            startMs: chapter.start_ms,
+            endMs: chapter.end_ms,
+            title: chapter.title,
             hasFrame: framePositions.has(position),
             inactiveMs: 0,
         })
@@ -106,20 +94,13 @@ function readChapters(summary: ReplayObservationApi): TimelineChapter[] {
 
 function readInactive(summary: ReplayObservationApi): TimelineInactive[] {
     const output = readModelOutput(summary)
-    const periods = output?.inactive_periods
-    const chapters = output?.chapters
-    // Summaries written before inactive periods existed list idle as chapters instead.
-    const raw: unknown[] = Array.isArray(periods)
-        ? periods
-        : Array.isArray(chapters)
-          ? chapters.filter((c: unknown) => (c as Record<string, unknown> | null)?.kind === 'idle')
-          : []
-    return raw
-        .map((entry: unknown) => {
-            const period = (entry ?? {}) as Record<string, unknown>
-            return { startMs: readNumber(period.start_ms), endMs: readNumber(period.end_ms) }
-        })
-        .filter((p): p is TimelineInactive => p.startMs !== null && p.endMs !== null && p.endMs > p.startMs)
+    // Summaries written before inactive periods existed list idle as chapters, and the API fills the missing list with an empty one.
+    const periods = output?.inactive_periods?.length
+        ? output.inactive_periods
+        : (output?.chapters ?? []).filter((c) => c.kind === 'idle')
+    return periods
+        .map((period) => ({ startMs: period.start_ms, endMs: period.end_ms }))
+        .filter((p) => p.endMs > p.startMs)
         .sort((a, b) => a.startMs - b.startMs)
 }
 
@@ -137,7 +118,7 @@ function markerResult(observation: ReplayObservationApi): string | null {
 }
 
 function readMarker(observation: ReplayObservationApi): TimelineMarker | null {
-    const timestampMs = readNumber(readModelOutput(observation)?.key_moment_ms)
+    const timestampMs = readModelOutput(observation)?.key_moment_ms ?? null
     if (observation.status !== 'succeeded' || timestampMs === null) {
         return null
     }
@@ -196,6 +177,13 @@ export function recordingTimeline(observations: ReplayObservationApi[]): Recordi
     return { summary, summaryState, chapters, inactive, markers }
 }
 
+export function timelineEndMs(timeline: RecordingTimeline, durationMs: number | null): number | null {
+    if (durationMs === null || durationMs <= 0) {
+        return null
+    }
+    return Math.max(durationMs, ...timeline.chapters.map((c) => c.endMs))
+}
+
 /** The rows the sidebar lists, in time order: the session's ends, chapters and idle gaps. Empty without chapters. */
 export function timelineRows(timeline: RecordingTimeline, durationMs: number | null = null): TimelineRow[] {
     if (timeline.chapters.length === 0) {
@@ -209,9 +197,8 @@ export function timelineRows(timeline: RecordingTimeline, durationMs: number | n
     for (const gap of timeline.inactive) {
         rows.push({ atMs: gap.startMs, order: 1, row: { kind: 'inactive', startMs: gap.startMs, endMs: gap.endMs } })
     }
-    if (durationMs !== null && durationMs > 0) {
-        // The player's length can come up short of what the scan saw, and the end must still close the rail.
-        const endMs = Math.max(durationMs, ...timeline.chapters.map((c) => c.endMs))
+    const endMs = timelineEndMs(timeline, durationMs)
+    if (endMs !== null) {
         rows.push({ atMs: endMs, order: 3, row: { kind: 'boundary', edge: 'end', atMs: endMs } })
     }
     return rows.sort((a, b) => a.atMs - b.atMs || a.order - b.order).map(({ row }) => row)
@@ -240,8 +227,24 @@ export function currentRowIndex(rows: TimelineRow[], playerTimeMs: number): numb
     return current
 }
 
+export function momentCount(timeline: RecordingTimeline): number {
+    return timeline.chapters.length + timeline.markers.length
+}
+
 /** The next chapter start after the player's position. */
 export function nextTimelineStopMs(timeline: RecordingTimeline, playerTimeMs: number): number | null {
     const later = timeline.chapters.map((c) => c.startMs).filter((ms) => ms > playerTimeMs)
     return later.length > 0 ? Math.min(...later) : null
+}
+
+export function citedMoments(observation: ReplayObservationApi): number[] {
+    if (observation.status !== 'succeeded') {
+        return []
+    }
+    const moments = isSummaryObservation(observation)
+        ? readChapters(observation).map((chapter) => chapter.startMs)
+        : parseCitedSegments(readReasoning(observation) ?? '', readModelOutput(observation)?.reasoning_segments)
+              .flatMap((segment) => (segment.kind === 'chip' ? [segment.timestamp_ms] : []))
+              .concat(readModelOutput(observation)?.key_moment_ms ?? [])
+    return [...new Set(moments.map((ms) => Math.max(0, Math.round(ms))))].sort((a, b) => a - b)
 }

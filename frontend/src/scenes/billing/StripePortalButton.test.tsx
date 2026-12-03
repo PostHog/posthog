@@ -5,19 +5,20 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
+import { billingLogic } from 'lib/logic/billing/billingLogic'
+
 import { billingJson } from '~/mocks/fixtures/_billing'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { BillingProvider, BillingType } from '~/types'
 
-import { billingLogic } from './billingLogic'
 import { StripePortalButton } from './StripePortalButton'
 
 const EXTERNAL_INVOICES_URL = 'https://vercel.com/example-team/~/integrations/posthog/icfg_example/invoices'
 
 describe('StripePortalButton', () => {
     const renderForBilling = async (billing: Partial<BillingType>): Promise<HTMLElement> => {
-        useMocks({ get: { '/api/billing': [200, { ...billingJson, ...billing }] } })
+        useMocks({ get: { '/api/organizations/:organization_id/billing/': [200, { ...billingJson, ...billing }] } })
         billingLogic.mount()
         await expectLogic(billingLogic, () => {
             billingLogic.actions.loadBilling()

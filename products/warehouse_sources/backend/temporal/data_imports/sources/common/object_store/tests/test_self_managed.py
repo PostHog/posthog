@@ -1,6 +1,7 @@
 import io
 import time
 import uuid
+import dataclasses
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,9 +19,6 @@ import structlog
 from fsspec.implementations.local import LocalFileSystem
 from parameterized import parameterized
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.amazon_s3.source import AmazonS3Source
-from products.warehouse_sources.backend.temporal.data_imports.sources.azure_blob.source import AzureBlobSource
-from products.warehouse_sources.backend.temporal.data_imports.sources.cloudflare_r2.source import CloudflareR2Source
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store import source_base
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.config import CsvOptions
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.csv_types import (
@@ -54,18 +52,16 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     glob_listing_prefix,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    SelfManagedCredential,
     SelfManagedLocation,
     UnmappableTableError,
     needs_preserved_column_names,
     parse_self_managed_url,
-    source_format_for,
-    table_definition_for,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.tests.fake_source import (
+    FakeObjectStorageConfig,
+    FakeObjectStorageSource,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
-from products.warehouse_sources.backend.temporal.data_imports.sources.google_cloud_storage.source import (
-    GoogleCloudStorageSource,
-)
 
 R2_ACCOUNT = "0123456789abcdef0123456789abcdef"
 LOGGER = structlog.get_logger()
@@ -160,6 +156,11 @@ class TestParseSelfManagedUrl:
                 SelfManagedLocation(service="r2", bucket="exports", key="orders/{1..3}.csv", account=R2_ACCOUNT),
             ),
             (
+                "r2_jurisdiction",
+                f"https://{R2_ACCOUNT}.eu.r2.cloudflarestorage.com/exports/a.csv",
+                SelfManagedLocation(service="r2", bucket="exports", key="a.csv", account=R2_ACCOUNT, jurisdiction="eu"),
+            ),
+            (
                 "upper_case_host",
                 "https://EXPORTS.S3.US-EAST-1.AMAZONAWS.COM/A.csv",
                 SelfManagedLocation(service="s3", bucket="exports", key="A.csv", region="us-east-1"),
@@ -189,7 +190,7 @@ class TestParseSelfManagedUrl:
             ("azure_data_lake_endpoint", "https://examplestore.dfs.core.windows.net/exports/a.csv"),
             ("azure_other_cloud", "https://examplestore.blob.core.chinacloudapi.cn/exports/a.csv"),
             ("azure_without_container", "https://examplestore.blob.core.windows.net/"),
-            ("r2_jurisdiction_endpoint", f"https://{R2_ACCOUNT}.eu.r2.cloudflarestorage.com/exports/a.csv"),
+            ("r2_unknown_jurisdiction", f"https://{R2_ACCOUNT}.apac.r2.cloudflarestorage.com/exports/a.csv"),
             ("r2_short_account", "https://abc.r2.cloudflarestorage.com/exports/a.csv"),
             ("gcs_browser_url", "https://storage.cloud.google.com/exports/a.csv"),
         ]
@@ -197,6 +198,20 @@ class TestParseSelfManagedUrl:
     def test_refuses_urls_it_cant_map_exactly(self, _name: str, url: str) -> None:
         with pytest.raises(UnmappableTableError):
             parse_self_managed_url(url)
+
+    @parameterized.expand(
+        [
+            # Migration markers already store keys of this form, so it must not change.
+            ("r2", f"https://{R2_ACCOUNT}.r2.cloudflarestorage.com/exports/a.csv", f"r2/{R2_ACCOUNT}/exports"),
+            (
+                "r2_jurisdiction",
+                f"https://{R2_ACCOUNT}.eu.r2.cloudflarestorage.com/exports/a.csv",
+                f"r2/{R2_ACCOUNT}.eu/exports",
+            ),
+        ]
+    )
+    def test_group_key(self, _name: str, url: str, expected: str) -> None:
+        assert parse_self_managed_url(url).group_key == expected
 
 
 class TestClickHouseGlob:
@@ -351,24 +366,27 @@ class TestClickHouseGlob:
                 assert [stored.path for stored in resolved.files] == ["exports/orders-1.csv", "exports/orders-2.csv"]
 
 
-class TestTableDefinition:
-    @parameterized.expand(
-        [
-            ("CSV", "csv_no_header"),
-            ("CSVWithNames", "csv"),
-            ("Parquet", "parquet"),
-            ("JSONEachRow", "jsonl"),
-            ("Delta", "delta"),
-            ("DeltaS3Wrapper", "delta"),
-        ]
+def glob_definition(pattern: str, columns: dict[str, Any], preserve_column_names: bool = False) -> TableDefinition:
+    return TableDefinition(
+        name="orders",
+        kind="files",
+        path=glob_listing_prefix(pattern),
+        scope="glob",
+        file_format="csv",
+        csv=CsvOptions(
+            has_header=True,
+            allow_double_quotes=True,
+            column_types=csv_column_types_from_columns(columns),
+            null_marker=True,
+            delimiter=",",
+        ),
+        pattern=pattern,
+        source_format="csv",
+        preserve_column_names=preserve_column_names,
     )
-    def test_format_mapping(self, table_format: str, expected: str) -> None:
-        assert source_format_for(table_format) == expected
 
-    def test_an_unknown_format_is_refused(self) -> None:
-        with pytest.raises(UnmappableTableError):
-            source_format_for("TabSeparated")
 
+class TestTableDefinition:
     @parameterized.expand(
         [
             ("all_snake_case", ["id", "created_at", "amount_usd"], False),
@@ -383,78 +401,9 @@ class TestTableDefinition:
     ) -> None:
         assert needs_preserved_column_names(columns) is expected
 
-    def test_csv_with_names_keeps_the_stored_types_and_quote_setting(self) -> None:
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/2024-*.csv")
-        columns = {
-            "id": {"clickhouse": "Nullable(Int64)", "hogql": "IntegerDatabaseField", "valid": True},
-            "Order Total": {"clickhouse": "Nullable(Float64)", "hogql": "FloatDatabaseField", "valid": True},
-            "note": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField", "valid": True},
-        }
-
-        definition = table_definition_for("orders", location, "CSVWithNames", columns, csv_allow_double_quotes=False)
-
-        assert definition.schema_metadata() == {
-            "kind": "files",
-            "scope": "glob",
-            "path": "orders",
-            "pattern": "orders/2024-*.csv",
-            "format": "csv",
-            "source_format": "csv",
-            "csv": {
-                "has_header": True,
-                "allow_double_quotes": False,
-                "column_types": {"id": "integer", "Order Total": "float"},
-                "null_marker": True,
-                "delimiter": ",",
-            },
-            "preserve_column_names": True,
-        }
-
-    @parameterized.expand(
-        [
-            ("csv_without_header", "CSV", "csv_no_header", False, True),
-            ("parquet_has_no_csv_types", "Parquet", "parquet", True, False),
-            ("jsonl_has_no_csv_types", "JSONEachRow", "jsonl", True, False),
-        ]
-    )
-    def test_csv_header_and_types_follow_the_format(
-        self, _name: str, table_format: str, file_format: str, has_header: bool, has_types: bool
-    ) -> None:
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/a.file")
-        columns = {"c1": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}}
-
-        definition = table_definition_for("orders", location, table_format, columns, None)
-
-        assert (definition.scope, definition.path, definition.file_format) == ("glob", "orders/a.file", file_format)
-        assert definition.csv.allow_double_quotes is True
-        assert definition.csv.has_header is (has_header if file_format.startswith("csv") else False)
-        assert bool(definition.csv.column_types) is has_types
-
-    @parameterized.expand([("Delta",), ("DeltaS3Wrapper",)])
-    def test_delta_reads_the_table_folder(self, table_format: str) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/tables/orders/")
-
-        definition = table_definition_for("orders", location, table_format, {"OrderId": "Int64"}, None)
-
-        assert (definition.kind, definition.path, definition.pattern) == ("delta", "tables/orders", None)
-        assert definition.preserve_column_names is True
-
-    @parameterized.expand(
-        [
-            ("delta_with_glob", "https://storage.googleapis.com/lake/tables/*", "Delta"),
-            ("files_url_is_a_folder", "https://storage.googleapis.com/lake/tables/", "Parquet"),
-            ("files_url_is_the_bucket", "https://storage.googleapis.com/lake", "CSVWithNames"),
-            ("unreadable_glob", "https://storage.googleapis.com/lake/part-[0-9].parquet", "Parquet"),
-        ]
-    )
-    def test_refuses_tables_it_cant_read_exactly(self, _name: str, url: str, table_format: str) -> None:
-        with pytest.raises(UnmappableTableError):
-            table_definition_for("orders", parse_self_managed_url(url), table_format, {}, None)
-
     def test_metadata_round_trip_keeps_the_glob_types_and_names(self) -> None:
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/{1..3}.csv")
-        definition = table_definition_for(
-            "orders", location, "CSVWithNames", {"OrderId": "Nullable(Int64)", "paid": "Bool"}, None
+        definition = glob_definition(
+            "orders/{1..3}.csv", {"OrderId": "Nullable(Int64)", "paid": "Bool"}, preserve_column_names=True
         )
 
         rebuilt = TableDefinition.from_schema_metadata("orders", definition.schema_metadata())
@@ -462,14 +411,13 @@ class TestTableDefinition:
         assert rebuilt == definition
 
     def test_metadata_round_trip_keeps_decimal_unsigned_and_time_zone_types(self) -> None:
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/*.csv")
         columns = {
             "total": "Nullable(Decimal(12, 3))",
             "big": "UInt64",
             "at": "DateTime64(3, 'Europe/London')",
             "utc": "DateTime('UTC')",
         }
-        definition = table_definition_for("orders", location, "CSVWithNames", columns, None)
+        definition = glob_definition("orders/*.csv", columns)
 
         metadata = definition.schema_metadata()
         rebuilt = TableDefinition.from_schema_metadata("orders", metadata)
@@ -481,80 +429,6 @@ class TestTableDefinition:
             "utc": "datetime",
         }
         assert rebuilt == definition
-
-    @parameterized.expand(
-        [
-            (f"{table_format}_{column_type}", table_format, column_type, url)
-            for table_format, url in (
-                ("Parquet", "https://storage.googleapis.com/lake/orders/*.parquet"),
-                ("JSONEachRow", "https://storage.googleapis.com/lake/orders/*.jsonl"),
-                ("CSVWithNames", "https://storage.googleapis.com/lake/orders/*.csv"),
-                ("Delta", "https://storage.googleapis.com/lake/orders/"),
-            )
-            for column_type in (
-                "Array(Nullable(Int64))",
-                "Map(String, String)",
-                "Tuple(a Nullable(Int64), b Nullable(String))",
-                "Nullable(JSON)",
-                "Object('json')",
-                "Nested(a Int64)",
-            )
-        ]
-    )
-    def test_nested_columns_are_refused(self, _name: str, table_format: str, column_type: str, url: str) -> None:
-        columns = {"id": "Int64", "items": {"clickhouse": column_type, "hogql": "StringJSONDatabaseField"}}
-
-        with pytest.raises(UnmappableTableError, match="'items'"):
-            table_definition_for("orders", parse_self_managed_url(url), table_format, columns, None)
-
-    def test_an_invalid_nested_column_does_not_block_the_table(self) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/orders/*.parquet")
-        columns = {"items": {"clickhouse": "Array(Int64)", "hogql": "StringArrayDatabaseField", "valid": False}}
-
-        assert table_definition_for("orders", location, "Parquet", columns, None).kind == "files"
-
-    def test_a_csv_column_no_import_keeps_is_refused(self) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/orders/*.csv")
-
-        with pytest.raises(UnmappableTableError, match="'id'"):
-            table_definition_for("orders", location, "CSVWithNames", {"id": "Int128"}, None)
-
-    @parameterized.expand(
-        [
-            (f"{table_format}_{column}", table_format, column, url)
-            for table_format, url in (
-                ("Parquet", "https://storage.googleapis.com/lake/orders/*.parquet"),
-                ("CSVWithNames", "https://storage.googleapis.com/lake/orders/*.csv"),
-                ("Delta", "https://storage.googleapis.com/lake/orders/"),
-            )
-            for column in ("_file_name", "_file_modified_at", "_file_row_number")
-        ]
-    )
-    def test_columns_named_like_the_file_columns_are_refused(
-        self, _name: str, table_format: str, column: str, url: str
-    ) -> None:
-        columns = {"id": "Int64", column: "Nullable(String)"}
-
-        with pytest.raises(UnmappableTableError, match=f"'{column}'"):
-            table_definition_for("orders", parse_self_managed_url(url), table_format, columns, None)
-
-    @parameterized.expand([("Date",), ("Nullable(Date32)",), ("DateTime",), ("Nullable(DateTime64(9))",)])
-    def test_json_dates_and_times_are_refused(self, column_type: str) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/orders/*.jsonl")
-
-        with pytest.raises(UnmappableTableError, match="'created'"):
-            table_definition_for("orders", location, "JSONEachRow", {"id": "Int64", "created": column_type}, None)
-
-    def test_csv_header_names_with_surrounding_spaces_are_refused(self) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/orders/*.csv")
-
-        with pytest.raises(UnmappableTableError, match="' Order ID '"):
-            table_definition_for("orders", location, "CSVWithNames", {" Order ID ": "Nullable(String)"}, None)
-
-    def test_headerless_csv_names_are_not_checked_for_spaces(self) -> None:
-        location = parse_self_managed_url("https://storage.googleapis.com/lake/orders/*.csv")
-
-        assert table_definition_for("orders", location, "CSV", {"c1": "Nullable(String)"}, None).kind == "files"
 
     @parameterized.expand(
         [
@@ -597,8 +471,7 @@ class TestResolveGlobFiles:
                 "refunds/part-1.csv": "id\n6\n",
             },
         )
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/part-{1..2}.csv")
-        table = table_definition_for("orders", location, "CSVWithNames", {}, None)
+        table = glob_definition("orders/part-{1..2}.csv", {})
 
         resolved = resolve_table_files(local_store(tmp_path), table)
 
@@ -606,8 +479,7 @@ class TestResolveGlobFiles:
 
     def test_a_literal_file_resolves_to_that_file(self, tmp_path: Path) -> None:
         write_files(tmp_path, {"orders.csv": "id\n1\n", "orders.csv.old": "id\n2\n"})
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders.csv")
-        table = table_definition_for("orders", location, "CSVWithNames", {}, None)
+        table = glob_definition("orders.csv", {})
 
         resolved = resolve_table_files(local_store(tmp_path), table)
 
@@ -615,8 +487,7 @@ class TestResolveGlobFiles:
 
     def test_no_matching_file_is_a_missing_table(self, tmp_path: Path) -> None:
         write_files(tmp_path, {"orders/a.parquet": "x"})
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/*.csv")
-        table = table_definition_for("orders", location, "CSVWithNames", {}, None)
+        table = glob_definition("orders/*.csv", {})
 
         with pytest.raises(ObjectStorageError, match=NO_TABLE_FILES_ERROR):
             resolve_table_files(local_store(tmp_path), table)
@@ -904,110 +775,16 @@ class TestCsvColumnTypes:
         assert table.schema.types == [pa.string()]
 
 
-def _credential(access_key: str = "AKIAEXAMPLE", access_secret: str = "c2VjcmV0") -> SelfManagedCredential:
-    return SelfManagedCredential(access_key=access_key, access_secret=access_secret)
-
-
-@pytest.fixture
-def resolvable_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The location check resolves the host, and the example hosts here don't exist.
-    monkeypatch.setattr(source_base, "validate_warehouse_table_url_pattern", lambda _url: (True, ""))
-
-
-@pytest.mark.usefixtures("resolvable_hosts")
-class TestJobInputsForSelfManaged:
-    @parameterized.expand(
-        [
-            (
-                "s3",
-                AmazonS3Source,
-                "https://exports.s3.eu-west-1.amazonaws.com/a.csv",
-                {"url_pattern": "https://s3.eu-west-1.amazonaws.com/exports/", "access_key_id": "AKIAEXAMPLE"},
-            ),
-            (
-                "gcs",
-                GoogleCloudStorageSource,
-                "https://storage.googleapis.com/exports/a.csv",
-                {"url_pattern": "https://storage.googleapis.com/exports/", "access_key_id": "AKIAEXAMPLE"},
-            ),
-            (
-                "r2",
-                CloudflareR2Source,
-                f"https://{R2_ACCOUNT}.r2.cloudflarestorage.com/exports/a.csv",
-                {
-                    "url_pattern": f"https://{R2_ACCOUNT}.r2.cloudflarestorage.com/exports/",
-                    "access_key_id": "AKIAEXAMPLE",
-                },
-            ),
-        ]
-    )
-    def test_maps_the_bucket_and_credential(
-        self, _name: str, source_class: type, url: str, expected: dict[str, str]
-    ) -> None:
-        job_inputs = source_class().job_inputs_for_self_managed(parse_self_managed_url(url), _credential())
-
-        assert {key: job_inputs[key] for key in expected} == expected
-        assert job_inputs["secret_access_key"] == "c2VjcmV0"
-        file_format = job_inputs["file_format"]
-        selection = file_format["selection"] if isinstance(file_format, dict) else file_format
-        assert selection == "infer"
-
-    def test_azure_takes_the_account_from_the_url_and_the_key_from_the_secret(self) -> None:
-        location = parse_self_managed_url("https://examplestore.blob.core.windows.net/exports/a.csv")
-
-        job_inputs = AzureBlobSource().job_inputs_for_self_managed(location, _credential(access_key="ExampleStore"))
-
-        assert (job_inputs["url_pattern"], job_inputs["account_key"]) == (
-            "https://examplestore.blob.core.windows.net/exports/",
-            "c2VjcmV0",
-        )
-
-    @parameterized.expand(
-        [
-            ("s3_without_region", AmazonS3Source, "https://exports.s3.amazonaws.com/a.csv", _credential()),
-            ("s3_bucket_name_too_short", AmazonS3Source, "https://s3.us-east-1.amazonaws.com/ab/a.csv", _credential()),
-            (
-                "s3_empty_secret",
-                AmazonS3Source,
-                "https://exports.s3.us-east-1.amazonaws.com/a.csv",
-                _credential(access_secret=" "),
-            ),
-            (
-                "azure_key_for_another_account",
-                AzureBlobSource,
-                "https://examplestore.blob.core.windows.net/exports/a.csv",
-                _credential(access_key="otherstore"),
-            ),
-            (
-                "azure_key_that_is_not_base64",
-                AzureBlobSource,
-                "https://examplestore.blob.core.windows.net/exports/a.csv",
-                _credential(access_key="examplestore", access_secret="a;EndpointSuffix=example.com"),
-            ),
-        ]
-    )
-    def test_refuses_what_the_source_would_refuse(
-        self, _name: str, source_class: type, url: str, credential: SelfManagedCredential
-    ) -> None:
-        with pytest.raises(UnmappableTableError):
-            source_class().job_inputs_for_self_managed(parse_self_managed_url(url), credential)
+S3_CONNECTION_INPUTS = {
+    "url_pattern": "https://s3.us-east-1.amazonaws.com/exports/",
+    "access_key_id": "AKIAEXAMPLE",
+    "secret_access_key": "c2VjcmV0",
+}
 
 
 class TestSourceForPipeline:
-    @parameterized.expand([("preserved", True), ("normalized", False)])
-    def test_the_response_carries_the_column_name_choice(self, _name: str, preserve: bool) -> None:
-        source = AmazonS3Source()
-        location = parse_self_managed_url("https://exports.s3.us-east-1.amazonaws.com/orders/*.csv")
-        definition = table_definition_for("orders", location, "CSVWithNames", {}, None)
-        metadata = {**definition.schema_metadata(), "preserve_column_names": preserve}
-        config = source.parse_config(
-            {
-                "url_pattern": "https://s3.us-east-1.amazonaws.com/exports/",
-                "access_key_id": "AKIAEXAMPLE",
-                "secret_access_key": "c2VjcmV0",
-            }
-        )
-        inputs = SourceInputs(
+    def _inputs(self, metadata: dict[str, Any]) -> SourceInputs:
+        return SourceInputs(
             schema_name="orders",
             schema_id=str(uuid.uuid4()),
             source_id=str(uuid.uuid4()),
@@ -1022,8 +799,36 @@ class TestSourceForPipeline:
             reset_pipeline=False,
             schema_metadata=metadata,
         )
+
+    @parameterized.expand([("preserved", True), ("normalized", False)])
+    def test_the_response_carries_the_column_name_choice(self, _name: str, preserve: bool) -> None:
+        source = FakeObjectStorageSource()
+        metadata = {**glob_definition("orders/*.csv", {}).schema_metadata(), "preserve_column_names": preserve}
         source.open_store = MagicMock(return_value=MagicMock())  # type: ignore[method-assign]
 
-        response = source.source_for_pipeline(config, inputs)
+        response = source.source_for_pipeline(
+            FakeObjectStorageConfig(values=S3_CONNECTION_INPUTS), self._inputs(metadata)
+        )
 
         assert response.preserve_column_names is preserve
+
+    def test_a_delta_read_gets_the_data_filesystem_of_the_store(self) -> None:
+        source = FakeObjectStorageSource()
+        definition = TableDefinition(
+            name="orders",
+            kind="delta",
+            path="lake/orders",
+            scope=None,
+            file_format="delta",
+            csv=CsvOptions(),
+            pattern=None,
+            source_format="delta",
+        )
+        store = MagicMock()
+        source.open_store = MagicMock(return_value=store)  # type: ignore[method-assign]
+        inputs = dataclasses.replace(self._inputs(definition.schema_metadata()), source_cursor=MagicMock())
+
+        with patch.object(source_base, "plan_delta_read") as plan:
+            source.source_for_pipeline(FakeObjectStorageConfig(values=S3_CONNECTION_INPUTS), inputs)
+
+        assert plan.call_args.kwargs["data_filesystem"] is store.delta_data_filesystem.return_value

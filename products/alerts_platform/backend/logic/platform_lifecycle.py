@@ -4,6 +4,7 @@ A source decides whether its data breached; everything about what that means for
 and every write to these rows, stays here. A source never holds one of these models.
 """
 
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -20,26 +21,26 @@ from posthog.models import Team
 from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     CheckFailure,
+    ControlChangeKind,
     Grouping,
     GroupingMode,
     GroupOutcome,
-    HandbackRefusal,
     InstanceCheckState,
     PlatformAlertCheckInput,
     PlatformAlertConfigurationEdit,
     PlatformAlertOutcome,
     PlatformAlertUpsert,
-    PlatformHandback,
     PlatformOwnershipHandover,
     SourceKind,
     source_condition,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner, PlatformAlertState
 from products.alerts_platform.backend.facade.lifecycle import NotificationAction
 from products.alerts_platform.backend.facade.platform_metrics import (
     increment_groups_over_cap,
     increment_history_rows_dropped,
     increment_instances_reaped,
+    record_check_completion_lag,
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import (
@@ -51,7 +52,12 @@ from products.alerts_platform.backend.facade.scheduling import (
     validate_and_normalize_schedule_start_time,
 )
 from products.alerts_platform.backend.logic import delivery_holds
-from products.alerts_platform.backend.logic.platform_alert_events import PlatformAlertEventRow, insert_events
+from products.alerts_platform.backend.logic.alert_routes import routed_label_names
+from products.alerts_platform.backend.logic.platform_alert_events import (
+    CONFIGURATION_ROW_ALERT_ID,
+    PlatformAlertEventRow,
+    insert_events,
+)
 from products.alerts_platform.backend.models import (
     PlatformAlert,
     PlatformAlertConfiguration,
@@ -229,17 +235,30 @@ def suppressed() -> Q:
     return Q(check_status=PlatformAlertConfiguration.CheckStatus.BROKEN)
 
 
-def _due(team_id: int, source_kind: str, cutoff: datetime) -> QuerySet[PlatformAlertConfiguration]:
+RULE_METADATA_FIELDS: Final = ("labels", "annotations")
+
+
+def _due(
+    team_id: int, source_kind: str, cutoff: datetime, alert_kind: PlatformAlertKind
+) -> QuerySet[PlatformAlertConfiguration]:
     return (
         PlatformAlertConfiguration.objects.for_team(team_id)
-        .filter(enabled=True, source_kind=source_kind)
+        .defer(*RULE_METADATA_FIELDS)
+        .filter(enabled=True, source_kind=source_kind, alert_kind=alert_kind)
         .filter(due_q(cutoff))
         .exclude(suppressed())
     )
 
 
 def due_check_ids(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, exclude: Collection[str] = (), limit: int
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    exclude: Collection[str] = (),
+    limit: int,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> tuple[str, ...]:
     """The first `limit` due ids of one batch key, in id order, without reading their runtime rows.
 
@@ -247,7 +266,7 @@ def due_check_ids(
     reload every configuration and its alert row each time a check finishes.
     """
     rows = (
-        _due(team_id, source_kind, cutoff)
+        _due(team_id, source_kind, cutoff, alert_kind)
         .exclude(id__in=list(exclude))
         .order_by("id")
         .values_list("id", "next_check_at")
@@ -263,16 +282,34 @@ def due_check_ids(
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every configuration in one batch key, with its runtime state, ready to evaluate.
 
     `configuration_ids` narrows the batch to those rows, for a source that evaluates one check at
     a time and must still read nothing the batch would not.
     """
-    due = _due(team_id, source_kind, cutoff)
+    due = _due(team_id, source_kind, cutoff, alert_kind)
     if configuration_ids is not None:
         due = due.filter(id__in=list(configuration_ids))
+    if chunks > 1:
+        # Membership from two columns first, so each chunk of a split key loads full rows for its
+        # own configurations only, instead of every chunk loading the team's whole due set.
+        due = due.filter(
+            id__in=[
+                id_
+                for id_, next_check_at in due.values_list("id", "next_check_at")
+                if slot_of(next_check_at, cutoff) == slot and chunk_of(id_, chunks) == chunk
+            ]
+        )
     # Ordered so a retried attempt keeps the same alerts under any downstream cap.
     configurations = list(due.order_by("id"))
     configurations = [c for c in configurations if slot_of(c.next_check_at, cutoff) == slot]
@@ -280,10 +317,13 @@ def due_checks(
         return ()
 
     instances = _instances_by_configuration(team_id, configurations)
-    return tuple(_check(c, instances.get(str(c.id), [])) for c in configurations)
+    label_names = routed_label_names(team_id)
+    return tuple(_check(c, instances.get(str(c.id), []), label_names) for c in configurations)
 
 
-def _check(c: PlatformAlertConfiguration, alerts: Sequence[PlatformAlert]) -> PlatformAlertCheckInput:
+def _check(
+    c: PlatformAlertConfiguration, alerts: Sequence[PlatformAlert], label_names: frozenset[str]
+) -> PlatformAlertCheckInput:
     return PlatformAlertCheckInput(
         id=c.id,
         team_id=c.team_id,
@@ -302,8 +342,13 @@ def _check(c: PlatformAlertConfiguration, alerts: Sequence[PlatformAlert]) -> Pl
         instances=tuple(_composed(c, alert) for alert in alerts),
         grouping=Grouping.from_stored(c.grouping),
         owned_by_platform=c.owner == PlatformAlertConfiguration.Owner.PLATFORM,
+        owner_changed_at=c.owner_changed_at,
         recurrence_unit=c.recurrence_unit,
         anchor_time=c.anchor_time,
+        created_at=c.created_at,
+        evaluated_until=c.evaluated_until,
+        created_by_id=c.created_by_id,
+        routed_label_names=label_names,
     )
 
 
@@ -318,6 +363,17 @@ def _composed(configuration: PlatformAlertConfiguration, alert: PlatformAlert | 
         firing_started_at=alert.firing_started_at if alert else None,
         last_seen_at=alert.last_seen_at if alert else None,
     )
+
+
+def chunk_of(configuration_id: UUID | str, chunks: int) -> int:
+    """Which of a batch key's `chunks` a configuration belongs to.
+
+    The single definition, like `slot_of`: discovery splits a key with it and the batch filters its
+    rows back down with it. A CRC rather than `hash()`, which is salted per process.
+    """
+    if chunks <= 1:
+        return 0
+    return zlib.crc32(str(configuration_id).encode()) % chunks
 
 
 def slot_of(next_check_at: datetime | None, cutoff: datetime) -> str:
@@ -353,11 +409,6 @@ def _condition_snapshot(configuration: PlatformAlertConfiguration) -> dict[str, 
         "datapoints_to_alarm": configuration.datapoints_to_alarm,
         "cooldown_minutes": configuration.cooldown_minutes,
     }
-
-
-# The `alert_id` of a history row that belongs to the check rather than to a group. The column is in
-# the table's sort key, which rejects Nullable, so the nil UUID stands in for "no instance".
-CONFIGURATION_ROW_ALERT_ID: Final = UUID(int=0)
 
 
 def _event_row(
@@ -435,11 +486,72 @@ def event_row(
     )
 
 
-def record_history(team_id: int, rows: Sequence[PlatformAlertEventRow]) -> None:
-    recorded = insert_events(team_id, rows)
+def shown_state(configuration: PlatformAlertConfiguration, *, now: datetime) -> PlatformAlertState:
+    """The whole alert's state as a source shows it: snoozed while its mute holds, else firing while
+    any group fires, else the ungrouped instance's, with a failing check status in its place."""
+    if configuration.snooze_until is not None and configuration.snooze_until > now:
+        return PlatformAlertState.SNOOZED
+    instances = PlatformAlert.objects.for_team(configuration.team_id).filter(configuration=configuration)
+    state: str | None
+    if instances.filter(state=PlatformAlertState.FIRING).exists():
+        state = PlatformAlertState.FIRING.value
+    else:
+        state = instances.filter(grouping_key="").values_list("state", flat=True).first()
+    return PlatformAlertState(
+        InstanceCheckState.composed(
+            grouping_key="",
+            state=state or PlatformAlertState.NOT_FIRING,
+            check_status=configuration.check_status,
+            configuration_snooze_until=None,
+        ).state
+    )
+
+
+def control_change_row(
+    configuration: PlatformAlertConfiguration,
+    kind: ControlChangeKind,
+    *,
+    previous_state: PlatformAlertState,
+    now: datetime,
+) -> PlatformAlertEventRow:
+    """The history row of a control-plane change, with the alert's state after it as it stands now."""
+    return event_row(
+        configuration,
+        alert=None,
+        # Its own prefix, so it never shares a key, and with it an insert's deduplication token,
+        # with the rows `control_plane.end_firings` writes for the same change.
+        evaluation_key=f"control-change:{kind.value}:{now.isoformat()}",
+        kind=kind.value,
+        previous_state=previous_state.value,
+        state=shown_state(configuration, now=now).value,
+        episode_started_at=None,
+        consecutive_failures=configuration.consecutive_failures,
+        now=now,
+    )
+
+
+# A request waits for this insert after its change commits, so a stalled ClickHouse costs it this
+# long at most, and the row is dropped as any failed insert is.
+_AFTER_COMMIT_INSERT_TIMEOUT_SECONDS: Final = 5
+
+
+def record_history_after_commit(team_id: int, rows: Sequence[PlatformAlertEventRow]) -> None:
+    """Records rows once the change they describe commits, so a rolled-back change leaves none."""
+    if rows:
+        transaction.on_commit(
+            lambda: record_history(team_id, rows, send_receive_timeout=_AFTER_COMMIT_INSERT_TIMEOUT_SECONDS),
+            robust=True,
+        )
+
+
+def record_history(
+    team_id: int, rows: Sequence[PlatformAlertEventRow], *, send_receive_timeout: int | None = None
+) -> int:
+    recorded = insert_events(team_id, rows, send_receive_timeout=send_receive_timeout)
     if recorded < len(rows):
         # One batch holds one source's checks.
         safe_record(increment_history_rows_dropped, rows[0].source_kind, len(rows) - recorded)
+    return recorded
 
 
 def _shard_offset_seconds(configuration: PlatformAlertConfiguration, outcome: PlatformAlertOutcome) -> int:
@@ -491,6 +603,7 @@ def _without_stale_groups(
 
 _HELD_BY_MUTE: Final = {
     AlertEventKind.FIRING: NotificationAction.FIRE.value,
+    AlertEventKind.APPEARED: NotificationAction.FIRE.value,
     AlertEventKind.RESOLVED: NotificationAction.RESOLVE.value,
 }
 
@@ -509,6 +622,20 @@ def _held_by_mute(
     if held is None or snooze_until is None or snooze_until <= now:
         return group
     return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification=held)
+
+
+def _without_resolve_message(configuration: PlatformAlertConfiguration, group: GroupOutcome) -> GroupOutcome:
+    """The verdict, or the verdict without its resolve message when the alert sends none.
+
+    Stored the way a policy that never notifies a resolve stores it, whatever policy the source ran.
+    Only the message goes: the state and the firing still move, and a delivery still closes an incident,
+    because it decides that from the states rather than from the row's kind.
+    """
+    if configuration.send_resolved:
+        return group
+    if group.kind != AlertEventKind.RESOLVED and group.muted_notification != NotificationAction.RESOLVE.value:
+        return group
+    return replace(group, kind=AlertEventKind.CHECK, notified=False, muted_notification="")
 
 
 def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now: datetime) -> int:
@@ -540,12 +667,19 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
         configurations = list(
             PlatformAlertConfiguration.objects.for_team(team_id)
             .select_for_update()
+            .defer(*RULE_METADATA_FIELDS)
             .filter(id__in=by_id)
             .filter(due_q(now))
             .order_by("id")
         )
         if not configurations:
             return 0
+        # Captured before the write advances the schedule; the lag itself is measured at commit.
+        due_times = [
+            (configuration.source_kind, configuration.next_check_at)
+            for configuration in configurations
+            if configuration.next_check_at is not None
+        ]
         for configuration in configurations:
             by_id[str(configuration.id)] = _without_stale_groups(configuration, by_id[str(configuration.id)])
         # In outcome order, because the source put the groups it most wants kept first.
@@ -575,6 +709,9 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
             hold = delivery_holds.hold_for(configuration, outcome, now)
             if hold is not None:
                 holds.append(hold)
+            rows_before = len(rows)
+            ungrouped = alerts.get(_InstanceKey(configuration_id=str(configuration.id), grouping_key=""))
+            ungrouped_state_before = _composed(configuration, ungrouped).state
             turned_away = 0
             for reported in outcome.groups:
                 alert = alerts.get(
@@ -584,7 +721,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                     # `max_instances` fell after the source admitted this group, so it overflowed here instead.
                     turned_away += 1
                     continue
-                group = _held_by_mute(configuration, alert, reported, now)
+                group = _without_resolve_message(configuration, _held_by_mute(configuration, alert, reported, now))
                 touched.append(alert)
                 alert.last_seen_at = now
                 # A hashed key's group that a check did not return arrives without labels, and its
@@ -614,24 +751,43 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
 
             if outcome.failure is not None:
                 # The empty-key row, so a failure row states the state an ungrouped check found.
-                ungrouped = alerts.get(_InstanceKey(configuration_id=str(configuration.id), grouping_key=""))
                 rows.append(
                     _event_row(
                         configuration,
                         outcome,
                         outcome.failure,
                         alert=None,
-                        previous_state=_composed(configuration, ungrouped).state,
+                        previous_state=ungrouped_state_before,
                         now=now,
                     )
                 )
             configuration.check_status = _check_status(configuration, outcome)
+            if len(rows) == rows_before:
+                # A grouped check that judged no group writes no other row. Without this one, every
+                # reader of the history sees an alert whose checks stopped, and a failure never ends.
+                rows.append(
+                    event_row(
+                        configuration,
+                        alert=None,
+                        evaluation_key=outcome.evaluation_key,
+                        kind=AlertEventKind.CHECK.value,
+                        previous_state=ungrouped_state_before,
+                        state=_composed(configuration, ungrouped).state,
+                        episode_started_at=None,
+                        consecutive_failures=outcome.consecutive_failures,
+                        query_duration_ms=outcome.query_duration_ms,
+                        error_message=outcome.error_message,
+                        now=now,
+                    )
+                )
             configuration.consecutive_failures = outcome.consecutive_failures
             if outcome.failure is None and not outcome.skipped:
                 configuration.overflowed_groups = outcome.overflowed + turned_away
                 configuration.overflow_is_lower_bound = outcome.overflow_is_lower_bound
             if outcome.disable:
                 configuration.enabled = False
+            if outcome.evaluated_until is not None:
+                configuration.evaluated_until = outcome.evaluated_until
             configuration.next_check_at = advance_schedule(
                 current_next_check_at=configuration.next_check_at,
                 check_interval_minutes=configuration.check_interval_minutes,
@@ -658,6 +814,7 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
                 "next_check_at",
                 "overflowed_groups",
                 "overflow_is_lower_bound",
+                "evaluated_until",
             ],
         )
         # In this transaction, because a recorded firing whose hold was lost would never be sent. A
@@ -665,8 +822,20 @@ def record_outcomes(team_id: int, outcomes: Sequence[PlatformAlertOutcome], now:
         PlatformAlertDeliveryHold.objects.for_team(team_id).bulk_create(holds, ignore_conflicts=True)
         # `on_commit` rather than a statement after the block, so a caller that wraps this in its
         # own `atomic()` cannot leave history for state its rollback removed.
+        # The lag goes first, because callbacks run in order and a slow history insert is not
+        # part of the check's completion.
+        transaction.on_commit(lambda: _record_completion_lags(due_times))
         transaction.on_commit(lambda: record_history(team_id, rows))
     return len(configurations)
+
+
+def _record_completion_lags(due_times: Sequence[tuple[str, datetime]]) -> None:
+    # Wall time at commit rather than the tick's cutoff, so a slow write or an enclosing
+    # transaction that holds the commit counts towards the lag.
+    committed_at = django_timezone.now()
+    for source_kind, due_at in due_times:
+        lag_ms = max(0, int((committed_at - due_at).total_seconds() * 1000))
+        safe_record(record_check_completion_lag, source_kind, lag_ms)
 
 
 _CADENCE_FIELDS: Final = ("check_interval_minutes", "recurrence_unit", "anchor_time")
@@ -675,6 +844,30 @@ _ADMISSION_LOCK_SQL: Final = {
     True: "SELECT pg_advisory_xact_lock(hashtext(%s))",
     False: "SELECT pg_advisory_xact_lock_shared(hashtext(%s))",
 }
+
+
+def stored_settings_of(upsert: PlatformAlertUpsert) -> dict[str, Any]:
+    """The settings columns a copy of `upsert` stores. Raises `ValueError` on a cadence the platform
+    refuses, because an unparseable unit or anchor raised where the schedule advances would fail a
+    whole batch of unrelated checks."""
+    if upsert.recurrence_unit is not None:
+        to_recurrence_interval(upsert.recurrence_unit)
+    return {
+        "name": upsert.name,
+        "enabled": upsert.enabled,
+        "source_config": upsert.source_config,
+        "check_interval_minutes": upsert.check_interval_minutes,
+        "recurrence_unit": upsert.recurrence_unit,
+        "anchor_time": validate_and_normalize_schedule_start_time(upsert.anchor_time),
+        "evaluation_periods": upsert.evaluation_periods,
+        "datapoints_to_alarm": upsert.datapoints_to_alarm,
+        "cooldown_minutes": upsert.cooldown_minutes,
+        "schedule_restriction": upsert.schedule_restriction,
+        # A source's snooze mutes the whole alert. State is left alone because a muted alert
+        # keeps tracking reality.
+        "snooze_until": upsert.snooze_until,
+        "created_by_id": upsert.created_by_id,
+    }
 
 
 def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -> bool:
@@ -690,15 +883,10 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
     check, for example at the end of quiet hours, and copying that would skip checks the platform
     still runs.
 
-    The recurrence is checked here rather than where the schedule advances, because an
-    unparseable unit or anchor raised there would fail a whole batch of unrelated checks.
-
     `revive` says the source alert was just created or turned back on, which resets the copy
     even when it stayed enabled, for example a BROKEN copy that discovery skips.
     """
-    if upsert.recurrence_unit is not None:
-        to_recurrence_interval(upsert.recurrence_unit)
-    anchor_time = validate_and_normalize_schedule_start_time(upsert.anchor_time)
+    stored = stored_settings_of(upsert)
 
     with transaction.atomic():
         existing = (
@@ -712,23 +900,13 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
             return False
         defaults = {
             "team_id": upsert.team_id,
-            "name": upsert.name,
-            "enabled": upsert.enabled,
             "source_kind": upsert.source_kind.value,
-            "source_config": upsert.source_config,
-            "check_interval_minutes": upsert.check_interval_minutes,
-            "recurrence_unit": upsert.recurrence_unit,
-            "anchor_time": anchor_time,
-            "evaluation_periods": upsert.evaluation_periods,
-            "datapoints_to_alarm": upsert.datapoints_to_alarm,
-            "cooldown_minutes": upsert.cooldown_minutes,
-            "schedule_restriction": upsert.schedule_restriction,
+            **stored,
             # Reached by a backfill run, which re-admits a copy an operator switched off.
             "switched_off_at": None,
-            # A source's snooze mutes the whole alert. State is left alone because a muted alert
-            # keeps tracking reality.
-            "snooze_until": upsert.snooze_until,
         }
+        if upsert.first_enabled_at is not None:
+            defaults["first_enabled_at"] = upsert.first_enabled_at
         if (
             existing is None
             or not existing["enabled"]
@@ -750,8 +928,17 @@ def upsert_configuration(upsert: PlatformAlertUpsert, *, revive: bool = False) -
         configuration, created = PlatformAlertConfiguration.objects.unscoped().update_or_create(
             legacy_configuration_id=upsert.legacy_configuration_id,
             defaults=defaults,
-            create_defaults={**defaults, "grouping": upsert.grouping.to_stored()},
+            create_defaults={
+                **defaults,
+                "grouping": upsert.grouping.to_stored(),
+                "send_resolved": upsert.send_resolved,
+            },
         )
+        # `update()`, because `auto_now_add` replaces any value a create passes.
+        if upsert.created_at is not None and configuration.created_at != upsert.created_at:
+            PlatformAlertConfiguration.objects.unscoped().filter(pk=configuration.pk).update(
+                created_at=upsert.created_at
+            )
         if revived:
             PlatformAlert.objects.for_team(upsert.team_id).filter(configuration=configuration).update(
                 state=PlatformAlert.State.NOT_FIRING.value, firing_started_at=None
@@ -799,6 +986,9 @@ def write_edit(
         "evaluation_periods",
         "datapoints_to_alarm",
         "cooldown_minutes",
+        "send_resolved",
+        "labels",
+        "annotations",
         "updated_at",
     ]
     reenabled = edit.enabled and not configuration.enabled
@@ -811,6 +1001,9 @@ def write_edit(
     if reenabled:
         configuration.next_check_at = now + _REVIVE_FENCE
         update_fields.append("next_check_at")
+        if configuration.first_enabled_at is None:
+            configuration.first_enabled_at = now
+            update_fields.append("first_enabled_at")
     _assign_edit(configuration, edit)
     configuration.save(update_fields=update_fields)
 
@@ -821,15 +1014,24 @@ def create_native_configuration(
     source_kind: SourceKind,
     edit: PlatformAlertConfigurationEdit,
     check_interval_minutes: int,
+    recurrence_unit: str | None,
+    created_by_id: int | None,
     now: datetime,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> PlatformAlertConfiguration:
     """Creates an alert the platform owns from the start, for a kind whose source keeps no row for it."""
+    if recurrence_unit is not None:
+        to_recurrence_interval(recurrence_unit)
     configuration = PlatformAlertConfiguration(
         team_id=team_id,
         source_kind=source_kind.value,
+        alert_kind=alert_kind.value,
         check_interval_minutes=check_interval_minutes,
+        recurrence_unit=recurrence_unit,
         next_check_at=now,
         owner=PlatformAlertOwner.PLATFORM,
+        created_by_id=created_by_id,
+        first_enabled_at=now if edit.enabled else None,
     )
     _assign_edit(configuration, edit)
     # The model's own save logs the creation.
@@ -846,6 +1048,9 @@ def _assign_edit(configuration: PlatformAlertConfiguration, edit: PlatformAlertC
     configuration.evaluation_periods = edit.evaluation_periods
     configuration.datapoints_to_alarm = edit.datapoints_to_alarm
     configuration.cooldown_minutes = edit.cooldown_minutes
+    configuration.send_resolved = edit.send_resolved
+    configuration.labels = edit.labels
+    configuration.annotations = edit.annotations
 
 
 def end_firing_instances(configuration: PlatformAlertConfiguration, *, now: datetime) -> list[PlatformAlert]:
@@ -888,7 +1093,7 @@ def write_snooze(configuration: PlatformAlertConfiguration, snooze_until: dateti
 def upsert_if_running(upsert: PlatformAlertUpsert, *, revive: bool = False) -> None:
     """Copies one configuration in when its team already runs that source here.
 
-    A copy the platform owns gets nothing, because every edit already writes both of its rows.
+    A copy the platform owns gets nothing, because the platform holds its settings.
     Otherwise a team runs a source here while any of its parallel-run copies of that source is
     enabled. A team the backfill left out of its sample, or one
     `disable_configurations` switched off, gets nothing, and neither does a copy an operator switched
@@ -929,22 +1134,74 @@ def refresh_settings(team_id: int, configuration_id: UUID, upsert: PlatformAlert
     Raises `ValueError` on a cadence `upsert_configuration` would refuse, because a stored one that
     cannot advance fails every outcome of the batch it is recorded in.
     """
-    if upsert.recurrence_unit is not None:
-        to_recurrence_interval(upsert.recurrence_unit)
-    anchor_time = validate_and_normalize_schedule_start_time(upsert.anchor_time)
+    stored = stored_settings_of(upsert)
+    del stored["enabled"], stored["snooze_until"]
     PlatformAlertConfiguration.objects.for_team(team_id).filter(id=configuration_id).update(
-        name=upsert.name,
-        source_config=upsert.source_config,
-        check_interval_minutes=upsert.check_interval_minutes,
-        recurrence_unit=upsert.recurrence_unit,
-        anchor_time=anchor_time,
-        evaluation_periods=upsert.evaluation_periods,
-        datapoints_to_alarm=upsert.datapoints_to_alarm,
-        cooldown_minutes=upsert.cooldown_minutes,
-        schedule_restriction=upsert.schedule_restriction,
+        **stored,
         # `update()` skips `auto_now`.
         updated_at=django_timezone.now(),
     )
+
+
+def write_owned_cadence(
+    configuration: PlatformAlertConfiguration, upsert: PlatformAlertUpsert, *, rescheduled: bool
+) -> None:
+    """Writes a changed cadence onto a copy the platform owns, locked by the caller, and makes it due
+    when its source says.
+
+    The source computes that due time when the edit changes the cadence, or when `rescheduled` says
+    the source moved its own due time, as `upsert_configuration` takes it for a copy the source
+    owns. Any other edit keeps the copy's own due time.
+
+    Raises `ValueError` on a cadence `upsert_configuration` would refuse.
+    """
+    if upsert.recurrence_unit is not None:
+        to_recurrence_interval(upsert.recurrence_unit)
+    cadence = {
+        "check_interval_minutes": upsert.check_interval_minutes,
+        "recurrence_unit": upsert.recurrence_unit,
+        "anchor_time": validate_and_normalize_schedule_start_time(upsert.anchor_time),
+    }
+    if not rescheduled and all(getattr(configuration, key) == value for key, value in cadence.items()):
+        return
+    for key, value in cadence.items():
+        setattr(configuration, key, value)
+    now = django_timezone.now()
+    # A minute out at the earliest, so the recheck gets a slot of its own. A due time in the minute
+    # of a check that just finished would reuse that check's evaluation key, and the recheck's
+    # history and notification would be dropped as duplicates.
+    configuration.next_check_at = max(upsert.next_check_at or now, now + _HANDOVER_FENCE)
+    configuration.save(update_fields=[*_CADENCE_FIELDS, "next_check_at", "updated_at"])
+
+
+def write_native_cadence(
+    configuration: PlatformAlertConfiguration,
+    *,
+    check_interval_minutes: int,
+    recurrence_unit: str | None,
+    now: datetime,
+) -> None:
+    """Writes a cadence an edit chose onto an alert with no source row, locked by the caller.
+
+    A changed cadence makes the alert due a minute out, and its next check moves it onto the new
+    cadence's grid. Waiting out the old cadence would leave an alert moved from hourly to every minute
+    unchecked for up to an hour. A snooze still defers the check to its end.
+    """
+    if recurrence_unit is not None:
+        to_recurrence_interval(recurrence_unit)
+    if (
+        configuration.check_interval_minutes == check_interval_minutes
+        and configuration.recurrence_unit == recurrence_unit
+    ):
+        return
+    configuration.check_interval_minutes = check_interval_minutes
+    configuration.recurrence_unit = recurrence_unit
+    # A minute out for the reason `write_owned_cadence` gives.
+    due = now + _HANDOVER_FENCE
+    if configuration.snooze_until is not None and configuration.snooze_until > due:
+        due = configuration.snooze_until
+    configuration.next_check_at = due
+    configuration.save(update_fields=["check_interval_minutes", "recurrence_unit", "next_check_at", "updated_at"])
 
 
 _HANDOVER_FENCE: Final = timedelta(minutes=1)
@@ -1044,73 +1301,25 @@ def take_ownership(handover: PlatformOwnershipHandover) -> bool:
     return True
 
 
-def give_back_ownership(
-    *, team_id: int, legacy_configuration_id: UUID, at: datetime, source_runs_calendar_schedules: bool = False
-) -> PlatformHandback | HandbackRefusal:
-    """Hands a copied alert back to its source, or says why the platform keeps it.
-
-    A source that runs calendar schedules itself takes back an alert on one. Any other source gets
-    only interval cadences back.
-
-    The caller holds the source's row lock and writes the source's owner and state in the same
-    transaction. Raises `PlatformAlertConfiguration.DoesNotExist` when the alert was never copied,
-    and `ValueError` when the platform does not own it, because both owners change together.
-    """
-    with transaction.atomic():
-        configurations = PlatformAlertConfiguration.objects.for_team(team_id).select_for_update()
-        configuration = configurations.get(legacy_configuration_id=legacy_configuration_id)
-        if configuration.owner != PlatformAlertOwner.PLATFORM:
-            raise ValueError("the platform does not own this alert, so its owner disagrees with its source's")
-        alerts = list(PlatformAlert.objects.for_team(team_id).filter(configuration=configuration))
-        calendar = configuration.recurrence_unit is not None and not source_runs_calendar_schedules
-        # A grouped copy with no group open yet still splits its results, which its source cannot do.
-        if (
-            calendar
-            or Grouping.from_stored(configuration.grouping).mode != GroupingMode.SINGLE
-            or any(alert.grouping_key for alert in alerts)
-        ):
-            return HandbackRefusal.NOT_PORTABLE
-        alert = alerts[0] if alerts else None
-        if alert is not None and (alert.state == PlatformAlertState.FIRING or alert.firing_started_at is not None):
-            return HandbackRefusal.FIRING
-        # The same rule discovery reads, so an alert discovery skips is never waited on. A check
-        # advances `next_check_at` when it records, so a row not due under this lock has no
-        # platform check between reading the alert and recording it.
-        if configurations.filter(pk=configuration.pk, enabled=True).filter(due_q(at)).exclude(suppressed()).exists():
-            return HandbackRefusal.CHECK_DUE
-
-        handback = PlatformHandback(
-            state=PlatformAlertState(_composed(configuration, alert).state),
-            last_notified_at=alert.last_notified_at if alert is not None else None,
-            consecutive_failures=configuration.consecutive_failures,
-            next_check_at=configuration.next_check_at,
-            enabled=configuration.enabled,
-        )
-        configuration.owner = PlatformAlertOwner.SOURCE
-        configuration.owner_changed_at = at
-        # A check can still be running for a copy that is disabled or not due, and it records only
-        # rows still due, so this keeps it from recording and delivering after the handback.
-        configuration.next_check_at = max(configuration.next_check_at or at, at + _HANDOVER_FENCE)
-        configuration.save(update_fields=["owner", "owner_changed_at", "next_check_at"])
-        return handback
-
-
-def reset_broken(*, team_id: int, legacy_configuration_id: UUID, at: datetime) -> int | None:
+def reset_broken(*, team_id: int, public_id: UUID, at: datetime) -> int | None:
     """Clears a broken alert the platform owns so the next tick checks it again, from rest.
 
-    Returns the failure count it cleared, or None when the alert is not broken. Discovery skips a
-    broken alert, so without this it never runs again. The caller holds the source's row lock.
+    `public_id` is the alert's `destination_alert_id`. Returns the failure count it cleared, or None
+    when the alert is not broken.
+    Discovery skips a broken alert, so without this it never runs again. The caller holds the source's
+    row lock, when there is one.
     """
     with transaction.atomic():
         configuration = (
             PlatformAlertConfiguration.objects.for_team(team_id)
             .select_for_update()
-            .get(legacy_configuration_id=legacy_configuration_id)
+            .get(PlatformAlertConfiguration.with_destination_alert_ids([public_id]))
         )
         if configuration.owner != PlatformAlertOwner.PLATFORM:
             raise ValueError("the platform does not own this alert, so its source resets it")
         if configuration.check_status != PlatformAlertConfiguration.CheckStatus.BROKEN:
             return None
+        previous_state = shown_state(configuration, now=at)
         cleared = configuration.consecutive_failures
         configuration.check_status = PlatformAlertConfiguration.CheckStatus.OK
         configuration.consecutive_failures = 0
@@ -1120,6 +1329,10 @@ def reset_broken(*, team_id: int, legacy_configuration_id: UUID, at: datetime) -
         # the next breach would find the old episode open and announce nothing.
         PlatformAlert.objects.for_team(team_id).filter(configuration=configuration).update(
             state=PlatformAlertState.NOT_FIRING.value, firing_started_at=None
+        )
+        record_history_after_commit(
+            team_id,
+            [control_change_row(configuration, ControlChangeKind.RESET, previous_state=previous_state, now=at)],
         )
     return cleared
 
@@ -1139,10 +1352,14 @@ def disable_configurations(
         # source still owns: once the platform owns an alert, its copy is the production alert, and
         # switching it off would silence real notifications rather than stop a parallel check.
         rows = PlatformAlertConfiguration.objects.unscoped().filter(
-            source_kind=source_kind, enabled=True, owner=PlatformAlertOwner.SOURCE
+            source_kind=source_kind, owner=PlatformAlertOwner.SOURCE
         )
         if team_id is not None:
             rows = rows.filter(team_id=team_id)
         if legacy_configuration_ids is not None:
             rows = rows.filter(legacy_configuration_id__in=legacy_configuration_ids)
-        return rows.update(enabled=False, switched_off_at=django_timezone.now())
+        at = django_timezone.now()
+        # A copy that is already disabled carries the switch-off too, so `upsert_if_running` cannot
+        # admit a switched-off team again through a new alert.
+        rows.filter(enabled=False, switched_off_at__isnull=True).update(switched_off_at=at)
+        return rows.filter(enabled=True).update(enabled=False, switched_off_at=at)

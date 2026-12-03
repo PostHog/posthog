@@ -14,9 +14,14 @@ import {
     IconToggle,
 } from '@posthog/icons'
 
+import { navSwitchLogic } from 'lib/components/NavSwitch/navSwitchLogic'
+import { IconBurst } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link/Link'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
+import { ScrollableShadows } from 'lib/lemon-ui/ScrollableShadows/ScrollableShadows'
 import { UploadedLogo } from 'lib/lemon-ui/UploadedLogo/UploadedLogo'
+import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { inviteLogic } from 'lib/logic/inviteLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { DropdownMenuSeparator } from 'lib/ui/DropdownMenu/DropdownMenu'
@@ -25,19 +30,17 @@ import { MenuOpenIndicator } from 'lib/ui/Menus/Menus'
 import { useSubmenuSafeTriangle } from 'lib/ui/Menus/useSubmenuSafeTriangle'
 import { cn } from 'lib/utils/css-classes'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
-import { billingLogic } from 'scenes/billing/billingLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { projectLogic } from 'scenes/projectLogic'
-import { inviteLogic } from 'scenes/settings/organization/inviteLogic'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { globalModalsLogic } from '~/layout/globalModalsLogic'
+import { NewEventsTableControls } from '~/layout/navigation/NewEventsTableControls'
 import { AvailableFeature } from '~/types'
 
-import { ScrollableShadows } from '../ScrollableShadows/ScrollableShadows'
-import { RenderKeybind } from '../Shortcuts/ShortcutMenu'
+import { RenderKeybind } from '../Shortcuts/RenderKeybind'
 import { keyBinds } from '../Shortcuts/shortcuts'
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
@@ -76,13 +79,16 @@ export function NewAccountMenu({
     const { pendingInvites } = useValues(pendingInvitesLogic)
     const hasPendingInvites = pendingInvites.length > 0
     const { preflight } = useValues(preflightLogic)
-    const { currentOrganization, currentOrganizationProjectCount } = useValues(organizationLogic)
+    const { currentOrganization, currentOrganizationProjectCount, projectCreationForbiddenReason } =
+        useValues(organizationLogic)
     const { billingEntryUrl } = useValues(billingLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { showCreateProjectModal } = useActions(globalModalsLogic)
     const { showCreateOrganizationModal } = useActions(globalModalsLogic)
     const projectSubmenu = useSubmenuSafeTriangle()
     const organizationSubmenu = useSubmenuSafeTriangle()
+    const { switchAvailable, switchLabel } = useValues(navSwitchLogic)
+    const { switchNav } = useActions(navSwitchLogic)
 
     const projectNameStartsWithEmoji = currentTeam?.name?.match(/^\p{Extended_Pictographic}/u) !== null
     const projectNameWithoutFirstEmoji = projectNameStartsWithEmoji
@@ -158,27 +164,30 @@ export function NewAccountMenu({
                             >
                                 <Label intent="menu" className="pl-2 relative">
                                     Project
-                                    {preflight?.can_create_org && (
-                                        <ButtonPrimitive
-                                            iconOnly
-                                            tooltip="Create a new project"
-                                            size="xs"
-                                            className="absolute -right-[2px] -top-[2px]"
-                                            data-attr="new-account-menu-create-project-icon-button"
-                                            onClick={() => {
-                                                guardAvailableFeature(
-                                                    AvailableFeature.ORGANIZATIONS_PROJECTS,
-                                                    () => {
-                                                        setAccountMenuOpen(false)
-                                                        showCreateProjectModal()
-                                                    },
-                                                    { currentUsage: currentOrganizationProjectCount }
-                                                )
-                                            }}
-                                        >
-                                            <IconPlusSmall className="text-tertiary size-4" />
-                                        </ButtonPrimitive>
-                                    )}
+                                    <ButtonPrimitive
+                                        iconOnly
+                                        tooltip="Create a new project"
+                                        size="xs"
+                                        className="absolute -right-[2px] -top-[2px]"
+                                        data-attr="new-account-menu-create-project-icon-button"
+                                        disabledReasons={
+                                            projectCreationForbiddenReason
+                                                ? { [projectCreationForbiddenReason]: true }
+                                                : undefined
+                                        }
+                                        onClick={() => {
+                                            guardAvailableFeature(
+                                                AvailableFeature.ORGANIZATIONS_PROJECTS,
+                                                () => {
+                                                    setAccountMenuOpen(false)
+                                                    showCreateProjectModal()
+                                                },
+                                                { currentUsage: currentOrganizationProjectCount }
+                                            )
+                                        }}
+                                    >
+                                        <IconPlusSmall className="text-tertiary size-4" />
+                                    </ButtonPrimitive>
                                 </Label>
                                 <DropdownMenuSeparator />
 
@@ -454,6 +463,19 @@ export function NewAccountMenu({
                                             )}
                                         />
                                     </>
+                                )}
+                                <NewEventsTableControls />
+
+                                {switchAvailable && (
+                                    <Menu.Item
+                                        onClick={() => switchNav('account_menu')}
+                                        render={
+                                            <ButtonPrimitive menuItem data-attr="new-account-menu-nav-switch">
+                                                <IconBurst />
+                                                {switchLabel}
+                                            </ButtonPrimitive>
+                                        }
+                                    />
                                 )}
 
                                 <Label intent="menu" className="px-2 mt-2">

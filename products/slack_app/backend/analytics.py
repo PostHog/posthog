@@ -8,27 +8,46 @@ safe on the Slack webhook request path and its 3-second ack budget.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+
+from django.conf import settings
 
 import structlog
 
 from posthog.event_usage import groups
-from posthog.models.integration import Integration
 from posthog.ph_client import ph_background_capture
+
+from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
 if TYPE_CHECKING:
     from posthog.models.user import User
 
 logger = structlog.get_logger(__name__)
 
+# pinned: analytics event name and property values, renaming breaks dashboards
+SETTING_CHANGED_EVENT = "slack app setting changed"
 
-def slack_event_props(integration: Integration, *, slack_user_id: str | None = None, **extra: object) -> dict:
+SettingScope = Literal["personal", "workspace", "channel"]
+SettingSource = Literal["web", "home", "command", "feature_tip", "onboarding", "unprompted_offer"]
+
+
+def is_internal_install(integration: WorkspaceIntegration) -> bool:
+    """Whether the install belongs to one of PostHog's own organizations, so analysis can leave PostHog's own use out.
+
+    ``POSTHOG_INTERNAL_ORG_IDS`` is set per deployment and empty by default, so every install reads as external
+    unless a deployment lists its organization.
+    """
+    return str(integration.team.organization_id) in settings.POSTHOG_INTERNAL_ORG_IDS
+
+
+def slack_event_props(integration: WorkspaceIntegration, *, slack_user_id: str | None = None, **extra: object) -> dict:
     """The standard property bundle attached to every Slack app event, plus any ``extra`` props."""
     props: dict = {
         "integration_id": integration.id,
         "slack_team_id": integration.integration_id,
         "team_id": integration.team_id,
         "organization_id": str(integration.team.organization_id),
+        "is_internal": is_internal_install(integration),
     }
     if slack_user_id:
         props["slack_user_id"] = slack_user_id
@@ -41,13 +60,13 @@ def slack_session_id(slack_team_id: str, channel: str, thread_ts: str) -> str:
     return f"{slack_team_id}:{channel}:{thread_ts}"
 
 
-def slack_distinct_id(integration: Integration, slack_user_id: str) -> str:
+def slack_distinct_id(integration: WorkspaceIntegration, slack_user_id: str) -> str:
     """The distinct id of a Slack user that no PostHog user has been resolved for yet."""
     return f"slack:{integration.integration_id}:{slack_user_id}"
 
 
 def capture_slack_event(
-    integration: Integration,
+    integration: WorkspaceIntegration,
     event: str,
     *,
     slack_user_id: str | None = None,
@@ -85,7 +104,30 @@ def capture_slack_event(
         logger.warning("slack_analytics_capture_failed", slack_event=event, exc_info=True)
 
 
-def alias_slack_user(integration: Integration, slack_user_id: str, posthog_user: User) -> None:
+def capture_setting_changed(
+    integration: WorkspaceIntegration,
+    *,
+    scope: SettingScope,
+    setting: str,
+    source: SettingSource,
+    slack_user_id: str | None = None,
+    posthog_user: User | None = None,
+    **props: object,
+) -> None:
+    """Every write of a Slack app setting captures this, so a workspace's settings at any time can be read from events."""
+    capture_slack_event(
+        integration,
+        SETTING_CHANGED_EVENT,
+        slack_user_id=slack_user_id,
+        posthog_user=posthog_user,
+        scope=scope,
+        setting=setting,
+        source=source,
+        **props,
+    )
+
+
+def alias_slack_user(integration: WorkspaceIntegration, slack_user_id: str, posthog_user: User) -> None:
     """Merge a Slack user's anonymous person into their PostHog user's person. Best-effort.
 
     Events captured before the Slack user was linked use ``slack_distinct_id``. After the merge,

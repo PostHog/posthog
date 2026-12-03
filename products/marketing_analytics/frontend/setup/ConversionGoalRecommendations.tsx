@@ -6,14 +6,19 @@ import { LemonBanner, LemonButton, LemonCard, LemonCollapse } from '@posthog/lem
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS, TeamMembershipLevel } from 'lib/constants'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import type { ConversionRecommendationApi } from '../generated/api.schemas'
 import { conversionGoalFormLogic } from './conversionGoalFormLogic'
 import { ConversionRecommendationCard } from './ConversionRecommendationCard'
 import { conversionRecommendationsLogic } from './conversionRecommendationsLogic'
+import { QuillConversionGoalRecommendations } from './QuillConversionGoalRecommendations'
 
 export function ConversionGoalRecommendations({
     onConfigureGoals,
@@ -28,10 +33,9 @@ export function ConversionGoalRecommendations({
 }): JSX.Element | null {
     const { currentTeamId, currentTeamLoading } = useValues(teamLogic)
     const { isSaving } = useValues(conversionGoalFormLogic({ projectId: currentTeamId ?? -1 }))
-    const restrictedReason = useRestrictedArea({
-        scope: RestrictionScope.Project,
-        minimumAccessLevel: TeamMembershipLevel.Admin,
-    })
+    const editDisabledReason =
+        useRestrictedArea({ scope: RestrictionScope.Project, minimumAccessLevel: TeamMembershipLevel.Admin }) ??
+        getAccessControlDisabledReason(AccessControlResourceType.MarketingAnalytics, AccessControlLevel.Editor)
     const { user } = useValues(userLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const enabled = !!featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_CONVERSION_SETUP_AI]
@@ -53,6 +57,7 @@ export function ConversionGoalRecommendations({
         scanDisabledReason,
     } = useValues(logic)
     const { requestAnalysis, loadRecommendations, dismissRecommendation, restoreRecommendation } = useActions(logic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (
         !enabled ||
@@ -66,6 +71,36 @@ export function ConversionGoalRecommendations({
     ) {
         return null
     }
+    const recommendationDisabledReason =
+        editDisabledReason ||
+        (currentTeamLoading || isSaving ? 'Wait for the project settings to finish saving.' : undefined)
+
+    if (todayRailNav) {
+        return (
+            <QuillConversionGoalRecommendations
+                state={state}
+                stateLoading={stateLoading}
+                isAnalyzing={isAnalyzing}
+                error={error}
+                pendingRecommendations={pendingRecommendations}
+                allRecommendationsConfigured={allRecommendationsConfigured}
+                allRecommendationsHandled={allRecommendationsHandled}
+                dismissedRecommendationEntries={dismissedRecommendationEntries}
+                scanCooldownRemaining={scanCooldownRemaining}
+                scanDisabledReason={scanDisabledReason}
+                editDisabledReason={editDisabledReason}
+                recommendationDisabledReason={recommendationDisabledReason}
+                headerAction={headerAction}
+                onConfigureGoals={onConfigureGoals}
+                onUseSuggestion={onUseSuggestion}
+                onDismiss={dismissRecommendation}
+                onRestore={restoreRecommendation}
+                onRetryLoading={() => loadRecommendations()}
+                onScan={() => requestAnalysis(true)}
+            />
+        )
+    }
+
     return (
         <LemonCard
             hoverEffect={false}
@@ -135,12 +170,7 @@ export function ConversionGoalRecommendations({
                                 recommendation={recommendation}
                                 onUseSuggestion={() => onUseSuggestion(recommendation)}
                                 onDismiss={() => dismissRecommendation(recommendation)}
-                                disabledReason={
-                                    restrictedReason ||
-                                    (currentTeamLoading || isSaving
-                                        ? 'Wait for the project settings to finish saving.'
-                                        : undefined)
-                                }
+                                disabledReason={recommendationDisabledReason}
                             />
                         ))}
                     </div>
@@ -243,7 +273,7 @@ export function ConversionGoalRecommendations({
                         type="secondary"
                         size="small"
                         loading={isAnalyzing || stateLoading}
-                        disabledReason={scanDisabledReason}
+                        disabledReason={editDisabledReason ?? scanDisabledReason}
                         onClick={() => requestAnalysis(true)}
                         data-attr="marketing-conversion-update-recommendations"
                     >

@@ -7,6 +7,44 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface MCPCustomHarnessApi {
+    readonly id: string
+    /**
+     * Name to show for calls from this harness.
+     * @maxLength 100
+     * @pattern ^[\w .+&()/-]+$
+     */
+    name: string
+    /**
+     * Text to look for in the client name or User-Agent product that the harness reports. Matching ignores case and finds the text anywhere in the name, so `acme-agent` matches `Acme-Agent/1.2`.
+     * @maxLength 100
+     */
+    match_pattern: string
+    /** Optional icon shown next to the harness name. A base64 data URI of a PNG, GIF or WebP image with a transparent background, 16 KB or smaller and at most 256 by 256 pixels. The icon shows in one color, like the built-in harness logos. An empty string means no icon. */
+    icon?: string
+    readonly created_at: string
+    readonly updated_at: string
+}
+
+export interface PatchedMCPCustomHarnessApi {
+    readonly id?: string
+    /**
+     * Name to show for calls from this harness.
+     * @maxLength 100
+     * @pattern ^[\w .+&()/-]+$
+     */
+    name?: string
+    /**
+     * Text to look for in the client name or User-Agent product that the harness reports. Matching ignores case and finds the text anywhere in the name, so `acme-agent` matches `Acme-Agent/1.2`.
+     * @maxLength 100
+     */
+    match_pattern?: string
+    /** Optional icon shown next to the harness name. A base64 data URI of a PNG, GIF or WebP image with a transparent background, 16 KB or smaller and at most 256 by 256 pixels. The icon shows in one color, like the built-in harness logos. An empty string means no icon. */
+    icon?: string
+    readonly created_at?: string
+    readonly updated_at?: string
+}
+
 /**
  * * `feedback` - Feedback
  * * `missing_capability` - Missing capability
@@ -246,6 +284,38 @@ export interface MCPIntentClusterApi {
     readonly self_retries: readonly MCPClusterSelfRetryApi[]
 }
 
+export interface MCPIntentClusterLongTailApi {
+    /** Number of intents whose clusters fell below the minimum cluster size. */
+    readonly intent_count: number
+    /** Sessions represented by the long-tail intents. */
+    readonly session_count: number
+    /** Tool calls across all long-tail intents. */
+    readonly call_count: number
+    /** Error responses across all long-tail intents. */
+    readonly error_count: number
+    /** Error rate across long-tail tool calls, from 0 to 100. */
+    readonly error_rate_pct: number
+    /** Up to ten long-tail intent strings, by call volume desc. Empty when intent text is redacted. */
+    readonly sample_intents: readonly string[]
+}
+
+export interface MCPRecurringIntentApi {
+    /** The most common wording of this automation step. Empty when intent text is redacted. */
+    readonly intent_text: string
+    /** Sessions in the window that opened with this intent. */
+    readonly session_count: number
+    /** Tool calls across those sessions. */
+    readonly call_count: number
+    /** Error responses across those sessions. */
+    readonly error_count: number
+    /** Error rate across those sessions' tool calls, from 0 to 100. */
+    readonly error_rate_pct: number
+    /** How many different wordings of this automation step were merged into the entry. 1 when none were. */
+    readonly variant_count: number
+    /** Up to five merged wordings, most common first. Empty when nothing was merged or intent text is redacted. */
+    readonly sample_variants: readonly string[]
+}
+
 export interface MCPToolPivotCompetitorApi {
     /** The other tool with the largest share of this cluster's calls. */
     readonly tool: string
@@ -412,8 +482,14 @@ export interface MCPIntentClusterSnapshotApi {
     readonly last_computed_at: string | null
     /** Email of the user who triggered the latest recompute, empty for system-triggered runs. */
     readonly last_computed_by_email: string
-    /** All clusters in the snapshot. */
+    /** Clusters that met the minimum member count, by call volume desc. */
     readonly clusters: readonly MCPIntentClusterApi[]
+    /** Aggregate of intents whose clusters fell below the minimum member count. Null when every cluster met it, on older snapshots, and on tool-scoped responses. */
+    readonly long_tail: MCPIntentClusterLongTailApi | null
+    /** Intent texts that open three or more sessions verbatim, which is automated traffic such as scheduled agents and cron runs. Kept out of the clusters and ranked by session count desc. Empty on older snapshots and on tool-scoped responses. */
+    readonly recurring: readonly MCPRecurringIntentApi[]
+    /** True when property access control hides $mcp_intent from the requesting user. Every intent string in the response is then empty. */
+    readonly intent_text_redacted: boolean
     /** Tool-centric pivot of the clusters: per tool, the intents it serves, capture per cluster, contested score, discovery rate, and description fit. Empty on snapshots computed before the per-call pipeline; recompute to populate. */
     readonly tools: readonly MCPToolPivotApi[]
     /** Tool pairs competing for the same intent clusters, by contested call volume desc, capped at 50. */
@@ -500,6 +576,16 @@ export interface MCPSessionApi {
 }
 
 export interface PaginatedMCPSessionListApi {
+    /**
+     * URL of the next page, or null on the last page.
+     * @nullable
+     */
+    next: string | null
+    /**
+     * URL of the previous page, or null on the first page.
+     * @nullable
+     */
+    previous: string | null
     results: MCPSessionApi[]
     /** Whether more results exist beyond this page; the client fetches the next page with a larger offset. */
     has_next: boolean
@@ -530,9 +616,39 @@ export interface MCPToolCallApi {
      * @nullable
      */
     readonly duration_ms: number | null
+    /** Arguments the client passed ($mcp_parameters) as JSON text, exactly as the SDK captured them after its redaction. Empty when not captured. */
+    readonly parameters: string
+    /** Result the MCP server returned ($mcp_response) as JSON text, exactly as the SDK captured it after its redaction and truncation. Empty when not captured. */
+    readonly response: string
+    /** Error category ($mcp_error_type) when the SDK classified the failure, otherwise empty. */
+    readonly error_type: string
+    /** HTTP status ($mcp_error_status) when the failure carried one, otherwise empty. */
+    readonly error_status: string
+    /** Command an exec-style server ran ($mcp_exec_verb), such as call, info, search or unrecognized. Empty for direct tool calls. */
+    readonly exec_verb: string
+    /** Tool the exec command named ($mcp_exec_target_tool). Empty when the command named none. */
+    readonly exec_target_tool: string
+    /** Argument names the client sent ($mcp_input_keys), without values. Empty when not captured. */
+    readonly input_keys: readonly string[]
+    /** Specific failure code ($mcp_error_code) when the server set one, otherwise empty. */
+    readonly error_code: string
+    /** Argument the failure points at ($mcp_error_field), otherwise empty. */
+    readonly error_field: string
+    /** Model that made the call ($mcp_llm_model), otherwise empty. */
+    readonly llm_model: string
 }
 
 export interface PaginatedMCPToolCallListApi {
+    /**
+     * URL of the next page, or null on the last page.
+     * @nullable
+     */
+    next: string | null
+    /**
+     * URL of the previous page, or null on the first page.
+     * @nullable
+     */
+    previous: string | null
     results: MCPToolCallApi[]
     /** Whether more results exist beyond this page; the client fetches the next page with a larger offset. */
     has_next: boolean
@@ -551,7 +667,7 @@ export interface MCPActivityStatsApi {
     readonly calls_with_intent: number
     /** Tool calls flagged as errors ($mcp_is_error) in the window. */
     readonly error_calls: number
-    /** $mcp_missing_capability events captured in the window. */
+    /** Missing-capability reports captured in the window: $mcp_missing_capability events and $mcp_feedback events of type missing_capability. */
     readonly missing_capability_reports: number
 }
 
@@ -636,9 +752,190 @@ export interface MCPIntentDigestApi {
     readonly themes: readonly MCPIntentThemeApi[]
 }
 
+export interface MCPWrappedIntroCardApi {
+    /** First month with 100+ tool calls, as YYYY-MM. MCP analytics started tracking then. */
+    readonly tracked_since: string
+    /** MCP servers that each sent at least 1% of the project's tool calls. */
+    readonly server_count: number
+}
+
+export interface MCPWrappedMonthApi {
+    /** Month as YYYY-MM. */
+    readonly month: string
+    /** Tool calls in the month. */
+    readonly calls: number
+}
+
+export interface MCPWrappedToolCallsCardApi {
+    /** Tool calls in the period. */
+    readonly total_calls: number
+    /** Calls per month from the tracked-since month on, oldest first. */
+    readonly months: readonly MCPWrappedMonthApi[]
+    /**
+     * The last month's calls over the first full month's, set only when it is 1.5 or more.
+     * @nullable
+     */
+    readonly growth_multiple: number | null
+}
+
+export interface MCPWrappedToolCountApi {
+    /** Tool name. */
+    readonly tool: string
+    /** Tool calls in the period. */
+    readonly calls: number
+}
+
+export interface MCPWrappedTopToolsCardApi {
+    /** Up to five tools, busiest first. */
+    readonly tools: readonly MCPWrappedToolCountApi[]
+}
+
+export interface MCPWrappedShareApi {
+    /** Name of the app, AI lab or model family, or "Other". */
+    readonly name: string
+    /** Share of the calls the bar covers, from 0 to 1. */
+    readonly share: number
+}
+
+export interface MCPWrappedSharesCardApi {
+    /** Largest first, with the remainder as a final Other entry. */
+    readonly shares: readonly MCPWrappedShareApi[]
+}
+
+export interface MCPWrappedRushHourCardApi {
+    /** Busiest ISO weekday, 1 is Monday. */
+    readonly weekday: number
+    /** Busiest hour, 0 to 23, in timezone. */
+    readonly hour: number
+    /** The project's timezone, which weekday and hour use. */
+    readonly timezone: string
+    /** Intensity from 0 to 100 for each of the 168 weekday-hour slots, index (weekday - 1) * 24 + hour. */
+    readonly heat: readonly number[]
+    /** Under 15% of calls fell on weekends. */
+    readonly quiet_weekends: boolean
+    /** Over half of the calls fell between 10 pm and 6 am. */
+    readonly night_shift: boolean
+}
+
+export interface MCPWrappedToolErrorRateApi {
+    /** Tool name. */
+    readonly tool: string
+    /** Share of the tool's calls that errored, 0 to 1. */
+    readonly error_rate: number
+    /** The tool's calls this year. */
+    readonly calls: number
+}
+
+export interface MCPWrappedReliabilityCardApi {
+    /** Share of calls without an error, 0 to 1. */
+    readonly success_rate: number
+    /** The tool with the lowest error rate among tools with 100+ calls, more calls winning a tie, when 3 or more qualify. */
+    readonly most_reliable_tool: MCPWrappedToolErrorRateApi | null
+    /** The tool with the highest error rate among tools with 100+ calls, when 3 or more qualify and its rate is above the most reliable tool's. */
+    readonly struggling_tool: MCPWrappedToolErrorRateApi | null
+}
+
+export interface MCPWrappedToolLatencyApi {
+    /** Tool name. */
+    readonly tool: string
+    /** 95th percentile response time in ms. */
+    readonly p95_duration_ms: number
+}
+
+export interface MCPWrappedSpeedCardApi {
+    /** 95th percentile response time across all calls, in ms. */
+    readonly p95_duration_ms: number
+    /** The quickest of the five busiest tools. */
+    readonly quickest_busy_tool: MCPWrappedToolLatencyApi | null
+    /** The slowest tool with 100+ calls. */
+    readonly slowest_tool: MCPWrappedToolLatencyApi | null
+}
+
+/**
+ * * `one_hit_wonder` - The One-Hit Wonder
+ * * `swiss_army_knife` - The Swiss Army Knife
+ * * `night_owl` - The Night Owl
+ * * `weekend_warrior` - The Weekend Warrior
+ * * `speed_demon` - The Speed Demon
+ * * `rocket` - The Rocket
+ * * `superhero` - The Superhero
+ * * `all_rounder` - The All-Rounder
+ */
+export type ArchetypeEnumApi = (typeof ArchetypeEnumApi)[keyof typeof ArchetypeEnumApi]
+
+export const ArchetypeEnumApi = {
+    OneHitWonder: 'one_hit_wonder',
+    SwissArmyKnife: 'swiss_army_knife',
+    NightOwl: 'night_owl',
+    WeekendWarrior: 'weekend_warrior',
+    SpeedDemon: 'speed_demon',
+    Rocket: 'rocket',
+    Superhero: 'superhero',
+    AllRounder: 'all_rounder',
+} as const
+
+export interface MCPWrappedArchetypeCardApi {
+    /** The server's personality, from the first rule it meets.
+     *
+     * * `one_hit_wonder` - The One-Hit Wonder
+     * * `swiss_army_knife` - The Swiss Army Knife
+     * * `night_owl` - The Night Owl
+     * * `weekend_warrior` - The Weekend Warrior
+     * * `speed_demon` - The Speed Demon
+     * * `rocket` - The Rocket
+     * * `superhero` - The Superhero
+     * * `all_rounder` - The All-Rounder */
+    readonly archetype: ArchetypeEnumApi
+    /**
+     * The number that earned the archetype: a share, a tool count, a p95 in ms or a growth multiple.
+     * @nullable
+     */
+    readonly evidence: number | null
+}
+
+export interface MCPWrappedCardsApi {
+    /** Opening card. */
+    readonly intro: MCPWrappedIntroCardApi
+    /** Total and monthly tool calls. */
+    readonly tool_calls: MCPWrappedToolCallsCardApi
+    /** The busiest tools. */
+    readonly top_tools: MCPWrappedTopToolsCardApi
+    /** Share of calls by app. Null when too many calls have no client. */
+    readonly apps: MCPWrappedSharesCardApi | null
+    /** Share of calls by AI lab, as agents report it. Null when too few calls carry a model. */
+    readonly labs: MCPWrappedSharesCardApi | null
+    /** Share of calls by model family, as agents report it. Null when too few calls carry a model. */
+    readonly models: MCPWrappedSharesCardApi | null
+    /** Busiest weekday and hour. Null under 1,000 calls. */
+    readonly rush_hour: MCPWrappedRushHourCardApi | null
+    /** Calls without an error. */
+    readonly reliability: MCPWrappedReliabilityCardApi
+    /** Response times. Null when most calls have no duration. */
+    readonly speed: MCPWrappedSpeedCardApi | null
+    /** The server's personality. */
+    readonly archetype: MCPWrappedArchetypeCardApi
+}
+
+export interface MCPWrappedApi {
+    /** Year the wrap covers, Jan 1 to Dec 1. */
+    readonly year: number
+    /** When the wrap was computed. */
+    readonly generated_at: string
+    /** When the wrap stops showing, 14 days after it was computed. */
+    readonly expires_at: string
+    /** Values for each story card. */
+    readonly cards: MCPWrappedCardsApi
+}
+
+export interface MCPWrappedResponseApi {
+    /** The project's wrap, or null when none is ready and fresh. */
+    readonly wrapped: MCPWrappedApi | null
+}
+
 export type McpAnalyticsFeedbackListParams = {
     /**
      * Number of results to return per page.
+     * @maximum 500
      */
     limit?: number
     /**
@@ -657,6 +954,7 @@ export type McpAnalyticsIntentClustersRetrieveParams = {
 export type McpAnalyticsMissingCapabilitiesListParams = {
     /**
      * Number of results to return per page.
+     * @maximum 500
      */
     limit?: number
     /**
@@ -674,6 +972,10 @@ export type McpAnalyticsSessionsListParams = {
      * End of the window. PostHog date string or absolute ISO timestamp. Defaults to now.
      */
     date_to?: string
+    /**
+     * Only sessions where the agent sent feedback or reported a missing capability.
+     */
+    feedback_only?: boolean
     /**
      * Whether to also apply the project's internal and test user filters (its test_account_filters setting) on top of `properties`.
      */
@@ -721,6 +1023,10 @@ export type McpAnalyticsSessionsToolCallsParams = {
      */
     date_from?: string
     /**
+     * Absolute ISO timestamp upper bound for the event scan. Pass the session's end so the scan stops there instead of reading up to now. Unbounded when omitted or unparseable.
+     */
+    date_to?: string
+    /**
      * Whether to also apply the project's internal and test user filters (its test_account_filters setting) on top of `properties`.
      */
     filter_test_accounts?: boolean
@@ -750,4 +1056,8 @@ export type McpAnalyticsSessionsActivityOverviewParams = {
      * Property filters that narrow the underlying $mcp_tool_call events, JSON-encoded. A list of event, person, or session property filters, each with key, value, operator, and type. Example: [{"key": "$mcp_tool_name", "value": ["query_run"], "operator": "exact", "type": "event"}]
      */
     properties?: string
+    /**
+     * Compute the overview again instead of serving the cached result, at most once every 5 seconds. The fresh result replaces the cached one.
+     */
+    refresh?: boolean
 }

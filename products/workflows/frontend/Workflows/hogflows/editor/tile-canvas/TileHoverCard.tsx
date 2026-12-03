@@ -1,14 +1,18 @@
+import { useValues } from 'kea'
 import { useRef } from 'react'
 
+import { StepImportNotesList } from '../../../import/StepImportNotesList'
 import type { HogFlowAction } from '../../types'
 import { StepPreview } from './step-preview/StepPreview'
 import { StepCountLine } from './StepCountLine'
 import { StepFieldList } from './StepFieldList'
 import type { StepPresentationKind } from './stepPresentation'
 import { TILE_SIZE } from './tileCanvasLayout'
+import { tileCanvasLogic } from './tileCanvasLogic'
 import { FIT_MARGIN } from './tileCanvasModel'
 import { CAPTION_WIDTH, TileCaption } from './TileCaption'
 import { TileFace } from './TileFace'
+import { reachedAfterTriggerText } from './timeFromTrigger'
 import { useKeepInView } from './useKeepInView'
 import type { TileStep } from './useTileStep'
 
@@ -39,12 +43,16 @@ export function TileHoverCard({
     action,
     tile,
     count,
+    workflowId,
 }: {
     open: boolean
     action: HogFlowAction
     tile: TileStep
     count: number | undefined
+    workflowId: string
 }): JSX.Element {
+    const { timesFromTrigger } = useValues(tileCanvasLogic)
+    const reachedAfter = reachedAfterTriggerText(timesFromTrigger.steps.get(action.id))
     const face = { width: TILE_SIZE, height: TILE_SIZE }
     const width = Math.max(MIN_WIDTH, face.width + 12 + CAPTION_WIDTH + PADDING * 2 + KIND_LABEL_ROOM)
     const nameRow = tile.customName ? NAME_ROW_HEIGHT : 0
@@ -97,7 +105,13 @@ export function TileHoverCard({
                     {showPreview && <StepPreview action={action} tile={tile} />}
                     {(!showPreview || !PREVIEWS_THAT_SHOW_SETTINGS.has(kind)) && <StepFieldList facts={tile.facts} />}
                     <StepCountLine count={count} />
+                    {reachedAfter && <div className="text-xs text-secondary">{reachedAfter}</div>}
                 </div>
+                {workflowId && (
+                    <div className="border-t py-3 empty:hidden">
+                        <StepImportNotesList workflowId={workflowId} stepId={action.id} />
+                    </div>
+                )}
                 <div className="border-t pt-2 text-[11px] text-secondary">Click to open the step</div>
             </div>
         </div>

@@ -1,4 +1,5 @@
 use crate::api::errors::FlagError;
+use crate::api::request_outcome::OutcomeMarks;
 use crate::config::PersonsDbDeadlineBound;
 use crate::flags::flag_matching::EvaluationType;
 use crate::handler::phases::PhaseDurations;
@@ -6,10 +7,12 @@ use crate::metrics::consts::{
     FLAG_BODY_READ_TIME_MS, FLAG_CONCURRENCY_LIMIT_WAIT_TIME_MS, FLAG_DB_OPERATIONS_PER_REQUEST,
     FLAG_PHASE_DURATION_MS, FLAG_PRE_HANDLER_TIME_MS, FLAG_QUEUE_TIME_MS,
 };
-use crate::team::request_blocklist::BlockReason;
+use crate::team::request_lists::BlockReason;
 use crate::utils::bot_detection::{BotCategory, BotSource};
+use crate::utils::token_log::redact_secret_keys;
 use std::cell::RefCell;
 use std::future::Future;
+use std::net::IpAddr;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -263,6 +266,10 @@ pub struct FlagsCanonicalLogLine {
     /// Which limit set the persons DB deadline. With `RequestTimeout`, a
     /// `persons_db_deadline_exceeded` on the same line can occur on a healthy persons DB.
     pub persons_db_deadline_bound: Option<PersonsDbDeadlineBound>,
+    /// Shared with the request outcome middleware. Mark it from the tokio task. A rayon thread's
+    /// canonical log gets its own `OutcomeMarks`, and `merge_rayon_delta` does not copy it back,
+    /// so a mark made there never reaches the middleware.
+    pub outcome_marks: OutcomeMarks,
 
     /// Which evaluation strategy was used for this request.
     /// Set to `Parallel` if any dependency level triggered parallel evaluation.
@@ -327,9 +334,11 @@ pub struct FlagsCanonicalLogLine {
     /// Which signal fired (UA or IP), set iff `is_bot` is true.
     pub bot_source: Option<BotSource>,
 
-    /// Set when the team's request blocklist refused the request before billing and
+    /// Set when the team's request lists refused the request before billing and
     /// evaluation.
     pub request_blocked_by: Option<BlockReason>,
+    /// The trusted address of a request the lists refused. `ip` can be an address the caller wrote.
+    pub edge_ip: Option<IpAddr>,
 }
 
 impl Default for FlagsCanonicalLogLine {
@@ -371,6 +380,7 @@ impl Default for FlagsCanonicalLogLine {
             hash_key_override_status: None,
             persons_db_deadline_exceeded: None,
             persons_db_deadline_bound: None,
+            outcome_marks: OutcomeMarks::default(),
             evaluation_type: None,
             rate_limited: false,
             rate_limit_warned: false,
@@ -386,6 +396,7 @@ impl Default for FlagsCanonicalLogLine {
             bot_category: None,
             bot_source: None,
             request_blocked_by: None,
+            edge_ip: None,
         }
     }
 }
@@ -410,13 +421,16 @@ impl FlagsCanonicalLogLine {
             .origin_host
             .as_deref()
             .map(|host| truncate_chars(host, 512));
+        let distinct_id = self.distinct_id.as_deref().map(redact_secret_keys);
+        let anon_distinct_id = self.anon_distinct_id.as_deref().map(redact_secret_keys);
+        let device_id = self.device_id.as_deref().map(redact_secret_keys);
 
         tracing::info!(
             request_id = %self.request_id,
             team_id = self.team_id,
-            distinct_id = self.distinct_id.as_deref(),
-            device_id = self.device_id.as_deref(),
-            anon_distinct_id = self.anon_distinct_id.as_deref(),
+            distinct_id = distinct_id.as_deref(),
+            device_id = device_id.as_deref(),
+            anon_distinct_id = anon_distinct_id.as_deref(),
             ip = %self.ip,
             user_agent = user_agent,
             origin_host = origin_host,
@@ -467,6 +481,7 @@ impl FlagsCanonicalLogLine {
             bot_category = self.bot_category.map(|c| c.as_str()),
             bot_source = self.bot_source.map(|s| s.as_str()),
             request_blocked_by = self.request_blocked_by.map(|r| r.as_str()),
+            edge_ip = self.edge_ip.map(tracing::field::display),
             "canonical_log_line"
         );
     }

@@ -71,6 +71,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -247,21 +248,19 @@ tools:
                the configuring-experiment-analytics skill for
                metric guidance.
 
-            4. If experiment-setup-context is available, call it
-               first and use its facts to choose bucketing,
-               exposure and metrics.
-
 
             Creates a new experiment in draft status (ignore the "type" param, since no-code/toolbar experiments must be
             created in the PostHog UI). Requires name and feature_flag_key. Feature flag is auto-created — do not create
             one separately, except for device-id bucketing, which this tool cannot set: create the flag first with
             `create-feature-flag`. Defaults: 50/50 control/test, 100% rollout, the team's default stats method. Launch
             the experiment with the launch tool when ready. The description accepts at most 3,000 characters and longer
-            text is rejected, so keep the hypothesis summary short.
+            text is rejected, so keep the hypothesis summary short. To run the experiment on an existing flag with
+            rules, pass its key and the feature_flag_rule_id of one of its experiment rules that no experiment runs on.
         include_params:
             - name
             - description
             - feature_flag_key
+            - feature_flag_rule_id
             - feature_flag
             - running_time_calculation
             - stats_config
@@ -417,6 +416,7 @@ tools:
                 aliases:
                     - experimentId
                     - experiment_id
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -476,6 +476,7 @@ tools:
                     or the team's only connected repository. When several repositories are connected and no default is
                     set, the cleanup is skipped unless this is provided.
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -533,6 +534,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -726,6 +728,13 @@ tools:
             flag configuration is invalid.
 
 
+            The result can start with `pre_launch_health`: the findings of the draft's configuration checks, read just
+            before the launch. A finding does not stop the launch. When it lists findings, tell the user each finding
+            and its fix. A fix that says what to do before the launch is now a step to take on the running experiment.
+            If that step changes the feature flag, tell the user to also move the experiment's start date to after the
+            change, because users exposed before it can switch variants.
+
+
             No request body needed.
         param_overrides:
             id:
@@ -734,6 +743,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: experiments/launchExperimentHooks
         response:
             include:
                 - id
@@ -906,8 +916,6 @@ tools:
                 - results.*.result.next_allowed_client_refresh
                 - results.*.result.calculation_trigger
                 - results.*.result.query_status
-                - results.*.result.stats_version
-                - results.*.result.insight
     experiment-metrics-recalculation-retrieve:
         operation: experiments_metrics_recalculation_retrieve
         enabled: true
@@ -938,11 +946,16 @@ tools:
             Returns 404 if the run id does not exist or belongs to a different experiment.
         param_overrides:
             id:
+                description:
+                    The experiment's numeric ID, not the recalculation run UUID. Get it from experiment-get or from the
+                    response of experiment-metrics-recalculation-create. The run UUID goes in recalculation_id.
                 cast: string-int
                 aliases:
                     - experimentId
                     - experiment_id
             recalculation_id:
+                description: The recalculation run UUID, from experiment-metrics-recalculation-create or
+                    experiment-metrics-recalculation-latest-retrieve.
                 aliases:
                     - run_id
                     - runId
@@ -957,8 +970,6 @@ tools:
                 - results.*.result.next_allowed_client_refresh
                 - results.*.result.calculation_trigger
                 - results.*.result.query_status
-                - results.*.result.stats_version
-                - results.*.result.insight
     experiment-migrate:
         operation: experiments_migrate_create
         enabled: true
@@ -1000,6 +1011,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1037,6 +1049,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1089,6 +1102,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1125,6 +1139,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1140,8 +1155,8 @@ tools:
         title: Create shared experiment metric
         description: >
             Create a reusable shared metric. Requires name (unique per project, case-insensitive) and query
-            (kind='ExperimentMetric', metric_type one of 'mean', 'funnel', 'ratio', 'retention'). Optional: description,
-            tags.
+            (kind='ExperimentMetric', metric_type one of 'mean', 'funnel', 'ratio', 'retention', 'quantile'). Optional:
+            description, tags.
 
 
             Load the configuring-experiment-analytics skill before constructing the query, and use read-data-schema to
@@ -1357,6 +1372,7 @@ tools:
                     or the team's only connected repository. When several repositories are connected and no default is
                     set, the cleanup is skipped unless this is provided.
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1391,9 +1407,8 @@ tools:
             doing" almost always means, use experiment-metrics-recalculation-latest-retrieve instead.
 
 
-            Requires metric_uuid and fingerprint as query parameters (both available from the experiment's metrics array
-            — each metric has a uuid and the fingerprint is computed from its configuration), so you generally need to
-            fetch the experiment first.
+            Requires metric_uuid as a query parameter, available on each metric in the experiment's metrics array, so
+            you generally need to fetch the experiment first. The fingerprint parameter is ignored and can be left out.
 
 
             Returns a timeseries object keyed by date (YYYY-MM-DD) with per-variant statistical results for each day,
@@ -1415,8 +1430,6 @@ tools:
                 - timeseries.*.next_allowed_client_refresh
                 - timeseries.*.calculation_trigger
                 - timeseries.*.query_status
-                - timeseries.*.stats_version
-                - timeseries.*.insight
     experiment-unarchive:
         operation: experiments_unarchive_create
         enabled: true
@@ -1447,6 +1460,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1492,6 +1506,7 @@ tools:
                     - experimentId
                     - experiment_id
         ui_app: experiment
+        hooks: featureFlags/conditionIdHooks
         response:
             exclude:
                 - health
@@ -1584,21 +1599,11 @@ tools:
                     - experimentId
                     - experiment_id
             feature_flag:
-                description: >
-                    Variant split, rollout scope, payloads, and experience continuity for the linked feature flag, in
-                    the flag's own filters shape. This is the canonical input for flag config. Set
-                    filters.multivariate.variants (each with key and rollout_percentage; percentages must sum to 100;
-                    the analysis baseline defaults to the variant keyed 'control' when present, else the first variant —
-                    except web experiments, which must keep a variant keyed 'control') to change the variant split. Set
-                    filters.groups to a single group [{"properties": [], "rollout_percentage": N}] (0-100) to change the
-                    overall rollout. Config this object omits is preserved from the flag's current state. On a running
-                    experiment this requires update_feature_flag_params=true (see rule 1: warn the user first).
+                description:
+                    Flag variants, rollout, and payloads. Omitted settings are preserved. Running experiments require
+                    confirmation and update_feature_flag_params=true.
             running_time_calculation:
-                description: >
-                    Persist a running-time / sample-size plan onto the experiment (the planning target shown in the
-                    experiment's running-time panel). Object with optional keys: minimum_detectable_effect (percentage,
-                    e.g. 20 for a 20% lift), recommended_sample_size (total across all variants),
-                    recommended_running_time (days), and exposure_estimate_config.
+                description: Persist the experiment's sample size, detectable effect, and planned running time.
             saved_metrics_ids:
                 input_schema: SavedMetricsAttachSchema
             variant_notes:

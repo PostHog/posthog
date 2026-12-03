@@ -31,6 +31,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.con
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.deltalite_handles import (
     DeltaLiteHandleCache,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
+    TransientObjectStoreError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import DeltaMaintenance
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.memory_governor import (
     GovernorConfig,
@@ -39,6 +42,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
     DELTA_TABLE_PROPERTIES,
+    ObjectStorePermissionDeniedError,
     ensure_table_properties,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.rss_sampler import RssPeakSampler
@@ -188,6 +192,39 @@ class TestHasCommitWithMetadata:
 
         mock_delta.history.assert_called_once_with(limit=123)
 
+    @parameterized.expand(
+        [
+            (
+                # A bare transient OSError/DeltaError from `history()` must not reach the caller
+                # unclassified: idempotency.py's `is_batch_already_processed` only skips
+                # `capture_exception` for a `NonReportableError`, so an unwrapped blip here mints a
+                # fresh error-tracking issue per retry.
+                "transient_connection_timeout",
+                OSError("Connection timed out (os error 110)"),
+                TransientObjectStoreError,
+            ),
+            (
+                # The transient matcher's "Generic S3 error" needle also prefixes a permanent
+                # privilege refusal - checking it before the permission-denied check would wrap a
+                # reportable bug as a silently-retried blip instead.
+                "permission_denied_prefixed_like_a_generic_s3_error",
+                OSError("Generic S3 error: The operation lacked the necessary privileges to complete"),
+                ObjectStorePermissionDeniedError,
+            ),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_history_read_error_is_classified_not_raised_raw(
+        self, _name: str, error: OSError, expected_type: type[Exception]
+    ):
+        writer = _make_writer()
+        mock_delta = MagicMock()
+        mock_delta.history = MagicMock(side_effect=error)
+
+        with patch.object(writer._table, "get_delta_table", AsyncMock(return_value=mock_delta)):
+            with pytest.raises(expected_type):
+                await writer.has_commit_with_metadata({"k": "v"})
+
 
 class TestHasBatchBeenCommitted:
     @parameterized.expand(
@@ -233,6 +270,34 @@ class TestHasBatchBeenCommitted:
         with patch.object(writer._table, "get_delta_table", AsyncMock(return_value=table)):
             assert await writer.has_batch_been_committed("run-1", 5) is expected
         assert table.history.call_count <= 3
+
+    @pytest.mark.asyncio
+    async def test_transient_history_read_error_is_wrapped_not_raised_raw(self):
+        # Same guard as has_commit_with_metadata's equivalent test: this is the exact call path the
+        # idempotency crash-recovery check (`is_batch_already_processed`) drives on a Redis miss, so a
+        # raw transient blip here reaches error tracking as a bug instead of being retried silently.
+        writer = _make_writer()
+        table = MagicMock()
+        table.history = MagicMock(side_effect=OSError("Connection timed out (os error 110)"))
+
+        with patch.object(writer._table, "get_delta_table", AsyncMock(return_value=table)):
+            with pytest.raises(TransientObjectStoreError):
+                await writer.has_batch_been_committed("run-1", 5)
+
+    @pytest.mark.asyncio
+    async def test_permission_denied_history_read_error_is_not_classified_as_transient(self):
+        # Same ordering guard as has_commit_with_metadata's equivalent case: a permanent privilege
+        # refusal happens to share the "Generic S3 error" prefix the transient matcher accepts, so the
+        # permission check must run first or this becomes a silently-retried blip.
+        writer = _make_writer()
+        table = MagicMock()
+        table.history = MagicMock(
+            side_effect=OSError("Generic S3 error: The operation lacked the necessary privileges to complete")
+        )
+
+        with patch.object(writer._table, "get_delta_table", AsyncMock(return_value=table)):
+            with pytest.raises(ObjectStorePermissionDeniedError):
+                await writer.has_batch_been_committed("run-1", 5)
 
 
 class TestWriteToDeltalakeCommitMetadataPassThrough:
@@ -2039,7 +2104,8 @@ class TestDeleteWhere:
             rows = deltalake.DeltaTable(tmp).to_pyarrow_table().sort_by("id").to_pydict()
             assert deleted == 4
             assert rows == {"_file_name": ["c.csv", None], "id": [5, 6]}
-            assert await writer.distinct_values("_file_name") == {"c.csv"}
+            locations = await writer.value_locations("_file_name")
+            assert locations is not None and locations.values == {"c.csv"}
             deletes = [c for c in deltalake.DeltaTable(tmp).history() if c["operation"] == "DELETE"]
             assert len(deletes) == expected_commits == before_commit.call_count
             # A delete that carried a batch tag would make a redelivered batch skip its own write.
@@ -2063,8 +2129,131 @@ class TestDeleteWhere:
 
     @parameterized.expand([("no_table", False), ("no_such_column", True)])
     @pytest.mark.asyncio
-    async def test_distinct_values_are_unknown_without_the_column(self, _name: str, table_exists: bool) -> None:
+    async def test_value_locations_are_unknown_without_the_column(self, _name: str, table_exists: bool) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             if table_exists:
                 deltalake.write_deltalake(tmp, pa.table({"id": [1]}))
-            assert await DeltaWriter(make_local_table_ref(tmp)).distinct_values("_file_name") is None
+            assert await DeltaWriter(make_local_table_ref(tmp)).value_locations("_file_name") is None
+
+    @pytest.mark.asyncio
+    async def test_value_locations_name_the_partitions_of_each_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # A file from before the column existed must read as nulls, not fail the scan.
+            deltalake.write_deltalake(tmp, pa.table({"id": [0], "week": ["w0"]}), partition_by=["week"])
+            deltalake.write_deltalake(
+                tmp,
+                pa.table(
+                    {
+                        "id": [1, 2, 3, 4],
+                        "week": ["w1", "w2", "w2", None],
+                        "_file_name": ["a.csv", "a.csv", "b.csv", "b.csv"],
+                    }
+                ),
+                partition_by=["week"],
+                mode="append",
+                schema_mode="merge",
+            )
+
+            locations = await DeltaWriter(make_local_table_ref(tmp)).value_locations("_file_name")
+
+            assert locations is not None
+            assert locations.partition_columns == ("week",)
+            assert locations.partitions_by_value == {
+                "a.csv": frozenset({("w1",), ("w2",)}),
+                "b.csv": frozenset({("w2",), (None,)}),
+            }
+            assert locations.files_read == 4
+
+    @parameterized.expand(
+        [
+            (
+                "one_partition_column",
+                ["week"],
+                {"week": ["w1", "w2", "w2", "w3", None, None]},
+                [["a.csv"], ["c.csv"]],
+            ),
+            (
+                "two_partition_columns",
+                ["week", "region"],
+                {"week": ["w1", "w2", "w2", "w3", None, None], "region": ["eu", "us", "eu", None, "us", "eu"]},
+                [["a.csv"], ["c.csv"]],
+            ),
+            (
+                "unpartitioned",
+                [],
+                {},
+                [["a.csv"], ["c.csv"]],
+            ),
+            (
+                "one_commit_for_all_values",
+                ["week"],
+                {"week": ["w1", "w2", "w2", "w3", None, None]},
+                [["a.csv", "c.csv"]],
+            ),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_a_delete_scoped_by_locations_removes_the_named_values_from_every_partition(
+        self,
+        _name: str,
+        partition_by: list[str],
+        partition_values: dict[str, list[str | None]],
+        commits: list[list[str]],
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # "a.csv" and "c.csv" each sit in two partitions, one of them a null partition value.
+            seed = pa.table(
+                {
+                    "_file_name": ["a.csv", "a.csv", "b.csv", "c.csv", "c.csv", "b.csv"],
+                    "id": [1, 2, 3, 4, 5, 6],
+                    **{name: pa.array(values, pa.string()) for name, values in partition_values.items()},
+                }
+            )
+            deltalake.write_deltalake(tmp, seed, partition_by=partition_by or None)
+            writer = DeltaWriter(make_local_table_ref(tmp))
+            locations = await writer.value_locations("_file_name")
+            assert locations is not None
+
+            deleted = await writer.delete_where(
+                "_file_name",
+                ["a.csv", "c.csv", "not_in_the_table.csv"],
+                locations=locations,
+                chunk_size=len(commits[0]),
+            )
+
+            rows = deltalake.DeltaTable(tmp).to_pyarrow_table(columns=["_file_name", "id"]).sort_by("id").to_pydict()
+            assert deleted == 4
+            assert rows == {"_file_name": ["b.csv", "b.csv"], "id": [3, 6]}
+            deletes = [c for c in deltalake.DeltaTable(tmp).history() if c["operation"] == "DELETE"]
+            assert len(deletes) == len(commits)
+
+    @pytest.mark.asyncio
+    async def test_a_delete_scoped_by_locations_reads_only_the_partitions_of_its_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            deltalake.write_deltalake(
+                tmp,
+                pa.table(
+                    {"_file_name": [f"{week}.csv" for week in range(20)], "week": [f"w{week}" for week in range(20)]}
+                ),
+                partition_by=["week"],
+            )
+            writer = DeltaWriter(make_local_table_ref(tmp))
+            locations = await writer.value_locations("_file_name")
+            assert locations is not None
+            delete = MagicMock(wraps=deltalake.DeltaTable.delete)
+
+            with patch.object(deltalake.DeltaTable, "delete", autospec=True, side_effect=delete):
+                await writer.delete_where("_file_name", ["3.csv"], locations=locations)
+
+            assert delete.call_args.args[1] == """"_file_name" IN ('3.csv') AND ("week" IN ('w3'))"""
+            assert deltalake.DeltaTable(tmp).to_pyarrow_table().num_rows == 19
+
+    @pytest.mark.asyncio
+    async def test_a_delete_of_values_the_table_does_not_hold_makes_no_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            deltalake.write_deltalake(tmp, self._SEED)
+            writer = DeltaWriter(make_local_table_ref(tmp))
+            locations = await writer.value_locations("_file_name")
+
+            assert await writer.delete_where("_file_name", ["gone.csv"], locations=locations) == 0
+            assert [c for c in deltalake.DeltaTable(tmp).history() if c["operation"] == "DELETE"] == []

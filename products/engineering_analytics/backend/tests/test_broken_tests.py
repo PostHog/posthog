@@ -1,11 +1,12 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest import mock
+
+from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
 
@@ -19,44 +20,47 @@ from products.engineering_analytics.backend.logic.queries.broken_tests import (
     query_broken_tests,
 )
 from products.engineering_analytics.backend.logic.sources import GitHubTables
+from products.engineering_analytics.backend.logic.views.source_schema import (
+    PULL_REQUESTS_COLUMNS,
+    WORKFLOW_JOBS_COLUMNS,
+    WORKFLOW_RUNS_COLUMNS,
+)
+from products.engineering_analytics.backend.tests._github_fixtures import _pr_row, _run_row, create_github_source
+from products.engineering_analytics.backend.tests._logic_helpers import (
+    _ago,
+    _ago_offset_with_duration,
+    _job_row,
+    _WarehouseMixin,
+)
 
 
-# Ages are seconds-ago-from-now (smaller = more recent). last_master_hit_age is the fingerprint's most
-# recent trunk failure; latest_completed_age is the matched job's newest completed run.
+# Ages are seconds before now, so a smaller age is more recent. last_master_hit_age is the newest trunk
+# failure of the fingerprint, and latest_completed_age is the newest completed run of the matched job.
 @pytest.mark.parametrize(
     "master_hits,queue_hits,pr_hits,age_hours,span_hours,branches,latest_conclusion,last_master_hit_age,latest_completed_age,expected",
     [
-        # Breaking trunk: hit master and that job's latest run is still red — highest priority.
         (3, 0, 5, 5, 48, 5, "failure", 100, 50, BrokenTestState.BREAKING_MASTER),
         (1, 0, 2, 40, 100, 2, "timed_out", 100, 50, BrokenTestState.BREAKING_MASTER),
-        # Breaking wins even when the row also looks novel (fresh + spreading).
+        # This row also looks novel, because it is fresh and spreading.
         (3, 0, 4, 5, 5, 4, "failure", 100, 50, BrokenTestState.BREAKING_MASTER),
-        # Trunk breakage outranks a merge-queue hit: a broadly-failing test fails on gate branches
-        # too, and must still classify by its trunk behavior.
+        # This row also failed on merge-queue gate branches.
         (3, 4, 5, 5, 48, 5, "failure", 100, 50, BrokenTestState.BREAKING_MASTER),
-        # Gate-only: failed at the gate and nowhere else, so the commit had already passed the PR's
-        # own CI. A single gate branch would otherwise read as pr_only, the lowest signal.
+        # These two rows failed only on merge-queue gate branches.
         (0, 1, 0, 5, 2, 1, None, 0, None, BrokenTestState.BLOCKING_MERGE_QUEUE),
-        # Across several merge attempts it would read as novel_burst instead — still the wrong shape.
         (0, 3, 0, 5, 5, 4, None, 0, None, BrokenTestState.BLOCKING_MERGE_QUEUE),
-        # But a test that also fails on ordinary PR branches is a flake that happened to hit the gate
-        # by breadth, not a conflict with trunk — it keeps the shape it actually has.
+        # These two rows also failed on ordinary PR branches, so the gate hit does not set the state.
         (0, 1, 6, 100, 48, 3, None, 0, None, BrokenTestState.FLAKY),
         (0, 1, 6, 5, 5, 4, None, 0, None, BrokenTestState.NOVEL_BURST),
-        # Novel burst: fresh (<24h), spread across >=3 branches, never on trunk.
         (0, 0, 5, 5, 5, 4, None, 0, None, BrokenTestState.NOVEL_BURST),
-        # Hit trunk but the green run finished AFTER the last failure (100 < 1000) — a real recovery.
+        # The green run finished after the last trunk failure (100 < 1000).
         (2, 0, 3, 40, 100, 3, "success", 1000, 100, BrokenTestState.POTENTIALLY_RESOLVED),
-        # Green but STALE: the green predates the last trunk failure (1000 > 100), so the warehouse is
-        # just lagging the fresher logs — not resolved, falls through to flaky.
+        # The green run finished before the last trunk failure (1000 > 100).
         (2, 0, 3, 40, 100, 3, "success", 100, 1000, BrokenTestState.FLAKY),
-        # Flaky: sporadic across >=2 branches over more than a day, not on trunk.
         (0, 0, 5, 100, 48, 3, None, 0, None, BrokenTestState.FLAKY),
-        # Degradation: hit trunk but no job status (source unsynced) — falls through, not misreported.
+        # This row hit trunk, but the job has no status.
         (3, 0, 5, 100, 48, 3, None, 100, None, BrokenTestState.FLAKY),
-        # PR-only: one branch, recent, short span — the lowest signal.
         (0, 0, 2, 5, 2, 1, None, 0, None, BrokenTestState.PR_ONLY),
-        # Not novel (only 2 branches) and not flaky (span within a day) → PR-only.
+        # Only 2 branches, and the span is within a day.
         (0, 0, 3, 5, 10, 2, None, 0, None, BrokenTestState.PR_ONLY),
     ],
 )
@@ -89,21 +93,20 @@ def test_classify_states(
 
 
 def test_sparkline_fold_places_hours_oldest_first_and_skips_out_of_window():
-    # hours_ago=0 is the newest slot (last), 23 the oldest (first); anything >=24 is dropped.
     rows = [
         ("fp", 0, 8),
         ("fp", 1, 6),
         ("fp", 23, 1),
-        ("fp", 24, 99),  # out of window — must be ignored
+        ("fp", 24, 99),
         ("other", 0, 3),
     ]
     series = _sparklines_by_fingerprint(rows)
 
     assert len(series["fp"]) == BROKEN_TEST_SPARKLINE_HOURS
-    assert series["fp"][BROKEN_TEST_SPARKLINE_HOURS - 1] == 8  # hours_ago 0 → last slot
-    assert series["fp"][BROKEN_TEST_SPARKLINE_HOURS - 2] == 6  # hours_ago 1
-    assert series["fp"][0] == 1  # hours_ago 23 → first slot
-    assert sum(series["fp"]) == 15  # the 24-hours-ago bucket did not count
+    assert series["fp"][BROKEN_TEST_SPARKLINE_HOURS - 1] == 8
+    assert series["fp"][BROKEN_TEST_SPARKLINE_HOURS - 2] == 6
+    assert series["fp"][0] == 1
+    assert sum(series["fp"]) == 15
     assert "other" in series
 
 
@@ -122,7 +125,7 @@ def _fp_row(
     merge_queue_hits=0,
     pr_branch_hits=1,
 ):
-    # Column order mirrors _FINGERPRINTS_SELECT (workflow_name + last_master_hit_age appended last).
+    # The column order mirrors _FINGERPRINTS_SELECT.
     return (
         fingerprint,
         f"test_{fingerprint}",
@@ -150,6 +153,7 @@ def _run_query(*, fingerprint_rows, hourly_rows, master_rows, jobs_synced=True, 
     curated = mock.Mock()
     curated.repository = "PostHog/posthog"
     curated.jobs_source.return_value = "(jobs)" if jobs_synced else None
+    curated.run_source.return_value = "(runs)"
 
     def run_side_effect(_sql, *, query_type, **_kwargs):
         if "fingerprints" in query_type:
@@ -169,9 +173,6 @@ def _run_query(*, fingerprint_rows, hourly_rows, master_rows, jobs_synced=True, 
 
 
 def test_query_joins_master_status_ranks_by_severity_and_attaches_trend():
-    # A breaking-master row (its job is red) must outrank a flaky row regardless of recency, carry
-    # its folded 24h trend, and the red job must surface in breaking_master_jobs. This is the whole
-    # merge: fingerprints × job status → classified, ranked, sparkline-attached rows.
     result = _run_query(
         fingerprint_rows=[
             _fp_row("flaky-fp", "job-b", master_hits=0, branches=3, last_seen=datetime(2026, 7, 15, tzinfo=UTC)),
@@ -186,17 +187,12 @@ def test_query_joins_master_status_ranks_by_severity_and_attaches_trend():
     assert result.rows[0].state == BrokenTestState.BREAKING_MASTER
     assert result.rows[1].state == BrokenTestState.FLAKY
     assert result.breaking_master_jobs == ["job-a"]
-    # trend_24h is the fixed-width fold: newest hour last.
     assert result.rows[0].trend_24h[-1] == 5
     assert result.rows[0].trend_24h[-2] == 2
-    # The flaky row had no hourly rows → all-zero trend of the contract width.
     assert result.rows[1].trend_24h == [0] * BROKEN_TEST_SPARKLINE_HOURS
 
 
 def test_query_keys_master_status_by_workflow_not_just_job_name():
-    # Two workflows reuse the job name "test": one is red on trunk, one green. Keying master status by
-    # job name alone would let the green mask the red. Both fingerprints hit trunk, so the right verdicts
-    # are breaking_master (red workflow) and potentially_resolved (green workflow, fresh green).
     result = _run_query(
         fingerprint_rows=[
             _fp_row(
@@ -226,8 +222,6 @@ def test_query_keys_master_status_by_workflow_not_just_job_name():
 
 
 def test_query_degrades_without_job_source():
-    # No jobs source → no master status query runs, breaking/resolved can't be decided, and a
-    # trunk-hitting failure falls through to flaky rather than being called breaking_master.
     result = _run_query(
         fingerprint_rows=[
             _fp_row("fp", "job-a", master_hits=3, branches=3, last_seen=datetime(2026, 7, 15, tzinfo=UTC)),
@@ -265,27 +259,20 @@ def test_query_returns_empty_without_repository_and_skips_reads():
 
     assert result.rows == []
     assert result.breaking_master_jobs == []
-    # A team-global logs view with no source repository must not be scanned at all.
     curated.run.assert_not_called()
 
 
 def test_build_query_embeds_the_failures_view():
-    # Guards the private read path: the fingerprint scan reads the ci_failures builder as a subquery,
-    # not the registered warehouse view by name (keeps the product off the global catalog).
+    # The fingerprint scan must embed the ci_failures builder as a subquery and never name the managed view.
     assert "engineering_analytics_ci_failures" not in module._FINGERPRINTS_SELECT
 
 
-class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
-    """The unit tests above mock curated.run, so the fingerprints/hourly SQL never actually runs.
-    This drives query_broken_tests through real HogQL over seeded logs — the only place a SQL fault
-    like an aggregate alias shadowing the WHERE-filtered `repo` column surfaces (it 500'd the endpoint
-    in prod: "Aggregate function ... is found in WHERE")."""
-
+class TestBrokenTestsQueryOverClickHouse(_WarehouseMixin):
     def _insert_logs(self, rows: list[dict[str, Any]]) -> None:
         payload = "".join(json.dumps({"team_id": self.team.id, **row}) + "\n" for row in rows)
         sync_execute(f"INSERT INTO logs FORMAT JSONEachRow\n{payload}")
 
-    def _failure_log(self, *, repo: str, test_id: str) -> dict[str, Any]:
+    def _failure_log(self, *, repo: str, test_id: str, branch: str = "master") -> dict[str, Any]:
         # attributes_map_str keys carry the "__str" suffix the logs table strips for the queryable map.
         return {
             "timestamp": "2026-07-10 12:00:00.000000",
@@ -293,7 +280,7 @@ class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
             "service_name": CI_LOGS_SERVICE_NAME,
             "attributes_map_str": {
                 "repo__str": repo,
-                "branch__str": "master",
+                "branch__str": branch,
                 "head_sha__str": "abc123",
                 "workflow_name__str": "Backend CI",
                 "job_name__str": "test (1)",
@@ -303,8 +290,7 @@ class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
         }
 
     def _source(self) -> CuratedGitHubSource:
-        # workflow_jobs=None → jobs_source() is None → the master-status query is skipped, so this
-        # exercises only the logs-backed fingerprints + hourly reads without warehouse setup.
+        # workflow_jobs=None makes jobs_source() return None, so the master-status query is skipped.
         return CuratedGitHubSource(
             team=self.team,
             tables=GitHubTables(
@@ -326,7 +312,221 @@ class TestBrokenTestsQueryOverClickHouse(ClickhouseTestMixin, BaseTest):
             window_days=2,
             limit=200,
         )
-        # No aggregate-in-WHERE 500, and lower(repo) binds to the column (not the any(repo) alias):
-        # only the selected repo's failure comes back.
+        # lower(repo) in WHERE must bind to the column and not to the any(repo) alias.
         assert [row.test_id for row in result.rows] == ["posthog/api/test_foo.py::test_bar"]
         assert result.rows[0].repo == "PostHog/posthog"
+
+    def test_breaking_master_jobs_skip_pull_request_runs_on_a_branch_named_master(self) -> None:
+        self._github_source = create_github_source(self.team, repository="PostHog/posthog")
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, [_pr_row(1, "alice", "open", 0, _ago(1))])
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(
+                    7001, "CI", "sha-push", "completed", "failure", _ago(1), _ago(1), head_branch="master", event="push"
+                ),
+                _run_row(
+                    7002,
+                    "CI",
+                    "sha-fork",
+                    "completed",
+                    "failure",
+                    _ago(1),
+                    _ago(1),
+                    head_branch="master",
+                    event="pull_request",
+                ),
+            ],
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                _job_row(70010, 7001, "push-job", "failure", head_branch="master", head_sha="sha-push"),
+                _job_row(70020, 7002, "fork-job", "failure", head_branch="master", head_sha="sha-fork"),
+            ],
+        )
+        date_from = datetime.now(UTC) - timedelta(days=2)
+
+        result = query_broken_tests(
+            curated=CuratedGitHubSource.for_team(self.team),
+            date_from=date_from,
+            hourly_from=date_from,
+            window_days=2,
+            limit=200,
+        )
+
+        assert result.breaking_master_jobs == ["push-job"]
+
+    def test_breaking_master_jobs_drop_a_failure_older_than_its_workflows_newest_green_run(self) -> None:
+        self._github_source = create_github_source(self.team, repository="PostHog/posthog")
+        self._create_table("github_pull_requests", PULL_REQUESTS_COLUMNS, [_pr_row(1, "alice", "open", 0, _ago(1))])
+        red_started, red_updated = _ago_offset_with_duration(1, 0, 600)
+        green_started, green_updated = _ago_offset_with_duration(1, 3600, 600)
+        slow_red_started, slow_red_updated = _ago_offset_with_duration(1, 0, 1200)
+        overlapping_green_started, overlapping_green_updated = _ago_offset_with_duration(1, 600, 1200)
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(8001, "CI", "sha-1", "completed", "failure", red_started, red_updated, head_branch="master"),
+                _run_row(
+                    8002, "CI", "sha-2", "completed", "success", green_started, green_updated, head_branch="master"
+                ),
+                _run_row(
+                    8005,
+                    "Nightly",
+                    "sha-1",
+                    "completed",
+                    "failure",
+                    red_started,
+                    red_updated,
+                    head_branch="master",
+                    event="schedule",
+                ),
+                _run_row(
+                    8006,
+                    "Nightly",
+                    "sha-2",
+                    "completed",
+                    "success",
+                    green_started,
+                    green_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(
+                    8007,
+                    "Deploy",
+                    "sha-1",
+                    "completed",
+                    "failure",
+                    slow_red_started,
+                    slow_red_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(
+                    8008,
+                    "Deploy",
+                    "sha-2",
+                    "completed",
+                    "success",
+                    overlapping_green_started,
+                    overlapping_green_updated,
+                    head_branch="master",
+                    event="push",
+                ),
+                _run_row(8003, "Lint", "sha-1", "completed", "failure", red_started, red_updated, head_branch="master"),
+                _run_row(
+                    8004,
+                    "Lint",
+                    "sha-fork",
+                    "completed",
+                    "success",
+                    green_started,
+                    green_updated,
+                    head_branch="master",
+                    event="pull_request",
+                ),
+            ],
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                _job_row(
+                    80010,
+                    8001,
+                    "Shard (a b)",
+                    "failure",
+                    started=red_started,
+                    completed=red_updated,
+                    head_branch="master",
+                    head_sha="sha-1",
+                ),
+                {
+                    **_job_row(
+                        80030,
+                        8003,
+                        "lint-job",
+                        "failure",
+                        started=red_started,
+                        completed=red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Lint",
+                },
+                {
+                    **_job_row(
+                        80050,
+                        8005,
+                        "nightly-job",
+                        "failure",
+                        started=red_started,
+                        completed=red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Nightly",
+                },
+                {
+                    **_job_row(
+                        80070,
+                        8007,
+                        "deploy-job",
+                        "failure",
+                        started=slow_red_started,
+                        completed=slow_red_updated,
+                        head_branch="master",
+                        head_sha="sha-1",
+                    ),
+                    "workflow_name": "Deploy",
+                },
+            ],
+        )
+        date_from = datetime.now(UTC) - timedelta(days=2)
+
+        result = query_broken_tests(
+            curated=CuratedGitHubSource.for_team(self.team),
+            date_from=date_from,
+            hourly_from=date_from,
+            window_days=2,
+            limit=200,
+        )
+
+        assert result.breaking_master_jobs == ["lint-job", "nightly-job"]
+
+    @parameterized.expand(
+        [
+            # The capped read keeps the test that failed on more branches.
+            ("unfiltered", None, None, ["posthog/api/test_foo.py::test_bar"], 2),
+            ("test_substring", "TEST_BAZ", None, ["posthog/api/test_foo.py::test_baz"], 1),
+            ("branch", None, "feature-y", ["posthog/api/test_foo.py::test_baz"], 1),
+            ("branch_keeps_other_branch_counts", None, "feature-x", ["posthog/api/test_foo.py::test_bar"], 2),
+        ]
+    )
+    def test_filters_apply_before_the_cap(
+        self, _name: str, test: str | None, branch: str | None, expected: list[str], expected_branches: int
+    ) -> None:
+        bar, baz = "posthog/api/test_foo.py::test_bar", "posthog/api/test_foo.py::test_baz"
+        self._insert_logs(
+            [
+                self._failure_log(repo="PostHog/posthog", test_id=bar, branch="master"),
+                self._failure_log(repo="PostHog/posthog", test_id=bar, branch="feature-x"),
+                self._failure_log(repo="PostHog/posthog", test_id=baz, branch="feature-y"),
+            ]
+        )
+        result = query_broken_tests(
+            curated=self._source(),
+            date_from=datetime(2026, 7, 9, tzinfo=UTC),
+            hourly_from=datetime(2026, 7, 9, tzinfo=UTC),
+            window_days=2,
+            limit=1,
+            test=test,
+            branch=branch,
+        )
+        assert [row.test_id for row in result.rows] == expected
+        assert result.rows[0].branches == expected_branches

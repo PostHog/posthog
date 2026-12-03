@@ -3,6 +3,7 @@ from typing import TypeGuard
 
 from products.wizard.backend.facade.config import (
     LATEST_WIZARD_VERSION,
+    WIZARD_APP_DISCOVERY_MIN_VERSION,
     WIZARD_ERROR_CODE_MAX_LENGTH,
     WIZARD_ERROR_CODE_PATTERN,
 )
@@ -13,6 +14,7 @@ _EXACT_WIZARD_VERSION_PATTERN = re.compile(
     r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
+_CONTEXT_MILL_VERSION_PATTERN = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _PROGRAM_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _WIZARD_ERROR_CODE_PATTERN = re.compile(WIZARD_ERROR_CODE_PATTERN)
 
@@ -42,9 +44,32 @@ def validate_wizard_version(value: object) -> str:
     return validate_pinned_wizard_version(value)
 
 
+def supports_app_discovery_step(wizard_version: str) -> bool:
+    if wizard_version == LATEST_WIZARD_VERSION:
+        return True
+    match = _EXACT_WIZARD_VERSION_PATTERN.match(wizard_version)
+    if match is None:
+        return False
+    return tuple(int(part) for part in match.groups()[:3]) >= WIZARD_APP_DISCOVERY_MIN_VERSION
+
+
 def is_executable_wizard_version(value: object) -> bool:
     try:
         validate_wizard_version(value)
+    except ValueError:
+        return False
+    return True
+
+
+def validate_context_mill_version(value: object) -> str:
+    if not isinstance(value, str) or _CONTEXT_MILL_VERSION_PATTERN.fullmatch(value) is None:
+        raise ValueError("Invalid Wizard program")
+    return value
+
+
+def is_context_mill_version(value: object) -> bool:
+    try:
+        validate_context_mill_version(value)
     except ValueError:
         return False
     return True

@@ -24,15 +24,19 @@ import type {
     CommentSlackThreadApi,
     CommentsListParams,
     DiagnosticReportApi,
-    InternalFeedbackCreateBody,
-    InternalFeedbackResponseApi,
+    LinkSlackThreadApi,
     ListParams,
+    MemberOffboardingResourceApi,
+    MemberScopedApiKeysApi,
     MembersListParams,
     OrganizationAIAccessRequestResponseApi,
     OrganizationApi,
     OrganizationDataFreshnessApi,
     OrganizationMemberApi,
     OrganizationMemberGithubLoginApi,
+    OrganizationPersonalAPIKeyActionResultApi,
+    OrganizationPersonalAPIKeyBulkActionResultApi,
+    OrganizationPersonalAPIKeyRollAllRequestApi,
     OrganizationRemoveBlockedMembersResponseApi,
     PaginatedActivityLogListApi,
     PaginatedApprovalPolicyListApi,
@@ -82,38 +86,6 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
-
-export const getInternalFeedbackCreateUrl = () => {
-    return `/api/internal_feedback/`
-}
-
-/**
- * Send feedback about an element or page of the PostHog web app to the team's Slack channel.
- */
-export const internalFeedbackCreate = async (
-    internalFeedbackCreateBody?: InternalFeedbackCreateBody,
-    options?: RequestInit
-): Promise<InternalFeedbackResponseApi> => {
-    const formData = new FormData()
-    if (internalFeedbackCreateBody?.comment !== undefined) {
-        formData.append(`comment`, internalFeedbackCreateBody.comment)
-    }
-    if (internalFeedbackCreateBody?.page_url !== undefined) {
-        formData.append(`page_url`, internalFeedbackCreateBody.page_url)
-    }
-    if (internalFeedbackCreateBody?.element_identifier !== undefined) {
-        formData.append(`element_identifier`, internalFeedbackCreateBody.element_identifier)
-    }
-    if (internalFeedbackCreateBody?.screenshot !== undefined) {
-        formData.append(`screenshot`, internalFeedbackCreateBody.screenshot)
-    }
-
-    return apiMutator<InternalFeedbackResponseApi>(getInternalFeedbackCreateUrl(), {
-        ...options,
-        method: 'POST',
-        body: formData,
-    })
-}
 
 export const getListUrl = (params?: ListParams) => {
     const normalizedParams = new URLSearchParams()
@@ -360,6 +332,24 @@ export const membersGithubLoginRetrieve = async (
     })
 }
 
+export const getMembersOffboardingPreviewRetrieveUrl = (organizationId: string, userUuid: string) => {
+    return `/api/organizations/${organizationId}/members/${userUuid}/offboarding_preview/`
+}
+
+export const membersOffboardingPreviewRetrieve = async (
+    organizationId: string,
+    userUuid: string,
+    options?: RequestInit
+): Promise<MemberOffboardingResourceApi[]> => {
+    return apiMutator<MemberOffboardingResourceApi[]>(
+        getMembersOffboardingPreviewRetrieveUrl(organizationId, userUuid),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getMembersScopedApiKeysRetrieveUrl = (organizationId: string, userUuid: string) => {
     return `/api/organizations/${organizationId}/members/${userUuid}/scoped_api_keys/`
 }
@@ -368,8 +358,8 @@ export const membersScopedApiKeysRetrieve = async (
     organizationId: string,
     userUuid: string,
     options?: RequestInit
-): Promise<OrganizationMemberApi> => {
-    return apiMutator<OrganizationMemberApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
+): Promise<MemberScopedApiKeysApi> => {
+    return apiMutator<MemberScopedApiKeysApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
         ...options,
         method: 'GET',
     })
@@ -400,6 +390,79 @@ export const personalApiKeysList = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getOrganizationPersonalApiKeysRevokeUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/${id}/revoke/`
+}
+
+export const organizationPersonalApiKeysRevoke = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyActionResultApi>(
+        getOrganizationPersonalApiKeysRevokeUrl(organizationId, id),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRollUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/${id}/roll/`
+}
+
+export const organizationPersonalApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyActionResultApi>(
+        getOrganizationPersonalApiKeysRollUrl(organizationId, id),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRevokeAllUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/revoke_all/`
+}
+
+export const organizationPersonalApiKeysRevokeAll = async (
+    organizationId: string,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyBulkActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyBulkActionResultApi>(
+        getOrganizationPersonalApiKeysRevokeAllUrl(organizationId),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getOrganizationPersonalApiKeysRollAllUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/personal_api_keys/roll_all/`
+}
+
+export const organizationPersonalApiKeysRollAll = async (
+    organizationId: string,
+    organizationPersonalAPIKeyRollAllRequestApi?: OrganizationPersonalAPIKeyRollAllRequestApi,
+    options?: RequestInit
+): Promise<OrganizationPersonalAPIKeyBulkActionResultApi> => {
+    return apiMutator<OrganizationPersonalAPIKeyBulkActionResultApi>(
+        getOrganizationPersonalApiKeysRollAllUrl(organizationId),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(organizationPersonalAPIKeyRollAllRequestApi),
+        }
+    )
 }
 
 export const getProxyRecordsListUrl = (organizationId: string) => {
@@ -1220,7 +1283,7 @@ export const getCommentsSendToSlackCreateUrl = (projectId: string, id: string) =
 }
 
 /**
- * Mirror this discussion thread to a Slack channel. Posts the comment (and its existing replies) as a new Slack thread; later replies on either side sync across. A discussion mirrors to exactly one Slack thread: re-calling with the same channel returns the existing mirror; a different channel is a 400 naming the existing one. 409 while a concurrent send is in flight. 404 when the feature is not enabled for the team.
+ * Mirror this discussion thread to a Slack channel. Posts the comment (and its existing replies) as a new Slack thread; later replies on either side sync across. A discussion mirrors to exactly one Slack thread: re-calling with the same channel returns the existing mirror; a different channel is a 400 naming the existing one. 409 while a concurrent send is in flight. 404 when the feature is not enabled for the team. Only the person who started a ticket discussion can send it (403), and it cannot go to a channel shared with another Slack workspace (400). 429 when the Slack integration has made too many channel lookups in the last minute.
  */
 export const commentsSendToSlackCreate = async (
     projectId: string,
@@ -1247,6 +1310,24 @@ export const commentsThreadRetrieve = async (projectId: string, id: string, opti
     })
 }
 
+export const getCommentsUnlinkSlackThreadCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/comments/${id}/unlink_slack_thread/`
+}
+
+/**
+ * Undo link_slack_thread on a discussion's opening comment: stop syncing the Slack thread and remove the discussion it created, opening comment and replies. The thread stays in Slack and can be linked again. 400 for a discussion that wasn't linked from an existing thread. 403 for anyone but the person who linked it or an organization admin. 404 when the feature is not enabled for the team.
+ */
+export const commentsUnlinkSlackThreadCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getCommentsUnlinkSlackThreadCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getCommentsCountRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/comments/count/`
 }
@@ -1255,6 +1336,26 @@ export const commentsCountRetrieve = async (projectId: string, options?: Request
     return apiMutator<void>(getCommentsCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getCommentsLinkSlackThreadCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/comments/link_slack_thread/`
+}
+
+/**
+ * Start a discussion from a Slack thread that already exists. The thread's first message becomes the discussion's opening comment, and its replies are imported shortly after. From then on, replies on either side sync across, as for a discussion sent with send_to_slack. A Slack thread can back only one discussion, so linking a thread that already syncs is a 400. 404 when the feature is not enabled for the team.
+ */
+export const commentsLinkSlackThreadCreate = async (
+    projectId: string,
+    linkSlackThreadApi: LinkSlackThreadApi,
+    options?: RequestInit
+): Promise<CommentApi> => {
+    return apiMutator<CommentApi>(getCommentsLinkSlackThreadCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(linkSlackThreadApi),
     })
 }
 

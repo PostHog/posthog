@@ -3,14 +3,15 @@ import { useState } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { aiConsentLogic } from 'scenes/settings/organization/aiConsentLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+
+import { flagAggregatesByGroup } from 'products/experiments/frontend/replayVisionScanner'
 import { DEFAULT_MODEL, OBSERVATION_CREDITS_BY_MODEL } from 'products/replay_vision/frontend/replay_scanners/types'
 import { getReplayVisionEditDisabledReason } from 'products/replay_vision/frontend/utils/accessControl'
 import { formatCredits } from 'products/replay_vision/frontend/utils/credits'
 
-import { flagAggregatesByGroup } from '../../replayVisionScanner'
 import { experimentWizardLogic } from '../experimentWizardLogic'
 import { ReplayVisionScannerCard } from './ReplayVisionScannerCard'
 import { ReplayVisionScannerCheckbox } from './ReplayVisionScannerCheckbox'

@@ -55,10 +55,22 @@ posthog_export_ca_bundle() {
     return 0
 }
 
+# Succeed when the install receipt $2 vouches for lockfile $1. flox activation writes
+# each receipt in .flox/cache: "pending" before an install starts and a copy of the
+# lockfile after the install succeeds, so a failed or interrupted install never
+# vouches. A missing receipt means the clone has not activated since receipts
+# existed, so only the lockfile compare applies, as before.
+posthog_install_matches() {
+    [ -f "$2" ] || return 0
+    cmp -s "$1" "$2"
+}
+
 # Borrow the main clone's toolchain into the current shell's environment.
 # Must be called with cwd = repo root (the hooks guarantee that). Scope $1 is
-# `node` or `all` (default): post-checkout only needs the node borrow, so it
-# skips the venv work (including the uv.lock compare, which isn't free).
+# `node`, `all` (default) or `main-only`: post-checkout only needs the node
+# borrow, so it skips the venv work (including the uv.lock compare, which isn't
+# free). `main-only` is `all` without the worktree's flox env, for callers that
+# run with the user's credentials in a worktree whose branch may not be trusted.
 posthog_worktree_borrow() {
     _ph_scope="${1:-all}"
     _ph_main="$(posthog_main_repo "$(pwd)")"
@@ -69,12 +81,14 @@ posthog_worktree_borrow() {
     # flox-activated shell. Prefer the worktree's own flox env, because the
     # main clone's can pin older tools than this worktree's branch requires.
     _ph_flox_root="$_ph_main"
-    for _ph_bin in .flox/run/*/bin; do
-        if [ -d "$_ph_bin" ]; then
-            _ph_flox_root="$(pwd)"
-            break
-        fi
-    done
+    if [ "$_ph_scope" != "main-only" ]; then
+        for _ph_bin in .flox/run/*/bin; do
+            if [ -d "$_ph_bin" ]; then
+                _ph_flox_root="$(pwd)"
+                break
+            fi
+        done
+    fi
     if [ -d "$_ph_flox_root/.flox/run" ]; then
         _ph_flox_on_path=""
         for _ph_bin in "$_ph_flox_root/.flox/run"/*/bin; do
@@ -83,24 +97,37 @@ posthog_worktree_borrow() {
                 _ph_flox_on_path=1
             fi
         done
+        # The pnpm in .flox/run runs on the wrong Node; on-activate.sh writes shims that do not.
+        if [ -n "$_ph_flox_on_path" ] && [ -d "$_ph_flox_root/.flox/cache/node-shims" ]; then
+            PATH="$_ph_flox_root/.flox/cache/node-shims:$PATH"
+        fi
         if [ -n "$_ph_flox_on_path" ]; then
             posthog_export_ca_bundle
         fi
     fi
 
     if [ ! -d node_modules/.pnpm ] && [ -d "$_ph_main/node_modules/.pnpm" ]; then
-        if cmp -s pnpm-lock.yaml "$_ph_main/pnpm-lock.yaml"; then
+        # pnpm keeps its own copy of the lockfile it installed in node_modules/.pnpm, so a
+        # `pnpm install` run by hand outside flox activation also counts.
+        if ! cmp -s pnpm-lock.yaml "$_ph_main/pnpm-lock.yaml"; then
+            echo "worktree: pnpm-lock.yaml differs from $_ph_main, skipping node_modules borrow -- run 'pnpm install --frozen-lockfile --filter=.'" >&2
+        elif ! posthog_install_matches pnpm-lock.yaml "$_ph_main/.flox/cache/installed-pnpm-lock.yaml" ||
+            ! posthog_install_matches pnpm-lock.yaml "$_ph_main/node_modules/.pnpm/lock.yaml"; then
+            echo "worktree: $_ph_main has not finished installing this pnpm-lock.yaml, skipping node_modules borrow -- run 'pnpm install --frozen-lockfile --filter=.'" >&2
+        else
             POSTHOG_BORROW_NODE=1
             PATH="$_ph_main/node_modules/.bin:$PATH"
-        else
-            echo "worktree: pnpm-lock.yaml differs from $_ph_main, skipping node_modules borrow -- run 'pnpm install --frozen-lockfile --filter=.'" >&2
         fi
     fi
 
-    if [ "$_ph_scope" = "all" ] && [ -z "$(posthog_find_venv "$(pwd)")" ]; then
+    if [ "$_ph_scope" != "node" ] && [ -z "$(posthog_find_venv "$(pwd)")" ]; then
         _ph_main_venv="$(posthog_find_venv "$_ph_main")"
         if [ -n "$_ph_main_venv" ]; then
-            if cmp -s uv.lock "$_ph_main/uv.lock"; then
+            if ! cmp -s uv.lock "$_ph_main/uv.lock"; then
+                echo "worktree: uv.lock differs from $_ph_main, skipping venv borrow -- run 'flox activate'" >&2
+            elif ! posthog_install_matches uv.lock "$_ph_main/.flox/cache/installed-uv.lock"; then
+                echo "worktree: $_ph_main has not finished installing this uv.lock, skipping venv borrow -- run 'flox activate'" >&2
+            else
                 VIRTUAL_ENV="$_ph_main_venv"
                 export VIRTUAL_ENV
                 # uv ignores VIRTUAL_ENV -- UV_PROJECT_ENVIRONMENT is what lets
@@ -112,8 +139,6 @@ posthog_worktree_borrow() {
                 UV_NO_SYNC=1
                 export UV_NO_SYNC
                 PATH="$_ph_main_venv/bin:$PATH"
-            else
-                echo "worktree: uv.lock differs from $_ph_main, skipping venv borrow -- run 'flox activate'" >&2
             fi
         fi
     fi

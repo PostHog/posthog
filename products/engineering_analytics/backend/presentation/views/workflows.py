@@ -17,6 +17,7 @@ from products.engineering_analytics.backend.presentation.serializers.workflows i
     CITimingContextQuerySerializer,
     CITimingContextSerializer,
     CurrentBranchHealthSerializer,
+    DepotCIRepoUsageSerializer,
     JobLogInsightsQuerySerializer,
     JobLogInsightsSerializer,
     MasterFailureGroupSerializer,
@@ -54,6 +55,8 @@ _CI_ENGINE = OpenApiParameter(
     description="CI engine. Required when run_id exists in both engines.",
 )
 
+_RUN_NOT_FOUND = OpenApiResponse(description="No workflow run with that id in the warehouse.")
+
 
 class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
     READ_ACTIONS = [
@@ -67,6 +70,7 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
         "ci_data_freshness",
         "ci_timing_context",
         "repo_overview",
+        "depot_ci_usage",
         "current_branch_health",
         "repo_run_activity",
         "master_failures",
@@ -134,7 +138,7 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
             400: OpenApiResponse(
                 description="Missing or non-integer run_id, ambiguous run identity, or invalid ci_engine/source_id."
             ),
-            404: OpenApiResponse(description="No workflow run with that id in the warehouse."),
+            404: _RUN_NOT_FOUND,
         },
         description=(
             "A single workflow run: status, conclusion, duration, branch, attempt, and the attributed pull "
@@ -154,8 +158,6 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
             )
         except ValueError as exc:
             return _bad_request(exc, fallback="Invalid source_id")
-        if result is None:
-            return Response({"detail": "Workflow run not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(WorkflowRunDetailSerializer(instance=result).data)
 
     @extend_schema(
@@ -355,11 +357,13 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
             400: OpenApiResponse(
                 description="Missing or non-integer run_id/run_attempt, ambiguous run identity, or invalid ci_engine/source_id."
             ),
+            404: _RUN_NOT_FOUND,
         },
         description=(
             "Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. "
             "Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. "
-            "Returns an empty list when the job-level source isn't synced yet."
+            "Returns an empty list when the job-level source isn't synced yet. An unknown run returns 404, unless "
+            "the request passes both run_attempt and ci_engine, which skips the run lookup."
         ),
     )
     @action(detail=False, methods=["get"], pagination_class=None)
@@ -447,9 +451,10 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
         responses={
             200: OpenApiResponse(response=CITimingContextSerializer),
             400: OpenApiResponse(
-                description="Missing or invalid parameters, a run the source does not hold, a job id that is not "
-                "in the run attempt, or a step number the job does not have."
+                description="Missing or invalid parameters, a job id that is not in the run attempt, or a step "
+                "number the job does not have."
             ),
+            404: _RUN_NOT_FOUND,
         },
         description=(
             "How long a selected workflow, matrix, job or step usually takes: compares it with runs of the same "
@@ -532,6 +537,32 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
         except ValueError as exc:
             return _bad_request(exc, fallback="Invalid date_from, date_to, include_series, or source_id")
         return Response(RepoOverviewSerializer(instance=result).data)
+
+    @extend_schema(
+        operation_id="engineering_analytics_depot_ci_usage",
+        parameters=[_DATE_FROM, _DATE_TO],
+        responses={
+            200: DepotCIRepoUsageSerializer(many=True),
+            400: OpenApiResponse(description="Invalid date_from or date_to, or a window over 366 days."),
+        },
+        description=(
+            "Depot CI run time and estimated cost over a window (default -7d), one entry per synced Depot "
+            "source. Unlike the workflow and cost reads, it counts hand-off jobs, because Depot bills them. "
+            "Empty when no Depot source is synced."
+        ),
+    )
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def depot_ci_usage(self, request: Request, **kwargs) -> Response:
+        try:
+            result = api.get_depot_ci_usage(
+                team=self.team,
+                date_from=request.query_params.get("date_from") or None,
+                date_to=request.query_params.get("date_to") or None,
+                user_access_control=self.user_access_control,
+            )
+        except ValueError as exc:
+            return _bad_request(exc, fallback="Invalid date_from or date_to")
+        return Response(DepotCIRepoUsageSerializer(instance=result, many=True).data)
 
     @extend_schema(
         operation_id="engineering_analytics_current_branch_health",
@@ -657,6 +688,7 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
             400: OpenApiResponse(
                 description="Missing or non-integer run_id, ambiguous run identity, or invalid ci_engine/source_id."
             ),
+            404: _RUN_NOT_FOUND,
         },
         description=(
             "The thinned CI failure logs of one workflow run, grouped by failed job: the run-scoped twin of "

@@ -10,6 +10,7 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { cn } from 'lib/utils/css-classes'
 import { urls } from 'scenes/urls'
 
+import type { PhaiViewMode } from '~/layout/ai/aiPanelIds'
 import { SceneName } from '~/layout/scenes/components/SceneTitleSection'
 import { DROPDOWN_PARTS } from '~/layout/today/todayMenuParts'
 import { TodayPanelMoveMenuItems } from '~/layout/today/TodayPanelMoveMenuItems'
@@ -22,10 +23,9 @@ import { EmbeddedRunner } from 'products/posthog_ai/frontend/api/runner'
 
 import { aiSceneView } from '../aiSceneView'
 import { Intro } from '../Intro'
-import { PhaiViewMode, maxGlobalLogic } from '../maxGlobalLogic'
+import { maxGlobalLogic } from '../maxGlobalLogic'
 import { maxLogic } from '../maxLogic'
 import { MaxThreadLogicProps, maxThreadLogic } from '../maxThreadLogic'
-import { phaiAiComposerSeedLogic } from '../phaiAiComposerSeedLogic'
 import { Thread } from '../Thread'
 import { MaxNotConfigured } from './MaxNotConfigured'
 import { PhaiQuillOverflowMenu } from './PhaiQuillOverflowMenu'
@@ -177,13 +177,11 @@ export function AiFirstMaxInstance({ tabId, taskId, chatId }: AiFirstMaxInstance
                     </div>
                 )}
                 <div className="flex flex-col flex-1 min-h-0">
-                    <BindLogic logic={phaiAiComposerSeedLogic} props={{}}>
-                        {/* The quill task header carries the debug logs switch in its own overflow menu. */}
-                        <EmbeddedRunner
-                            taskId={taskId}
-                            titleActions={skin === 'lemon' ? <DebugLogsMenu variant="lemon" /> : undefined}
-                        />
-                    </BindLogic>
+                    {/* The quill task header carries the debug logs switch in its own overflow menu. */}
+                    <EmbeddedRunner
+                        taskId={taskId}
+                        titleActions={skin === 'lemon' ? <DebugLogsMenu variant="lemon" /> : undefined}
+                    />
                 </div>
             </div>
         )

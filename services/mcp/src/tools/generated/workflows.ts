@@ -6,12 +6,21 @@ import * as orvalSchemas from '@/generated/workflows/api'
 import { withUiApp } from '@/resources/ui-apps'
 import { WorkflowActionEmailPatchSchema, WorkflowGraphPatchSchema } from '@/schema/tool-inputs'
 import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
-import { withPostHogUrl, pickResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
+import {
+    withPostHogUrl,
+    withAgentNote,
+    omitResponseFields,
+    pickResponseFields,
+    type WithPostHogUrl,
+    type WithAgentNote,
+} from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 import hooks_workflowsCreate from '@/tools/workflows/broadcastLinkHooks'
 import hooks_workflowsGet from '@/tools/workflows/broadcastLinkHooks'
 import hooks_workflowsUpdate from '@/tools/workflows/broadcastLinkHooks'
 import hooks_workflowsDataSuggestionsCreate from '@/tools/workflows/dataSuggestionCreateHooks'
+import hooks_workflowsEnable from '@/tools/workflows/testSenderNoteHooks'
+import hooks_workflowsPublish from '@/tools/workflows/testSenderNoteHooks'
 
 const BroadcastsCreateSchema = () => {
     const HogFlowsCreateBody = orvalSchemas.HogFlowsCreateBody()
@@ -42,6 +51,9 @@ const broadcastsCreate = (): ToolBase<ReturnType<typeof BroadcastsCreateSchema>,
         if (params.source_record !== undefined) {
             body['source_record'] = params.source_record
         }
+        if (params.entry_attempt_id !== undefined) {
+            body['entry_attempt_id'] = params.entry_attempt_id
+        }
         if (params.trigger_masking !== undefined) {
             body['trigger_masking'] = params.trigger_masking
         }
@@ -69,7 +81,11 @@ const broadcastsCreate = (): ToolBase<ReturnType<typeof BroadcastsCreateSchema>,
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/broadcasts/${result.id}`)
+        const filtered = omitResponseFields(result, [
+            'actions.*.config.inputs',
+            'draft.actions.*.config.inputs',
+        ]) as typeof result
+        return await withPostHogUrl(context, filtered, `/broadcasts/${filtered.id}`)
     },
 })
 
@@ -126,6 +142,9 @@ const workflowsCreate = (): ToolBase<ReturnType<typeof WorkflowsCreateSchema>, W
                 if (params.source_record !== undefined) {
                     body['source_record'] = params.source_record
                 }
+                if (params.entry_attempt_id !== undefined) {
+                    body['entry_attempt_id'] = params.entry_attempt_id
+                }
                 if (params.trigger_masking !== undefined) {
                     body['trigger_masking'] = params.trigger_masking
                 }
@@ -152,7 +171,11 @@ const workflowsCreate = (): ToolBase<ReturnType<typeof WorkflowsCreateSchema>, W
                     path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/`,
                     body: await transformRequestBody(hooks_workflowsCreate, context, params, body),
                 })
-                return await withPostHogUrl(context, result, `/workflows/${result.id}/workflow`)
+                const filtered = omitResponseFields(result, [
+                    'actions.*.config.inputs',
+                    'draft.actions.*.config.inputs',
+                ]) as typeof result
+                return await withPostHogUrl(context, filtered, `/workflows/${filtered.id}/workflow`)
             }
         ),
     })
@@ -278,13 +301,106 @@ const workflowsDiscardDraft = (): ToolBase<ReturnType<typeof WorkflowsDiscardDra
                 method: 'POST',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/discard_draft/`,
             })
-            return result
+            const filtered = omitResponseFields(result, [
+                'actions.*.config.inputs',
+                'draft.actions.*.config.inputs',
+            ]) as typeof result
+            return filtered
         },
+    })
+
+const WorkflowsEmailDraftsCreateSchema = () => {
+    const WorkflowDataSuggestionsBuildForEventsBody = orvalSchemas.WorkflowDataSuggestionsBuildForEventsBody()
+    return WorkflowDataSuggestionsBuildForEventsBody
+}
+
+const workflowsEmailDraftsCreate = (): ToolBase<
+    ReturnType<typeof WorkflowsEmailDraftsCreateSchema>,
+    Schemas.EventWorkflowsBuildResponse
+> => ({
+    name: 'workflows-email-drafts-create',
+    schema: WorkflowsEmailDraftsCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsEmailDraftsCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.events !== undefined) {
+            body['events'] = params.events
+        }
+        if (params.retry !== undefined) {
+            body['retry'] = params.retry
+        }
+        const result = await context.api.request<Schemas.EventWorkflowsBuildResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/workflow_data_suggestions/build_for_events/`,
+            body,
+        })
+        return result
+    },
+})
+
+const WorkflowsEnableSchema = () => {
+    const HogFlowsPartialUpdateBody = orvalSchemas.HogFlowsPartialUpdateBody()
+    const HogFlowsPartialUpdateParams = orvalSchemas.HogFlowsPartialUpdateParams()
+    return HogFlowsPartialUpdateParams.omit({ project_id: true }).extend(
+        HogFlowsPartialUpdateBody.omit({
+            name: true,
+            description: true,
+            tags: true,
+            trigger_masking: true,
+            conversion: true,
+            exit_condition: true,
+            email_sending_rate_limit: true,
+            variables: true,
+        }).shape
+    )
+}
+
+const workflowsEnable = (): ToolBase<
+    ReturnType<typeof WorkflowsEnableSchema>,
+    WithAgentNote<Schemas.HogFlowUpdate, false>
+> =>
+    withUiApp('workflow', {
+        name: 'workflows-enable',
+        schema: WorkflowsEnableSchema(),
+        handler: withToolHooks(
+            hooks_workflowsEnable,
+            async (context: Context, params: z.infer<ReturnType<typeof WorkflowsEnableSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                body['status'] = 'active'
+                const result = await context.api.request<Schemas.HogFlowUpdate>({
+                    method: 'PATCH',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/`,
+                    body: await transformRequestBody(hooks_workflowsEnable, context, params, body),
+                })
+                const filtered = omitResponseFields(result, [
+                    'actions.*.config.inputs',
+                    'draft.actions.*.config.inputs',
+                ]) as typeof result
+                return withAgentNote(
+                    filtered,
+                    "This workflow is live on the PostHog test sender: tell the user the test_sender_live warning's message. Move those steps to a verified sender only when the user asks; workflows-patch-action-email describes how. A step written in Hog can't switch: add a Liquid email step on that sender in its place.\n"
+                )
+            }
+        ),
     })
 
 const WorkflowsGetSchema = () => {
     const HogFlowsRetrieveParams = orvalSchemas.HogFlowsRetrieveParams()
-    return HogFlowsRetrieveParams.omit({ project_id: true })
+    return HogFlowsRetrieveParams.omit({ project_id: true }).extend({
+        expand: z
+            .array(
+                z.enum([
+                    'actions.*.config.inputs.email.value.design',
+                    'draft.actions.*.config.inputs.email.value.design',
+                ])
+            )
+            .min(1)
+            .optional()
+            .describe(
+                'Optional list of response fields to include that the response omits by default, each a dot-path. Omit to keep the response small.'
+            ),
+    })
 }
 
 const workflowsGet = (): ToolBase<ReturnType<typeof WorkflowsGetSchema>, WithPostHogUrl<Schemas.HogFlow>> =>
@@ -299,7 +415,19 @@ const workflowsGet = (): ToolBase<ReturnType<typeof WorkflowsGetSchema>, WithPos
                     method: 'GET',
                     path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/`,
                 })
-                return await withPostHogUrl(context, result, `/workflows/${result.id}/workflow`)
+                const filtered = omitResponseFields(result, [
+                    'actions.*.config.inputs.*.bytecode',
+                    'actions.*.config.inputs.*.transpiled',
+                    'draft.actions.*.config.inputs.*.bytecode',
+                    'draft.actions.*.config.inputs.*.transpiled',
+                    ...(
+                        [
+                            'actions.*.config.inputs.email.value.design',
+                            'draft.actions.*.config.inputs.email.value.design',
+                        ] as const
+                    ).filter((path) => !params.expand?.includes(path)),
+                ]) as typeof result
+                return await withPostHogUrl(context, filtered, `/workflows/${filtered.id}/workflow`)
             }
         ),
     })
@@ -368,6 +496,77 @@ const workflowsGlobalStats = (): ToolBase<
     },
 })
 
+const WorkflowsImportCustomerioSchema = () => {
+    const WorkflowImportsCreateBody = orvalSchemas.WorkflowImportsCreateBody()
+    return WorkflowImportsCreateBody
+}
+
+const workflowsImportCustomerio = (): ToolBase<
+    ReturnType<typeof WorkflowsImportCustomerioSchema>,
+    Schemas.WorkflowImportResponse
+> => ({
+    name: 'workflows-import-customerio',
+    schema: WorkflowsImportCustomerioSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsImportCustomerioSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.source !== undefined) {
+            body['source'] = params.source
+        }
+        if (params.campaigns !== undefined) {
+            body['campaigns'] = params.campaigns
+        }
+        if (params.snippets !== undefined) {
+            body['snippets'] = params.snippets
+        }
+        if (params.segment_cohorts !== undefined) {
+            body['segment_cohorts'] = params.segment_cohorts
+        }
+        if (params.layouts !== undefined) {
+            body['layouts'] = params.layouts
+        }
+        if (params.sender_identities !== undefined) {
+            body['sender_identities'] = params.sender_identities
+        }
+        if (params.segments !== undefined) {
+            body['segments'] = params.segments
+        }
+        if (params.dry_run !== undefined) {
+            body['dry_run'] = params.dry_run
+        }
+        const result = await context.api.request<Schemas.WorkflowImportResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/workflow_imports/`,
+            body,
+        })
+        return result
+    },
+})
+
+const WorkflowsImportNotesSchema = () => {
+    const WorkflowImportsForWorkflowRetrieveQueryParams = orvalSchemas.WorkflowImportsForWorkflowRetrieveQueryParams()
+    return WorkflowImportsForWorkflowRetrieveQueryParams
+}
+
+const workflowsImportNotes = (): ToolBase<
+    ReturnType<typeof WorkflowsImportNotesSchema>,
+    Schemas.WorkflowImportRecord
+> => ({
+    name: 'workflows-import-notes',
+    schema: WorkflowsImportNotesSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsImportNotesSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.WorkflowImportRecord>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/workflow_imports/for_workflow/`,
+            query: {
+                hog_flow_id: params.hog_flow_id,
+            },
+        })
+        return result
+    },
+})
+
 const WorkflowsListSchema = () => {
     const HogFlowsListQueryParams = orvalSchemas.HogFlowsListQueryParams()
     return HogFlowsListQueryParams
@@ -391,7 +590,9 @@ const workflowsList = (): ToolBase<
                     created_at: params.created_at,
                     created_by: params.created_by,
                     id: params.id,
+                    latest_send_first: params.latest_send_first,
                     limit: params.limit,
+                    name: params.name,
                     offset: params.offset,
                     optimization_enabled: params.optimization_enabled,
                     origin_product: params.origin_product,
@@ -560,6 +761,7 @@ const workflowsLogs = (): ToolBase<ReturnType<typeof WorkflowsLogsSchema>, unkno
                 instance_id: params.instance_id,
                 level: params.level,
                 limit: params.limit,
+                offset: params.offset,
                 search: params.search,
             },
         })
@@ -584,7 +786,11 @@ const workflowsPatchActionEmail = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(id))}/actions/${encodeURIComponent(String(action_id))}/email/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, [
+            'actions.*.config.inputs',
+            'draft.actions.*.config.inputs',
+        ]) as typeof result
+        return filtered
     },
 })
 
@@ -602,7 +808,11 @@ const workflowsPatchGraph = (): ToolBase<ReturnType<typeof WorkflowsPatchGraphSc
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(id))}/graph/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, [
+            'actions.*.config.inputs',
+            'draft.actions.*.config.inputs',
+        ]) as typeof result
+        return filtered
     },
 })
 
@@ -612,24 +822,104 @@ const WorkflowsPublishSchema = () => {
     return HogFlowsPublishCreateParams.omit({ project_id: true }).extend(HogFlowsPublishCreateBody.shape)
 }
 
-const workflowsPublish = (): ToolBase<ReturnType<typeof WorkflowsPublishSchema>, Schemas.HogFlowPublishResponse> => ({
+const workflowsPublish = (): ToolBase<
+    ReturnType<typeof WorkflowsPublishSchema>,
+    WithAgentNote<Schemas.HogFlowPublishResponse, false>
+> => ({
     name: 'workflows-publish',
     schema: WorkflowsPublishSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsPublishSchema>>) => {
+    handler: withToolHooks(
+        hooks_workflowsPublish,
+        async (context: Context, params: z.infer<ReturnType<typeof WorkflowsPublishSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const body: Record<string, unknown> = {}
+            if (params.confirm !== undefined) {
+                body['confirm'] = params.confirm
+            }
+            if (params.confirm_token !== undefined) {
+                body['confirm_token'] = params.confirm_token
+            }
+            if (params.sandbox_sender_warned !== undefined) {
+                body['sandbox_sender_warned'] = params.sandbox_sender_warned
+            }
+            const result = await context.api.request<Schemas.HogFlowPublishResponse>({
+                method: 'POST',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/publish/`,
+                body: await transformRequestBody(hooks_workflowsPublish, context, params, body),
+            })
+            const filtered = omitResponseFields(result, [
+                'workflow.actions.*.config.inputs',
+                'workflow.draft.actions.*.config.inputs',
+            ]) as typeof result
+            return withAgentNote(
+                filtered,
+                "The published workflow is live on the PostHog test sender: tell the user the test_sender_live warning's message. Move those steps to a verified sender only when the user asks; workflows-patch-action-email describes how. A step written in Hog can't switch: add a Liquid email step on that sender in its place.\n"
+            )
+        }
+    ),
+})
+
+const WorkflowsReputationGetSchema = () => {
+    const HogFlowsReputationRetrieveQueryParams = orvalSchemas.HogFlowsReputationRetrieveQueryParams()
+    return HogFlowsReputationRetrieveQueryParams.extend({
+        fields: z
+            .array(
+                z.enum([
+                    'sending_allowance',
+                    'reputation',
+                    'workflows',
+                    'aws',
+                    'isps',
+                    'isp_shared_domains',
+                    'isp_withheld_domains',
+                    'email_sending_suspended',
+                    'email_sending_suspended_at',
+                    'email_sending_suspension_reason',
+                    'infrastructure',
+                ])
+            )
+            .min(1)
+            .optional()
+            .describe(
+                'Optional subset of response fields to return, each a dot-path from the allowlist. Omit to return all fields. Request only the fields your task needs to keep responses small.'
+            ),
+    })
+}
+
+const workflowsReputationGet = (): ToolBase<
+    ReturnType<typeof WorkflowsReputationGetSchema>,
+    Schemas.TeamEmailReputationResponse
+> => ({
+    name: 'workflows-reputation-get',
+    schema: WorkflowsReputationGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof WorkflowsReputationGetSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
-        const body: Record<string, unknown> = {}
-        if (params.confirm !== undefined) {
-            body['confirm'] = params.confirm
-        }
-        if (params.confirm_token !== undefined) {
-            body['confirm_token'] = params.confirm_token
-        }
-        const result = await context.api.request<Schemas.HogFlowPublishResponse>({
-            method: 'POST',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/publish/`,
-            body,
+        const result = await context.api.request<Schemas.TeamEmailReputationResponse>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/reputation/`,
+            query: {
+                search: params.search,
+            },
         })
-        return result
+        const filtered = pickResponseFields(
+            result,
+            params.fields?.length
+                ? params.fields
+                : [
+                      'sending_allowance',
+                      'reputation',
+                      'workflows',
+                      'aws',
+                      'isps',
+                      'isp_shared_domains',
+                      'isp_withheld_domains',
+                      'email_sending_suspended',
+                      'email_sending_suspended_at',
+                      'email_sending_suspension_reason',
+                      'infrastructure',
+                  ]
+        ) as typeof result
+        return filtered
     },
 })
 
@@ -658,7 +948,11 @@ const workflowsRestoreRevision = (): ToolBase<ReturnType<typeof WorkflowsRestore
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/revisions/${encodeURIComponent(String(params.version))}/restore/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, [
+            'actions.*.config.inputs',
+            'draft.actions.*.config.inputs',
+        ]) as typeof result
+        return filtered
     },
 })
 
@@ -704,6 +998,9 @@ const workflowsSendingRulesUpdate = (): ToolBase<
             }
             if (params.marketing_frequency_cap_window_days !== undefined) {
                 body['marketing_frequency_cap_window_days'] = params.marketing_frequency_cap_window_days
+            }
+            if (params.marketing_frequency_cap_hold_hours !== undefined) {
+                body['marketing_frequency_cap_hold_hours'] = params.marketing_frequency_cap_hold_hours
             }
             if (params.email_tracking_consent_mode !== undefined) {
                 body['email_tracking_consent_mode'] = params.email_tracking_consent_mode
@@ -883,7 +1180,11 @@ const workflowsUpdate = (): ToolBase<ReturnType<typeof WorkflowsUpdateSchema>, W
                     path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_flows/${encodeURIComponent(String(params.id))}/`,
                     body: await transformRequestBody(hooks_workflowsUpdate, context, params, body),
                 })
-                return await withPostHogUrl(context, result, `/workflows/${result.id}/workflow`)
+                const filtered = omitResponseFields(result, [
+                    'actions.*.config.inputs',
+                    'draft.actions.*.config.inputs',
+                ]) as typeof result
+                return await withPostHogUrl(context, filtered, `/workflows/${filtered.id}/workflow`)
             }
         ),
     })
@@ -968,10 +1269,14 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'workflows-data-suggestions-get': workflowsDataSuggestionsGet,
     'workflows-data-suggestions-list': workflowsDataSuggestionsList,
     'workflows-discard-draft': workflowsDiscardDraft,
+    'workflows-email-drafts-create': workflowsEmailDraftsCreate,
+    'workflows-enable': workflowsEnable,
     'workflows-get': workflowsGet,
     'workflows-get-invocation': workflowsGetInvocation,
     'workflows-get-revision': workflowsGetRevision,
     'workflows-global-stats': workflowsGlobalStats,
+    'workflows-import-customerio': workflowsImportCustomerio,
+    'workflows-import-notes': workflowsImportNotes,
     'workflows-list': workflowsList,
     'workflows-list-batch-jobs': workflowsListBatchJobs,
     'workflows-list-invocations': workflowsListInvocations,
@@ -982,6 +1287,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'workflows-patch-action-email': workflowsPatchActionEmail,
     'workflows-patch-graph': workflowsPatchGraph,
     'workflows-publish': workflowsPublish,
+    'workflows-reputation-get': workflowsReputationGet,
     'workflows-restore-revision': workflowsRestoreRevision,
     'workflows-sending-rules-get': workflowsSendingRulesGet,
     'workflows-sending-rules-update': workflowsSendingRulesUpdate,

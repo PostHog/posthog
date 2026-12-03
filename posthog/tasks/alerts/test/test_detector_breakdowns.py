@@ -22,6 +22,7 @@ from posthog.api.services.query import ExecutionMode
 from posthog.caching.insight_result import InsightResult
 from posthog.tasks.alerts.detector import MAX_DETECTOR_BREAKDOWN_VALUES
 
+from products.alerts.backend.evaluation.contract import AlertExtractionError
 from products.alerts.backend.evaluation.detector import (
     evaluate_with_detector,
     extract_detector_series,
@@ -35,7 +36,6 @@ from products.product_analytics.backend.facade.models import Insight
 def _make_trend_result(label: str, data: list[float], breakdown_value: str = "") -> dict[str, Any]:
     days = [f"2024-06-{i + 1:02d}" for i in range(len(data))]
     return {
-        "action": {},
         "actions": [],
         "count": sum(data),
         "data": data,
@@ -49,7 +49,6 @@ def _make_trend_result(label: str, data: list[float], breakdown_value: str = "")
         "compare": False,
         "persons_urls": [],
         "persons": {},
-        "filter": {},
     }
 
 
@@ -117,7 +116,12 @@ class TestCheckTrendsAlertWithDetectorBreakdowns:
         assert "staking" in result.breaches[0]
         assert "Anomaly detected" in result.breaches[0]
         # "staking" is at index 1 in the breakdown results
-        assert result.triggered_metadata == {"detector_type": "zscore", "series_index": 1, "insight_id": 7}
+        assert result.triggered_metadata == {
+            "detector_type": "zscore",
+            "series_index": 1,
+            "breakdown_label": "staking",
+            "insight_id": 7,
+        }
 
     @patch("products.alerts.backend.evaluation.detector.calculate_for_query_based_insight")
     def test_does_not_fire_when_all_breakdowns_are_normal(self, mock_calc: MagicMock) -> None:
@@ -316,7 +320,7 @@ class TestCheckTrendsAlertWithDetectorBreakdowns:
         # A detector_config on a kind without a detector extractor (here, funnels) is rejected loudly
         # via the DETECTOR_EXTRACTORS miss, not silently routed to the threshold path.
         alert = _make_alert(MagicMock(), ZSCORE_DETECTOR_CONFIG)
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(AlertExtractionError, match="type this alert can't check"):
             check_detector_alert(alert, MagicMock(spec=Insight), {"kind": kind})
 
 

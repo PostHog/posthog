@@ -1,6 +1,6 @@
 import math
 from functools import cached_property
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import structlog
 
@@ -8,6 +8,7 @@ from posthog.schema import (
     CachedWebOverviewQueryResponse,
     EventPropertyFilter,
     HogQLQueryModifiers,
+    HogQLQueryResponse,
     PersonPropertyFilter,
     SessionTableVersion,
     WebAnalyticsPreComputeStrategy,
@@ -16,6 +17,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
+from posthog.hogql.constants import MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, HogQLGlobalSettings
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -23,6 +25,20 @@ from posthog.hogql.query import execute_hogql_query
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import (
     WEB_ANALYTICS_NO_JOIN_SERVED,
     WebAnalyticsQueryRunner,
+)
+from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import (
+    WEB_BOUNCES_DIMENSIONAL_READ_TABLE,
+    WEB_STATS_DIMENSIONAL_READ_TABLE,
+    DimensionalJobIds,
+)
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
+    DimensionalReadFailure,
+    DimensionalWebOverviewQueryBuilder,
+    classify_dimensional_read_failure,
+    dimensional_precompute_stale,
+    dimensional_precomputed_at,
+    reads_dimensional,
+    ready_dimensional_job_ids,
 )
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
 from products.web_analytics.backend.hogql_queries.web_overview_lazy_precompute import (
@@ -41,11 +57,8 @@ class WebOverviewQueryRunner(WebAnalyticsQueryRunner[WebOverviewQueryResponse]):
     cached_response: CachedWebOverviewQueryResponse
     preaggregated_query_builder: WebOverviewPreAggregatedQueryBuilder
 
-    def __init__(self, *args, use_v2_tables: bool = True, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Determine table version from team property, fallback to parameter for compatibility
-        team_version = getattr(self.team, "web_analytics_pre_aggregated_tables_version", "v2")
-        self.use_v2_tables = team_version == "v2" if team_version else use_v2_tables
         self.preaggregated_query_builder = WebOverviewPreAggregatedQueryBuilder(self)
         # None = not yet checked (e.g. EXPLAIN paths); set by `_calculate` before execution.
         self._session_id_set_selectivity_ok: Optional[bool] = None
@@ -254,17 +267,32 @@ CROSS JOIN {sessions_agg} AS sessions_agg
         assert isinstance(combined, ast.SelectQuery)
         return combined
 
-    def get_pre_aggregated_response(self):
-        should_use_preaggregated = (
-            self.modifiers
-            and self.modifiers.useWebAnalyticsPreAggregatedTables
-            and self.preaggregated_query_builder.can_use_preaggregated_tables()
-            and not self.query.conversionGoal
+    def get_cache_key_variant(self) -> str:
+        variant = super().get_cache_key_variant()
+        return f"{variant}_dim" if reads_dimensional(self) else variant
+
+    def get_dimensional_response(self) -> tuple[Optional[HogQLQueryResponse], Optional[DimensionalJobIds]]:
+        if self.query.conversionGoal or not self.preaggregated_query_builder.can_use_preaggregated_tables():
+            return None, None
+        # Live counts every session with a pageview on the page, but the bounces table holds only the session's
+        # entry page, so a page filter would count only the sessions that entered on it.
+        if any(getattr(prop, "key", None) == "$pathname" for prop in self.query.properties):
+            return None, None
+        job_ids = ready_dimensional_job_ids(
+            self, tables=(WEB_STATS_DIMENSIONAL_READ_TABLE, WEB_BOUNCES_DIMENSIONAL_READ_TABLE)
         )
+        if job_ids is None:
+            return None, None
+        response = self._execute_pre_aggregated(
+            DimensionalWebOverviewQueryBuilder(self, job_ids),
+            query_type="web_overview_dimensional_query",
+            raise_errors=True,
+        )
+        return response, job_ids if response else None
 
-        if not should_use_preaggregated:
-            return None
-
+    def _execute_pre_aggregated(
+        self, builder: WebOverviewPreAggregatedQueryBuilder, query_type: str, raise_errors: bool = False
+    ):
         try:
             # Pre-aggregated tables store data in UTC **buckets**, so we need to disable timezone conversion
             # to prevent HogQL from automatically converting DateTime fields to team timezone.
@@ -274,14 +302,15 @@ CROSS JOIN {sessions_agg} AS sessions_agg
             pre_agg_modifiers.convertToProjectTimezone = False
 
             response = execute_hogql_query(
-                query_type="web_overview_preaggregated_query",
-                query=self.preaggregated_query_builder.get_query(),
+                query_type=query_type,
+                query=builder.get_query(),
                 team=self.team,
                 user=self.user,
                 bypass_warehouse_access_control=self.bypass_warehouse_access_control,
                 timings=self.timings,
                 modifiers=pre_agg_modifiers,
                 limit_context=self.limit_context,
+                **self._hogql_context_kwargs(),
             )
 
             # We could have an empty result in normal conditions but also when we're recreating the tables.
@@ -292,7 +321,9 @@ CROSS JOIN {sessions_agg} AS sessions_agg
 
             return response
         except Exception as e:
-            logger.exception("Error getting pre-aggregated web_overview", error=e)
+            if raise_errors:
+                raise
+            logger.exception("Error getting pre-aggregated web_overview", query_type=query_type, error=e)
             return None
 
     def get_lazy_precomputed_row(self) -> Optional[list]:
@@ -410,6 +441,7 @@ WHERE and(
             timings=self.timings,
             modifiers=self.modifiers,
             limit_context=self.limit_context,
+            **self._hogql_context_kwargs(),
         )
         row = conversions_response.results[0] if conversions_response.results else [None] * 4
         include_previous = bool(self.query.compareFilter and self.query.compareFilter.compare)
@@ -445,11 +477,24 @@ WHERE and(
         if self.should_split_conversion_goal:
             return self._calculate_split_conversion_goal()
 
-        lazy_row = self.get_lazy_precomputed_row()
-        if lazy_row is not None:
-            return self._build_response_from_row(lazy_row)
+        live_blocking_error: Exception | None = None
+        try:
+            pre_aggregated_response, dimensional_job_ids = self.get_dimensional_response()
+        except Exception as error:
+            failure = classify_dimensional_read_failure(error)
+            if failure is DimensionalReadFailure.RERAISE:
+                raise
+            logger.exception("web_overview_dimensional_read_failed", team_id=self.team.pk)
+            pre_aggregated_response, dimensional_job_ids = None, None
+            if failure is DimensionalReadFailure.SKIP_LIVE:
+                live_blocking_error = error
+        if not pre_aggregated_response:
+            lazy_row = self.get_lazy_precomputed_row()
+            if lazy_row is not None:
+                return self._build_response_from_row(lazy_row)
 
-        pre_aggregated_response = self.get_pre_aggregated_response()
+            if live_blocking_error is not None:
+                raise live_blocking_error
 
         # Preflight only when the main query will actually run — if the
         # pre-aggregated builder already served the response, spending a
@@ -467,6 +512,15 @@ WHERE and(
             # The session-id-set shape relies on `build_direct_session_id_in_pushdown`
             # rewriting the id-set filter below the sessions GROUP BY; that rewrite
             # is gated on the sessionIdPushdown modifier.
+            execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+            execution_modifiers.sessionIdPushdown = True
+        elif (
+            not self.should_skip_session_join
+            and not pre_aggregated_response
+            and self.restricts_sessions_to_event_sessions
+        ):
+            # The join query reads each session only for its matching events, so the lazy join may read only those
+            # sessions. The join pushes the session id set below the sessions GROUP BY only with this modifier on.
             execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
             execution_modifiers.sessionIdPushdown = True
 
@@ -489,6 +543,8 @@ WHERE and(
                 timings=self.timings,
                 modifiers=execution_modifiers,
                 limit_context=self.limit_context,
+                settings=HogQLGlobalSettings(max_bytes_before_external_group_by=MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY),
+                **self._hogql_context_kwargs(),
             )
             if not pre_aggregated_response
             else pre_aggregated_response
@@ -532,6 +588,8 @@ WHERE and(
             dateTo=self.query_date_range.date_to_str,
             preComputeStrategy=strategy,
             preComputeIneligibleReason=lazy_precompute_ineligible_reason(strategy),
+            preComputeStale=dimensional_precompute_stale(dimensional_job_ids),
+            preComputedAt=dimensional_precomputed_at(dimensional_job_ids),
         )
 
     @cached_property

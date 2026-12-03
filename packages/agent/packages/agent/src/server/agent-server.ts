@@ -25,6 +25,8 @@ import {
   isIgnoredSkillPath,
   isSkillBundleArtifactMetadata,
   type McpServerConnection,
+  type McpToolPolicy,
+  mcpToolKey,
   mergePrUrls,
   parseMcpToolName,
   readMcpToolDescriptor,
@@ -37,7 +39,19 @@ import {
   appendRichOutputPrompt,
   getProjectWebUrl,
 } from "@posthog/agent-contracts/rich-output-prompt";
+import {
+  readStartupFailure,
+  type StartupFailure,
+} from "@posthog/agent-contracts/startup-failure";
 import { execGh } from "@posthog/git/gh";
+import {
+  getGitlabCurrentUsername,
+  getGitlabMergeRequest,
+  isGitlabRun,
+  parseGitlabMergeRequestUrl,
+  parseGitlabRemoteProject,
+  resolveGitlabClient,
+} from "@posthog/git/gitlab";
 import { getCurrentBranch, getRemoteUrl } from "@posthog/git/queries";
 import { ghTokenEnv } from "@posthog/git/signed-commit";
 import {
@@ -60,6 +74,8 @@ import {
 import { appendRtkGuidanceForCodex } from "@posthog/harness/extensions/rtk";
 import {
   buildStoreSkillsInstructions,
+  NO_STORE_SKILLS,
+  type StoreSkillsListing,
   syncStoreSkills,
 } from "@posthog/harness/extensions/skills-store";
 import {
@@ -83,7 +99,11 @@ import {
   createAcpConnection,
   type InProcessAcpConnection,
 } from "../adapters/acp-connection";
-import { setAlwaysAskMcpServers } from "../adapters/claude/mcp/tool-metadata";
+import {
+  type McpToolApprovals,
+  sanitizeMcpServerName,
+  setAlwaysAskMcpServers,
+} from "../adapters/claude/mcp/tool-metadata";
 import type { InitializationPhase } from "../adapters/claude/session/initialization";
 import {
   getSessionJsonlPath,
@@ -96,6 +116,7 @@ import { hasCodexThreadState } from "../adapters/codex-app-server/thread-state";
 import { mergeUsage } from "../adapters/codex-app-server/usage-tracker";
 import {
   type AgentErrorClassification,
+  agentErrorRetryAfterMs,
   classifyAgentError,
   isPromptTooLongError,
   isRetryableUpstreamErrorClassification,
@@ -151,14 +172,21 @@ import {
 } from "./codex-subscription-token";
 import { ContextSelection, type HumanMessage } from "./context-selection";
 import { CredentialRelay, CredentialRelayError } from "./credential-relay";
-import { TaskRunEventStreamSender } from "./event-stream-sender";
+import {
+  type EventStreamLoss,
+  TaskRunEventStreamSender,
+} from "./event-stream-sender";
 import {
   buildGatewayEnv,
   codexAuthFromGatewayEnv,
   type GatewayEnvInput,
 } from "./gateway-env";
 import { type JwtPayload, JwtValidationError, validateJwt } from "./jwt";
-import { readProductLaunch, readRunLaunch } from "./launch/run-launch";
+import {
+  codexConfigOverrides,
+  readProductLaunch,
+  readRunLaunch,
+} from "./launch/run-launch";
 import { type McpRelayResponse, McpRelayServer } from "./mcp-relay-server";
 import {
   CliProcessRegistry,
@@ -183,6 +211,7 @@ import {
   validateCommandParams,
 } from "./schemas";
 import type { AgentServerConfig, ClaudeCodeConfig } from "./types";
+import { upstreamTurnRetryDelayMs } from "./utils/upstream-turn-retry";
 import { waitForFile } from "./wait-for-file";
 
 const agentErrorClassificationSchema = z.enum([
@@ -190,6 +219,7 @@ const agentErrorClassificationSchema = z.enum([
   "upstream_connection_error",
   "upstream_timeout",
   "upstream_provider_failure",
+  "upstream_rate_limited",
   "content_block_rejection",
   "turn_ended_without_response",
   "subscription_usage_limit",
@@ -215,6 +245,7 @@ const errorWithClassificationSchema = z.object({
     // The adapter carries the app-server's own cause here, so the diagnostic
     // path can report it separately from the generic ACP display text.
     result: z.string().optional(),
+    retryAfterMs: z.number().nonnegative().max(2_147_483_647).optional(),
     madeProgress: z.boolean().optional(),
     usage: z
       .object({
@@ -231,22 +262,50 @@ const errorWithClassificationSchema = z.object({
 
 export const SSE_KEEPALIVE_INTERVAL_MS = 25_000;
 
-// Bounded per-turn retries for unattended (initial/resume) turns that hit a
-// transient upstream failure. Two covers a retry whose own attempt also gets
-// cut once, without letting a hard upstream outage loop forever.
-const MAX_UPSTREAM_TURN_RETRIES = 2;
-const UPSTREAM_TURN_RETRY_DELAY_MS = 5_000;
-
-// The delay doubles per attempt. Half of it is random, so many runs that hit
-// the same capacity gap do not retry at the same moment.
-export function upstreamTurnRetryDelayMs(attempt: number): number {
-  const ceiling = UPSTREAM_TURN_RETRY_DELAY_MS * 2 ** (attempt - 1);
-  return ceiling / 2 + Math.random() * (ceiling / 2);
-}
 const PENDING_ARTIFACT_MAX_ATTEMPTS = 4;
 const PENDING_ARTIFACT_RETRY_DELAY_MS = 500;
 
-const POSTHOG_AI_ORIGIN_PRODUCT = "posthog_ai";
+// Approval states are best-effort; past this, tools load ungated rather than delay the run.
+const MCP_TOOL_APPROVALS_TIMEOUT_MS = 5_000;
+
+interface RelayedPermissionRequest {
+  options: Array<{ kind: string; optionId: string; name?: string }>;
+  toolCall?: Record<string, unknown> | null;
+}
+
+interface RelayedPermissionResponse {
+  outcome: { outcome: "selected"; optionId: string };
+  _meta?: Record<string, unknown>;
+}
+
+interface PermissionAnswer {
+  response: RelayedPermissionResponse;
+  /** The `/command` caller who answered; unset when the session settled it. */
+  answeredByUserId?: number;
+  /** Sent only when a person picks an approval that outlives the run; auto-responders omit it. */
+  confirmPersistentApproval?: boolean;
+}
+
+function mcpToolApprovalCancel(
+  policy: McpToolPolicy,
+  reason: string,
+): RequestPermissionResponse {
+  return {
+    outcome: { outcome: "cancelled" },
+    _meta: {
+      message:
+        `The ${policy.toolName} tool on ${policy.serverName} needs approval, and ${reason}. ` +
+        "Do NOT retry; tell the user to approve it in PostHog under the MCP server's tool settings.",
+    },
+  };
+}
+
+export function codexProcessCwd(
+  config: Pick<AgentServerConfig, "repositoryPath" | "repoReadyFile">,
+): string {
+  if (config.repoReadyFile) return "/tmp/workspace";
+  return config.repositoryPath ?? "/tmp/workspace";
+}
 
 export function systemPromptAppendText(
   prompt: ClaudeCodeConfig["systemPrompt"],
@@ -374,6 +433,7 @@ export const PREWARMED_RESUME_IDLE_CAPABILITY = "prewarmedResumeIdle";
 export const CLAUDE_SUBSCRIPTION_TOKEN_MISSING_MESSAGE =
   "The Claude token did not arrive. Open Desktop and check your token in Settings > Harness. Then start the task again.";
 export const MESSAGE_DRIVEN_RESUME_CAPABILITY = "prewarmedResumeMessageDriven";
+export const LAUNCH_BEFORE_REPO_READY_CAPABILITY = "launchBeforeRepoReady";
 
 export interface PreparedInitialTaskMessage {
   taskRun: TaskRun;
@@ -403,6 +463,13 @@ function hiddenPromptBlock(block: ContentBlock): ContentBlock {
     ...block,
     _meta: { ...meta, ui: { ...meta?.ui, hidden: true } },
   } as ContentBlock;
+}
+
+function compactionFailed(result: PromptResponse): boolean {
+  return (
+    (result._meta as { compactionFailed?: unknown } | undefined)
+      ?.compactionFailed === true
+  );
 }
 
 function isManualCompactPrompt(prompt: ContentBlock[]): boolean {
@@ -468,12 +535,15 @@ interface PrAttribution {
 
 const GITHUB_REMOTE_REGEX = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i;
 
-export function parseGithubRemoteRepository(
+// `owner/name` for a GitHub remote, or the full project path for a gitlab.com
+// remote, lowercased to match `parsePrRepository`.
+export function parseRemoteRepository(
   remoteUrl: string | null | undefined,
 ): string | null {
   if (!remoteUrl) return null;
   const match = GITHUB_REMOTE_REGEX.exec(remoteUrl.trim());
-  return match ? match[1].toLowerCase() : null;
+  if (match) return match[1].toLowerCase();
+  return parseGitlabRemoteProject(remoteUrl)?.toLowerCase() ?? null;
 }
 
 // Branches the run has pushed, as recorded on its task run by signed commits
@@ -516,12 +586,15 @@ export class AgentServer {
   private httpReadyBootMs?: number;
   private commandDispatchedRunId?: string;
   private barrierReleasedAtMs?: number;
+  private repoReadyTimeoutMs = 40 * 60_000;
   private bootTracker: AgentBootTracker;
   private logger: Logger;
   private server: ServerType | null = null;
   private session: ActiveSession | null = null;
   private app: Hono;
   private posthogAPI: PostHogAPIClient;
+  // Keyed by the sanitized `mcp__<server>__<tool>` name the SDK reports in permission requests.
+  private mcpToolPolicies = new Map<string, McpToolPolicy>();
   private contextSelectionAPI: PostHogAPIClient;
   private contextSelectionApiKey: string;
   private eventStreamSender: TaskRunEventStreamSender | null = null;
@@ -531,6 +604,14 @@ export class AgentServer {
   private adapterEmittedTurnComplete = false;
   private suppressAdapterTurnComplete = false;
   private readonly cancelledStartupSessions = new WeakSet<ActiveSession>();
+  private readonly upstreamRetryControllers = new WeakMap<
+    ActiveSession,
+    AbortController
+  >();
+  private readonly upstreamRetryReports = new WeakMap<
+    ActiveSession,
+    Promise<void>
+  >();
   private runUsage = new RunUsageAccumulator();
   private runUsageRunId: string | null = null;
   private detectedPrUrl: string | null = null;
@@ -551,7 +632,7 @@ export class AgentServer {
   // run's state when the first message arrives (see resolveActivationSettings).
   private prewarmedRun = false;
   private prewarmedStartupTurnPending = false;
-  private storeSkillsInstalledCount = 0;
+  private storeSkills: StoreSkillsListing = NO_STORE_SKILLS;
   private storeSkillsActivationResolved = false;
   private agentInstructions: string | null = null;
   private autoPublishStateResolved = false;
@@ -569,6 +650,7 @@ export class AgentServer {
     typeof createAcpConnection
   > | null = null;
   private initializationFailureCode: string | undefined;
+  private startupFailure: StartupFailure | undefined;
   private initializationPhase: InitializationPhase | undefined;
   private initializingSseController: SseController | null = null;
   private initializingTelemetry: OtelRunTelemetry | undefined;
@@ -591,10 +673,7 @@ export class AgentServer {
   private pendingPermissions = new Map<
     string,
     {
-      resolve: (response: {
-        outcome: { outcome: "selected"; optionId: string };
-        _meta?: Record<string, unknown>;
-      }) => void;
+      resolve: (answer: PermissionAnswer) => void;
       toolCallId?: string;
       optionIds: Set<string>;
       /**
@@ -638,6 +717,68 @@ export class AgentServer {
     return this.mcpRelayServer.mcpServers;
   }
 
+  private async loadMcpToolPolicies(
+    servers: McpServerConnection[],
+    previous: Map<string, McpToolPolicy> = new Map(),
+  ): Promise<Map<string, McpToolPolicy>> {
+    const { policies, failedServers } =
+      await this.posthogAPI.getMcpRuntimeConfiguration(
+        servers,
+        AbortSignal.timeout(MCP_TOOL_APPROVALS_TIMEOUT_MS),
+      );
+    if (failedServers.length > 0) {
+      this.logger.warn("Failed to load MCP tool approval states", {
+        servers: failedServers.map(({ name }) => name),
+      });
+    }
+    // A failed fetch keeps the installation's last loaded states, so a refresh
+    // blip does not drop its prompts. Matching by installation id lets a
+    // replaced connection with the same name still reset.
+    const failedInstallationIds = new Set(
+      failedServers.map(({ installationId }) => installationId),
+    );
+    const carriedPolicies = [...previous.values()].filter((policy) =>
+      failedInstallationIds.has(policy.installationId),
+    );
+    // Two installations whose names sanitize alike are indistinguishable to the
+    // SDK, so leave them ungated rather than approve the wrong one.
+    const ambiguousKeys = new Set<string>();
+    const policiesByKey = new Map<string, McpToolPolicy>();
+    for (const policy of [...policies, ...carriedPolicies]) {
+      const key = mcpToolKey({
+        server: sanitizeMcpServerName(policy.serverName),
+        tool: sanitizeMcpServerName(policy.toolName),
+      });
+      if (policiesByKey.has(key)) ambiguousKeys.add(key);
+      policiesByKey.set(key, policy);
+    }
+    for (const key of ambiguousKeys) policiesByKey.delete(key);
+    if (ambiguousKeys.size > 0) {
+      this.logger.warn("Skipping ambiguous MCP tool approval keys", {
+        keys: [...ambiguousKeys],
+      });
+    }
+    return policiesByKey;
+  }
+
+  private applyMcpToolPolicies(
+    policies: Map<string, McpToolPolicy>,
+  ): McpToolApprovals {
+    this.mcpToolPolicies = policies;
+    return Object.fromEntries(
+      [...policies].map(([key, policy]) => [key, policy.approvalState]),
+    );
+  }
+
+  private needsApprovalMcpTool(
+    params: RequestPermissionRequest,
+  ): McpToolPolicy | undefined {
+    const descriptor = this.readPermissionMcpDescriptor(params);
+    if (!descriptor) return undefined;
+    const policy = this.mcpToolPolicies.get(mcpToolKey(descriptor));
+    return policy?.approvalState === "needs_approval" ? policy : undefined;
+  }
+
   private detachSseController(controller: SseController): void {
     if (this.initializingSseController === controller) {
       this.initializingSseController = null;
@@ -665,6 +806,15 @@ export class AgentServer {
     });
   };
 
+  private createLogger(prefix: string): Logger {
+    return new Logger({
+      debug: true,
+      level: this.config.logLevel ?? "debug",
+      format: this.config.logFormat,
+      prefix,
+    });
+  }
+
   constructor(config: AgentServerConfig) {
     this.config = config;
     this.productLaunch = {
@@ -683,7 +833,7 @@ export class AgentServer {
     this.posthogExecPermissionRegex = compilePostHogExecPermissionRegex(
       this.posthogExecPermissionRegexSource,
     );
-    this.logger = new Logger({ debug: true, prefix: "[AgentServer]" });
+    this.logger = this.createLogger("[AgentServer]");
     this.posthogAPI = new PostHogAPIClient({
       apiUrl: config.apiUrl,
       projectId: config.projectId,
@@ -708,9 +858,23 @@ export class AgentServer {
         token: config.eventIngestToken,
         logger: this.logger.child("EventIngest"),
         streamWindowMs: config.eventIngestStreamWindowMs,
+        onEventLoss: (loss) => this.recordEventStreamLoss(loss),
       });
     }
     this.app = this.createApp();
+  }
+
+  private recordEventStreamLoss(loss: EventStreamLoss): void {
+    const telemetry = this.session?.telemetry ?? this.initializingTelemetry;
+    telemetry?.append(this.session?.payload.run_id ?? this.config.runId, {
+      type: "notification",
+      timestamp: new Date().toISOString(),
+      notification: {
+        jsonrpc: "2.0",
+        method: POSTHOG_NOTIFICATIONS.EVENT_STREAM_LOSS,
+        params: { ...loss },
+      },
+    });
   }
 
   private getRuntimeAdapter(): Adapter {
@@ -754,7 +918,11 @@ export class AgentServer {
           mode: this.getEffectiveMode(payload),
           agentVersion: this.config.version ?? packageJson.version,
         },
-        new Logger({ debug: false, prefix: "[OtelRunTelemetry]" }),
+        new Logger({
+          debug: false,
+          format: this.config.logFormat,
+          prefix: "[OtelRunTelemetry]",
+        }),
       );
     } catch (error) {
       this.logger.warn("Failed to initialize OTel run telemetry", error);
@@ -804,12 +972,15 @@ export class AgentServer {
         readiness: boot.state,
         initializationPhase: this.initializationPhase,
         failureCode: this.initializationFailureCode,
+        startupFailure: this.startupFailure,
+        runId: this.config.runId,
         bootMs: this.sessionReadyBootMs,
         sessionInitMs: this.sessionInitMs,
         boot,
         capabilities: [
           PREWARMED_RESUME_IDLE_CAPABILITY,
           MESSAGE_DRIVEN_RESUME_CAPABILITY,
+          LAUNCH_BEFORE_REPO_READY_CAPABILITY,
         ],
       });
     });
@@ -980,7 +1151,11 @@ export class AgentServer {
           ? this.resolveCredentialResponse(
               paramsValidation.data as CredentialResponseParams,
             )
-          : await this.executeCommand(command.method, command.params ?? {});
+          : await this.executeCommand(
+              command.method,
+              command.params ?? {},
+              payload,
+            );
         return c.json({
           jsonrpc: "2.0",
           id: command.id,
@@ -1029,7 +1204,11 @@ export class AgentServer {
     });
 
     await this.startMemoryWatchdogWatcher();
-    await this.autoInitializeSession();
+    try {
+      await this.autoInitializeSession();
+    } catch (error) {
+      if (!this.startupFailure) throw error;
+    }
   }
 
   private async startMemoryWatchdogWatcher(): Promise<void> {
@@ -1081,11 +1260,12 @@ export class AgentServer {
         runId: resumeRunId,
         repositoryPath: this.config.repositoryPath,
         apiClient: this.posthogAPI,
-        logger: new Logger({ debug: true, prefix: "[Resume]" }),
+        logger: this.createLogger("[Resume]"),
       });
       if (this.session?.payload.run_id === currentRunId) {
         this.session.contextSelection.resetHistory(
           formatConversationForResume(this.resumeState.conversation),
+          this.resumeState.injectedReferences,
         );
       }
       this.logger.debug("Resume state loaded", {
@@ -1211,13 +1391,21 @@ export class AgentServer {
         ]),
         5_000,
       );
-      await withTimeout(
+      const cleanup = await withTimeout(
         this.session
           ? this.cleanupSession({ completeEventStream: true })
           : (this.eventStreamSender?.stop({ complete: false }) ??
               Promise.resolve()),
         5_000,
       );
+      const unacknowledgedEventCount =
+        this.eventStreamSender?.pendingEventCount ?? 0;
+      if (cleanup.result === "timeout" && unacknowledgedEventCount > 0) {
+        this.logger.error(
+          "Agent server stop timed out with unacknowledged task run events",
+          { unacknowledgedEventCount },
+        );
+      }
       // An abort during initialization leaves the root span open with no session
       // to carry it, and the caller exits the process as soon as this returns.
       await withTimeout(
@@ -1259,10 +1447,12 @@ export class AgentServer {
         this.config.taskId,
         this.config.runId,
         {
-          status: "failed",
+          ...(this.startupFailure ? {} : { status: "failed" as const }),
           error_message: `Agent server crashed: ${errorMessage}`,
           error_type: "agent_server_crash",
-          state: { agent_version: this.agentVersion },
+          state: {
+            agent_version: this.agentVersion,
+          },
         },
       );
     } catch (updateError) {
@@ -1344,10 +1534,10 @@ export class AgentServer {
     return this.codexTokenClient;
   }
 
-  private async reportSubscriptionTokenMissing(
+  private reportSubscriptionTokenMissing(
     adapter: "claude" | "codex",
     reason: string,
-  ): Promise<void> {
+  ): void {
     const failure = SUBSCRIPTION_TOKEN_FAILURE[adapter];
     this.initializationFailureCode = `${adapter}_credential_unavailable`;
     this.logger.warn(this.initializationFailureCode);
@@ -1366,12 +1556,8 @@ export class AgentServer {
           },
         },
       });
-      await this.eventStreamSender?.stop({ complete: false });
     } catch (error) {
-      this.logger.error(
-        "Failed to flush events after credential relay failure",
-        error,
-      );
+      this.logger.error("Failed to report credential relay failure", error);
     }
   }
 
@@ -1418,6 +1604,7 @@ export class AgentServer {
   private async executeCommand(
     method: string,
     params: Record<string, unknown>,
+    caller?: JwtPayload,
   ): Promise<unknown> {
     if (!this.session) {
       throw new Error("No active session");
@@ -1649,7 +1836,11 @@ export class AgentServer {
                 result = await runTurn();
               }
 
-              if (result.stopReason === "end_turn" && manualCompactPrompt) {
+              if (
+                result.stopReason === "end_turn" &&
+                manualCompactPrompt &&
+                !compactionFailed(result)
+              ) {
                 commitDelivery();
                 if (messageId) {
                   this.pendingCompactContinuationMessageIds.add(messageId);
@@ -1766,6 +1957,7 @@ export class AgentServer {
         if (this.isRetryWrappedSession(this.session)) {
           this.cancelledStartupSessions.add(this.session);
         }
+        this.upstreamRetryControllers.get(this.session)?.abort();
         await this.session.clientConnection.cancel({
           sessionId: this.session.acpSessionId,
         });
@@ -1865,7 +2057,15 @@ export class AgentServer {
 
         return await this.session.clientConnection.extMethod(
           POSTHOG_METHODS.REFRESH_SESSION,
-          { mcpServers: toAcpMcpServers(refreshedMcpServers) },
+          {
+            mcpServers: toAcpMcpServers(refreshedMcpServers),
+            mcpToolApprovals: this.applyMcpToolPolicies(
+              await this.loadMcpToolPolicies(
+                mcpServers as McpServerConnection[],
+                this.mcpToolPolicies,
+              ),
+            ),
+          },
         );
       }
 
@@ -1890,6 +2090,8 @@ export class AgentServer {
         const optionId = params.optionId as string;
         const customInput = params.customInput as string | undefined;
         const answers = params.answers as Record<string, string> | undefined;
+        const confirmPersistentApproval =
+          params.confirmPersistentApproval === true;
 
         this.logger.debug("Permission response received", {
           requestId,
@@ -1901,6 +2103,7 @@ export class AgentServer {
           optionId,
           customInput,
           answers,
+          { answeredByUserId: caller?.user_id, confirmPersistentApproval },
         );
         if (resolved === "not_found") {
           throw new Error(
@@ -1953,6 +2156,7 @@ export class AgentServer {
   private createContextSelection(
     runId: string,
     history: string,
+    injected: string[] = [],
   ): ContextSelection {
     return new ContextSelection(
       this.contextSelectionAPI,
@@ -1966,6 +2170,7 @@ export class AgentServer {
         ),
       this.config.version ?? packageJson.version,
       history,
+      injected,
     );
   }
 
@@ -2005,19 +2210,44 @@ export class AgentServer {
       this.httpReadyBootMs,
       this.config.launcherToProcessMs,
     );
+    this.startupFailure = undefined;
+    this.initializationFailureCode = undefined;
     this.initializationPromise = this._doInitializeSession(payload);
     const initStartedAt = Date.now();
     try {
       await this.initializationPromise;
     } catch (error) {
       if (this.shutdownController.signal.aborted) throw error;
-      this.bootTracker.markFailed();
+      if (this.bootTracker.snapshot().state === "ready") throw error;
+      this.logger.error(
+        "Agent session initialization failed",
+        redactSecrets(describeFatalError(error)),
+      );
+      this.startupFailure = readStartupFailure(error) ?? {
+        provider: this.getRuntimeAdapter(),
+        phase: "session_setup",
+        reason: null,
+        retryability: "unknown",
+      };
       if (
         error instanceof CredentialRelayError ||
         error instanceof CodexSubscriptionTokenError
       ) {
+        const transient =
+          error instanceof CodexSubscriptionTokenError &&
+          (error.code === "request_failed" ||
+            error.code === "openai_unavailable");
+        this.startupFailure = {
+          provider: this.subscriptionAdapter(),
+          phase: "session_setup",
+          reason: transient
+            ? "credential_service_unavailable"
+            : "credential_unavailable",
+          retryability: transient ? "transient" : "requires_action",
+        };
         this.initializationFailureCode = `${this.subscriptionAdapter()}_credential_unavailable`;
       }
+      this.bootTracker.markFailed();
       const telemetry = this.initializingTelemetry;
       telemetry?.append(payload.run_id, {
         type: "notification",
@@ -2027,11 +2257,12 @@ export class AgentServer {
           method: POSTHOG_NOTIFICATIONS.INITIALIZATION_FAILED,
           params: {
             runtimeAdapter: this.getRuntimeAdapter(),
+            startupFailure: this.startupFailure,
             initializationPhase: "session_setup",
             initMs: Date.now() - initStartedAt,
             requestedModel: this.config.model,
             gatewayConfigured: Boolean(
-              process.env.LLM_GATEWAY_URL || this.config.apiUrl,
+              process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_TOKEN,
             ),
             errorType:
               error instanceof Error && error.name === "TimeoutError"
@@ -2138,6 +2369,9 @@ export class AgentServer {
       name: process.env.HOSTNAME || "cloud-sandbox",
     };
 
+    const mcpToolPoliciesPromise = this.loadMcpToolPolicies(
+      this.config.mcpServers ?? [],
+    );
     const [preTaskRun, preTask] = await this.measureInitialization(
       "context_fetch",
       () =>
@@ -2155,6 +2389,12 @@ export class AgentServer {
     };
     const launch = readRunLaunch(launchSources);
     this.taskRepositories = launch.repositories;
+    if (launch.policySource !== "server") {
+      this.logger.warn("run_policy_not_from_server", {
+        runId: payload.run_id,
+        source: launch.policySource,
+      });
+    }
 
     this.runUsage = new RunUsageAccumulator();
     this.runUsageRunId = payload.run_id;
@@ -2174,33 +2414,44 @@ export class AgentServer {
     );
     this.initializingTelemetry = telemetry;
 
-    const gatewayEnv = this.configureEnvironment({
-      runSpanContext: telemetry?.getRunSpanContext(),
-      isInternal: launch.internal,
-      originProduct: launch.originProduct,
-      signalReportId: launch.signalReportId,
-      aiStage: launch.aiStage,
-      aiAgentName: launch.aiAgentName,
-      taskId: payload.task_id,
-      taskRunId: payload.run_id,
-      taskUserId: launch.userId,
-      taskTitle: launch.title,
-      taskOriginKey: launch.originKey,
-      repositories: launch.repositories,
-      runtimeAdapter,
-      sandboxEnvironmentId: launch.sandboxEnvironmentId,
-      snapshotKind: launch.snapshotKind,
-      prewarmed: launch.prewarmed,
-      executionEnvironment: "cloud",
-      sharedPromptCache: launch.sharedPromptCache,
-    });
+    const ownSubscription =
+      (runtimeAdapter === "codex"
+        ? this.config.codexModelAccess
+        : this.config.claudeModelAccess) === "own-subscription";
+    let gatewayEnv: GatewayEnv | null = null;
+    if (ownSubscription) {
+      this.exportServerEnvironment();
+    } else {
+      gatewayEnv = this.configureEnvironment({
+        runSpanContext: telemetry?.getRunSpanContext(),
+        isInternal: launch.internal,
+        originProduct: launch.originProduct,
+        gatewayProduct: launch.policy.billingProduct,
+        signalReportId: launch.signalReportId,
+        aiStage: launch.aiStage,
+        aiAgentName: launch.aiAgentName,
+        taskId: payload.task_id,
+        taskRunId: payload.run_id,
+        taskUserId: launch.userId,
+        taskTitle: launch.title,
+        taskOriginKey: launch.originKey,
+        repositories: launch.repositories,
+        runtimeAdapter,
+        sandboxEnvironmentId: launch.sandboxEnvironmentId,
+        snapshotKind: launch.snapshotKind,
+        prewarmed: launch.prewarmed,
+        executionEnvironment: "cloud",
+        sharedPromptCache: launch.sharedPromptCache,
+        runPolicySource: launch.policySource,
+      });
+    }
 
     // Only that stamped header makes the run id a trace the generations land
     // in. Unconditional so a re-init on this instance drops a stale run's id.
     this.stampedRunTraceId =
-      gatewayEnv.openaiCustomHeaders?.["X-PostHog-Trace-Id"] ?? null;
+      gatewayEnv?.openaiCustomHeaders?.["X-PostHog-Trace-Id"] ?? null;
 
-    if (this.config.repoReadyFile && gatewayEnv.anthropicBaseUrl) {
+    if (this.config.repoReadyFile && gatewayEnv?.anthropicBaseUrl) {
       // Authed so this cache-warm matches the session's own authed fetch
       // (the models cache is keyed on auth presence).
       void fetchGatewayModels({
@@ -2228,7 +2479,7 @@ export class AgentServer {
     );
 
     if (
-      launch.originProduct === POSTHOG_AI_ORIGIN_PRODUCT &&
+      launch.policy.expectsSystemPrompt &&
       !systemPromptAppendText(launch.systemPrompt)
     ) {
       this.logger.warn("posthog_ai_run_state_system_prompt_missing", {
@@ -2255,7 +2506,7 @@ export class AgentServer {
 
     const logWriter = new SessionLogWriter({
       posthogAPI,
-      logger: new Logger({ debug: true, prefix: "[SessionLogWriter]" }),
+      logger: this.createLogger("[SessionLogWriter]"),
       sinks: telemetry ? [telemetry] : undefined,
     });
 
@@ -2272,7 +2523,7 @@ export class AgentServer {
         if (this.shutdownController.signal.aborted) throw error;
         const reason = error instanceof Error ? error.message : String(error);
         this.logger.warn("Claude subscription token relay failed", { reason });
-        await this.reportSubscriptionTokenMissing("claude", reason);
+        this.reportSubscriptionTokenMissing("claude", reason);
         throw error;
       }
     }
@@ -2293,7 +2544,7 @@ export class AgentServer {
               ? error.message
               : String(error);
         this.logger.warn("ChatGPT token request failed", { reason });
-        await this.reportSubscriptionTokenMissing("codex", reason);
+        this.reportSubscriptionTokenMissing("codex", reason);
         throw error;
       }
     }
@@ -2310,6 +2561,7 @@ export class AgentServer {
         this.handleAcpTransportMessage(message, eventId),
       stampedRunTraceId: this.stampedRunTraceId,
       logger: this.logger,
+      claudeAgentLogger: this.createLogger("[ClaudeAcpAgent]"),
       processCallbacks: isTaskRunSandbox(process.env)
         ? {
             onProcessSpawned: ({ pid }) => {
@@ -2322,18 +2574,22 @@ export class AgentServer {
         : undefined,
       claudeGatewayEnv:
         runtimeAdapter !== "codex" && claudeSubscriptionToken === null
-          ? gatewayEnv
+          ? (gatewayEnv ?? undefined)
           : undefined,
       claudeMachineAuth:
         runtimeAdapter !== "codex" && claudeSubscriptionToken !== null
           ? { oauthToken: claudeSubscriptionToken }
           : undefined,
+      claudeListModels:
+        runtimeAdapter !== "codex" && claudeSubscriptionToken !== null
+          ? () => posthogAPI.getTaskModels()
+          : undefined,
       codexOptions:
         runtimeAdapter === "codex"
           ? {
-              cwd: this.config.repositoryPath ?? "/tmp/workspace",
+              cwd: codexProcessCwd(this.config),
               // Routing a plan run through the gateway would bill us as well.
-              ...(codexSubscriptionTokens
+              ...(codexSubscriptionTokens || !gatewayEnv
                 ? {}
                 : codexAuthFromGatewayEnv(gatewayEnv)),
               // Bundled-binary hint for the native codex CLI: the codex
@@ -2353,18 +2609,11 @@ export class AgentServer {
                   ? this.config.reasoningEffort
                   : undefined,
               serviceTier: this.config.serviceTier,
-              // Codex runs at most 3 sub-agents per session at once by default; the main agent does
-              // not count. A run that starts more sub-agents at once sets its own limit.
-              ...(launch.codexMaxSubagents && {
-                configOverrides: {
-                  "agents.max_concurrent_threads_per_session":
-                    launch.codexMaxSubagents,
-                },
-              }),
+              configOverrides: codexConfigOverrides(launch),
               developerInstructions: codexInstructions,
               httpHeaders: codexSubscriptionTokens
                 ? undefined
-                : gatewayEnv.openaiCustomHeaders,
+                : gatewayEnv?.openaiCustomHeaders,
               chatgptAuthTokens: codexSubscriptionTokens ?? undefined,
               refreshChatgptAuthTokens: codexSubscriptionTokens
                 ? () => this.refreshCodexSubscriptionTokens()
@@ -2431,10 +2680,12 @@ export class AgentServer {
       ...(channelMode && { channelMode: true }),
       budgetSteer: { mode: this.budgetSteerMode() },
       posthogExecPermissionRegex: this.posthogExecPermissionRegexSource,
-      ...(launch.originProduct && {
-        taskOriginProduct: launch.originProduct,
+      ...(launch.policy.finishTool && { finishTool: true }),
+      ...(launch.policy.finishReportRequired && {
+        finishReportRequired: true,
       }),
-      ...(launch.endRunWhenDone && { endRunWhenDone: true }),
+      ...(launch.policy.reportActivityTool && { reportActivityTool: true }),
+      ...(launch.disableRepoHooks && { disableRepoHooks: true }),
       ...(this.config.baseBranch && { baseBranch: this.config.baseBranch }),
       ...(runtimeAdapter === "claude" &&
         this.config.contextWindow && {
@@ -2444,7 +2695,7 @@ export class AgentServer {
         this.config.fastMode !== undefined && {
           fastMode: this.config.fastMode,
         }),
-      ...this.buildClaudeCodeSessionMeta(runtimeAdapter),
+      ...this.buildClaudeCodeSessionMeta(runtimeAdapter, launch.disableSkills),
     };
 
     await this.measureInitialization("repository_ready", () =>
@@ -2462,12 +2713,8 @@ export class AgentServer {
     // `.posthog/skills/<runId>/...`, which is gitignored (untracked) in target
     // repos, so `git checkout` — which only updates tracked files — cannot
     // conflict with those writes or leave them associated with the wrong branch.
-    let effectiveSessionMeta: typeof sessionMeta & {
-      nativeGoal?: NonNullable<ResumeState["nativeGoal"]>;
-    } = sessionMeta;
-    const [nativeResume, sessionMcpServers] = await this.measureInitialization(
-      "session_dependencies",
-      async () => {
+    const [nativeResume, sessionMcpServers, mcpToolApprovals] =
+      await this.measureInitialization("session_dependencies", async () => {
         try {
           await this.installSkillBundleArtifacts(
             payload.task_id,
@@ -2489,7 +2736,11 @@ export class AgentServer {
             ...(this.config.mcpServers ?? []),
             ...(await this.startMcpRelayServer()),
           ]);
-          return [preparedNativeResume, preparedMcpServers] as const;
+          return [
+            preparedNativeResume,
+            preparedMcpServers,
+            this.applyMcpToolPolicies(await mcpToolPoliciesPromise),
+          ] as const;
         } finally {
           if (existingPrCheckoutPromise) {
             this.logExistingPrCheckoutResult(
@@ -2498,8 +2749,12 @@ export class AgentServer {
             );
           }
         }
-      },
-    );
+      });
+
+    let effectiveSessionMeta: typeof sessionMeta & {
+      mcpToolApprovals: McpToolApprovals;
+      nativeGoal?: NonNullable<ResumeState["nativeGoal"]>;
+    } = { ...sessionMeta, mcpToolApprovals };
 
     const acpSessionId = await this.measureInitialization(
       "session_create",
@@ -2536,9 +2791,12 @@ export class AgentServer {
           this.shutdownController.signal.throwIfAborted();
           const restoredNativeGoal =
             this.getNativeGoalForFreshSession(runtimeAdapter);
-          effectiveSessionMeta = restoredNativeGoal
-            ? { ...sessionMeta, nativeGoal: restoredNativeGoal }
-            : sessionMeta;
+          if (restoredNativeGoal) {
+            effectiveSessionMeta = {
+              ...effectiveSessionMeta,
+              nativeGoal: restoredNativeGoal,
+            };
+          }
           const sessionResponse = await clientConnection.newSession({
             cwd: sessionCwd,
             mcpServers: sessionMcpServers,
@@ -2572,6 +2830,7 @@ export class AgentServer {
         resumeState
           ? formatConversationForResume(resumeState.conversation)
           : "",
+        resumeState?.injectedReferences ?? [],
       ),
       cancellationVersion: 0,
       payload,
@@ -2652,16 +2911,23 @@ export class AgentServer {
     this.broadcastAndPersistNotification(agentStartedProgress);
 
     // Signal in_progress so the UI can start polling for updates
-    this.posthogAPI
-      .updateTaskRun(payload.task_id, payload.run_id, {
-        status: "in_progress",
-        state: {
-          agent_version: this.agentVersion,
-          ...(isBenjaminEnabled() && {
-            benjamin_version: BENJAMIN_UPSTREAM_COMMIT,
-          }),
+    this.startupFailure = undefined;
+    await this.posthogAPI
+      .updateTaskRun(
+        payload.task_id,
+        payload.run_id,
+        {
+          status: "in_progress",
+          error_message: null,
+          state: {
+            agent_version: this.agentVersion,
+            ...(isBenjaminEnabled() && {
+              benjamin_version: BENJAMIN_UPSTREAM_COMMIT,
+            }),
+          },
         },
-      })
+        AbortSignal.timeout(2_000),
+      )
       .catch((err) =>
         this.logger.debug("Failed to set task run to in_progress", err),
       );
@@ -2675,6 +2941,7 @@ export class AgentServer {
     classification: AgentErrorClassification;
     message: string;
     cause: string;
+    retryAfterMs?: number;
     madeProgress: boolean;
     usage?: NonNullable<PromptResponse["usage"]>;
   } {
@@ -2694,6 +2961,9 @@ export class AgentServer {
         classification: parsed.data.data.classification,
         message,
         cause,
+        retryAfterMs:
+          parsed.data.data.retryAfterMs ??
+          agentErrorRetryAfterMs(parsed.data.data.result || message),
         madeProgress: parsed.data.data.madeProgress ?? false,
         usage: parsed.data.data.usage,
       };
@@ -2704,6 +2974,7 @@ export class AgentServer {
       classification,
       message,
       cause: sanitizeAgentErrorCause(message, classification),
+      retryAfterMs: agentErrorRetryAfterMs(message),
       madeProgress: false,
     };
   }
@@ -2780,6 +3051,7 @@ export class AgentServer {
     ) {
       return { stopReason: "cancelled" };
     }
+    session.contextSelection.recordInjected(context);
     const result = await session.clientConnection.prompt({
       ...request,
       prompt: context
@@ -2793,6 +3065,41 @@ export class AgentServer {
       );
     }
     return result;
+  }
+
+  private reportUpstreamTurnRetry(
+    session: ActiveSession,
+    classification: AgentErrorClassification,
+    attempt: number,
+    delayMs: number,
+    retrySignal: AbortSignal,
+  ): void {
+    const signal = AbortSignal.any([retrySignal, AbortSignal.timeout(30_000)]);
+    // Serialize state writes so a slow request cannot overwrite a later attempt.
+    const report = (this.upstreamRetryReports.get(session) ?? Promise.resolve())
+      .then(async () => {
+        if (signal.aborted || this.session !== session) return;
+        await this.posthogAPI.updateTaskRun(
+          session.payload.task_id,
+          session.payload.run_id,
+          {
+            state: {
+              upstream_turn_retry: {
+                classification,
+                attempt,
+                delay_ms: delayMs,
+              },
+            },
+          },
+          signal,
+        );
+      })
+      .catch((error: unknown) => {
+        this.logger.debug("Failed to persist the upstream turn retry", {
+          error,
+        });
+      });
+    this.upstreamRetryReports.set(session, report);
   }
 
   /**
@@ -2822,6 +3129,15 @@ export class AgentServer {
     if (this.cancelledStartupSessions.delete(originatingSession)) {
       return { stopReason: "cancelled" };
     }
+    let retryController = this.upstreamRetryControllers.get(originatingSession);
+    if (!retryController || retryController.signal.aborted) {
+      retryController = new AbortController();
+      this.upstreamRetryControllers.set(originatingSession, retryController);
+    }
+    const retrySignal = AbortSignal.any([
+      retryController.signal,
+      this.shutdownController.signal,
+    ]);
     for (;;) {
       const session = this.session;
       if (session !== originatingSession) {
@@ -2862,12 +3178,33 @@ export class AgentServer {
         const usage = mergeUsage(retryUsage, response.usage ?? undefined);
         return { ...response, ...(usage ? { usage } : {}) };
       } catch (error) {
-        const { classification, message, cause, madeProgress, usage } =
-          this.extractErrorClassification(error);
+        const {
+          classification,
+          message,
+          cause,
+          retryAfterMs,
+          madeProgress,
+          usage,
+        } = this.extractErrorClassification(error);
         const accumulatedUsage = mergeUsage(retryUsage, usage);
+        if (
+          this.session === originatingSession &&
+          (this.cancelledStartupSessions.delete(originatingSession) ||
+            retrySignal.aborted)
+        ) {
+          return {
+            stopReason: "cancelled",
+            ...(accumulatedUsage ? { usage: accumulatedUsage } : {}),
+          };
+        }
         const retryable =
           isRetryableUpstreamErrorClassification(classification);
-        if (!retryable || retries >= MAX_UPSTREAM_TURN_RETRIES) {
+        const delayMs = upstreamTurnRetryDelayMs(
+          classification,
+          retries,
+          retryAfterMs,
+        );
+        if (delayMs === undefined) {
           if (recordFailedUsage && this.session === originatingSession) {
             await this.recordTurnUsage(
               accumulatedUsage,
@@ -2891,23 +3228,32 @@ export class AgentServer {
         continueInterruptedTurn ||=
           classification === "upstream_stream_terminated" || madeProgress;
         this.logger.warn(
-          "Turn hit a transient upstream failure; retrying after a short delay",
+          "Turn hit a transient upstream failure; retrying after a delay",
           {
             classification,
             message,
             attempt: retries,
+            delayMs,
             continueInterruptedTurn,
           },
         );
-        await new Promise((resolve) =>
-          setTimeout(resolve, upstreamTurnRetryDelayMs(retries)),
+        this.reportUpstreamTurnRetry(
+          originatingSession,
+          classification,
+          retries,
+          delayMs,
+          retrySignal,
         );
+        await sleepWithBackoff(0, { initialDelayMs: delayMs }, retrySignal);
         if (this.session !== originatingSession) {
           throw new Error(
             "Agent session changed before the turn could be retried",
           );
         }
-        if (this.cancelledStartupSessions.delete(originatingSession)) {
+        if (
+          this.cancelledStartupSessions.delete(originatingSession) ||
+          retrySignal.aborted
+        ) {
           return {
             stopReason: "cancelled",
             ...(retryUsage ? { usage: retryUsage } : {}),
@@ -4375,7 +4721,7 @@ export class AgentServer {
     runId: string,
     runState: TaskRunState | null,
   ): Promise<void> {
-    this.storeSkillsInstalledCount = await syncStoreSkills(
+    this.storeSkills = await syncStoreSkills(
       runState,
       { taskId, runId },
       this.logger,
@@ -4412,9 +4758,8 @@ export class AgentServer {
       return;
     }
 
-    const REPO_READY_TIMEOUT_MS = 5 * 60_000;
     const result = await waitForFile(readyFile, {
-      timeoutMs: REPO_READY_TIMEOUT_MS,
+      timeoutMs: this.repoReadyTimeoutMs,
       onError: (error) => {
         this.logger.debug("Repo-ready barrier check failed", {
           readyFile,
@@ -4425,11 +4770,9 @@ export class AgentServer {
     });
     this.barrierReleasedAtMs = Date.now();
     if (result.timedOut) {
-      this.logger.warn("Repo-ready barrier timed out; proceeding", {
-        readyFile,
-        waitedMs: result.waitedMs,
-      });
-      return;
+      throw new Error(
+        `Repository was not ready after ${result.waitedMs}ms: ${readyFile}`,
+      );
     }
     this.logger.debug("Repo-ready barrier released", {
       readyFile,
@@ -4479,7 +4822,7 @@ export class AgentServer {
     const userPrompt =
       this.config.claudeCode?.systemPrompt ?? runStateSystemPrompt;
     const replySurface =
-      this.productSession.replySurface ?? this.productLaunch.originProduct;
+      this.productSession.replySurface ?? this.productLaunch.interactionOrigin;
 
     const sessionPrompt = buildCloudSessionSystemPrompt(
       cloudAppend,
@@ -4511,12 +4854,13 @@ export class AgentServer {
    */
   private buildClaudeCodeSessionMeta(
     runtimeAdapter: Adapter,
+    disableSkills = false,
   ): { claudeCode: { options: Record<string, unknown> } } | undefined {
     const plugins = this.config.claudeCode?.plugins;
     const effort =
       runtimeAdapter === "claude" ? this.config.reasoningEffort : undefined;
 
-    if (!plugins?.length && !effort) {
+    if (!plugins?.length && !effort && !disableSkills) {
       return undefined;
     }
 
@@ -4526,6 +4870,9 @@ export class AgentServer {
     }
     if (effort) {
       options.effort = effort;
+    }
+    if (disableSkills) {
+      options.skills = [];
     }
     return { claudeCode: { options } };
   }
@@ -4613,13 +4960,20 @@ export class AgentServer {
     const context: string[] = [];
     if (shouldResolveStoreSkills) {
       const { task_id: taskId, run_id: runId } = this.session.payload;
-      const previousCount = this.storeSkillsInstalledCount;
+      const previousInstructions = buildStoreSkillsInstructions(
+        this.storeSkills,
+      );
       await this.installStoreSkills(taskId, runId, state ?? null);
       this.storeSkillsActivationResolved = true;
-      if (previousCount === 0 && this.storeSkillsInstalledCount > 0) {
-        context.push(
-          buildStoreSkillsInstructions(this.storeSkillsInstalledCount).trim(),
-        );
+      const storeSkillsInstructions = buildStoreSkillsInstructions(
+        this.storeSkills,
+      );
+      // The system prompt still carries the prewarm section, so only a changed one is worth sending.
+      if (
+        storeSkillsInstructions &&
+        storeSkillsInstructions !== previousInstructions
+      ) {
+        context.push(storeSkillsInstructions.trim());
       }
       const instructions = await new AgentInstructionFiles(this.logger).sync(
         state ?? null,
@@ -4750,10 +5104,11 @@ export class AgentServer {
       hasGithubToken: Boolean(resolveGithubToken()),
       identityInstructions: this.productSession.identityInstructions,
       deliveryInstructions: this.productSession.deliveryInstructions,
+      gitProvider: isGitlabRun() ? "gitlab" : "github",
       projectId: this.config.projectId,
       repositoryAttached: Boolean(this.config.repositoryPath),
       shouldAutoPublish: this.shouldAutoPublishCloudChanges(),
-      storeSkillsInstalledCount: this.storeSkillsInstalledCount,
+      storeSkills: this.storeSkills,
       taskId: this.config.taskId,
       taskRepositories: this.taskRepositories,
     });
@@ -4786,14 +5141,12 @@ export class AgentServer {
     }
   }
 
-  // The checked-out branch and the GitHub repository its `origin` points at, or
-  // null without a checkout (no-repository mode) or on a detached HEAD.
   private async getCurrentCheckout(): Promise<OwnedBranch | null> {
     const branch = await this.getCurrentGitBranch();
     if (!branch || !this.config.repositoryPath) return null;
     let repository: string | null = null;
     try {
-      repository = parseGithubRemoteRepository(
+      repository = parseRemoteRepository(
         await getRemoteUrl(this.config.repositoryPath),
       );
     } catch (error) {
@@ -4859,6 +5212,10 @@ export class AgentServer {
     const persistedErrorMessage = options?.errorCategory
       ? `${options.errorCategory}: ${errorMessage ?? "Agent error"}`
       : terminalErrorMessage;
+    // The terminal event can trigger teardown before the status PATCH reaches Django.
+    if (stopReason === "error" && sessionMatchesRun) {
+      await this.upstreamRetryReports.get(currentSession);
+    }
     // The Django drain reads this contract from the S3 log. Enqueue it before
     // the flush so the drain can report the safe classified cause.
     if (stopReason === "error" && (!currentSession || sessionMatchesRun)) {
@@ -4956,8 +5313,17 @@ export class AgentServer {
   }
 
   private configureEnvironment(input: GatewayEnvInput = {}): GatewayEnv {
-    const { apiKey, apiUrl, projectId } = this.config;
     const gatewayEnv = buildGatewayEnv(this.config, input, this.logger);
+    this.exportServerEnvironment();
+
+    // Task-specific gateway config is returned rather than written to
+    // process.env so that concurrent sessions do not clobber each other's
+    // gateway URL, auth token, or custom headers.
+    return gatewayEnv;
+  }
+
+  private exportServerEnvironment(): void {
+    const { apiKey, apiUrl, projectId } = this.config;
 
     // Server-level constants that don't vary per task — safe to keep in
     // process.env so spawned tools (PostHog MCP, workspace-server, etc.) can
@@ -4969,11 +5335,6 @@ export class AgentServer {
       POSTHOG_AUTH_HEADER: `Bearer ${apiKey}`,
       POSTHOG_PROJECT_ID: String(projectId),
     });
-
-    // Task-specific gateway config is returned rather than written to
-    // process.env so that concurrent sessions do not clobber each other's
-    // gateway URL, auth token, or custom headers.
-    return gatewayEnv;
   }
 
   private handleProductQuestion(
@@ -5052,7 +5413,7 @@ export class AgentServer {
 
   private createCloudClient(payload: JwtPayload) {
     const mode = this.getEffectiveMode(payload);
-    const originProduct = this.productLaunch.originProduct;
+    const interactionOrigin = this.productLaunch.interactionOrigin;
 
     return {
       requestPermission: async (
@@ -5060,7 +5421,7 @@ export class AgentServer {
       ): Promise<RequestPermissionResponse> => {
         this.logger.debug("Permission request", {
           mode,
-          originProduct,
+          interactionOrigin,
           kind: params.toolCall?.kind,
           options: params.options,
         });
@@ -5121,6 +5482,19 @@ export class AgentServer {
               },
             };
           }
+        }
+
+        // The gateway proxy rejects a needs_approval tool until it is approved
+        // in PostHog, so auto-approving here would only produce a failed call.
+        const gatedMcpTool = this.needsApprovalMcpTool(params);
+        if (gatedMcpTool) {
+          if (mode !== "background" && this.hasReachableClient()) {
+            return this.relayMcpToolApproval(params, gatedMcpTool);
+          }
+          return mcpToolApprovalCancel(
+            gatedMcpTool,
+            "no user is available to approve it",
+          );
         }
 
         const posthogExecSubTool =
@@ -5205,7 +5579,7 @@ export class AgentServer {
             outcome: { outcome: "cancelled" },
             _meta: {
               message:
-                "This run is configured to stop before publishing. Do not push commits or create/update pull requests unless the user explicitly asks.",
+                "This run is configured to stop before publishing. Publishing is disabled for this run, even if the user invokes a skill. Do not retry this push or pull request update here. Explain that publishing must be enabled for this run.",
             },
           };
         }
@@ -5352,9 +5726,12 @@ export class AgentServer {
     let checkout: OwnedBranch | null;
     let freshOutput: Record<string, unknown> | null;
     try {
+      const gitlabMr = parseGitlabMergeRequestUrl(prUrl);
       [attribution, ghLogin, checkout, freshOutput] = await Promise.all([
-        this.fetchPrAttribution(prUrl),
-        this.fetchGhLogin(),
+        gitlabMr
+          ? this.fetchGitlabMrAttribution(gitlabMr.projectPath, gitlabMr.iid)
+          : this.fetchPrAttribution(prUrl),
+        gitlabMr ? this.fetchGitlabLogin() : this.fetchGhLogin(),
         this.getCurrentCheckout(),
         this.posthogAPI
           .getTaskRun(payload.task_id, payload.run_id)
@@ -5481,6 +5858,52 @@ export class AgentServer {
     }
   }
 
+  private async fetchGitlabMrAttribution(
+    projectPath: string,
+    iid: number,
+  ): Promise<PrAttribution> {
+    const unknown: PrAttribution = {
+      createdAt: null,
+      author: null,
+      headRefName: null,
+      isCrossRepository: null,
+    };
+    const client = resolveGitlabClient();
+    if (!client) return unknown;
+    try {
+      const mr = await getGitlabMergeRequest(client, projectPath, iid);
+      return {
+        createdAt: mr.created_at,
+        author: mr.author_username,
+        headRefName: mr.source_branch,
+        isCrossRepository:
+          mr.source_project_id !== null && mr.target_project_id !== null
+            ? mr.source_project_id !== mr.target_project_id
+            : null,
+      };
+    } catch {
+      return unknown;
+    }
+  }
+
+  private gitlabLoginPromise: Promise<string | null> | null = null;
+
+  private fetchGitlabLogin(): Promise<string | null> {
+    if (this.gitlabLoginPromise !== null) return this.gitlabLoginPromise;
+    const client = resolveGitlabClient();
+    if (!client) return Promise.resolve(null);
+    this.gitlabLoginPromise = getGitlabCurrentUsername(client)
+      .then((login) => {
+        if (!login) this.gitlabLoginPromise = null;
+        return login;
+      })
+      .catch(() => {
+        this.gitlabLoginPromise = null;
+        return null;
+      });
+    return this.gitlabLoginPromise;
+  }
+
   private ghLoginPromise: Promise<string | null> | null = null;
   private ghLoginToken: string | undefined;
 
@@ -5518,6 +5941,7 @@ export class AgentServer {
     if (!this.session) return;
 
     this.logger.debug("Cleaning up session");
+    this.upstreamRetryControllers.get(this.session)?.abort();
 
     try {
       await this.session.logWriter.flush(this.session.payload.run_id, {
@@ -5533,21 +5957,14 @@ export class AgentServer {
       this.mcpRelayServer = null;
     }
 
-    // Shutdown ends open spans and flushes batched records; without it,
-    // sandbox teardown races the OTel batch delay and drops the tail of the
-    // run's telemetry.
-    try {
-      await this.session.telemetry?.shutdown();
-    } catch (error) {
-      this.logger.error("Failed to shut down OTel run telemetry", error);
-    }
-
     // Drain pending permissions before ACP cleanup to avoid deadlocks —
     // cleanup may await operations that are blocked on a permission response.
     for (const [, pending] of this.pendingPermissions) {
       pending.resolve({
-        outcome: { outcome: "selected", optionId: "reject" },
-        _meta: { customInput: "Session is shutting down." },
+        response: {
+          outcome: { outcome: "selected", optionId: "reject" },
+          _meta: { customInput: "Session is shutting down." },
+        },
       });
     }
     this.pendingPermissions.clear();
@@ -5564,7 +5981,19 @@ export class AgentServer {
 
     if (completeEventStream) {
       await this.emitRtkSavings();
-      await this.eventStreamSender?.stop();
+      await withTimeout(
+        this.eventStreamSender?.stop() ?? Promise.resolve(),
+        3_000,
+      );
+    }
+
+    // Shutdown ends open spans and flushes batched records; without it,
+    // sandbox teardown races the OTel batch delay and drops the tail of the
+    // run's telemetry.
+    try {
+      await this.session.telemetry?.shutdown();
+    } catch (error) {
+      this.logger.error("Failed to shut down OTel run telemetry", error);
     }
 
     this.pendingEvents = [];
@@ -5674,6 +6103,15 @@ export class AgentServer {
       message.method === POSTHOG_NOTIFICATIONS.CONVERSATION_CLEARED
     ) {
       this.session.contextSelection.resetHistory();
+    }
+    if (
+      this.session &&
+      typeof message === "object" &&
+      message !== null &&
+      "method" in message &&
+      message.method === POSTHOG_NOTIFICATIONS.COMPACT_BOUNDARY
+    ) {
+      this.session.contextSelection.forgetInjected();
     }
     const budget = budgetSnapshotFromUsageUpdate(message);
     if (budget) {
@@ -5804,6 +6242,69 @@ export class AgentServer {
     }
   }
 
+  /** Ask about a needs_approval MCP tool and save an allow to PostHog, only when the run's own user confirms it, so the proxy accepts the call. */
+  private async relayMcpToolApproval(
+    params: RequestPermissionRequest,
+    policy: McpToolPolicy,
+  ): Promise<RequestPermissionResponse> {
+    const { response, answeredByUserId, confirmPersistentApproval } =
+      await this.awaitPermissionAnswer({
+        ...params,
+        toolCall: {
+          ...params.toolCall,
+          _meta: { ...params.toolCall._meta, persistsApproval: true },
+        },
+        // Clients hide "always" options by default, so the saving allow is
+        // the plain allow, relabeled.
+        options: params.options.flatMap((option) => {
+          if (option.kind === "allow_always") return [];
+          if (option.kind === "allow_once") {
+            return [
+              { ...option, name: "Yes, and approve this tool in PostHog" },
+            ];
+          }
+          return [option];
+        }),
+      });
+    const selected = params.options.find(
+      (option) => option.optionId === response.outcome.optionId,
+    );
+    if (selected?.kind !== "allow_once") {
+      return response;
+    }
+    if (!confirmPersistentApproval) {
+      return mcpToolApprovalCancel(
+        policy,
+        "the answer did not confirm saving the approval",
+      );
+    }
+    const runUserId = await this.posthogAPI.getUserId();
+    if (answeredByUserId !== runUserId) {
+      return mcpToolApprovalCancel(
+        policy,
+        "only the user this run acts as can approve it",
+      );
+    }
+    try {
+      await this.posthogAPI.approveMcpTool(
+        policy.installationId,
+        policy.toolName,
+      );
+    } catch (error) {
+      this.logger.warn("Failed to record MCP tool approval", {
+        installationId: policy.installationId,
+        toolName: policy.toolName,
+        error: getErrorMessage(error),
+      });
+      return mcpToolApprovalCancel(
+        policy,
+        "the approval could not be saved (on a shared connection, only its owner can approve tools)",
+      );
+    }
+    policy.approvalState = "approved";
+    return response;
+  }
+
   /**
    * Relay a permission request (e.g., plan approval) to the connected desktop
    * app via SSE and wait for a response via the `/command` endpoint.
@@ -5812,30 +6313,37 @@ export class AgentServer {
    * buffered by broadcastEvent and replayed when the client reconnects. Session
    * cleanup force-resolves all pending permissions, so there is no leak.
    */
-  private relayPermissionToClient(params: {
-    options: Array<{ kind: string; optionId: string; name?: string }>;
-    toolCall?: Record<string, unknown> | null;
-  }): Promise<{
-    outcome: { outcome: "selected"; optionId: string };
-    _meta?: Record<string, unknown>;
-  }> {
+  private async relayPermissionToClient(
+    params: RelayedPermissionRequest,
+  ): Promise<RelayedPermissionResponse> {
+    return (await this.awaitPermissionAnswer(params)).response;
+  }
+
+  private awaitPermissionAnswer(
+    params: RelayedPermissionRequest,
+  ): Promise<PermissionAnswer> {
     const requestId = crypto.randomUUID();
     const toolCallId = params.toolCall?.toolCallId as string | undefined;
-
-    this.broadcastEvent({
+    const fullRequest = {
       type: "permission_request",
       requestId,
       options: params.options,
       toolCall: params.toolCall,
-    });
+    };
+    const rejectOnlyRequest =
+      this.eventStreamSender?.rejectOnlyIfOversized(fullRequest) ?? null;
+    const request = rejectOnlyRequest ?? fullRequest;
+    const options = request.options as typeof params.options;
+
+    this.broadcastEvent(request);
 
     // Persist the request so a client that connects after the live event can
     // recover the requestId from the log and re-surface the prompt.
     this.persistPermissionLifecycle(POSTHOG_NOTIFICATIONS.PERMISSION_REQUEST, {
       requestId,
       toolCallId,
-      options: params.options,
-      toolCall: params.toolCall,
+      options,
+      toolCall: request.toolCall,
     });
 
     const toolCallMeta = params.toolCall?._meta as
@@ -5845,8 +6353,10 @@ export class AgentServer {
       this.pendingPermissions.set(requestId, {
         resolve,
         toolCallId,
-        optionIds: new Set(params.options.map((option) => option.optionId)),
-        validateOptionIds: toolCallMeta?.codeToolKind !== "question",
+        optionIds: new Set(options.map((option) => option.optionId)),
+        validateOptionIds:
+          rejectOnlyRequest !== null ||
+          toolCallMeta?.codeToolKind !== "question",
       });
     });
   }
@@ -5869,6 +6379,7 @@ export class AgentServer {
     optionId: string,
     customInput?: string,
     answers?: Record<string, string>,
+    answerer: Omit<PermissionAnswer, "response"> = {},
   ): "resolved" | "not_found" | "invalid_option" {
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) return "not_found";
@@ -5891,8 +6402,11 @@ export class AgentServer {
     if (answers) meta.answers = answers;
 
     pending.resolve({
-      outcome: { outcome: "selected" as const, optionId },
-      ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+      response: {
+        outcome: { outcome: "selected" as const, optionId },
+        ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+      },
+      ...answerer,
     });
     return "resolved";
   }

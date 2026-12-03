@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from posthog.models.integration import Integration, SlackIntegration
+from posthog.integrations import IntegrationManager, IntegrationNotFound
+from posthog.models.integration import SlackIntegration
 from posthog.slack.channels import SlackPostRefused, post_message, post_with_join
 from posthog.slack.formatting import escape_slack_mrkdwn
 
@@ -44,7 +45,7 @@ _BETA_LABEL = "Beta"
 # The first line of the thread. It names whose judgment picked these changes, and it claims nothing
 # about completeness. The line it replaced said "Full list in the thread", which readers reasonably
 # read as the full list: the thread carries what cleared the bar, never every merge of the day.
-_THREAD_LEAD = "Changes Stamphog thinks your team should know about:"
+_THREAD_LEAD = "Changes your team should know about:"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -76,8 +77,8 @@ def _scope_line(shown: int, considered: int) -> str:
     learns to skip, and putting chrome first spends the only line the digest gets to earn attention.
     """
     if considered > shown:
-        return f"{shown} of {considered} Stamphog-approved merges."
-    return f"{shown} Stamphog-approved {'merge' if shown == 1 else 'merges'}."
+        return f"{shown} of {considered} auto-approved merges."
+    return f"{shown} auto-approved {'merge' if shown == 1 else 'merges'}."
 
 
 def _lead_change_line(summary: DigestSummary) -> str:
@@ -184,8 +185,9 @@ def post_digest_details(team_id: int, destination: Destination, summary: DigestS
     """
     if not thread_ts or not summary.prs:
         return
-    integration = Integration.objects.filter(id=destination.slack_integration_id, team_id=team_id, kind="slack").first()
-    if integration is None:
+    try:
+        integration = IntegrationManager.slack.oauth.get(team_id, destination.slack_integration_id)
+    except IntegrationNotFound:
         return
     try:
         post_message(
@@ -209,8 +211,9 @@ def post_digest_lead(team_id: int, destination: Destination, summary: DigestSumm
     sweeper finalizes. Without that order, a Slack-accepted digest reads as unposted, and the next
     run releases its merges and sends the same lead again.
     """
-    integration = Integration.objects.filter(id=destination.slack_integration_id, team_id=team_id, kind="slack").first()
-    if integration is None:
+    try:
+        integration = IntegrationManager.slack.oauth.get(team_id, destination.slack_integration_id)
+    except IntegrationNotFound:
         raise DigestSlackError(f"No slack integration {destination.slack_integration_id} for team {team_id}")
 
     try:

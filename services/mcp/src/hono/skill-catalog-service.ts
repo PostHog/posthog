@@ -1,5 +1,7 @@
+import { PRODUCT_SERVED_SKILLS, type ServedSkills, servedSkillsFromHeaders } from '@/skills/served-skills'
 import { SkillCatalog } from '@/skills/skill-catalog'
 
+import type { OmnibusSkillsCache } from './cache/OmnibusSkillsCache'
 import type { RedisLike } from './cache/RedisCache'
 import { hashBytes } from './cache/SharedBlobCache'
 import { SkillArchiveCache, type SkillArchiveCacheOptions } from './cache/SkillArchiveCache'
@@ -24,6 +26,7 @@ export interface SkillCatalogServiceOptions extends SkillArchiveCacheOptions {
     /** How long startup waits for a catalog before the pod serves without one. */
     warmupTimeoutMs?: number
     warmupRetryMs?: number
+    omnibusSkills?: OmnibusSkillsCache
 }
 
 type LoadPhase = 'warmup' | 'poll'
@@ -41,21 +44,34 @@ class SkillArchiveIntegrityError extends Error {}
 export class SkillCatalogService {
     private readonly expectedArchiveSha: string | undefined
     private readonly archiveCache: SkillArchiveCache
+    private readonly omnibusSkills: OmnibusSkillsCache | undefined
     private readonly pollIntervalMs: number
     private readonly pollJitterMs: number
     private readonly warmupTimeoutMs: number
     private readonly warmupRetryMs: number
 
     private catalog: SkillCatalog | undefined
+    private servedSkills: ServedSkills = PRODUCT_SERVED_SKILLS
+    private archiveBytes: Uint8Array | undefined
     private archiveSha: string | undefined
+    private omnibusBytes: Uint8Array | undefined
+    private omnibusSha: string | undefined
     private loadedAt: number | undefined
     private timer: ReturnType<typeof setInterval> | undefined
     private polling = false
 
     constructor(redis: RedisLike, opts: SkillCatalogServiceOptions = {}) {
-        const { expectedArchiveSha, pollIntervalMs, pollJitterMs, warmupTimeoutMs, warmupRetryMs, ...cacheOptions } =
-            opts
+        const {
+            expectedArchiveSha,
+            pollIntervalMs,
+            pollJitterMs,
+            warmupTimeoutMs,
+            warmupRetryMs,
+            omnibusSkills,
+            ...cacheOptions
+        } = opts
         this.expectedArchiveSha = expectedArchiveSha
+        this.omnibusSkills = omnibusSkills
         const validateArchive =
             cacheOptions.validateArchive ?? ((bytes: Uint8Array) => void SkillCatalog.fromZip(bytes))
         this.archiveCache = new SkillArchiveCache(redis, {
@@ -78,6 +94,11 @@ export class SkillCatalogService {
         return this.catalog
     }
 
+    /** The product list plus the context-mill skills whose headers say they are served. */
+    getServedSkills(): ServedSkills {
+        return this.servedSkills
+    }
+
     /**
      * Blocks boot until a catalog is in memory, retrying inside a fixed budget.
      * Past the budget the pod starts without skills rather than holding the whole
@@ -90,6 +111,7 @@ export class SkillCatalogService {
                 const loaded = await this.archiveCache.loadOrRefresh()
                 skillArchiveEventsTotal.inc({ phase: 'warmup', result: loaded.result })
                 this.install(loaded.bytes, loaded.sha, 'warmup')
+                await this.adoptOmnibusSkills('warmup')
                 return
             } catch (error) {
                 skillArchiveEventsTotal.inc({ phase: 'warmup', result: 'error' })
@@ -139,6 +161,7 @@ export class SkillCatalogService {
         this.polling = true
         try {
             await this.adoptSharedArchive()
+            await this.adoptOmnibusSkills('poll')
             const refresh = await this.archiveCache.refreshIfStale()
             skillArchiveEventsTotal.inc({ phase: 'poll', result: refresh })
             if (refresh === 'downloaded') {
@@ -175,20 +198,76 @@ export class SkillCatalogService {
         }
     }
 
+    private async adoptOmnibusSkills(phase: LoadPhase): Promise<void> {
+        // A pinned archive serves exactly its bytes, so no unpinned overlay joins it.
+        if (!this.omnibusSkills || !this.archiveBytes || this.expectedArchiveSha) {
+            return
+        }
+        try {
+            const changed = await this.omnibusSkills.readIfChanged(this.omnibusSha)
+            if (!changed) {
+                return
+            }
+            this.omnibusBytes = changed.bytes
+            this.omnibusSha = changed.sha
+            this.installCatalog(this.archiveBytes, phase)
+            skillArchiveEventsTotal.inc({ phase, result: 'omnibus_reloaded' })
+        } catch (error) {
+            skillArchiveEventsTotal.inc({ phase, result: 'omnibus_error' })
+            console.error('[SkillCatalogService] omnibus skills failed to load; keeping the current catalog:', error)
+        }
+    }
+
     private install(bytes: Uint8Array, sha: string, phase: LoadPhase): void {
         this.verifyArchive(bytes)
         if (sha === this.archiveSha) {
             return
         }
-        const start = Date.now()
-        const catalog = SkillCatalog.fromZip(bytes)
-        this.catalog = catalog
+        this.archiveBytes = bytes
         this.archiveSha = sha
+        this.installCatalog(bytes, phase)
+    }
+
+    private installCatalog(bytes: Uint8Array, phase: LoadPhase): void {
+        const start = Date.now()
+        const { catalog, servedSkills } = this.buildCatalog(bytes)
+        this.servedSkills = servedSkills
+        this.catalog = catalog
         this.loadedAt = Date.now()
         skillCatalogLoadDurationSeconds.observe({ phase }, (this.loadedAt - start) / 1000)
         skillCatalogSkills.set(catalog.size)
         skillCatalogAgeSeconds.set(0)
-        console.info(`[SkillCatalogService] installed ${catalog.size} skills (${phase}, sha ${sha.slice(0, 12)})`)
+        console.info(
+            `[SkillCatalogService] installed ${catalog.size} skills (${phase}, sha ${this.archiveSha?.slice(0, 12)})`
+        )
+    }
+
+    /** The product archive must always install, so a failing overlay degrades to product skills only. */
+    private buildCatalog(bytes: Uint8Array): { catalog: SkillCatalog; servedSkills: ServedSkills } {
+        const product = SkillCatalog.fromZip(bytes)
+        // The generated list speaks only for skills in the product archive. A context-mill skill is served
+        // only through its own header, so it cannot be served under a listed name that the archive lacks.
+        const productServed = [...PRODUCT_SERVED_SKILLS].filter(([name]) => product.has(name))
+        if (this.omnibusBytes) {
+            try {
+                const overlay = SkillCatalog.fromZip(this.omnibusBytes)
+                // A product skill keeps its name on a collision, and a name on the generated list keeps that
+                // list's flag and consumer limit, so an overlay header must not decide for either.
+                const headers = overlay
+                    .listHeaders()
+                    .filter(({ name }) => !product.has(name) && !PRODUCT_SERVED_SKILLS.has(name))
+                return {
+                    catalog: product.withOverlay(overlay),
+                    servedSkills: new Map([...productServed, ...servedSkillsFromHeaders(headers)]),
+                }
+            } catch (error) {
+                console.error(
+                    '[SkillCatalogService] omnibus skills failed to overlay; serving product skills only:',
+                    error
+                )
+            }
+        }
+        return { catalog: product, servedSkills: new Map(productServed) }
     }
 }
 

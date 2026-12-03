@@ -1,6 +1,9 @@
 import json
 import uuid
+import asyncio
 import dataclasses
+from collections import defaultdict
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -10,22 +13,25 @@ from django.test import override_settings
 
 import requests
 from temporalio import activity
+from temporalio.api.enums.v1 import EventType
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.helpers.tiktoken_encoding import LLM_TOKEN_COUNT_PROXY_MODEL, get_tiktoken_encoding_for_model
 
-from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_severity_state
+from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.types import (
     AutoMergeReopenedTarget,
     FingerprintEmbeddingMergeResult,
     FingerprintEmbeddingResultInputs,
 )
+from products.error_tracking.backend.temporal.lifecycle.change_log import CHANGE_LOG_PATCH, LifecycleChangeInputs
 from products.error_tracking.backend.temporal.lifecycle.event_properties import (
     error_tracking_event_properties_key,
     fetch_event_properties,
 )
+from products.error_tracking.backend.temporal.lifecycle.issue_created import workflow as issue_created_workflow
 from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import (
     generate_issue_created_embedding_activity,
     infer_issue_created_severity_activity,
@@ -42,7 +48,12 @@ from products.error_tracking.backend.temporal.lifecycle.issue_created.types impo
     SeverityInferenceSkipReason,
     SeveritySource,
 )
-from products.error_tracking.backend.temporal.lifecycle.issue_created.workflow import ErrorTrackingIssueCreatedWorkflow
+from products.error_tracking.backend.temporal.lifecycle.issue_created.workflow import (
+    ISSUE_TAGS_PATCH,
+    MERGE_TARGET_TAGS_PATCH,
+    SUMMARY_ON_WRITE_PATCH,
+    ErrorTrackingIssueCreatedWorkflow,
+)
 from products.error_tracking.backend.temporal.lifecycle.issue_reopened.types import IssueReopenedWorkflowInputs
 from products.error_tracking.backend.temporal.lifecycle.rendering import decode_token_prefix, render_stacktrace
 from products.error_tracking.backend.temporal.lifecycle.types import LifecycleIssueSnapshot
@@ -72,6 +83,29 @@ def _inputs(fingerprint: str) -> IssueCreatedWorkflowInputs:
         event_uuid=event_uuid,
         event_timestamp="2026-07-21T12:00:00Z",
     )
+
+
+def _embedding_preparation(inputs: IssueCreatedWorkflowInputs) -> IssueEmbeddingPreparationResult:
+    return IssueEmbeddingPreparationResult(
+        team_exists=True,
+        embedding=GeneratedIssueEmbedding(
+            merge_inputs=FingerprintEmbeddingResultInputs(
+                team_id=inputs.team_id,
+                fingerprint=inputs.fingerprint,
+                rendering="type_message_and_stack",
+                timestamp=inputs.issue.created_at,
+                model_name="text-embedding-3-large-3072",
+                embedding=[0.1, 0.2],
+                source_issue_id=inputs.issue_id,
+            ),
+            content="TypeError: Something failed",
+        ),
+    )
+
+
+@activity.defn(name="persist_issue_created_embedding_activity")
+async def _persist_embedding(_: GeneratedIssueEmbedding) -> None:
+    return None
 
 
 def test_parse_inputs_accepts_cymbal_issue_created_notification() -> None:
@@ -121,7 +155,7 @@ def test_decode_token_prefix_does_not_emit_replacement_characters() -> None:
     ],
 )
 def test_severity_state(properties: dict[str, object], expected: str) -> None:
-    assert build_severity_state("TypeError: boom\n", properties) == expected
+    assert build_exception_state("TypeError: boom\n", properties) == expected
 
 
 def test_stacktrace_rendering_matches_cymbal_embedding_content() -> None:
@@ -211,14 +245,17 @@ def test_embedding_failure_classification_and_capture(
 @patch("products.error_tracking.backend.temporal.lifecycle.issue_created.activities.fetch_event_properties")
 @patch("products.error_tracking.backend.temporal.lifecycle.issue_created.activities.Team.objects.get")
 @patch("products.error_tracking.backend.temporal.lifecycle.issue_created.activities.generate_embedding")
-def test_embedding_hands_the_judge_its_text_before_clickhouse_has_it(
+def test_embedding_hands_elixir_issue_to_judge_before_clickhouse_has_it(
     generate_embedding: MagicMock,
     get_team: MagicMock,
     fetch_event_properties: MagicMock,
     render_stacktrace: MagicMock,
 ) -> None:
     get_team.return_value.organization.is_ai_data_processing_approved = True
-    fetch_event_properties.return_value = {"$exception_list": [{"type": "TypeError", "value": "boom"}]}
+    fetch_event_properties.return_value = {
+        "$lib": "posthog-elixir",
+        "$exception_list": [{"type": "TypeError", "value": "boom"}],
+    }
     render_stacktrace.return_value = "TypeError: boom"
     generate_embedding.return_value = MagicMock(embedding=[0.1, 0.2])
 
@@ -399,9 +436,18 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     signal_issue_ids: list[str] = []
     signal_attempts: dict[str, int] = {}
     inferred_issue_ids: list[str] = []
+    tagged_severities: dict[str, str | None] = {}
+    tagged_after_alert: set[str] = set()
+    summary_issue_ids: list[str] = []
+    alerted: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+    summary_saw_alert: set[str] = set()
     reopened_alerts: list[IssueReopenedWorkflowInputs] = []
     reopened_events: list[IssueReopenedWorkflowInputs] = []
     reopened_signals: list[IssueReopenedWorkflowInputs] = []
+    reopened_summaries: list[IssueReopenedWorkflowInputs] = []
+    reopened_alerted = asyncio.Event()
+    merge_target_tagged: list[IssueCreatedWorkflowInputs] = []
+    changes: list[LifecycleChangeInputs] = []
     reopened_target = AutoMergeReopenedTarget(
         notification_id=str(uuid.uuid4()),
         issue_id=str(uuid.uuid4()),
@@ -413,7 +459,12 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             severity="high",
         ),
         assignee='{"type":"user","id":7}',
+        previous_status="resolved",
     )
+
+    @activity.defn(name="record_lifecycle_change_activity")
+    async def record_change(inputs: LifecycleChangeInputs) -> None:
+        changes.append(inputs)
 
     @activity.defn(name="generate_issue_created_embedding_activity")
     async def generate(inputs: IssueCreatedWorkflowInputs) -> IssueEmbeddingPreparationResult:
@@ -422,25 +473,7 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
                 "embedding unavailable",
                 type=EMBEDDING_SERVICE_UNAVAILABLE_ERROR_TYPE,
             )
-        return IssueEmbeddingPreparationResult(
-            team_exists=True,
-            embedding=GeneratedIssueEmbedding(
-                merge_inputs=FingerprintEmbeddingResultInputs(
-                    team_id=inputs.team_id,
-                    fingerprint=inputs.fingerprint,
-                    rendering="type_message_and_stack",
-                    timestamp=inputs.issue.created_at,
-                    model_name="text-embedding-3-large-3072",
-                    embedding=[0.1, 0.2],
-                    source_issue_id=inputs.issue_id,
-                ),
-                content="TypeError: Something failed",
-            ),
-        )
-
-    @activity.defn(name="persist_issue_created_embedding_activity")
-    async def persist(_: GeneratedIssueEmbedding) -> None:
-        return None
+        return _embedding_preparation(inputs)
 
     @activity.defn(name="merge_issue_created_fingerprint_activity")
     async def merge(inputs: FingerprintEmbeddingResultInputs) -> FingerprintEmbeddingMergeResult:
@@ -459,9 +492,34 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             )
         return IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
 
+    @activity.defn(name="tag_issue_created_activity")
+    async def tag_issue(inputs: IssueCreatedWorkflowInputs) -> None:
+        tagged_severities[inputs.issue_id] = inputs.issue.severity
+        await asyncio.wait_for(alerted[inputs.issue_id].wait(), timeout=10)
+        tagged_after_alert.add(inputs.issue_id)
+        if inputs.fingerprint == "tags-fail":
+            raise ApplicationError("tag model unavailable", non_retryable=True)
+
+    @activity.defn(name="tag_issue_created_merge_target_activity")
+    async def tag_merge_target(inputs: IssueCreatedWorkflowInputs) -> None:
+        if inputs.fingerprint == "merged-into-resolved":
+            await asyncio.wait_for(reopened_alerted.wait(), timeout=10)
+        merge_target_tagged.append(inputs)
+
     @activity.defn(name="dispatch_issue_created_alert_activity")
     async def dispatch_alert(inputs: IssueCreatedWorkflowInputs) -> None:
         alert_issue_ids.append(inputs.issue_id)
+        alerted[inputs.issue_id].set()
+
+    @activity.defn(name="generate_issue_created_summary_activity")
+    async def generate_summary(inputs: IssueCreatedWorkflowInputs) -> str:
+        summary_issue_ids.append(inputs.issue_id)
+        if inputs.fingerprint == "summary-fails":
+            raise ApplicationError("summary failed", non_retryable=True)
+        if inputs.fingerprint == "summary-waits-for-alert":
+            await asyncio.wait_for(alerted[inputs.issue_id].wait(), timeout=10)
+            summary_saw_alert.add(inputs.issue_id)
+        return "generated"
 
     @activity.defn(name="emit_issue_created_internal_event_activity")
     async def emit_event(inputs: IssueCreatedWorkflowInputs) -> None:
@@ -471,6 +529,7 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     @activity.defn(name="dispatch_issue_reopened_alert_activity")
     async def dispatch_reopened_alert(inputs: IssueReopenedWorkflowInputs) -> None:
         reopened_alerts.append(inputs)
+        reopened_alerted.set()
 
     @activity.defn(name="emit_issue_reopened_internal_event_activity")
     async def emit_reopened_event(inputs: IssueReopenedWorkflowInputs) -> None:
@@ -479,6 +538,11 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     @activity.defn(name="emit_issue_reopened_signal_activity")
     async def emit_reopened_signal(inputs: IssueReopenedWorkflowInputs) -> None:
         reopened_signals.append(inputs)
+
+    @activity.defn(name="generate_issue_reopened_summary_activity")
+    async def generate_reopened_summary(inputs: IssueReopenedWorkflowInputs) -> str:
+        reopened_summaries.append(inputs)
+        return "generated"
 
     @activity.defn(name="emit_issue_created_signal_activity")
     async def emit_signal(inputs: IssueCreatedWorkflowInputs) -> None:
@@ -495,15 +559,20 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             workflows=[ErrorTrackingIssueCreatedWorkflow],
             activities=[
                 generate,
-                persist,
+                _persist_embedding,
                 merge,
                 infer_severity,
+                tag_issue,
+                tag_merge_target,
                 dispatch_alert,
+                generate_summary,
                 emit_event,
                 emit_signal,
                 dispatch_reopened_alert,
                 emit_reopened_event,
                 emit_reopened_signal,
+                generate_reopened_summary,
+                record_change,
             ],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
@@ -530,6 +599,18 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
                     id=str(uuid.uuid4()),
                     task_queue=task_queue,
                 )
+            summary_fails_inputs = _inputs("summary-fails")
+            summary_waits_inputs = _inputs("summary-waits-for-alert")
+            summary_results = [
+                await environment.client.execute_workflow(
+                    ErrorTrackingIssueCreatedWorkflow.run,
+                    summary_inputs,
+                    id=str(uuid.uuid4()),
+                    task_queue=task_queue,
+                    execution_timeout=timedelta(minutes=1),
+                )
+                for summary_inputs in (summary_fails_inputs, summary_waits_inputs)
+            ]
             reopened_inputs = _inputs("merged-into-resolved")
             merged_result = await environment.client.execute_workflow(
                 ErrorTrackingIssueCreatedWorkflow.run,
@@ -549,6 +630,13 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
                 id=str(uuid.uuid4()),
                 task_queue=task_queue,
             )
+            tags_fail_inputs = _inputs("tags-fail")
+            tags_fail_result = await environment.client.execute_workflow(
+                ErrorTrackingIssueCreatedWorkflow.run,
+                tags_fail_inputs,
+                id=str(uuid.uuid4()),
+                task_queue=task_queue,
+            )
             reopened_result = await environment.client.execute_workflow(
                 ErrorTrackingIssueCreatedWorkflow.run,
                 reopened_inputs,
@@ -558,6 +646,7 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
 
     assert merged_result == IssueCreatedWorkflowResult(merged=True)
     assert unmerged_result == IssueCreatedWorkflowResult(notified=True)
+    assert tags_fail_result == IssueCreatedWorkflowResult(notified=True)
     assert embedding_unavailable_result == IssueCreatedWorkflowResult(
         notified=True,
         embedding_skipped_reason="embedding_service_unavailable",
@@ -568,7 +657,18 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
         inference_unavailable_inputs.issue_id,
         severity_changed_inputs.issue_id,
     ]
-    notified_issue_ids = [*severity_issue_ids, unmerged_inputs.issue_id, embedding_unavailable_inputs.issue_id]
+    notified_issue_ids = [
+        *severity_issue_ids,
+        summary_fails_inputs.issue_id,
+        summary_waits_inputs.issue_id,
+        unmerged_inputs.issue_id,
+        embedding_unavailable_inputs.issue_id,
+        tags_fail_inputs.issue_id,
+    ]
+    # A failed or slow summary neither fails the workflow nor holds the alert, and a merged issue gets no summary.
+    assert summary_results == [IssueCreatedWorkflowResult(notified=True)] * 2
+    assert summary_saw_alert == {summary_waits_inputs.issue_id}
+    assert summary_issue_ids == notified_issue_ids
     assert alert_issue_ids == notified_issue_ids
     assert event_issue_ids == notified_issue_ids
     assert signal_issue_ids == notified_issue_ids
@@ -582,6 +682,12 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     assert event_severities[rule_inputs.issue_id] == "high"
     assert event_severities[inference_unavailable_inputs.issue_id] == "high"
     assert event_severities[severity_changed_inputs.issue_id] == "low"
+    # Tags run after severity and the alert does not wait for them. A failed tag run still notifies. A merged
+    # exception skips the tag step and runs the rules on its target issue, and the reopened alert does not wait for them.
+    assert list(tagged_severities) == notified_issue_ids
+    assert tagged_severities[heuristic_inputs.issue_id] == "critical"
+    assert tagged_after_alert == set(notified_issue_ids)
+    assert merge_target_tagged == [merged_inputs, reopened_inputs]
 
     # A merge onto a dormant issue notifies about the reopen, not about the source issue
     # that auto-merge just deleted.
@@ -595,7 +701,140 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
         event_uuid=reopened_inputs.event_uuid,
         event_timestamp=reopened_inputs.event_timestamp,
         assignee=reopened_target.assignee,
+        previous_status="resolved",
     )
     assert reopened_alerts == [expected_reopened]
     assert reopened_events == [expected_reopened]
     assert reopened_signals == [expected_reopened]
+    assert reopened_summaries == [expected_reopened]
+
+    # Only an issue that was not merged gets a created row; the dormant target gets the reopen row instead.
+    assert [(change.kind, change.issue_id) for change in changes if change.kind == "created"] == [
+        ("created", issue_id) for issue_id in notified_issue_ids
+    ]
+    assert [
+        (change.issue_id, change.notification_id, change.previous_status)
+        for change in changes
+        if change.kind == "status_changed"
+    ] == [(reopened_target.issue_id, reopened_target.notification_id, "resolved")]
+
+
+@pytest.mark.parametrize(
+    "patch_id,activity_name,fingerprint,expected_result",
+    [
+        (
+            SUMMARY_ON_WRITE_PATCH,
+            "generate_issue_created_summary_activity",
+            "unmerged",
+            IssueCreatedWorkflowResult(notified=True),
+        ),
+        (
+            ISSUE_TAGS_PATCH,
+            "tag_issue_created_activity",
+            "unmerged",
+            IssueCreatedWorkflowResult(notified=True),
+        ),
+        (
+            MERGE_TARGET_TAGS_PATCH,
+            "tag_issue_created_merge_target_activity",
+            "merged",
+            IssueCreatedWorkflowResult(merged=True),
+        ),
+        (
+            CHANGE_LOG_PATCH,
+            "record_lifecycle_change_activity",
+            "unmerged",
+            IssueCreatedWorkflowResult(notified=True),
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_replays_a_history_recorded_before_a_patched_activity(
+    monkeypatch: pytest.MonkeyPatch,
+    patch_id: str,
+    activity_name: str,
+    fingerprint: str,
+    expected_result: IssueCreatedWorkflowResult,
+) -> None:
+    @activity.defn(name="generate_issue_created_embedding_activity")
+    async def generate(inputs: IssueCreatedWorkflowInputs) -> IssueEmbeddingPreparationResult:
+        return _embedding_preparation(inputs)
+
+    @activity.defn(name="merge_issue_created_fingerprint_activity")
+    async def merge(inputs: FingerprintEmbeddingResultInputs) -> FingerprintEmbeddingMergeResult:
+        return FingerprintEmbeddingMergeResult(merged_count=int(inputs.fingerprint == "merged"))
+
+    @activity.defn(name="dispatch_issue_created_alert_activity")
+    async def dispatch_alert(_: IssueCreatedWorkflowInputs) -> None:
+        return None
+
+    @activity.defn(name="emit_issue_created_internal_event_activity")
+    async def emit_event(_: IssueCreatedWorkflowInputs) -> None:
+        return None
+
+    @activity.defn(name="emit_issue_created_signal_activity")
+    async def emit_signal(_: IssueCreatedWorkflowInputs) -> None:
+        return None
+
+    @activity.defn(name="generate_issue_created_summary_activity")
+    async def generate_summary(_: IssueCreatedWorkflowInputs) -> str:
+        return "generated"
+
+    @activity.defn(name="tag_issue_created_activity")
+    async def tag_issue(_: IssueCreatedWorkflowInputs) -> None:
+        return None
+
+    @activity.defn(name="tag_issue_created_merge_target_activity")
+    async def tag_merge_target(_: IssueCreatedWorkflowInputs) -> None:
+        return None
+
+    @activity.defn(name="record_lifecycle_change_activity")
+    async def record_change(_: LifecycleChangeInputs) -> None:
+        return None
+
+    original_patched = issue_created_workflow.workflow.patched
+
+    def before_patch(requested: str) -> bool:
+        return False if requested == patch_id else original_patched(requested)
+
+    task_queue = str(uuid.uuid4())
+    async with await WorkflowEnvironment.start_time_skipping() as environment:
+        async with Worker(
+            environment.client,
+            task_queue=task_queue,
+            workflows=[ErrorTrackingIssueCreatedWorkflow],
+            activities=[
+                generate,
+                _persist_embedding,
+                merge,
+                dispatch_alert,
+                emit_event,
+                emit_signal,
+                generate_summary,
+                tag_issue,
+                tag_merge_target,
+                record_change,
+            ],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            with monkeypatch.context() as patched:
+                patched.setattr(issue_created_workflow.workflow, "patched", before_patch)
+                handle = await environment.client.start_workflow(
+                    ErrorTrackingIssueCreatedWorkflow.run,
+                    _inputs(fingerprint),
+                    id=str(uuid.uuid4()),
+                    task_queue=task_queue,
+                    execution_timeout=timedelta(minutes=1),
+                )
+                assert await handle.result() == expected_result
+                history = await handle.fetch_history()
+
+    scheduled = [
+        event.activity_task_scheduled_event_attributes.activity_type.name
+        for event in history.events
+        if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+    ]
+    assert activity_name not in scheduled
+    await Replayer(
+        workflows=[ErrorTrackingIssueCreatedWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
+    ).replay_workflow(history)

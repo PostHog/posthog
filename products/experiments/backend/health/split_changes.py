@@ -8,7 +8,7 @@ assigns variants.
 
 from collections import Counter
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
@@ -28,7 +28,7 @@ from products.feature_flags.backend.facade.edits import (
 
 
 class SplitChangeShape(StrEnum):
-    # pinned: the finding's subcodes. The page sends them as `finding_variant` on the health finding events.
+    # pinned: the finding's subcodes. The page sends them as `finding_subcode` on the health finding events.
     VARIANT_ROLLED_OUT = "variant_rolled_out"
     VARIANT_REMOVED = "variant_removed"
     VARIANT_ADDED = "variant_added"
@@ -104,6 +104,11 @@ def net_effect(changes: Sequence[SplitChange]) -> SplitNetEffect | None:
     )
 
 
+def split_value(split: Split) -> str:
+    """The split as the health panel lists it, where a flag without variants reads "None"."""
+    return describe_split(split) if split else "None"
+
+
 def describe_split(split: Split) -> str:
     """The split as the evidence and the wording show it, for example "control 50% / test 50%"."""
     if not split:
@@ -116,7 +121,12 @@ def describe_split(split: Split) -> str:
     )
 
 
+def format_day(day: date) -> str:
+    return f"{day:%B} {day.day}, {day.year}"
+
+
 def format_change_time(value: datetime, team_timezone: str) -> str:
     # The format of the alert messages (posthog/tasks/alerts/utils.py). The time matters, because a start
     # date moved to the change must not keep the hours before it.
-    return value.astimezone(ZoneInfo(team_timezone)).strftime("%B %-d, %Y at %-I:%M %p %Z")
+    local = value.astimezone(ZoneInfo(team_timezone))
+    return f"{format_day(local.date())} at {local:%-I:%M %p %Z}"

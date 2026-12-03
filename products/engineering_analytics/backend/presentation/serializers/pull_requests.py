@@ -5,10 +5,13 @@ from rest_framework_dataclasses.serializers import DataclassSerializer
 from products.engineering_analytics.backend.facade.contracts import (
     AttentionPullRequestList,
     Author,
+    AuthorLLMSpendList,
+    AuthorPRLLMSpend,
     BranchPRMatch,
     CICardSummary,
     CIFailureLogs,
     CIStatusRollup,
+    LLMSpendCoverage,
     PRCostSummary,
     PRLifecycle,
     PRLifecycleEvent,
@@ -155,6 +158,69 @@ class PRLLMSpendSerializer(DataclassSerializer):
             "generations": {
                 "help_text": "Number of $ai_generation events attributed to this PR by git branch ($ai_git_branch).",
             },
+            "cache_read_input_tokens": {
+                "help_text": "Total prompt tokens read from the provider's prompt cache across the attributed "
+                "generations ($ai_cache_read_input_tokens). Not included in input_tokens.",
+            },
+            "cache_creation_input_tokens": {
+                "help_text": "Total prompt tokens written to the provider's prompt cache across the attributed "
+                "generations ($ai_cache_creation_input_tokens). Not included in input_tokens.",
+            },
+            "peak_context_tokens": {
+                "help_text": "Largest prompt any single attributed generation sent: input plus cache read plus "
+                "cache write tokens.",
+            },
+        }
+
+
+class AuthorPRLLMSpendSerializer(DataclassSerializer):
+    llm_spend = PRLLMSpendSerializer(
+        allow_null=True,
+        help_text="Agent LLM token spend attributed to this pull request, by the same rule as `pr_cost`, or null "
+        "when no generation matched.",
+    )
+
+    class Meta:
+        dataclass = AuthorPRLLMSpend
+        extra_kwargs = {
+            "number": {"help_text": "Pull request number."},
+            "title": {"help_text": "Pull request title."},
+            "state": {"help_text": "Pull request state: open, closed, or merged."},
+            "head_branch": {"help_text": "The pull request's head branch, which attribution joins on."},
+            "created_at": {"help_text": "When the pull request was opened."},
+        }
+
+
+class AuthorLLMSpendListSerializer(DataclassSerializer):
+    items = AuthorPRLLMSpendSerializer(
+        many=True,
+        help_text="The author's pull requests active in the window, newest first, capped at `limit`. Each "
+        "spend covers the pull request's whole attribution window, so it can include spend from before "
+        "date_from.",
+    )
+
+    class Meta:
+        dataclass = AuthorLLMSpendList
+        extra_kwargs = {
+            "truncated": {"help_text": "True when more pull requests matched than `limit`."},
+            "limit": {"help_text": "Maximum number of pull requests returned in `items`."},
+        }
+
+
+class LLMSpendCoverageSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = LLMSpendCoverage
+        extra_kwargs = {
+            "cost_usd": {
+                "help_text": "Total cost in USD of the $ai_generation events stamped with this repository "
+                "($ai_git_repo) in the window. Generations with no repository stamp are not counted.",
+            },
+            "attributed_cost_usd": {
+                "help_text": "The part of cost_usd that the branch and session attribution credits to a pull "
+                "request. A generation credited to several pull requests counts once.",
+            },
+            "generations": {"help_text": "Number of $ai_generation events in cost_usd."},
+            "attributed_generations": {"help_text": "Number of $ai_generation events in attributed_cost_usd."},
         }
 
 
@@ -183,8 +249,8 @@ class PRCostSummarySerializer(DataclassSerializer):
                 "Parallel jobs add up, so this is compute time spent, not wall-clock run duration.",
             },
             "estimated_cost_usd": {
-                "help_text": "Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x "
-                "reference rate). Null when no job was costable.",
+                "help_text": "Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner "
+                "minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.",
                 "allow_null": True,
             },
             "costed_jobs": {"help_text": "Jobs counted in the estimate (billable Linux runner, finished)."},
@@ -204,11 +270,14 @@ class CIStatusRollupSerializer(DataclassSerializer):
             "runs": {"help_text": "Distinct workflows run on the PR's head SHA."},
             "passing": {"help_text": "Latest runs that completed with conclusion 'success'."},
             "failing": {"help_text": "Latest runs that ended in failure, timeout, startup failure, or staleness."},
-            "pending": {"help_text": "Latest runs not yet completed (queued or in progress)."},
+            "pending": {
+                "help_text": "Latest runs not yet completed (queued or in progress), except runs that stopped reporting."
+            },
             "inconclusive": {
-                "help_text": "Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, "
-                "neutral, or action required. Together with the three counts above this covers every run, so "
-                "a PR whose CI was entirely cancelled is not readable as passing."
+                "help_text": "Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action "
+                "required, or stopped reporting. A run stops reporting when it has not completed and has had no "
+                "update for a day. Together with the three counts above this covers every run, so a PR whose CI "
+                "was entirely cancelled is not readable as passing."
             },
             "failing_workflows": {
                 "help_text": "The workflow names behind `failing`, sorted - names what is failing instead of "
@@ -224,14 +293,18 @@ class PushCISampleSerializer(DataclassSerializer):
             "head_sha": {"help_text": "Head commit SHA of this push (CI round)."},
             "started_at": {"help_text": "Earliest workflow-run start on this push."},
             "wall_seconds": {
-                "help_text": "Wall-clock CI seconds for this push: earliest run start to latest completed "
-                "run end. Null while nothing has completed.",
+                "help_text": "Wall-clock CI seconds for this push, from the earliest start to the latest completed "
+                "end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, "
+                "sets neither end. Null until a run that did CI work completes.",
                 "allow_null": True,
             },
             "failed": {
                 "help_text": "True when any latest-per-workflow run on this push ended in a decisive failure.",
             },
-            "pending": {"help_text": "True when any latest-per-workflow run on this push hasn't completed yet."},
+            "pending": {
+                "help_text": "True when any latest-per-workflow run on this push hasn't completed yet and hasn't "
+                "stopped reporting. A run stops reporting after a day with no update."
+            },
         }
 
 

@@ -22,6 +22,7 @@ from posthog.schema import (
     BounceRatePageViewMode,
     CompareFilter,
     CustomEventConversionGoal,
+    DashboardFilter,
     DateRange,
     EventPropertyFilter,
     HogQLQueryModifiers,
@@ -37,6 +38,7 @@ from posthog.schema import (
     WebStatsTableQuery,
 )
 
+from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
@@ -47,12 +49,15 @@ from posthog.models import Element, Team
 from posthog.models.utils import uuid7
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.contracts import Action
+from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.test.first_pageview_attribution_test_base import (
     FirstPageviewAttributionTestMixin,
 )
+from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import DimensionalJobIds
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import DimensionalWebOverviewQueryBuilder
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
 from products.web_analytics.backend.hogql_queries.web_overview_pre_aggregated import (
     WebOverviewPreAggregatedQueryBuilder,
@@ -184,7 +189,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             "bounce rate",
         ]
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Visited Foo",
             steps_json=[
@@ -213,7 +218,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
 
         action = None
         if with_conversion_goal:
-            action = Action.objects.create(
+            action = create_action(
                 team=self.team,
                 name="Visited Foo",
                 steps_json=[{"event": "$pageview"}],
@@ -513,7 +518,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             ]
         )
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Visited Foo",
             steps_json=[
@@ -547,7 +552,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             ]
         )
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Visited Foo",
             steps_json=[
@@ -592,9 +597,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         properties = [EventPropertyFilter(key="plan", value="paid", operator=PropertyOperator.EXACT)]
         goal: ActionConversionGoal | CustomEventConversionGoal
         if use_action:
-            action = Action.objects.create(
-                team=self.team, name="Customer created", steps_json=[{"event": "customer_created"}]
-            )
+            action = create_action(team=self.team, name="Customer created", steps_json=[{"event": "customer_created"}])
             goal = ActionConversionGoal(actionId=action.id, properties=properties)
         else:
             goal = CustomEventConversionGoal(customEventName="customer_created", properties=properties)
@@ -660,7 +663,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         self._create_events([("p1", [("2023-12-01", s1, "https://www.example.com/foo")])])
         self._create_events([("p1", [("2023-12-01", s1)])], event="custom_event")
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Did Custom Event",
             steps_json=[
@@ -694,7 +697,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             event="$autocapture",
         )
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Paid $10",
             steps_json=[
@@ -745,7 +748,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             ]
         )
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Visited Foo",
             steps_json=[
@@ -804,7 +807,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             ]
         )
 
-        action = Action.objects.create(
+        action = create_action(
             team=self.team,
             name="Visited Foo",
             steps_json=[
@@ -863,6 +866,21 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             pre_agg_builder.can_use_preaggregated_tables(),
             "Should use pre-aggregated tables when date range includes current date (using UNION ALL with hourly tables)",
         )
+
+    @time_machine.travel("2023-12-15T12:00:00Z", tick=False)
+    def test_all_time_preaggregated_range_includes_the_first_hour(self) -> None:
+        s1 = str(uuid7("2023-11-01"))
+        self._create_events([("p1", [("2023-11-01T12:34:56", s1)])])
+        query = WebOverviewQuery(dateRange=DateRange(date_from="all"), properties=[])
+        runner = WebOverviewQueryRunner(team=self.team, query=query)
+
+        builder = DimensionalWebOverviewQueryBuilder(runner, DimensionalJobIds(stats=[uuid7()], bounces=[uuid7()]))
+        period_filters = builder.get_date_ranges()
+
+        assert isinstance(period_filters.current_period, ast.And)
+        lower_bound = period_filters.current_period.exprs[0]
+        assert isinstance(lower_bound, ast.CompareOperation)
+        assert lower_bound.right == ast.Constant(value=datetime(2023, 11, 1, 12, tzinfo=UTC))
 
     @time_machine.travel("2023-12-15T12:00:00Z", tick=False)
     def test_cannot_use_preaggregated_tables_with_unsupported_properties(self):
@@ -925,7 +943,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         assert runner.preaggregated_query_builder.can_use_preaggregated_tables()
 
     @time_machine.travel("2023-12-15T12:00:00Z", tick=False)
-    def test_preaggregated_queries_use_utc_filtering(self):
+    def test_preaggregated_queries_use_utc_filtering(self) -> None:
         # Set team timezone to something other than UTC
         self.team.timezone = "America/New_York"  # UTC-5 (or UTC-4 during DST)
         self.team.save()
@@ -935,8 +953,8 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             properties=[],
         )
         runner = WebOverviewQueryRunner(team=self.team, query=query)
-        pre_agg_builder = WebOverviewPreAggregatedQueryBuilder(runner)
-        hogql_query = pre_agg_builder.get_query()
+        job_ids = DimensionalJobIds(stats=[uuid7()], bounces=[uuid7()])
+        hogql_query = DimensionalWebOverviewQueryBuilder(runner, job_ids).get_query()
 
         context_with_tz = HogQLContext(
             team_id=self.team.pk,
@@ -952,36 +970,10 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         )
         sql_utc, _ = prepare_and_print_ast(hogql_query, context=context_utc, dialect="clickhouse")
 
-        assert "web_pre_aggregated_bounces.period_bucket, toDateTime64(" in sql_utc
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket," not in sql_utc
+        assert "web_bounces_dimensional_preaggregated.period_bucket, toDateTime64(" in sql_utc
+        assert "toTimeZone(web_bounces_dimensional_preaggregated.period_bucket," not in sql_utc
 
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket," in sql_with_tz
-        # Simplified approach - just check timezone conversion exists
-
-    @snapshot_clickhouse_queries
-    def test_preaggregated_query_sql_snapshot_with_timezone(self):
-        self.team.timezone = "America/New_York"
-        self.team.save()
-
-        query = WebOverviewQuery(
-            dateRange=DateRange(date_from="2023-11-01", date_to="2023-11-30"),
-            properties=[],
-        )
-        runner = WebOverviewQueryRunner(team=self.team, query=query)
-        pre_agg_builder = WebOverviewPreAggregatedQueryBuilder(runner)
-
-        hogql_query = pre_agg_builder.get_query()
-
-        context_utc = HogQLContext(
-            team_id=self.team.pk,
-            enable_select_queries=True,
-            modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
-        )
-
-        sql_utc, _ = prepare_and_print_ast(hogql_query, context=context_utc, dialect="clickhouse")
-
-        assert "web_pre_aggregated_bounces.period_bucket, toDateTime64(" in sql_utc
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket, " not in sql_utc
+        assert "toTimeZone(web_bounces_dimensional_preaggregated.period_bucket," in sql_with_tz
 
     def test_convertToProjectTimezone_affects_date_range_calculation(self):
         # Set team to PST timezone
@@ -1144,7 +1136,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         runner = MagicMock()
         runner.query = query
         runner.team = self.team
-        runner.modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True, convertToProjectTimezone=False)
+        runner.modifiers = HogQLQueryModifiers(convertToProjectTimezone=False)
 
         mock_date_range = MagicMock()
         mock_date_range.date_from.return_value = date_from
@@ -1167,7 +1159,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         runner = MagicMock()
         runner.query = query
         runner.team = self.team
-        runner.modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True, convertToProjectTimezone=False)
+        runner.modifiers = HogQLQueryModifiers(convertToProjectTimezone=False)
 
         mock_date_range = MagicMock()
         mock_date_range.date_from.return_value = date_from
@@ -1453,6 +1445,52 @@ class TestWebOverviewSessionIdSetFastPath(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("flag_on_with_session_filter", True, "session", None, True),
+            ("flag_off", False, "session", None, False),
+            ("flag_on_without_session_filter", True, "event", None, False),
+            ("query_modifier_wins_over_flag", True, "session", False, False),
+        ]
+    )
+    def test_session_filter_global_join_feature_flag_gating(
+        self, _name: str, flag_on: bool, filter_type: str, requested: bool | None, expected: bool
+    ):
+        property_filter = (
+            SessionPropertyFilter(key="$entry_referring_domain", operator=PropertyOperator.EXACT, value="a.example.com")
+            if filter_type == "session"
+            else EventPropertyFilter(key="$pathname", operator=PropertyOperator.EXACT, value="/pricing")
+        )
+        with patch(
+            "products.web_analytics.backend.hogql_queries.first_pageview_flag.posthoganalytics.feature_enabled",
+            return_value=flag_on,
+        ):
+            runner = self._make_runner(
+                properties=[property_filter],
+                modifiers=HogQLQueryModifiers(sessionFilterGlobalJoin=requested),
+            )
+        assert bool(runner.modifiers.sessionFilterGlobalJoin) == expected
+
+    def test_session_filter_global_join_follows_dashboard_session_filter(self):
+        with patch(
+            "products.web_analytics.backend.hogql_queries.first_pageview_flag.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            runner = self._make_runner(
+                properties=[EventPropertyFilter(key="$pathname", operator=PropertyOperator.EXACT, value="/pricing")]
+            )
+            assert not runner.modifiers.sessionFilterGlobalJoin
+            runner.apply_dashboard_filters(
+                DashboardFilter(
+                    properties=[
+                        SessionPropertyFilter(
+                            key="$entry_referring_domain", operator=PropertyOperator.EXACT, value="a.example.com"
+                        )
+                    ]
+                )
+            )
+        assert runner.modifiers.sessionFilterGlobalJoin
+
+    @parameterized.expand(
+        [
             (
                 "event_test_filter",
                 [{"key": "$host", "type": "event", "operator": "exact", "value": "example.com"}],
@@ -1489,6 +1527,60 @@ class TestWebOverviewSessionIdSetFastPath(ClickhouseTestMixin, APIBaseTest):
 
         for fast, join in zip(fast_results, join_results):
             assert fast.value == join.value, f"{fast.key}: {fast.value} != {join.value}"
+
+    @parameterized.expand(
+        [
+            ("unfiltered", [], False),
+            ("unfiltered_compare", [], True),
+            ("filtered", None, False),
+        ]
+    )
+    def test_session_restriction_keeps_join_results(self, _name: str, properties: Optional[list], compare: bool):
+        self._create_pageviews()
+        # Sessions with only server-side events: the restriction drops them from the sessions side.
+        for day in ("2025-01-09", "2025-01-10", "2025-01-11", "2025-01-12", "2025-01-13"):
+            _create_event(
+                team=self.team,
+                event="$ai_generation",
+                distinct_id="user_a",
+                timestamp=f"{day}T08:00:00Z",
+                properties={"$session_id": str(uuid7(day))},
+            )
+        kwargs: dict[str, Any] = {"compareFilter": CompareFilter(compare=True)} if compare else {}
+        if properties is not None:
+            kwargs["properties"] = properties
+
+        def run(restrict: bool) -> tuple[list, str]:
+            executed_sql: list[str] = []
+
+            def record_sql(*args, **query_kwargs):
+                response = execute_hogql_query(*args, **query_kwargs)
+                if query_kwargs.get("query_type") == "web_overview_query":
+                    executed_sql.append(" ".join((response.clickhouse or "").split()))
+                return response
+
+            with (
+                patch.object(WebOverviewQueryRunner, "_session_restriction_flag_enabled", restrict),
+                patch(
+                    "products.web_analytics.backend.hogql_queries.web_analytics_query_runner.SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE",
+                    0,
+                ),
+                patch(
+                    "products.web_analytics.backend.hogql_queries.web_overview.execute_hogql_query",
+                    side_effect=record_sql,
+                ),
+            ):
+                results = self._make_runner(**kwargs).calculate().results
+            assert len(executed_sql) == 1
+            return [(r.key, r.value, r.previous) for r in results], executed_sql[0]
+
+        with time_machine.travel(self.QUERY_TIMESTAMP, tick=False):
+            restricted, restricted_sql = run(True)
+            unrestricted, unrestricted_sql = run(False)
+
+        assert "globalIn(raw_sessions.session_id_v7" in restricted_sql, restricted_sql
+        assert "globalIn(raw_sessions.session_id_v7" not in unrestricted_sql, unrestricted_sql
+        assert restricted == unrestricted
 
     def test_session_id_set_requires_team_allowlist(self):
         runner = self._make_runner()

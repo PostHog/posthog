@@ -183,6 +183,21 @@ pub struct GateArgs {
     #[arg(long, default_value_t = 1)]
     pub routers: u32,
 
+    /// SIGKILL one follower this long into the traffic phase and start it again at once,
+    /// the way a crashed pod comes back.
+    #[arg(long, value_parser = humantime::parse_duration)]
+    pub follower_crash_after: Option<Duration>,
+
+    /// Keep a writer paused by `--writer-pause-after` paused until the followed reads are
+    /// verified, so they are checked while Postgres does not hold the acked writes.
+    #[arg(long, default_value_t = false)]
+    pub verify_followers_before_writer_resume: bool,
+
+    /// Number of changelog followers to spawn. With any, the run also verifies that
+    /// every acked write is visible through a followed read.
+    #[arg(long, default_value_t = 0)]
+    pub followers: u32,
+
     /// Number of partitions (ignored with --external-router-url).
     #[arg(long, default_value_t = 4)]
     pub partitions: u32,
@@ -210,7 +225,7 @@ pub struct GateArgs {
     #[arg(long, default_value = "personhog_person_tmp")]
     pub pg_target_table: String,
 
-    #[arg(long, default_value = "localhost:9092")]
+    #[arg(long, default_value = "127.0.0.1:9092")]
     pub kafka_hosts: String,
 
     #[arg(long, default_value = "http://localhost:2379")]
@@ -314,6 +329,11 @@ pub struct GateArgs {
     /// Partition count of the migration's target topic.
     #[arg(long)]
     pub migrate_to_partitions: Option<u32>,
+
+    /// Run the migration onto a second Kafka cluster at these bootstrap
+    /// servers. The writer must exit to follow it and is restarted.
+    #[arg(long)]
+    pub migrate_to_kafka_hosts: Option<String>,
 
     /// SIGKILL the coordinator router once the saga reaches Sealing. Requires --routers >= 3.
     #[arg(long, default_value_t = false)]
@@ -502,7 +522,7 @@ pub struct StackArgs {
     #[arg(long, default_value = "personhog_person_tmp")]
     pub pg_target_table: String,
 
-    #[arg(long, default_value = "localhost:9092")]
+    #[arg(long, default_value = "127.0.0.1:9092")]
     pub kafka_hosts: String,
 
     #[arg(long, default_value = "http://localhost:2379")]
@@ -690,6 +710,13 @@ pub struct TrafficArgs {
         default_value = "personhog-writer"
     )]
     pub chaos_writer_namespace: String,
+
+    #[arg(
+        long,
+        env = "CHAOS_IDENTITY_NAMESPACE",
+        default_value = "personhog-identity"
+    )]
+    pub chaos_identity_namespace: String,
 
     /// etcd endpoints of the stack under test (comma-separated). Enables
     /// the coordinator-targeted scenarios, which resolve the live

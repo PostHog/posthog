@@ -1,7 +1,7 @@
 import re
 import dataclasses
 from enum import StrEnum
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 from posthog.dataclasses import frozen
 
@@ -11,9 +11,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
     ObjectStorageError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.locations import (
+    R2_JURISDICTIONS,
     StorageUrl,
     select_keys,
 )
+
+if TYPE_CHECKING:
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.aws_auth import RoleCredentials
 
 FileFormatChoice = Literal["infer", "csv", "csv_no_header", "jsonl", "parquet", "delta"]
 # The format one file is read with. A CSV file's header choice lives in `CsvOptions`.
@@ -34,7 +38,7 @@ GCS_ENDPOINT_URL = "https://storage.googleapis.com"
 # a path into the URLs built from it. GCS also allows underscores.
 _BUCKET_NAMES: dict[ObjectStoreProvider, re.Pattern[str]] = {
     ObjectStoreProvider.S3: re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"),
-    # GCS allows up to 222 characters in a dotted name; `_valid_bucket` checks the length of each part.
+    # GCS allows up to 222 characters in a dotted name; `valid_bucket_name` checks the length of each part.
     ObjectStoreProvider.GCS: re.compile(r"[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]"),
     ObjectStoreProvider.R2: re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]"),
 }
@@ -48,7 +52,7 @@ _AZURE_CONTAINER_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 _AZURE_ACCOUNT_KEY = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 
 
-def _valid_bucket(provider: ObjectStoreProvider, bucket: str) -> bool:
+def valid_bucket_name(provider: ObjectStoreProvider, bucket: str) -> bool:
     if not _BUCKET_NAMES[provider].fullmatch(bucket) or ".." in bucket:
         return False
     # A GCS name without dots is at most 63 characters, and so is each dot-separated part of one with dots.
@@ -85,10 +89,19 @@ class ObjectStoreConfig:
     listing_prefix: str = ""
     # A ClickHouse glob over paths relative to `prefix`.
     pattern: str | None = None
+    # The jurisdiction of an R2 bucket, such as eu. None for a bucket without one.
+    jurisdiction: str | None = None
+    # An assumed IAM role on AWS S3. The clients then sign with it instead of the two keys.
+    role_credentials: "RoleCredentials | None" = dataclasses.field(default=None, repr=False)
 
     @classmethod
     def from_url(
-        cls, provider: ObjectStoreProvider, url: StorageUrl, access_key_id: str, secret_access_key: str
+        cls,
+        provider: ObjectStoreProvider,
+        url: StorageUrl,
+        access_key_id: str,
+        secret_access_key: str,
+        role_credentials: "RoleCredentials | None" = None,
     ) -> "ObjectStoreConfig":
         keys = select_keys(url.key)
         return cls(
@@ -101,10 +114,12 @@ class ObjectStoreConfig:
             account_id=url.account,
             listing_prefix=keys.listing_prefix,
             pattern=keys.pattern,
+            jurisdiction=url.jurisdiction,
+            role_credentials=role_credentials,
         )
 
     def __post_init__(self) -> None:
-        if not _valid_bucket(self.provider, self.bucket):
+        if not valid_bucket_name(self.provider, self.bucket):
             raise ObjectStorageError(f"{INVALID_CONFIG_ERROR}: '{self.bucket}' in the URL isn't a valid bucket name.")
         if self.provider == ObjectStoreProvider.S3:
             if not _REGION_NAME.fullmatch(self.region):
@@ -118,11 +133,20 @@ class ObjectStoreConfig:
                 raise ObjectStorageError(
                     f"{INVALID_CONFIG_ERROR}: the URL must start with the 32-character Cloudflare account ID."
                 )
+            if self.jurisdiction is not None and self.jurisdiction not in R2_JURISDICTIONS:
+                raise ObjectStorageError(
+                    f"{INVALID_CONFIG_ERROR}: '{self.jurisdiction}' isn't a Cloudflare R2 jurisdiction."
+                )
         elif self.account_id is not None:
             raise ObjectStorageError(f"{INVALID_CONFIG_ERROR}: this storage provider has no account ID setting.")
+        elif self.jurisdiction is not None:
+            raise ObjectStorageError(f"{INVALID_CONFIG_ERROR}: this storage provider has no jurisdiction setting.")
+        # An assumed AWS role must never sign a request to another provider's endpoint.
+        if self.role_credentials is not None and self.provider != ObjectStoreProvider.S3:
+            raise ObjectStorageError(f"{INVALID_CONFIG_ERROR}: only AWS S3 can connect with an IAM role.")
         # Without both keys the SDKs fall back to the worker's own AWS credentials, which must
         # never be used to read a customer-chosen bucket.
-        if not self.access_key_id.strip() or not self.secret_access_key.strip():
+        if self.role_credentials is None and (not self.access_key_id.strip() or not self.secret_access_key.strip()):
             raise ObjectStorageError(f"{INVALID_CONFIG_ERROR}: enter both the access key ID and the secret access key.")
         _validate_keys(self.prefix, self.listing_prefix)
 
@@ -132,7 +156,8 @@ class ObjectStoreConfig:
         if self.provider == ObjectStoreProvider.GCS:
             return GCS_ENDPOINT_URL
         if self.provider == ObjectStoreProvider.R2:
-            return f"https://{self.account_id}.r2.cloudflarestorage.com"
+            jurisdiction = f".{self.jurisdiction}" if self.jurisdiction else ""
+            return f"https://{self.account_id}{jurisdiction}.r2.cloudflarestorage.com"
         return None
 
     @property

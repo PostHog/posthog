@@ -4,16 +4,22 @@ import { z } from 'zod'
 import { MCP_CLIENT_IP_HEADERS, signedClientIpHeaders } from '@/lib/client-ip-signature'
 import { getUserAgent } from '@/lib/constants'
 import {
+    describeTransportCause,
     ErrorCode,
+    ExperimentNotStartedError,
+    formatSafeRequestTarget,
     hasTimeoutCause,
     isTimeoutError,
+    MCPToolResultError,
     parseRetryAfterSeconds,
     PostHogApiError,
     PostHogPermissionError,
     PostHogRateLimitError,
     PostHogTransportError,
     PostHogValidationError,
+    ToolInputValidationError,
 } from '@/lib/errors'
+import { parseInsufficientScopeChallenge } from '@/lib/missing-scope'
 import { getSearchParamsFromRecord, sanitizeHeaders, sanitizeHeaderValue } from '@/lib/utils.js'
 import type {
     ApiEventDefinition,
@@ -55,11 +61,36 @@ const TRANSPORT_BASE_BACKOFF_MS = 250
  *  connection cannot apply the same work twice. */
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD'])
 
+/** A query on an external connection can call that database's own functions, and a read-only
+ *  transaction still runs side effects such as Postgres `pg_notify`, so it is never repeated. */
+export function targetsConnection(value: unknown): boolean {
+    if (Array.isArray(value)) {
+        return value.some(targetsConnection)
+    }
+    if (value === null || typeof value !== 'object') {
+        return false
+    }
+    return Object.entries(value).some(([key, v]) => (key === 'connectionId' && Boolean(v)) || targetsConnection(v))
+}
+
 /** An aborted request is the caller's own timeout or cancellation, so a retry
  *  would only wait for a deadline that has already passed. Everything else
  *  thrown out of `fetch` or a body read is a transport fault. */
 function isAbortError(error: unknown): boolean {
     return (error instanceof Error && error.name === 'AbortError') || isTimeoutError(error)
+}
+
+/** A caller's cancellation also ends a wait before a retry, so its deadline holds across retries. */
+function waitUnlessAborted(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+    return new Promise((resolve) => {
+        const done = (): void => {
+            clearTimeout(timer)
+            signal?.removeEventListener('abort', done)
+            resolve()
+        }
+        const timer = setTimeout(done, ms)
+        signal?.addEventListener('abort', done)
+    })
 }
 
 // Per-attempt deadline for a JSON API request. Without it, an upstream request that
@@ -68,13 +99,52 @@ function isAbortError(error: unknown): boolean {
 // safe, so the agent does not have to guess if a write applied.
 const API_REQUEST_TIMEOUT_MS = 2 * 60 * 1000
 
-// Endpoints that run analytics queries can legitimately take minutes, so they keep a
-// wide bound. It still ends a request that never answers.
+// Endpoints that run analytics queries, chains of model calls (manifest drafting) or a CDC
+// repair inside the request can legitimately take minutes, so they keep a wide bound. A CDC
+// repair that the client abandons keeps running on the server, and the agent cannot tell if the
+// replication slot was recreated. The wide bound still ends a request that never answers.
 const LONG_RUNNING_API_REQUEST_TIMEOUT_MS = 10 * 60 * 1000
-const LONG_RUNNING_API_PATH = /\/(query|run_insights|mcp_tools\/execute_sql)\/$|\/(max_tools|autoresearch)\//
+const LONG_RUNNING_API_PATH =
+    /\/(query|run_insights|mcp_tools\/execute_sql|external_data_sources\/draft_custom_manifest|external_data_sources\/[^/]+\/repair_cdc)\/$|\/(max_tools|autoresearch)\//
 
 function apiRequestTimeoutMs(url: string): number {
     return LONG_RUNNING_API_PATH.test(url.split('?')[0]!) ? LONG_RUNNING_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS
+}
+
+const RELEASE_READ_PATH = /^\/api\/(?:projects|environments)\/[^/]+\/error_tracking\/releases(?:\/([^/]+))?\/?$/
+const RELEASE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
+
+async function readReleaseResponse(response: Response, isList: boolean): Promise<string> {
+    const reader = response.body?.getReader()
+    if (!reader) {
+        return ''
+    }
+
+    const decoder = new TextDecoder()
+    let bytes = 0
+    let text = ''
+    try {
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) {
+                return text + decoder.decode()
+            }
+            bytes += value.byteLength
+            if (bytes > RELEASE_RESPONSE_MAX_BYTES) {
+                void reader.cancel().catch(() => undefined)
+                throw new MCPToolResultError(
+                    isList
+                        ? 'The release page is too large. Try a smaller limit, or retrieve a release by ID.'
+                        : 'This release is too large to return through MCP.',
+                    'memory_limit',
+                    'release_response_too_large'
+                )
+            }
+            text += decoder.decode(value, { stream: true })
+        }
+    } finally {
+        reader.releaseLock()
+    }
 }
 
 // Default overall timeout for an SSE stream (wall-clock cap from connect to close).
@@ -99,16 +169,6 @@ function clampActorsLimit(value: unknown): number {
         return ACTORS_DEFAULT_LIMIT
     }
     return Math.min(Math.max(Math.trunc(value), 1), ACTORS_MAX_LIMIT)
-}
-
-/** The `detail` string from a drf-exceptions-hog error body, when the body carries one. */
-function parseErrorDetail(errorText: string): string | undefined {
-    try {
-        const detail = JSON.parse(errorText)?.detail
-        return typeof detail === 'string' && detail ? detail : undefined
-    } catch {
-        return undefined
-    }
 }
 
 function clampActorsOffset(value: unknown): number {
@@ -176,6 +236,7 @@ export interface QueryEndpointResponse {
     // serializes the field explicitly rather than omitting it. Carries both warehouse-sync
     // warnings and object-level access control warnings.
     warnings?: (DataWarehouseSyncWarning | AccessControlFilterWarning)[] | null
+    warehouse_suggestions?: Schemas.WarehouseSuggestionNote[] | null
 }
 
 export interface ApiConfig {
@@ -268,6 +329,29 @@ export class ApiClient {
     // Every request, SSE stream and endpoint helper on this class funnels through here, which is what
     // lets `ForwardingApiClient` re-route a whole client at one seam (see lib/connection-forwarding.ts).
     protected async fetch(url: string, options?: RequestInit): Promise<Response> {
+        const authValues = [this.config.apiToken]
+        if (options?.headers) {
+            const entries =
+                options.headers instanceof Headers
+                    ? [...options.headers.entries()]
+                    : Array.isArray(options.headers)
+                      ? options.headers
+                      : Object.entries(options.headers)
+            authValues.push(
+                ...entries.filter(([name]) => name.toLowerCase() === 'authorization').map(([, value]) => value)
+            )
+        }
+        // Reject instead of sanitizing credentials: changing a token would authenticate a different value.
+        if (authValues.some((value) => /[\x00-\x1f\x7f-\x9f\u0100-\uffff]/.test(value))) {
+            throw new PostHogApiError({
+                status: 401,
+                statusText: 'Unauthorized',
+                body: '',
+                url,
+                method: options?.method ?? 'GET',
+                message: ErrorCode.INVALID_API_KEY,
+            })
+        }
         const defaultHeaders: HeadersInit = {
             Authorization: `Bearer ${this.config.apiToken}`,
             // Every value below originates from the MCP client, so it is sanitized here at
@@ -317,13 +401,27 @@ export class ApiClient {
         if (options?.body) {
             defaultHeaders['Content-Type'] = 'application/json'
         }
-        const response = await fetch(url, {
-            ...options,
-            headers: {
-                ...defaultHeaders,
-                ...options?.headers,
-            },
-        })
+        let response: Response
+        try {
+            response = await fetch(url, {
+                ...options,
+                headers: {
+                    ...defaultHeaders,
+                    ...options?.headers,
+                },
+            })
+        } catch (cause) {
+            if (isAbortError(cause) && !isTimeoutError(cause)) {
+                throw new DOMException('The request was canceled.', 'AbortError')
+            }
+            throw new PostHogTransportError({
+                url,
+                method: options?.method ?? 'GET',
+                attempts: 1,
+                retryable: SAFE_HTTP_METHODS.has((options?.method ?? 'GET').toUpperCase()),
+                cause,
+            })
+        }
         if (response.headers.get('X-PostHog-Suppress-Analytics') === 'true') {
             this.config.onPrivateResponse?.()
         }
@@ -343,6 +441,10 @@ export class ApiClient {
         responseType?: 'json' | 'text'
         /** Per-attempt deadline for a JSON response. Defaults to the path-based deadline. */
         timeoutMs?: number
+        /** Cancels the request, including any wait before a retry. */
+        signal?: AbortSignal
+        /** Set for a non-GET request that has no upstream effect, so a transport fault retries it like a GET. */
+        idempotent?: boolean
     }): Promise<T> {
         const pathname = opts.path.split(/[?#]/, 1)[0]!
         if (
@@ -350,7 +452,9 @@ export class ApiClient {
             pathname.includes('//') ||
             new URL(pathname, this.baseUrl).pathname !== pathname
         ) {
-            throw new Error('Invalid API path')
+            throw new ToolInputValidationError(
+                'Invalid API path: a path parameter is empty, ".", or "..". Send a valid resource id and try again.'
+            )
         }
         const searchParams = new URLSearchParams()
         if (opts.query) {
@@ -376,6 +480,7 @@ export class ApiClient {
             method: opts.method,
             ...(opts.body ? { body: JSON.stringify(opts.body) } : {}),
             ...(opts.headers ? { headers: opts.headers } : {}),
+            ...(opts.signal ? { signal: opts.signal } : {}),
         }
 
         if (opts.responseType === 'text') {
@@ -395,7 +500,10 @@ export class ApiClient {
             return (await response.text()) as T
         }
 
-        const result = await this.fetchJson<T>(url, fetchOptions, { timeoutMs: opts.timeoutMs })
+        const result = await this.fetchJson<T>(url, fetchOptions, {
+            idempotent: opts.idempotent,
+            timeoutMs: opts.timeoutMs,
+        })
 
         if (!result.success) {
             // Re-throw the original error instance so callers can instanceof-check
@@ -441,7 +549,7 @@ export class ApiClient {
         }
 
         if (!response.body) {
-            throw new Error(`SSE response has no body: ${opts.method} ${url}`)
+            throw new Error(`SSE response has no body: ${opts.method} ${formatSafeRequestTarget(url)}`)
         }
 
         const timeoutMs = opts.timeoutMs ?? SSE_DEFAULT_TIMEOUT_MS
@@ -532,7 +640,7 @@ export class ApiClient {
             return undefined
         }
         const experimentId = experimentMatch[1]
-        console.error(`[API] Experiment ${experimentId} not found on ${method} ${url}`)
+        console.error(`[API] Experiment ${experimentId} not found on ${method} ${formatSafeRequestTarget(url)}`)
         return new PostHogApiError({
             status: response.status,
             statusText: response.statusText,
@@ -548,9 +656,8 @@ export class ApiClient {
 
     /**
      * PostHog also answers 401 when the token is valid but the account state is not, so the
-     * bare sentinel told those callers to reconnect a credential that was never the problem.
-     * It stays at the front of the message because the re-auth path matches on it, and the
-     * server's reason and the status now ride along.
+     * sentinel must retain the account-access hint without echoing arbitrary server details.
+     * The original body remains available to callers that need the account-state response.
      */
     private buildUnauthorizedError(
         response: Response,
@@ -558,14 +665,15 @@ export class ApiClient {
         url: string,
         method: string
     ): PostHogApiError {
-        const detail = parseErrorDetail(errorText)
         return new PostHogApiError({
             status: response.status,
             statusText: response.statusText,
             body: errorText,
             url,
             method,
-            message: detail ? `${ErrorCode.INVALID_API_KEY}: ${detail}` : ErrorCode.INVALID_API_KEY,
+            message: errorText
+                ? `${ErrorCode.INVALID_API_KEY}: Verify your API key and account access.`
+                : ErrorCode.INVALID_API_KEY,
         })
     }
 
@@ -598,16 +706,17 @@ export class ApiClient {
         }
 
         if (response.status === 403 && errorData?.code === 'permission_denied') {
-            const scopeMatch = /required scope ['"]([^'"]+)['"]/.exec(errorData.detail || '')
+            const scopeMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData.detail || '')
             const missingScope = scopeMatch?.[1]
             // Warn, not error: PostHogPermissionError is thrown and handled by callers,
             // and a missing scope is a user-config issue rather than a service bug.
             console.warn(
-                `[API] Permission denied on ${method} ${url}: ${errorData.detail || 'unknown'}${missingScope ? ` (missing scope: ${missingScope})` : ''}`
+                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScope ? ` (missing scope: ${missingScope})` : ''}`
             )
             return new PostHogPermissionError({
                 detail: errorData.detail || 'permission denied',
                 missingScope,
+                challengeScopes: parseInsufficientScopeChallenge(response.headers.get('WWW-Authenticate')),
                 url,
                 method,
             })
@@ -615,8 +724,7 @@ export class ApiClient {
 
         if (errorData?.type === 'validation_error') {
             const detail = errorData.detail || errorData.code || 'unknown'
-            const attrLog = errorData.attr ? ` (field: ${errorData.attr})` : ''
-            console.error(`[API] Validation error on ${method} ${url}: ${detail}${attrLog}`)
+            console.error(`[API] Validation error on ${method} ${formatSafeRequestTarget(url)}: ${response.status}`)
             return new PostHogValidationError({
                 detail,
                 attr: errorData.attr ?? undefined,
@@ -627,7 +735,7 @@ export class ApiClient {
             })
         }
 
-        console.error(`[API] Request failed on ${method} ${url}: ${response.status} ${response.statusText}`)
+        console.error(`[API] Request failed on ${method} ${formatSafeRequestTarget(url)}: ${response.status}`)
         return new PostHogApiError({
             status: response.status,
             statusText: response.statusText,
@@ -653,8 +761,21 @@ export class ApiClient {
         let rateLimitRetries = 0
         let transportRetries = 0
         const timeoutMs = timeoutOverrideMs ?? apiRequestTimeoutMs(url)
+        const releaseRead = method === 'GET' ? RELEASE_READ_PATH.exec(new URL(url).pathname) : null
 
         for (;;) {
+            if (options?.signal?.aborted) {
+                return {
+                    success: false,
+                    error: new PostHogTransportError({
+                        url,
+                        method,
+                        attempts: transportRetries + rateLimitRetries + 1,
+                        retryable: false,
+                        cause: options.signal.reason,
+                    }),
+                }
+            }
             let response: Response
             let bodyText: string
             const deadline = new AbortController()
@@ -670,8 +791,13 @@ export class ApiClient {
                 response = await this.fetch(url, { ...options, signal })
                 // Read the body inside the same guard as the connection: a stream cut
                 // short throws here, and that failure is transport, not a bad response.
-                bodyText = await response.text()
+                bodyText = releaseRead
+                    ? await readReleaseResponse(response, releaseRead[1] === undefined)
+                    : await response.text()
             } catch (error) {
+                if (error instanceof PostHogApiError || error instanceof MCPToolResultError) {
+                    return { success: false, error }
+                }
                 const canRetry =
                     !signal.aborted &&
                     !isAbortError(error) &&
@@ -679,7 +805,9 @@ export class ApiClient {
                     isSafeMethod &&
                     transportRetries < TRANSPORT_MAX_RETRIES
                 if (!canRetry) {
-                    console.error(`[API] Transport failure on ${method} ${url}: ${String(error)}`)
+                    console.error(
+                        `[API] Transport failure on ${method} ${formatSafeRequestTarget(url)}: ${describeTransportCause(error)}`
+                    )
                     return {
                         success: false,
                         error: new PostHogTransportError({
@@ -696,9 +824,9 @@ export class ApiClient {
                 const delayMs = backoffMs / 2 + Math.random() * (backoffMs / 2)
                 transportRetries++
                 console.warn(
-                    `[API] Transport failure on ${method} ${url}: ${String(error)}. Retrying in ${Math.round(delayMs)}ms (attempt ${transportRetries}/${TRANSPORT_MAX_RETRIES})`
+                    `[API] Transport failure on ${method} ${formatSafeRequestTarget(url)}: ${describeTransportCause(error)}. Retrying in ${Math.round(delayMs)}ms (attempt ${transportRetries}/${TRANSPORT_MAX_RETRIES})`
                 )
-                await new Promise((resolve) => setTimeout(resolve, delayMs))
+                await waitUnlessAborted(delayMs, options?.signal)
                 continue
             } finally {
                 clearTimeout(timer)
@@ -717,7 +845,9 @@ export class ApiClient {
                 })
 
                 if (rateLimitRetries === RATE_LIMIT_MAX_RETRIES) {
-                    console.error(`[API] Rate limit (429) retries exhausted on ${method} ${url}`)
+                    console.error(
+                        `[API] Rate limit (429) retries exhausted on ${method} ${formatSafeRequestTarget(url)}`
+                    )
                     return rateLimitFailure()
                 }
 
@@ -732,7 +862,7 @@ export class ApiClient {
 
                 if (delayMs > waitBudgetMs) {
                     console.warn(
-                        `[API] Rate limited (429) on ${method} ${url}. Requested wait of ${Math.round(delayMs / 1000)}s exceeds the remaining ${Math.round(waitBudgetMs / 1000)}s retry budget; not retrying.`
+                        `[API] Rate limited (429) on ${method} ${formatSafeRequestTarget(url)}. Requested wait of ${Math.round(delayMs / 1000)}s exceeds the remaining ${Math.round(waitBudgetMs / 1000)}s retry budget; not retrying.`
                     )
                     return rateLimitFailure()
                 }
@@ -740,9 +870,9 @@ export class ApiClient {
                 waitBudgetMs -= delayMs
                 rateLimitRetries++
                 console.warn(
-                    `[API] Rate limited (429) on ${method} ${url}. Retrying in ${Math.round(delayMs)}ms (attempt ${rateLimitRetries}/${RATE_LIMIT_MAX_RETRIES})`
+                    `[API] Rate limited (429) on ${method} ${formatSafeRequestTarget(url)}. Retrying in ${Math.round(delayMs)}ms (attempt ${rateLimitRetries}/${RATE_LIMIT_MAX_RETRIES})`
                 )
-                await new Promise((resolve) => setTimeout(resolve, delayMs))
+                await waitUnlessAborted(delayMs, options?.signal)
                 continue
             }
 
@@ -799,8 +929,11 @@ export class ApiClient {
 
     apiKeys(): Endpoint {
         return {
-            current: async (): Promise<Result<ApiRedactedPersonalApiKey>> => {
-                return this.fetchJson<ApiRedactedPersonalApiKey>(`${this.baseUrl}/api/personal_api_keys/@current`)
+            current: async ({ signal }: { signal?: AbortSignal } = {}): Promise<Result<ApiRedactedPersonalApiKey>> => {
+                return this.fetchJson<ApiRedactedPersonalApiKey>(
+                    `${this.baseUrl}/api/personal_api_keys/@current`,
+                    signal ? { signal } : undefined
+                )
             },
         }
     }
@@ -827,8 +960,18 @@ export class ApiClient {
 
     projects(): Endpoint {
         return {
-            get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
-                return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            get: async ({
+                projectId,
+                timeoutMs,
+            }: {
+                projectId: string
+                timeoutMs?: number
+            }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
+                return this.fetchJson<Schemas.ProjectBackwardCompat>(
+                    `${this.baseUrl}/api/projects/${projectId}/`,
+                    undefined,
+                    { timeoutMs }
+                )
             },
 
             propertyDefinitions: async ({
@@ -925,6 +1068,7 @@ export class ApiClient {
                 eventName: string
                 data?: {
                     description?: string
+                    owner?: number | null
                     tags?: string[]
                     verified?: boolean
                     hidden?: boolean
@@ -938,6 +1082,20 @@ export class ApiClient {
                 })
             },
 
+            getEventDefinition: async ({
+                projectId,
+                eventName,
+            }: {
+                projectId: string
+                eventName: string
+            }): Promise<Result<ApiEventDefinition>> => {
+                const searchParams = new URLSearchParams({ name: eventName })
+
+                return this.fetchJson<ApiEventDefinition>(
+                    `${this.baseUrl}/api/projects/${projectId}/event_definitions/by_name/?${searchParams}`
+                )
+            },
+
             updateEventDefinition: async ({
                 projectId,
                 eventName,
@@ -947,16 +1105,17 @@ export class ApiClient {
                 eventName: string
                 data: {
                     description?: string
+                    owner?: number | null
                     tags?: string[]
                     verified?: boolean
                     hidden?: boolean
                 }
             }): Promise<Result<ApiEventDefinition>> => {
                 // Fetching the event definition by name to get its ID
-                const searchParams = new URLSearchParams({ name: eventName })
-                const findUrl = `${this.baseUrl}/api/projects/${projectId}/event_definitions/by_name/?${searchParams}`
-
-                const findResult = await this.fetchJson<ApiEventDefinition>(findUrl)
+                const findResult: Result<ApiEventDefinition> = await this.projects().getEventDefinition({
+                    projectId,
+                    eventName,
+                })
 
                 if (!findResult.success) {
                     if (findResult.error instanceof PostHogApiError && findResult.error.status === 404) {
@@ -1054,6 +1213,21 @@ export class ApiClient {
                 )
             },
 
+            getHealth: async ({
+                experimentId,
+                atLaunch = false,
+                signal,
+            }: {
+                experimentId: number
+                atLaunch?: boolean
+                signal?: AbortSignal
+            }): Promise<Result<Schemas.ExperimentHealth>> => {
+                return this.fetchJson<Schemas.ExperimentHealth>(
+                    `${this.baseUrl}/api/projects/${projectId}/experiments/${experimentId}/health/${atLaunch ? '?at_launch=true' : ''}`,
+                    { signal }
+                )
+            },
+
             getExposures: async ({
                 experimentId,
                 refresh = false,
@@ -1084,7 +1258,7 @@ export class ApiClient {
                 if (!experiment.start_date) {
                     return {
                         success: false,
-                        error: new Error(
+                        error: new ExperimentNotStartedError(
                             `Experiment "${experiment.name}" has not started yet. Exposure data is only available for started experiments.`
                         ),
                     }
@@ -1118,7 +1292,8 @@ export class ApiClient {
                     {
                         method: 'POST',
                         body: JSON.stringify(queryRequest),
-                    }
+                    },
+                    { idempotent: true }
                 )
 
                 if (!result.success) {
@@ -1215,7 +1390,8 @@ export class ApiClient {
                                 {
                                     method: 'POST',
                                     body: JSON.stringify(queryRequest),
-                                }
+                                },
+                                { idempotent: true }
                             )
 
                             return result.success ? result.data : null
@@ -1245,7 +1421,8 @@ export class ApiClient {
                                 {
                                     method: 'POST',
                                     body: JSON.stringify(queryRequest),
-                                }
+                                },
+                                { idempotent: true }
                             )
 
                             return result.success ? result.data : null
@@ -1339,6 +1516,34 @@ export class ApiClient {
                 }
             },
 
+            saveExplanation: async ({
+                insightId,
+                data,
+            }: {
+                insightId: number
+                data: Record<string, unknown>
+            }): Promise<Result<Schemas.ChartExplanation>> => {
+                return this.fetchJson<Schemas.ChartExplanation>(
+                    `${this.baseUrl}/api/projects/${projectId}/insights/${insightId}/explanations/`,
+                    { method: 'POST', body: JSON.stringify({ data }) }
+                )
+            },
+
+            updateExplanation: async ({
+                insightId,
+                explanationId,
+                data,
+            }: {
+                insightId: number
+                explanationId: string
+                data: Record<string, unknown>
+            }): Promise<Result<Schemas.ChartExplanation>> => {
+                return this.fetchJson<Schemas.ChartExplanation>(
+                    `${this.baseUrl}/api/projects/${projectId}/insights/${insightId}/explanations/${encodeURIComponent(explanationId)}/`,
+                    { method: 'PUT', body: JSON.stringify({ data }) }
+                )
+            },
+
             create: async ({ data }: { data: Record<string, any> }): Promise<Result<Schemas.Insight>> => {
                 return this.fetchJson<Schemas.Insight>(`${this.baseUrl}/api/projects/${projectId}/insights/`, {
                     method: 'POST',
@@ -1414,10 +1619,14 @@ export class ApiClient {
             query: async ({ query }: { query: Record<string, any> }): Promise<Result<QueryEndpointResponse>> => {
                 const url = `${this.baseUrl}/api/environments/${projectId}/query/`
 
-                return this.fetchJson<QueryEndpointResponse>(url, {
-                    method: 'POST',
-                    body: JSON.stringify({ query }),
-                })
+                return this.fetchJson<QueryEndpointResponse>(
+                    url,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query }),
+                    },
+                    { idempotent: !targetsConnection(query) }
+                )
             },
 
             validate: async ({
@@ -1449,10 +1658,14 @@ export class ApiClient {
                 if (connectionId) {
                     queryBody.connectionId = connectionId
                 }
-                return this.fetchJson(url, {
-                    method: 'POST',
-                    body: JSON.stringify({ query: queryBody }),
-                })
+                return this.fetchJson(
+                    url,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query: queryBody }),
+                    },
+                    { idempotent: true }
+                )
             },
 
             sqlInsight: async ({ query }: { query: string }): Promise<Result<any[]>> => {
@@ -1549,6 +1762,7 @@ export class ApiClient {
                 method: 'POST',
                 path: `/api/environments/${projectId}/query/`,
                 body: { query: wrappedQuery },
+                idempotent: !targetsConnection(wrappedQuery),
             })
 
             const baseUrl = this.getProjectBaseUrl(projectId)
@@ -1598,35 +1812,48 @@ export class ApiClient {
 
         return {
             execute: async ({ queryBody }: { queryBody: any }): Promise<Result<{ results: any[] }>> => {
-                return this.fetchJson<{ results: unknown[] }>(queryUrl, {
-                    method: 'POST',
-                    body: JSON.stringify({ query: queryBody }),
-                })
+                return this.fetchJson<{ results: unknown[] }>(
+                    queryUrl,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query: queryBody }),
+                    },
+                    { idempotent: !targetsConnection(queryBody) }
+                )
             },
 
             runQuery: async ({
                 query,
+                signal,
             }: {
                 query: Record<string, unknown>
+                signal?: AbortSignal
             }): Promise<{
                 results: unknown
                 columns?: unknown[] | null
                 formatted_results?: string
                 warnings?: (DataWarehouseSyncWarning | AccessControlFilterWarning)[] | null
+                warehouse_suggestions?: Schemas.WarehouseSuggestionNote[] | null
                 has_next?: boolean
                 next_cursor?: string | null
+                hasMore?: boolean | null
             }> => {
+                const normalized = normalizeQuery(query)
                 return this.request<{
                     results: unknown
                     columns?: unknown[] | null
                     formatted_results?: string
                     warnings?: (DataWarehouseSyncWarning | AccessControlFilterWarning)[] | null
+                    warehouse_suggestions?: Schemas.WarehouseSuggestionNote[] | null
                     has_next?: boolean
                     next_cursor?: string | null
+                    hasMore?: boolean | null
                 }>({
                     method: 'POST',
                     path: `/api/environments/${projectId}/query/`,
-                    body: { query: normalizeQuery(query) },
+                    body: { query: normalized },
+                    idempotent: !targetsConnection(normalized),
+                    signal,
                 })
             },
 

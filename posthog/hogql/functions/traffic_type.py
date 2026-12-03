@@ -23,13 +23,15 @@ ahead of the built-ins rather than merged into the built-in pattern array. A pro
 wins when both match.
 """
 
+from collections.abc import Iterable
+from functools import cache
 from typing import TYPE_CHECKING, Optional
 
 from posthog.hogql import ast
 
 from posthog.dataclasses import frozen
 
-from products.web_analytics.backend.hogql_queries.bot_definitions import BOT_DEFINITIONS
+from products.web_analytics.backend.hogql_queries.bot_definitions import BOT_DEFINITIONS, SERVER_AND_MOBILE_SDK_LIBS
 from products.web_analytics.backend.hogql_queries.bot_ip_definitions import (
     BOT_IP_DEFINITIONS,
     bot_ip_prefix_groups_by_definition,
@@ -51,7 +53,13 @@ if TYPE_CHECKING:
     from posthog.schema import HogQLQueryModifiers
 
 
-COOKIELESS_MODE_FIELD = "$cookieless_mode"
+DEVICE_ID_FIELD = "$device_id"
+# Cookieless ingestion gives every event it processes a `$device_id` with this prefix
+# (`baseHashToDeviceId` in nodejs/src/ingestion/common/cookieless/cookieless-manager.ts). The
+# check reads the materialized `$device_id` column. `$cookieless_mode` marks the same events but
+# has no materialized column, so reading it reads the whole `properties` column of every row.
+COOKIELESS_DEVICE_ID_PREFIX = "cookielessd_"
+LIB_FIELD = "$lib"
 
 
 def _custom_groups(modifiers: Optional["HogQLQueryModifiers"]) -> list[CustomBotGroup]:
@@ -104,25 +112,43 @@ def _property_expr(key: str, args: list[ast.Expr]) -> Optional[ast.Expr]:
     return None
 
 
-def _cookieless_missing_user_agent(
+def _string_property(property_expr: ast.Expr) -> ast.Expr:
+    return ast.Call(name="ifNull", args=[ast.Call(name="toString", args=[property_expr]), ast.Constant(value="")])
+
+
+def _expected_missing_user_agent(
     args: list[ast.Expr], modifiers: Optional["HogQLQueryModifiers"]
 ) -> Optional[ast.Expr]:
-    if modifiers is None or not modifiers.cookielessTrafficIsRegular:
+    """Match events whose user agent is missing for a known reason, so the empty-user-agent rule
+    does not count them as automation. Positive bot signals and project rules still apply.
+
+    Two reasons are known: a cookieless event (when the modifier is on), and an event from a server
+    or mobile SDK, which sends no user agent unless the app forwards one.
+    """
+    reasons: list[ast.Expr] = []
+    if modifiers is not None and modifiers.cookielessTrafficIsRegular:
+        device_id_expr = _property_expr(DEVICE_ID_FIELD, args)
+        if device_id_expr is not None:
+            reasons.append(
+                ast.Call(
+                    name="startsWith",
+                    args=[_string_property(device_id_expr), ast.Constant(value=COOKIELESS_DEVICE_ID_PREFIX)],
+                )
+            )
+    lib_expr = _property_expr(LIB_FIELD, args)
+    if lib_expr is not None:
+        reasons.append(
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.In,
+                left=_string_property(lib_expr),
+                right=ast.Tuple(exprs=[ast.Constant(value=lib) for lib in SERVER_AND_MOBILE_SDK_LIBS]),
+            )
+        )
+    if not reasons:
         return None
-    cookieless_expr = _property_expr(COOKIELESS_MODE_FIELD, args)
-    if cookieless_expr is None:
-        return None
-    cookieless = ast.CompareOperation(
-        op=ast.CompareOperationOp.Eq,
-        left=ast.Call(
-            name="ifNull",
-            args=[ast.Call(name="toString", args=[cookieless_expr]), ast.Constant(value="")],
-        ),
-        right=ast.Constant(value="true"),
-    )
     return ast.And(
         exprs=[
-            cookieless,
+            reasons[0] if len(reasons) == 1 else ast.Or(exprs=reasons),
             ast.CompareOperation(
                 op=ast.CompareOperationOp.Eq,
                 left=ast.Call(name="ifNull", args=[args[0], ast.Constant(value="")]),
@@ -229,23 +255,28 @@ def _safe_ip_expr(ip_expr: ast.Expr) -> ast.Expr:
     )
 
 
-def _ip_group_match(safe_ip: ast.Expr, prefixlen: int, addresses: tuple[str, ...]) -> ast.Expr:
-    """Match one prefix-length group: zero the host bits, then a hash-set membership check.
-
-    IPv6CIDRToRange(ip, N).1 is the network address of the ip's /N, so equality against the
-    group's network addresses replaces per-CIDR range comparisons with a single IN lookup.
-    """
-    network_address = ast.Call(
+def _ip_network_address(safe_ip: ast.Expr, prefixlen: int) -> ast.Expr:
+    return ast.Call(
         name="tupleElement",
         args=[
             ast.Call(name="IPv6CIDRToRange", args=[safe_ip, ast.Constant(value=prefixlen)]),
             ast.Constant(value=1),
         ],
     )
+
+
+def _ipv6_array(addresses: Iterable[str]) -> ast.Array:
+    return ast.Array(exprs=[ast.Call(name="toIPv6", args=[ast.Constant(value=address)]) for address in addresses])
+
+
+def _ip_group_match(safe_ip: ast.Expr, prefixlen: int, addresses: tuple[str, ...]) -> ast.Expr:
+    """Match one prefix-length group: zero the host bits, then a hash-set membership check.
+
+    IPv6CIDRToRange(ip, N).1 is the network address of the ip's /N, so equality against the
+    group's network addresses replaces per-CIDR range comparisons with a single IN lookup.
+    """
     return ast.CompareOperation(
-        op=ast.CompareOperationOp.In,
-        left=network_address,
-        right=ast.Array(exprs=[ast.Call(name="toIPv6", args=[ast.Constant(value=a)]) for a in addresses]),
+        op=ast.CompareOperationOp.In, left=_ip_network_address(safe_ip, prefixlen), right=_ipv6_array(addresses)
     )
 
 
@@ -257,30 +288,36 @@ def _build_ip_match_expr(ip_expr: ast.Expr) -> ast.Expr:
     )
 
 
-def _build_ip_definition_index_expr(ip_expr: ast.Expr) -> ast.Expr:
-    """1-based index of the matching BOT_IP_DEFINITIONS entry, 0 when no range matches."""
-    safe_ip = _safe_ip_expr(ip_expr)
-    multi_if_args: list[ast.Expr] = []
+@cache
+def _first_ip_definition_by_network() -> tuple[tuple[int, dict[str, int]], ...]:
+    first_definitions: dict[int, dict[str, int]] = {}
     for index, (_key, groups) in enumerate(bot_ip_prefix_groups_by_definition(), start=1):
-        multi_if_args.append(ast.Or(exprs=[_ip_group_match(safe_ip, prefixlen, nets) for prefixlen, nets in groups]))
-        multi_if_args.append(ast.Constant(value=index))
-    multi_if_args.append(ast.Constant(value=0))
-    return ast.Call(name="multiIf", args=multi_if_args)
+        for prefixlen, networks in groups:
+            for network in networks:
+                first_definitions.setdefault(prefixlen, {}).setdefault(network, index)
+    return tuple(sorted(first_definitions.items()))
 
 
 def _ip_label_lookup(ip_expr: ast.Expr, attr: str, default: str) -> ast.Expr:
-    index_call = _build_ip_definition_index_expr(ip_expr)
-    labels_array = ast.Array(
-        exprs=[ast.Constant(value=getattr(ip_def, attr)) for ip_def in BOT_IP_DEFINITIONS.values()]
+    safe_ip = _safe_ip_expr(ip_expr)
+    no_match = len(BOT_IP_DEFINITIONS) + 1
+    definition_indexes: list[ast.Expr] = [
+        ast.Call(
+            name="transform",
+            args=[
+                _ip_network_address(safe_ip, prefixlen),
+                _ipv6_array(definition_by_network.keys()),
+                ast.Array(exprs=[ast.Constant(value=index) for index in definition_by_network.values()]),
+                ast.Constant(value=no_match),
+            ],
+        )
+        for prefixlen, definition_by_network in _first_ip_definition_by_network()
+    ]
+    first_definition = (
+        definition_indexes[0] if len(definition_indexes) == 1 else ast.Call(name="least", args=definition_indexes)
     )
-    return ast.Call(
-        name="if",
-        args=[
-            ast.CompareOperation(op=ast.CompareOperationOp.Eq, left=index_call, right=ast.Constant(value=0)),
-            ast.Constant(value=default),
-            ast.ArrayAccess(array=labels_array, property=index_call, nullish=False),
-        ],
-    )
+    labels = _string_array([*(getattr(ip_def, attr) for ip_def in BOT_IP_DEFINITIONS.values()), default])
+    return ast.ArrayAccess(array=labels, property=first_definition, nullish=False)
 
 
 def _build_bot_array_lookup(
@@ -312,27 +349,25 @@ def _build_bot_array_lookup(
 
     builtin_labels = [getattr(bot_def, attr) for bot_def in BOT_DEFINITIONS.values()]
     groups = _custom_groups(modifiers)
-    cookieless = _cookieless_missing_user_agent(args, modifiers)
+    expected_missing = _expected_missing_user_agent(args, modifiers)
 
     if not groups:
         # No project rules: one pass over the built-in patterns plus the empty-user-agent sentinel.
         patterns_array = _string_array([*BOT_DEFINITIONS.keys(), "^$"])
         labels_array = _string_array([*builtin_labels, empty_ua_value])
         index_call = ast.Call(name="multiMatchAnyIndex", args=[safe_user_agent, patterns_array])
-        lookup = ast.Call(
-            name="if",
-            args=[
-                ast.CompareOperation(op=ast.CompareOperationOp.Eq, left=index_call, right=ast.Constant(value=0)),
-                fallback,
-                ast.ArrayAccess(array=labels_array, property=index_call, nullish=False),
-            ],
+        use_fallback: ast.Expr = ast.CompareOperation(
+            op=ast.CompareOperationOp.Eq, left=index_call, right=ast.Constant(value=0)
         )
-        if cookieless is None:
-            return lookup
-        return ast.Call(name="if", args=[cookieless, fallback, lookup])
+        if expected_missing is not None:
+            use_fallback = ast.Or(exprs=[expected_missing, use_fallback])
+        return ast.Call(
+            name="if",
+            args=[use_fallback, fallback, ast.ArrayAccess(array=labels_array, property=index_call, nullish=False)],
+        )
 
     # With project rules the checks become an ordered chain, in this order: the project's own
-    # rules, then the cookieless missing-UA fallback, then the built-ins, then the empty user
+    # rules, then the expected missing-UA fallback, then the built-ins, then the empty user
     # agent, then the built-in IP ranges. A rule someone wrote by hand says more about what
     # they want counted than a default we shipped, so a matching project rule always wins.
     #
@@ -344,24 +379,25 @@ def _build_bot_array_lookup(
         branch = _custom_group_branch(group, args, attr)
         if branch is not None:
             branches.extend([branch.matched, branch.label])
-    if cookieless is not None:
-        branches.extend([cookieless, fallback])
     builtin_index = ast.Call(
         name="multiMatchAnyIndex", args=[safe_user_agent, _string_array(list(BOT_DEFINITIONS.keys()))]
     )
+    builtin_matched = _matched(builtin_index)
+    user_agent_empty: ast.Expr = ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=safe_user_agent, right=ast.Constant(value="")
+    )
+    if expected_missing is not None:
+        builtin_matched = ast.And(exprs=[ast.Not(expr=expected_missing), builtin_matched])
+        user_agent_empty = ast.And(exprs=[ast.Not(expr=expected_missing), user_agent_empty])
     branches.extend(
         [
-            _matched(builtin_index),
+            builtin_matched,
             ast.ArrayAccess(array=_string_array(builtin_labels), property=builtin_index, nullish=False),
-        ]
-    )
-    branches.extend(
-        [
-            ast.CompareOperation(op=ast.CompareOperationOp.Eq, left=safe_user_agent, right=ast.Constant(value="")),
+            user_agent_empty,
             ast.Constant(value=empty_ua_value),
+            fallback,
         ]
     )
-    branches.append(fallback)
     return ast.Call(name="multiIf", args=branches)
 
 
@@ -421,8 +457,9 @@ def is_bot(node: ast.Call, args: list[ast.Expr], modifiers: Optional["HogQLQuery
     HogQL function: isLikelyBot(user_agent[, ip])
 
     Returns true if the user agent matches bot/automation patterns, or (when given) the
-    client IP falls in a known bot IP range. NULL user agents are treated as bots
-    (empty UA is considered automation).
+    client IP falls in a known bot IP range. NULL or empty user agents count as automation,
+    except on events from server and mobile SDKs (and cookieless events when that modifier is
+    on), where a missing user agent is expected.
 
     Uses multiMatchAnyIndex for efficient single-pass matching (same as get_traffic_type etc.);
     the IP check is a handful of hash-set lookups and only evaluates for rows the UA check
@@ -439,9 +476,9 @@ def is_bot(node: ast.Call, args: list[ast.Expr], modifiers: Optional["HogQLQuery
     index_call = ast.Call(name="multiMatchAnyIndex", args=[safe_user_agent, patterns_array])
 
     builtin_matched: ast.Expr = _matched(index_call)
-    cookieless = _cookieless_missing_user_agent(args, modifiers)
-    if cookieless is not None:
-        builtin_matched = ast.And(exprs=[ast.Not(expr=cookieless), builtin_matched])
+    expected_missing = _expected_missing_user_agent(args, modifiers)
+    if expected_missing is not None:
+        builtin_matched = ast.And(exprs=[ast.Not(expr=expected_missing), builtin_matched])
 
     conditions: list[ast.Expr] = [builtin_matched]
     for group in _custom_groups(modifiers):

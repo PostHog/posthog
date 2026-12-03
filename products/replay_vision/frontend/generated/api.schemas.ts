@@ -92,6 +92,17 @@ export interface AlertScheduleRestrictionApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -135,6 +146,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -584,6 +600,74 @@ export interface PaginatedVisionAlertEventListApi {
 }
 
 /**
+ * * `emerging` - Emerging
+ * * `active` - Active
+ * * `fading` - Fading
+ * * `dormant` - Dormant
+ */
+export type ClusterStatusEnumApi = (typeof ClusterStatusEnumApi)[keyof typeof ClusterStatusEnumApi]
+
+export const ClusterStatusEnumApi = {
+    Emerging: 'emerging',
+    Active: 'active',
+    Fading: 'fading',
+    Dormant: 'dormant',
+} as const
+
+export interface VariantCountApi {
+    /** The variant key, or `__unattributed__` for members with none. */
+    key: string
+    /** The group's members in this variant in the window. */
+    observation_count: number
+    /** Distinct people among them. */
+    people_count: number
+}
+
+export interface ClusterApi {
+    /** The cluster id. Pass it as `theme` or `group` to `vision-scanners-observations-list` to read members. */
+    id: string
+    /** The scanner whose observations the cluster groups. */
+    scanner_id: string
+    /** The scanner's name. */
+    scanner_name: string
+    /**
+     * A short model-written search phrase for a theme. Null for a group, and for a theme too small to be named; `example_summary` stands in.
+     * @nullable
+     */
+    name: string | null
+    /** Where the cluster stands, from its members: `emerging` (first member this week), `active`, `fading` (last week under half of the week before) or `dormant` (no member for two weeks).
+     *
+     * * `emerging` - Emerging
+     * * `active` - Active
+     * * `fading` - Fading
+     * * `dormant` - Dormant */
+    status: ClusterStatusEnumApi
+    /** Readable observations in the window: issue observations, plus routine ones with `include_routine`. */
+    observation_count: number
+    /** Distinct people among them; a session without an identified person counts as one. */
+    people_count: number
+    /** Members in the same-length window just before `date_from`, to compare the trend against. */
+    previous_observation_count: number
+    /** When the window's oldest member was observed. */
+    first_seen: string
+    /** When the window's newest member was observed. */
+    last_seen: string
+    /** Up to 3 of the window's highest-ranked members, best first. */
+    example_observation_ids: string[]
+    /** One-line summary of the best example; the readable label for a group, which has no name. */
+    example_summary: string
+    /** The window's members split by experiment variant, largest first. Empty unless `by_variant` is set. Compare each variant's share of the group with its share of the scanner's sessions, since variants are sampled at different rates. */
+    variants: VariantCountApi[]
+}
+
+export interface ClusterListApi {
+    /** Clusters with at least one member in the window. */
+    results: ClusterApi[]
+    /** Whether another page follows at `offset + limit`. */
+    has_more: boolean
+}
+
+/**
  * * `configured` - Configured
  * * `inline` - Inline
  */
@@ -665,12 +749,199 @@ export interface ScannerSnapshotApi {
     variant_sampling_rates?: ScannerSnapshotApiVariantSamplingRates
 }
 
+export type ClassifierOutputApiScannerType =
+    (typeof ClassifierOutputApiScannerType)[keyof typeof ClassifierOutputApiScannerType]
+
+export const ClassifierOutputApiScannerType = {
+    Classifier: 'classifier',
+} as const
+
+export interface TextSegmentApi {
+    kind?: 'text'
+    value: string
+}
+
+export interface ChipSegmentApi {
+    kind?: 'chip'
+    /** @minimum 0 */
+    timestamp_ms: number
+}
+
+export interface ClassifierOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ClassifierOutputApiScannerType
+    /** Subset of the scanner's configured tag vocabulary. */
+    tags: string[]
+    /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+    tags_freeform?: string[]
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ExperimentOutputApiScannerType =
+    (typeof ExperimentOutputApiScannerType)[keyof typeof ExperimentOutputApiScannerType]
+
+export const ExperimentOutputApiScannerType = {
+    Experiment: 'experiment',
+} as const
+
+export type SummaryChapterKindEnumApi = (typeof SummaryChapterKindEnumApi)[keyof typeof SummaryChapterKindEnumApi]
+
+export const SummaryChapterKindEnumApi = {
+    Activity: 'activity',
+    Idle: 'idle',
+} as const
+
+/**
+ * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+ *
+ * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+ * before that list existed can carry `kind: idle` entries, which readers skip.
+ */
+export interface SummaryChapterApi {
+    kind?: SummaryChapterKindEnumApi
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+    title: string
+    thumbnail_ms?: number | null
+}
+
+/**
+ * A stretch the replay player marked inactive, which the analysis video cut out.
+ */
+export interface InactivePeriodApi {
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+}
+
+/**
+ * Persisted output: the summarizer's shape under its own discriminator, so search and the
+ * summary readers work unchanged. The session's variant is not model output; the workflow
+ * stores it beside `model_output` in `scanner_result`.
+ */
+export interface ExperimentOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ExperimentOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type MonitorOutputApiScannerType = (typeof MonitorOutputApiScannerType)[keyof typeof MonitorOutputApiScannerType]
+
+export const MonitorOutputApiScannerType = {
+    Monitor: 'monitor',
+} as const
+
+export type MonitorOutputVerdictEnumApi = (typeof MonitorOutputVerdictEnumApi)[keyof typeof MonitorOutputVerdictEnumApi]
+
+export const MonitorOutputVerdictEnumApi = {
+    Yes: 'yes',
+    No: 'no',
+    Inconclusive: 'inconclusive',
+} as const
+
+/**
+ * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+ */
+export interface MonitorOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: MonitorOutputApiScannerType
+    /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+    verdict: MonitorOutputVerdictEnumApi
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ScorerOutputApiScannerType = (typeof ScorerOutputApiScannerType)[keyof typeof ScorerOutputApiScannerType]
+
+export const ScorerOutputApiScannerType = {
+    Scorer: 'scorer',
+} as const
+
+export interface ScorerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ScorerOutputApiScannerType
+    /** Numeric score on the configured scale. */
+    score: number
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+    label?: string | null
+}
+
+export type SummarizerOutputApiScannerType =
+    (typeof SummarizerOutputApiScannerType)[keyof typeof SummarizerOutputApiScannerType]
+
+export const SummarizerOutputApiScannerType = {
+    Summarizer: 'summarizer',
+} as const
+
+/**
+ * Persisted output: the summary turn's fields.
+ */
+export interface SummarizerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: SummarizerOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type ScannerModelOutputApi =
+    | ClassifierOutputApi
+    | ExperimentOutputApi
+    | MonitorOutputApi
+    | ScorerOutputApi
+    | SummarizerOutputApi
+
 /**
  * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
  */
 export interface ScannerResultApi {
     /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-    model_output: unknown
+    model_output: ScannerModelOutputApi
     /**
      * Number of PostHog Signals emitted from this observation.
      * @minimum 0
@@ -871,7 +1142,7 @@ export const FeedDismissalReasonEnumApi = {
 } as const
 
 /**
- * Why the calling user marked an observation not useful in What to watch.
+ * Why the calling user marked an observation not useful in the Highlights feed.
  */
 export interface ObservationFeedDismissalApi {
     /** Optional reason the observation was not useful. Omit or send null when the user gave none.
@@ -935,7 +1206,7 @@ export interface ObservationSearchResponseApi {
 }
 
 export interface SearchSuggestionsResponseApi {
-    /** Up to 4 example searches naming themes in recent observations. Empty until a scheduled refresh has run for a scanner someone viewed. */
+    /** Up to 4 example searches naming the largest active themes in recent issue observations. Empty until a scanner has a named theme. */
     queries: string[]
 }
 
@@ -971,10 +1242,17 @@ export interface VisionQuotaApi {
     readonly projected_monthly_credits: number
     /** Credit-weighted sum of enabled scanners' projected observations/month across the organization. A capped scanner contributes at most what its own credit limit has left this period, folded back into a 30-day rate. A monthly rate: only the part falling in the days left of the period lands this period. Scanners without a computed estimate contribute 0. */
     readonly scanners_monthly_credits: number
+    /** The part of `scanners_monthly_credits` that lands between now and `period_end`. Use it for rest-of-period forecasts; billing forecasts from the same figure. */
+    readonly scanners_period_credits: number
     /** Committed-but-unspent credits of the organization's active backfills. A one-off charge rather than a rate, so it lands in full regardless of how much of the period is left. */
     readonly backfills_committed_credits: number
-    /** Credits per period included for free. Already counted inside `credit_limit`; only credits beyond this number are billed. */
-    readonly free_monthly_credits: number
+    /**
+     * Credits per period included for free. Already counted inside `credit_limit`; only credits beyond this number are billed. Null when every credit is free.
+     * @nullable
+     */
+    readonly free_monthly_credits: number | null
+    /** True while billing has not yet synced this organization's limit and free credits. Nothing can run until it does, which usually takes seconds; poll this endpoint until it turns false. */
+    readonly awaiting_billing_sync: boolean
 }
 
 export interface VisionSpendDayApi {
@@ -991,87 +1269,6 @@ export interface VisionSpendSeriesApi {
     readonly period_end: string
     /** One entry per UTC day from `period_start` through today, in order, zero-filled for days without spend. */
     readonly days: readonly VisionSpendDayApi[]
-}
-
-/**
- * * `summarize_recording` - Summarize recording
- */
-export type BuiltInScanKeyEnumApi = (typeof BuiltInScanKeyEnumApi)[keyof typeof BuiltInScanKeyEnumApi]
-
-export const BuiltInScanKeyEnumApi = {
-    SummarizeRecording: 'summarize_recording',
-} as const
-
-/**
- * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
- * * `gemini-3-flash-preview` - Gemini 3 Flash
- * * `gemini-3.8-flash` - Gemini 3.8 Flash
- */
-export type ScannerModelEnumApi = (typeof ScannerModelEnumApi)[keyof typeof ScannerModelEnumApi]
-
-export const ScannerModelEnumApi = {
-    Gemini35FlashLite: 'gemini-3.5-flash-lite',
-    Gemini3FlashPreview: 'gemini-3-flash-preview',
-    Gemini38Flash: 'gemini-3.8-flash',
-} as const
-
-/**
- * A question asked inline, without saving a scanner first.
- */
-export interface InlineScanConfigApi {
-    /** Run a scan PostHog defines instead of your own prompt. `summarize_recording` is the AI summary the Summarize button in the replay player runs, so its results are shared with that button. Leave out `prompt`, `scanner_type` and `scanner_config` when this is set.
-     *
-     * * `summarize_recording` - Summarize recording */
-    built_in?: BuiltInScanKeyEnumApi
-    /**
-     * What to look for in these sessions, in plain language. The same instruction a saved scanner carries. Required unless `built_in` is set.
-     * @maxLength 20000
-     */
-    prompt?: string
-    /** What the scan produces. Defaults to monitor, an open-ended observation against the prompt. Use `summarizer` for a summary in your own words; use `built_in: summarize_recording` for the Summarize button's summary. An inline scan is keyed by its whole config, so asking the same question again reuses its answers.
-     *
-     * * `monitor` - Monitor
-     * * `classifier` - Classifier
-     * * `scorer` - Scorer
-     * * `summarizer` - Summarizer
-     * * `experiment` - Experiment */
-    scanner_type?: ScannerTypeEnumApi
-    /** Type-specific configuration beyond the prompt: `tags` for a classifier, `scale` for a scorer, optional `length` for a summarizer. Omit it for a monitor. `prompt` belongs in the `prompt` field and is rejected here. */
-    scanner_config?: unknown
-    /** Model to scan with. Determines what each observation costs in credits.
-     *
-     * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
-     * * `gemini-3-flash-preview` - Gemini 3 Flash
-     * * `gemini-3.8-flash` - Gemini 3.8 Flash */
-    model?: ScannerModelEnumApi
-}
-
-/**
- * Body of POST /vision/requests/ - the sessions plus a saved scanner or an inline question.
- */
-export interface CreateObservationRequestApi {
-    /**
-     * Session recording IDs to scan, at most 200 per request. Scans start until the in-flight limit or monthly credit quota is reached; the rest are reported as skipped rather than failing the whole request. Duplicates are dropped.
-     * @maxItems 200
-     * @items.maxLength 128
-     */
-    session_ids: string[]
-    /** A saved scanner to apply to the sessions. Pass this or `inline`, not both. */
-    scanner_id?: string
-    /** A question to ask without saving a scanner first. Asking the same question again reuses the answers already given for the same sessions. Pass this or `scanner_id`, not both. */
-    inline?: InlineScanConfigApi
-    /**
-     * Any unique string per logical request, such as a UUID. Sending the same key again returns the first request instead of starting new scans, so a retry after a timeout never charges twice.
-     * @maxLength 200
-     */
-    idempotency_key?: string
-    /**
-     * Your own id for this request, such as a ticket or job id. Returned unchanged.
-     * @maxLength 200
-     */
-    reference?: string
-    /** Hold the scans until every session has been quiet for 35 minutes, so each one is scanned whole. Use it when the sessions may still be recording. A scan of a live session sees only part of it, and its observation can't be replaced later. Sessions still active after 6 hours are scanned as they are. */
-    wait_for_session_end?: boolean
 }
 
 /**
@@ -1188,6 +1385,87 @@ export interface ObservationRequestApi {
 }
 
 /**
+ * * `summarize_recording` - Summarize recording
+ */
+export type BuiltInScanKeyEnumApi = (typeof BuiltInScanKeyEnumApi)[keyof typeof BuiltInScanKeyEnumApi]
+
+export const BuiltInScanKeyEnumApi = {
+    SummarizeRecording: 'summarize_recording',
+} as const
+
+/**
+ * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
+ * * `gemini-3-flash-preview` - Gemini 3 Flash
+ * * `gemini-3.8-flash` - Gemini 3.8 Flash
+ */
+export type ScannerModelEnumApi = (typeof ScannerModelEnumApi)[keyof typeof ScannerModelEnumApi]
+
+export const ScannerModelEnumApi = {
+    Gemini35FlashLite: 'gemini-3.5-flash-lite',
+    Gemini3FlashPreview: 'gemini-3-flash-preview',
+    Gemini38Flash: 'gemini-3.8-flash',
+} as const
+
+/**
+ * A question asked inline, without saving a scanner first.
+ */
+export interface InlineScanConfigApi {
+    /** Run a scan PostHog defines instead of your own prompt. `summarize_recording` is the AI summary the Summarize button in the replay player runs, so its results are shared with that button. Leave out `prompt`, `scanner_type` and `scanner_config` when this is set.
+     *
+     * * `summarize_recording` - Summarize recording */
+    built_in?: BuiltInScanKeyEnumApi
+    /**
+     * What to look for in these sessions, in plain language. The same instruction a saved scanner carries. Required unless `built_in` is set.
+     * @maxLength 20000
+     */
+    prompt?: string
+    /** What the scan produces. Defaults to monitor, an open-ended observation against the prompt. Use `summarizer` for a summary in your own words; use `built_in: summarize_recording` for the Summarize button's summary. An inline scan is keyed by its whole config, so asking the same question again reuses its answers.
+     *
+     * * `monitor` - Monitor
+     * * `classifier` - Classifier
+     * * `scorer` - Scorer
+     * * `summarizer` - Summarizer
+     * * `experiment` - Experiment */
+    scanner_type?: ScannerTypeEnumApi
+    /** Type-specific configuration beyond the prompt: `tags` for a classifier, `scale` for a scorer, optional `length` for a summarizer. Omit it for a monitor. `prompt` belongs in the `prompt` field and is rejected here. */
+    scanner_config?: unknown
+    /** Model to scan with. Determines what each observation costs in credits.
+     *
+     * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
+     * * `gemini-3-flash-preview` - Gemini 3 Flash
+     * * `gemini-3.8-flash` - Gemini 3.8 Flash */
+    model?: ScannerModelEnumApi
+}
+
+/**
+ * Body of POST /vision/requests/ - the sessions plus a saved scanner or an inline question.
+ */
+export interface CreateObservationRequestApi {
+    /**
+     * Session recording IDs to scan, at most 200 per request. Scans start until the in-flight limit or monthly credit quota is reached; the rest are reported as skipped rather than failing the whole request. Duplicates are dropped.
+     * @maxItems 200
+     * @items.maxLength 128
+     */
+    session_ids: string[]
+    /** A saved scanner to apply to the sessions. Pass this or `inline`, not both. */
+    scanner_id?: string
+    /** A question to ask without saving a scanner first. Asking the same question again reuses the answers already given for the same sessions. Pass this or `scanner_id`, not both. */
+    inline?: InlineScanConfigApi
+    /**
+     * Any unique string per logical request, such as a UUID. Sending the same key again returns the first request instead of starting new scans, so a retry after a timeout never charges twice.
+     * @maxLength 200
+     */
+    idempotency_key?: string
+    /**
+     * Your own id for this request, such as a ticket or job id. Returned unchanged.
+     * @maxLength 200
+     */
+    reference?: string
+    /** Hold the scans until every session has been quiet for 35 minutes, so each one is scanned whole. Use it when the sessions may still be recording. A scan of a live session sees only part of it, and its observation can't be replaced later. Sessions still active after 6 hours are scanned as they are. */
+    wait_for_session_end?: boolean
+}
+
+/**
  * * `ai` - AI draft
  * * `template` - Template
  * * `scratch` - From scratch
@@ -1199,19 +1477,6 @@ export const ScannerCreationMethodEnumApi = {
     Ai: 'ai',
     Template: 'template',
     Scratch: 'scratch',
-} as const
-
-/**
- * * `focused` - Focused
- * * `balanced` - Balanced
- * * `comprehensive` - Comprehensive
- */
-export type SamplingModeEnumApi = (typeof SamplingModeEnumApi)[keyof typeof SamplingModeEnumApi]
-
-export const SamplingModeEnumApi = {
-    Focused: 'focused',
-    Balanced: 'balanced',
-    Comprehensive: 'comprehensive',
 } as const
 
 /**
@@ -1241,6 +1506,108 @@ export interface ScannerExperimentTargetingApi {
      */
     variant?: string | null
 }
+
+/**
+ * * `experiment` - Experiment
+ */
+export type ScannerScopeKindEnumApi = (typeof ScannerScopeKindEnumApi)[keyof typeof ScannerScopeKindEnumApi]
+
+export const ScannerScopeKindEnumApi = {
+    Experiment: 'experiment',
+} as const
+
+/**
+ * * `all_at_creation` - Every variant the experiment had when the scanner was made
+ * * `user` - A subset someone picked
+ */
+export type VariantsSourceEnumApi = (typeof VariantsSourceEnumApi)[keyof typeof VariantsSourceEnumApi]
+
+export const VariantsSourceEnumApi = {
+    AllAtCreation: 'all_at_creation',
+    User: 'user',
+} as const
+
+/**
+ * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
+ */
+export interface ScannerExperimentScopeApi {
+    /** The kind of scope. Only `experiment` exists today.
+     *
+     * * `experiment` - Experiment */
+    kind: ScannerScopeKindEnumApi
+    /**
+     * The experiment whose exposed sessions the scanner watches.
+     * @minimum 1
+     */
+    experiment_id: number
+    /**
+     * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
+     * @maxItems 128
+     * @items.maxLength 400
+     */
+    variants?: string[]
+    /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
+     *
+     * * `all_at_creation` - Every variant the experiment had when the scanner was made
+     * * `user` - A subset someone picked */
+    variants_source?: VariantsSourceEnumApi
+    /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
+    balance?: boolean
+    /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
+    start_on_launch?: boolean
+}
+
+export type ScannerStatusEnumApi = (typeof ScannerStatusEnumApi)[keyof typeof ScannerStatusEnumApi]
+
+export const ScannerStatusEnumApi = {
+    Off: 'off',
+    NoSampling: 'no_sampling',
+    ReplayOff: 'replay_off',
+    NoRecordings: 'no_recordings',
+    LimitReached: 'limit_reached',
+    QuotaExhausted: 'quota_exhausted',
+    FilterError: 'filter_error',
+    Paused: 'paused',
+    Starting: 'starting',
+    Delayed: 'delayed',
+    NoMatches: 'no_matches',
+    Throttled: 'throttled',
+    Running: 'running',
+} as const
+
+export type ScannerStatusReasonEnumApi = (typeof ScannerStatusReasonEnumApi)[keyof typeof ScannerStatusReasonEnumApi]
+
+export const ScannerStatusReasonEnumApi = {
+    Manual: 'manual',
+    FreeCreditsUsed: 'free_credits_used',
+    NoAiConsent: 'no_ai_consent',
+    CreatorLostAccess: 'creator_lost_access',
+    ExperimentDeleted: 'experiment_deleted',
+    CreditLimit: 'credit_limit',
+    ExperimentNotRunning: 'experiment_not_running',
+    FilterError: 'filter_error',
+    NoPrincipal: 'no_principal',
+    NeverMatched: 'never_matched',
+    NoMatchesSinceChange: 'no_matches_since_change',
+} as const
+
+/**
+ * * `manual` - Turned off by a person
+ * * `free_credits_used` - Free credits used
+ * * `no_ai_consent` - No AI consent
+ * * `creator_lost_access` - Creator lost access
+ * * `experiment_deleted` - Experiment deleted
+ */
+export type ScannerDisabledReasonEnumApi =
+    (typeof ScannerDisabledReasonEnumApi)[keyof typeof ScannerDisabledReasonEnumApi]
+
+export const ScannerDisabledReasonEnumApi = {
+    Manual: 'manual',
+    FreeCreditsUsed: 'free_credits_used',
+    NoAiConsent: 'no_ai_consent',
+    CreatorLostAccess: 'creator_lost_access',
+    ExperimentDeleted: 'experiment_deleted',
+} as const
 
 /**
  * A Replay Vision scanner: its type, targeting query, and AI configuration.
@@ -1283,6 +1650,14 @@ export interface ReplayScannerApi {
      * * `template` - Template
      * * `scratch` - From scratch */
     creation_method?: ScannerCreationMethodEnumApi | null
+    /**
+     * The app surface the creator started from, such as `replay_filters`. Reported to product analytics at creation so a scanner can be attributed to its entry point, and not stored on the scanner. Only the app's value is kept: any other caller is reported as its own source, such as `mcp`. Ignored on update.
+     * @nullable
+     * @pattern ^[a-z0-9_]{1,64}$
+     */
+    entry_point?: string | null
+    /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
+    take_over_as_creator?: boolean
     /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
     scanner_config: unknown
     /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
@@ -1295,12 +1670,6 @@ export interface ReplayScannerApi {
      * @maximum 1
      */
     sampling_rate?: number
-    /** Quality pre-filter applied before random sampling. focused = top sessions only, balanced = drops the lowest-quality, comprehensive = no filter (default).
-     *
-     * * `focused` - Focused
-     * * `balanced` - Balanced
-     * * `comprehensive` - Comprehensive */
-    sampling_mode?: SamplingModeEnumApi
     /**
      * Optional cap on this scanner's own credit spend per billing period. Null means no scanner-level cap. When reached, this scanner stops scanning until the period resets. It stays enabled and does not scan the sessions it skipped.
      * @minimum 1
@@ -1308,7 +1677,7 @@ export interface ReplayScannerApi {
      * @nullable
      */
     credit_limit?: number | null
-    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. */
+    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`. */
     free_only?: boolean
     /** LLM provider. v1 is Google-only.
      *
@@ -1326,6 +1695,13 @@ export interface ReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
+    scope?: ScannerExperimentScopeApi | null
+    /**
+     * What this scanner's scope watches, for a reader that cannot see the experiment.
+     * @nullable
+     */
+    readonly scope_summary: string | null
     /** Increments on every config-changing save. Observations snapshot this value. */
     readonly scanner_version: number
     /**
@@ -1358,6 +1734,15 @@ export interface ReplayScannerApi {
     /** How much the scheduled sweep is slowed to keep this scanner inside its daily ClickHouse read budget. 1 means it checks for new recordings on the normal schedule; N means it checks once every N schedule intervals. Expensive filters raise it. */
     readonly sweep_throttle_factor: number
     /**
+     * How often, in minutes, the scheduled sweep checks this scanner for new recordings. Null when the scanner is off or its sweep is paused because it cannot scan. Scanners that rarely find recordings, or read a lot of data, are checked less often. Scanners created or edited in the last day, or with an enabled alert, are checked as often as their read budget allows.
+     * @nullable
+     */
+    readonly sweep_interval_minutes: number | null
+    /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+    readonly status: ScannerStatusEnumApi
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    readonly status_reason: ScannerStatusReasonEnumApi | null
+    /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
      * @nullable
      */
@@ -1366,6 +1751,19 @@ export interface ReplayScannerApi {
     readonly dashboard_suggested: boolean
     /** Watermark for the scanner's last scheduled fire. Mirrors Temporal schedule state for recovery. */
     readonly last_swept_at: string
+    /**
+     * Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. Cleared when the filter changes or a sweep runs it.
+     * @nullable
+     */
+    readonly filter_error: string | null
+    /** Why the scanner is off, or null when it is on or was created off. `manual`: a person turned it off. `free_credits_used`: a `free_only` scanner stopped when the free credits ran out. `no_ai_consent`: the organization has not approved AI data processing. `creator_lost_access`: the creator can no longer view recordings, which the sweep reads as them, so turning the scanner on requires `take_over_as_creator`. `experiment_deleted`: its experiment was deleted.
+     *
+     * * `manual` - Turned off by a person
+     * * `free_credits_used` - Free credits used
+     * * `no_ai_consent` - No AI consent
+     * * `creator_lost_access` - Creator lost access
+     * * `experiment_deleted` - Experiment deleted */
+    readonly disabled_reason: ScannerDisabledReasonEnumApi | null
     readonly created_at: string
     /** User who created the scanner. */
     readonly created_by: UserBasicApi | null
@@ -1427,6 +1825,14 @@ export interface PatchedReplayScannerApi {
      * * `template` - Template
      * * `scratch` - From scratch */
     creation_method?: ScannerCreationMethodEnumApi | null
+    /**
+     * The app surface the creator started from, such as `replay_filters`. Reported to product analytics at creation so a scanner can be attributed to its entry point, and not stored on the scanner. Only the app's value is kept: any other caller is reported as its own source, such as `mcp`. Ignored on update.
+     * @nullable
+     * @pattern ^[a-z0-9_]{1,64}$
+     */
+    entry_point?: string | null
+    /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
+    take_over_as_creator?: boolean
     /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
     scanner_config?: unknown
     /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
@@ -1439,12 +1845,6 @@ export interface PatchedReplayScannerApi {
      * @maximum 1
      */
     sampling_rate?: number
-    /** Quality pre-filter applied before random sampling. focused = top sessions only, balanced = drops the lowest-quality, comprehensive = no filter (default).
-     *
-     * * `focused` - Focused
-     * * `balanced` - Balanced
-     * * `comprehensive` - Comprehensive */
-    sampling_mode?: SamplingModeEnumApi
     /**
      * Optional cap on this scanner's own credit spend per billing period. Null means no scanner-level cap. When reached, this scanner stops scanning until the period resets. It stays enabled and does not scan the sessions it skipped.
      * @minimum 1
@@ -1452,7 +1852,7 @@ export interface PatchedReplayScannerApi {
      * @nullable
      */
     credit_limit?: number | null
-    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. */
+    /** Run only while the organization has free credits left this billing period, so the scanner never adds spend. When they run out it turns off with `disabled_reason` `free_credits_used`. */
     free_only?: boolean
     /** LLM provider. v1 is Google-only.
      *
@@ -1470,6 +1870,13 @@ export interface PatchedReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
+    scope?: ScannerExperimentScopeApi | null
+    /**
+     * What this scanner's scope watches, for a reader that cannot see the experiment.
+     * @nullable
+     */
+    readonly scope_summary?: string | null
     /** Increments on every config-changing save. Observations snapshot this value. */
     readonly scanner_version?: number
     /**
@@ -1502,6 +1909,15 @@ export interface PatchedReplayScannerApi {
     /** How much the scheduled sweep is slowed to keep this scanner inside its daily ClickHouse read budget. 1 means it checks for new recordings on the normal schedule; N means it checks once every N schedule intervals. Expensive filters raise it. */
     readonly sweep_throttle_factor?: number
     /**
+     * How often, in minutes, the scheduled sweep checks this scanner for new recordings. Null when the scanner is off or its sweep is paused because it cannot scan. Scanners that rarely find recordings, or read a lot of data, are checked less often. Scanners created or edited in the last day, or with an enabled alert, are checked as often as their read budget allows.
+     * @nullable
+     */
+    readonly sweep_interval_minutes?: number | null
+    /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+    readonly status?: ScannerStatusEnumApi
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    readonly status_reason?: ScannerStatusReasonEnumApi | null
+    /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
      * @nullable
      */
@@ -1510,6 +1926,19 @@ export interface PatchedReplayScannerApi {
     readonly dashboard_suggested?: boolean
     /** Watermark for the scanner's last scheduled fire. Mirrors Temporal schedule state for recovery. */
     readonly last_swept_at?: string
+    /**
+     * Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. Cleared when the filter changes or a sweep runs it.
+     * @nullable
+     */
+    readonly filter_error?: string | null
+    /** Why the scanner is off, or null when it is on or was created off. `manual`: a person turned it off. `free_credits_used`: a `free_only` scanner stopped when the free credits ran out. `no_ai_consent`: the organization has not approved AI data processing. `creator_lost_access`: the creator can no longer view recordings, which the sweep reads as them, so turning the scanner on requires `take_over_as_creator`. `experiment_deleted`: its experiment was deleted.
+     *
+     * * `manual` - Turned off by a person
+     * * `free_credits_used` - Free credits used
+     * * `no_ai_consent` - No AI consent
+     * * `creator_lost_access` - Creator lost access
+     * * `experiment_deleted` - Experiment deleted */
+    readonly disabled_reason?: ScannerDisabledReasonEnumApi | null
     readonly created_at?: string
     /** User who created the scanner. */
     readonly created_by?: UserBasicApi | null
@@ -1801,6 +2230,85 @@ export interface BackfillEstimateResponseApi {
     window_end: string
 }
 
+export interface TagShareApi {
+    /** The tag, configured or freeform. */
+    tag: string
+    /** Answers with this label that carried the tag. */
+    observations: number
+}
+
+/**
+ * The per-format aggregate. `kind` says which shape the rest of the object has.
+ *
+ * Only the keys of that kind are emitted, so a monitor's mix never carries a null `mean` that a
+ * reader could mistake for a scorer with no scores.
+ */
+export interface BreakdownMixApi {
+    /** monitor, classifier or scorer. */
+    kind: string
+    /** Monitor: answers that said yes. */
+    yes?: number
+    /** Monitor: answers that said no. */
+    no?: number
+    /** Monitor: answers that committed to neither. */
+    inconclusive?: number
+    /** Monitor: answers whose verdict is none of the three, so the parts reconcile. */
+    other?: number
+    /** Classifier: answers with this label, the denominator of each tag's share. */
+    observations?: number
+    /** Classifier: most-used tags first. */
+    tags?: TagShareApi[]
+    /**
+     * Scorer: mean score.
+     * @nullable
+     */
+    mean?: number | null
+    /**
+     * Scorer: lowest score.
+     * @nullable
+     */
+    minimum?: number | null
+    /**
+     * Scorer: highest score.
+     * @nullable
+     */
+    maximum?: number | null
+}
+
+export interface BreakdownReadoutApi {
+    /** The label the scope gave, such as an experiment variant key. */
+    key: string
+    /** Succeeded observations with this label. */
+    observations: number
+    /** Distinct people whose sessions carried this label. */
+    distinct_people: number
+    /** The per-format aggregate; null when the format has none. */
+    mix: BreakdownMixApi | null
+}
+
+export interface BreakdownWindowApi {
+    /** Succeeded observations across every label. */
+    total_observations: number
+    /** @nullable */
+    first_observation_at: string | null
+    /** @nullable */
+    last_observation_at: string | null
+}
+
+export interface ScannerBreakdownReadoutApi {
+    /**
+     * The scope's kind, such as experiment.
+     * @nullable
+     */
+    kind: string | null
+    /** The scanner's answer format, which decides the shape of `mix`. */
+    output_kind: string
+    breakdowns: BreakdownReadoutApi[]
+    /** Succeeded observations the scope gave no label. */
+    unattributed_count: number
+    window: BreakdownWindowApi
+}
+
 export interface ObservationStatusCountsApi {
     /** Total observations in the filtered set. */
     total: number
@@ -1873,11 +2381,6 @@ export interface ObservationVersionMarkerApi {
      * @nullable
      */
     sampling_rate: number | null
-    /**
-     * The session-coverage pre-filter this version ran with.
-     * @nullable
-     */
-    sampling_mode: string | null
     /** Thumbs-up ratings on this version's observations. */
     up: number
     /** Thumbs-down ratings on this version's observations. */
@@ -2113,6 +2616,11 @@ export interface SignalScoutConfigOptionsApi {
      */
     model?: string | null
     /**
+     * ID of a project-shared custom sandbox image this scout's runs start from. Null uses the project's default scout image, or the standard image when no default is set. Only the scout's author or a project admin can change it. Setting an image requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access), since the image can supply agent instructions. An image that is missing or not ready at run time falls back to the standard image.
+     * @nullable
+     */
+    custom_image_id?: string | null
+    /**
      * Free-form labels for grouping the fleet, e.g. `["revenue", "on-call"]`. Normalized to lowercase kebab-case (`On Call` and `on_call` both become `on-call`), deduped, and stored sorted; at most 10 tags, each at most 50 characters once normalized. Pass the full desired set — a write replaces the existing tags rather than merging into them. Filter the config list with the `tags` query parameter.
      * @maxItems 10
      */
@@ -2134,10 +2642,28 @@ export interface SignalScoutConfigOptionsApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 14
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
+    /**
+     * Report actions this scout may start on inbox reports, from `make_it_green` and `resolve_conflicts`. Empty by default. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
+     * @maxItems 2
+     */
+    report_actions?: string[]
+    /**
+     * Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it.
+     * @minimum 0
+     * @maximum 20
+     */
+    max_report_actions_per_day?: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @minimum 0
+     * @maximum 32767
+     * @nullable
+     */
+    max_messages_per_day?: number | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -2184,6 +2710,27 @@ export interface SignalScoutConfigOptionsApi {
 }
 
 /**
+ * * `variant-analysis` - Variant analysis
+ * * `daily-digest` - Daily digest
+ * * `root-cause` - Root cause
+ * * `weekly-themes` - Weekly themes
+ * * `trend-watch` - Trend watch
+ * * `new-issues` - New issue watch
+ * * `scratch` - Start from scratch
+ */
+export type ScoutTemplateKeyEnumApi = (typeof ScoutTemplateKeyEnumApi)[keyof typeof ScoutTemplateKeyEnumApi]
+
+export const ScoutTemplateKeyEnumApi = {
+    VariantAnalysis: 'variant-analysis',
+    DailyDigest: 'daily-digest',
+    RootCause: 'root-cause',
+    WeeklyThemes: 'weekly-themes',
+    TrendWatch: 'trend-watch',
+    NewIssues: 'new-issues',
+    Scratch: 'scratch',
+} as const
+
+/**
  * A scout to stand up for this scanner. The scanner comes from the URL, never the body: it is
  * what the caller's access is checked against, and what the scout is recorded as belonging to.
  *
@@ -2212,6 +2759,16 @@ export interface ScannerScoutCreateApi {
     config?: SignalScoutConfigOptionsApi
     /** Make this the experiment scanner's variant analysis scout: its runs record a structured comparison of the variants, which the scanner's variants readout shows. Experiment scanners only. */
     variant_analysis?: boolean
+    /** The template the body came from. A body left exactly as the template rendered it keeps following later edits to that template; an edited body stays as written.
+     *
+     * * `variant-analysis` - Variant analysis
+     * * `daily-digest` - Daily digest
+     * * `root-cause` - Root cause
+     * * `weekly-themes` - Weekly themes
+     * * `trend-watch` - Trend watch
+     * * `new-issues` - New issue watch
+     * * `scratch` - Start from scratch */
+    template_key?: ScoutTemplateKeyEnumApi
 }
 
 /**
@@ -2230,6 +2787,13 @@ export type ScoutRoleEnumApi = (typeof ScoutRoleEnumApi)[keyof typeof ScoutRoleE
 export const ScoutRoleEnumApi = {
     Specialist: 'specialist',
     Operational: 'operational',
+} as const
+
+export type ScoutRunBillingEnumApi = (typeof ScoutRunBillingEnumApi)[keyof typeof ScoutRunBillingEnumApi]
+
+export const ScoutRunBillingEnumApi = {
+    Included: 'included',
+    Billed: 'billed',
 } as const
 
 /**
@@ -2284,6 +2848,7 @@ export const SignalScoutConfigStatusEnumApi = {
  * * `no_output` - No output
  * * `ignored` - Ignored
  * * `repeated_failures` - Repeated failures
+ * * `trial_scout_limit` - Free trial scout limit
  * * `retired` - Retired
  * * `background_removed` - Background removed
  */
@@ -2294,6 +2859,7 @@ export const SignalScoutConfigPauseReasonEnumApi = {
     NoOutput: 'no_output',
     Ignored: 'ignored',
     RepeatedFailures: 'repeated_failures',
+    TrialScoutLimit: 'trial_scout_limit',
     Retired: 'retired',
     BackgroundRemoved: 'background_removed',
 } as const
@@ -2309,6 +2875,69 @@ export const SignalScoutConfigManagedByEnumApi = {
     Team: 'team',
     Background: 'background',
 } as const
+
+/**
+ * * `slack_dm` - Slack direct message
+ * * `slack_channel` - Slack channel
+ */
+export type SignalScoutMessageDeliveryTargetTypeEnumApi =
+    (typeof SignalScoutMessageDeliveryTargetTypeEnumApi)[keyof typeof SignalScoutMessageDeliveryTargetTypeEnumApi]
+
+export const SignalScoutMessageDeliveryTargetTypeEnumApi = {
+    SlackDm: 'slack_dm',
+    SlackChannel: 'slack_channel',
+} as const
+
+export interface SignalScoutMessageTargetApi {
+    type: SignalScoutMessageDeliveryTargetTypeEnumApi
+    /**
+     * Slack member ID, for `slack_dm`.
+     * @maxLength 255
+     */
+    user?: string
+    /**
+     * Slack channel ID, for `slack_channel`. Never a shared channel.
+     * @maxLength 255
+     */
+    channel?: string
+}
+
+export interface SignalScoutMessageRouteApi {
+    /**
+     * Slug the scout names to send on this route.
+     * @maxLength 64
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    key: string
+    /**
+     * When the scout should send, shown in its run prompt.
+     * @maxLength 300
+     */
+    when: string
+    /**
+     * @minItems 1
+     * @maxItems 5
+     */
+    to: SignalScoutMessageTargetApi[]
+}
+
+/**
+ * Output destinations plus message routes. Only the config create and update paths take routes, so the
+ * scout and source-product create tools keep their schemas small.
+ */
+export interface SignalScoutRoutedOutputDestinationsApi {
+    /** Slack destination for each emitted scout finding or report. Null or omitted disables Slack delivery. */
+    slack?: SignalScoutSlackDestinationApi | null
+    /** The CDP destination another product provisioned for this scout's reports. Null or omitted means no webhook. Unlike Slack, Signals does not deliver this itself: the reference lives here so the owning product can manage the destination's lifecycle. */
+    webhook?: SignalScoutWebhookDestinationApi | null
+    /** Whether this scout's reports appear in the shared inbox. Defaults to true. Set false to keep the reports this scout authors out of the inbox and its Slack notifications, for example for a digest scout read in Slack. Reports this scout only edits are not affected. An update that omits this key keeps the stored value. */
+    inbox?: boolean
+    /**
+     * Routes the scout may message on, through `slack.integration_id`. Omit to keep, `[]` to clear.
+     * @maxItems 10
+     */
+    messages?: SignalScoutMessageRouteApi[]
+}
 
 export type ScoutPrecheckQuerySourceEnumApi =
     (typeof ScoutPrecheckQuerySourceEnumApi)[keyof typeof ScoutPrecheckQuerySourceEnumApi]
@@ -2360,6 +2989,8 @@ export interface SignalScoutConfigApi {
     readonly scout_origin: ScoutOriginEnumApi
     /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
     readonly scout_role: ScoutRoleEnumApi
+    /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+    readonly run_billing: ScoutRunBillingEnumApi
     /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
     readonly deprecation: ScoutDeprecationApi | null
     /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */
@@ -2378,6 +3009,7 @@ export interface SignalScoutConfigApi {
      * * `no_output` - No output
      * * `ignored` - Ignored
      * * `repeated_failures` - Repeated failures
+     * * `trial_scout_limit` - Free trial scout limit
      * * `retired` - Retired
      * * `background_removed` - Background removed */
     readonly pause_reason: SignalScoutConfigPauseReasonEnumApi | null
@@ -2400,7 +3032,7 @@ export interface SignalScoutConfigApi {
      */
     readonly run_cron_schedule: string | null
     /** Destinations that receive each finding or report this scout emits. Empty when none is configured. */
-    readonly output_destinations: SignalScoutOutputDestinationsApi
+    readonly output_destinations: SignalScoutRoutedOutputDestinationsApi
     /**
      * Optional JSON Schema (draft 2020-12) describing ONE structured record this scout produces via `scout-record-output` — e.g. a per-report quality judgment (`{"type": "object", "properties": {"verdict": {"enum": ["good", "bad", "unsure"]}, "reason": {"type": "string"}}, "required": ["verdict", "reason"]}`). The root must be `"type": "object"`. Setting a schema turns the structured-output channel on: the run prompt renders the schema and every submitted record is validated against it and recorded in the project as a `$scout_structured_output` event, queryable like any event. The channel also requires emit — a dry-run scout has nowhere to record to. Cardinality is the scout's call (one record per run, one per judged entity, ...). Null = channel off. Setting a schema requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access) since the scout reads it verbatim in its prompt; clearing it needs only the config write. Records validate against the schema in force when the run was dispatched.
      * @nullable
@@ -2417,6 +3049,11 @@ export interface SignalScoutConfigApi {
      */
     readonly model: string | null
     /**
+     * ID of a project-shared custom sandbox image this scout's runs start from. Null uses the project's default scout image, or the standard image when no default is set. Only the scout's author or a project admin can change it. Setting an image requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access), since the image can supply agent instructions. An image that is missing or not ready at run time falls back to the standard image.
+     * @nullable
+     */
+    readonly custom_image_id: string | null
+    /**
      * MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run.
      * @maxItems 100
      */
@@ -2428,10 +3065,32 @@ export interface SignalScoutConfigApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 14
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     readonly write_scopes: readonly string[]
+    /**
+     * Report actions this scout may start on inbox reports, from `make_it_green` and `resolve_conflicts`. Empty by default. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
+     * @maxItems 2
+     */
+    readonly report_actions: readonly string[]
+    /**
+     * Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it.
+     * @minimum 0
+     * @maximum 20
+     */
+    readonly max_report_actions_per_day: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @nullable
+     */
+    readonly max_messages_per_day: number | null
+    /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+    readonly message_cap: number
+    /** The project default message limit, which applies while `max_messages_per_day` is null. */
+    readonly message_cap_default: number
+    /** The highest `max_messages_per_day` this project allows. */
+    readonly message_cap_ceiling: number
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     readonly lifecycle_locked: boolean
     /**
@@ -2456,7 +3115,7 @@ export interface SignalScoutConfigApi {
      * @nullable
      */
     readonly effective_precheck_query: string | null
-    /** Where `effective_precheck_query` comes from: `config` (this scout's `precheck_query`), `skill_default` (the default its skill ships), or `off` (no pre-check runs). */
+    /** Where `effective_precheck_query` comes from: `config` (this scout's `precheck_query`), `skill_default` (the default its skill ships), or `off` (no pre-check runs). `skill_default` with a null `effective_precheck_query` means the scout runs a built-in check in code. */
     readonly precheck_query_source: ScoutPrecheckQuerySourceEnumApi
     /**
      * When a scheduled run last evaluated this scout's pre-check. A skipped run writes no run row, so this stays recent while `last_run_at` ages. Null if no pre-check has run.
@@ -2515,6 +3174,29 @@ export interface ScannerScoutCreateResponseApi {
     created: boolean
     /** The scout's config, including the source recorded for it. */
     config: SignalScoutConfigApi
+}
+
+export interface ScannerScoutTemplateApi {
+    /** The template's id.
+     *
+     * * `variant-analysis` - Variant analysis
+     * * `daily-digest` - Daily digest
+     * * `root-cause` - Root cause
+     * * `weekly-themes` - Weekly themes
+     * * `trend-watch` - Trend watch
+     * * `new-issues` - New issue watch
+     * * `scratch` - Start from scratch */
+    key: ScoutTemplateKeyEnumApi
+    /** The template's name, as the template picker shows it. */
+    title: string
+    /** What a scout made from this template does. */
+    description: string
+    /** The name the create form starts with. */
+    default_name: string
+    /** The default run schedule, as a cron expression in the project timezone. */
+    cron: string
+    /** The scout's instructions, rendered for this scanner. */
+    body: string
 }
 
 export interface VariantsExperimentApi {
@@ -2684,12 +3366,12 @@ export interface DraftScannerRequestApi {
      */
     goal: string
     /**
-     * Credits a month to spend (1 credit = $0.01). The draft picks the `model`, then solves `sampling_mode` and `sampling_rate` so the projected spend lands on this number, and sets `credit_limit` to it as a hard cap. Ask the person for it rather than guessing. Required unless `free_only` is true, and not allowed with it.
+     * Credits a month to spend (1 credit = $0.01). The draft picks the `model`, then solves `sampling_rate` so the projected spend lands on this number, and sets `credit_limit` to it as a hard cap. Ask the person for it rather than guessing. Required unless `free_only` is true, and not allowed with it.
      * @minimum 1
      * @maximum 100000000
      */
     monthly_credit_budget?: number
-    /** Draft a scanner that runs only on the organization's free monthly credits, so it never adds to the bill and pauses when they run out. The draft is sized to those free credits and comes back with `free_only` true and no `credit_limit`. Use instead of `monthly_credit_budget`. */
+    /** Draft a scanner that runs only on the organization's free monthly credits, so it never adds to the bill and stops when they run out. The draft is sized to those free credits and comes back with `free_only` true and no `credit_limit`. Use instead of `monthly_credit_budget`. */
     free_only?: boolean
     /**
      * A launched experiment the person picked for the scanner to watch. The draft is then an `experiment` scanner on it.
@@ -2697,6 +3379,8 @@ export interface DraftScannerRequestApi {
      * @maximum 2147483647
      */
     experiment_id?: number
+    /** A `RecordingsQuery` the person already chose, as the replay list holds it. The draft starts from it and never removes or widens it. When the goal asks for narrower recordings, the draft can AND its own page, event, action or cohort filters onto it. It keeps them only when the combined filter still matches recent recordings, returns them in `query_additions`, and sizes the sampling rate against the combined `query`. `experiment_exposure` becomes the scanner's experiment and variants, which the draft keeps as they are. `date_from`/`date_to` are dropped, because a scanner's schedule owns time. `comment_text`, `hide_viewed_recordings` and in-session exposure are refused, because a scanner cannot apply them. A query with no filters starts from every new recording. Omit to let the draft pick the sessions. */
+    query?: unknown
 }
 
 /**
@@ -2721,14 +3405,10 @@ export interface DraftScannerResponseApi {
     rationale: string
     /** `RecordingsQuery` narrowing which sessions get scanned; null when the draft targets every session. */
     query: unknown
-    /** The quality pre-filter the draft chose for the goal. Null when the costing estimate failed, in which case the wizard keeps its defaults.
-     *
-     * * `focused` - Focused
-     * * `balanced` - Balanced
-     * * `comprehensive` - Comprehensive */
-    sampling_mode: SamplingModeEnumApi | null
+    /** When the request passed a `query`: the filters the draft ANDed onto it, which `query` already includes. Show them to the person as added by AI. Null when nothing was added or no `query` was passed. */
+    query_additions: unknown
     /**
-     * The random sampling rate solved from `monthly_credit_budget`, 0..1. 1.0 when the budget covers every matching recording. Floored at the minimum rate, so a budget below that floor keeps the minimum. Null whenever `sampling_mode` is.
+     * The random sampling rate solved from `monthly_credit_budget`, 0..1. 1.0 when the budget covers every matching recording. Floored at the minimum rate, so a budget below that floor keeps the minimum. Null when the costing estimate failed, in which case the wizard keeps its defaults.
      * @nullable
      */
     sampling_rate: number | null
@@ -2746,7 +3426,7 @@ export interface DraftScannerResponseApi {
     /** Whether the draft runs only on the organization's free monthly credits. Pass it on to create. */
     free_only: boolean
     /**
-     * Recordings a month the drafted scanner is projected to watch under the solved dials. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_mode` is.
+     * Recordings a month the drafted scanner is projected to watch under the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_rate` is.
      * @nullable
      */
     estimated_monthly_observations: number | null
@@ -2779,12 +3459,6 @@ export interface EstimateRequestApi {
      * @maximum 1
      */
     sampling_rate?: number
-    /** Quality pre-filter applied to the matched-session count, mirroring the sweep's candidate query. Defaults to comprehensive (no filter).
-     *
-     * * `focused` - Focused
-     * * `balanced` - Balanced
-     * * `comprehensive` - Comprehensive */
-    sampling_mode?: SamplingModeEnumApi
     /**
      * The scanner being edited, excluded from `other_enabled_scanners_monthly_credits` so its stored estimate isn't double-counted in the forecast. Omit (or null) when estimating a brand-new scanner.
      * @nullable
@@ -2806,11 +3480,11 @@ export interface EstimateRequestApi {
  * Forward-looking volume and credit-cost estimate for a proposed scanner.
  */
 export interface EstimateResponseApi {
-    /** Distinct sessions matching the query within the scanned window (`window_days`), after the sampling_mode quality filter but before random sampling. */
+    /** Distinct sessions matching the query within the scanned window (`window_days`), before random sampling. */
     matched_sessions_in_window: number
     /** Days of recordings the estimate scanned before scaling to 30. Up to a week (shorter when the query's operand rules out sampling); smaller when the team has fewer days of recordings. */
     window_days: number
-    /** Projected monthly observations: quality-filtered matched sessions scaled from `window_days` to 30 days, times sampling_rate. */
+    /** Projected monthly observations: matched sessions scaled from `window_days` to 30 days, times sampling_rate. */
     estimated_observations_per_month: number
     /** Credits one observation costs at the proposed `model` (1 credit = $0.01). */
     credits_per_observation: number
@@ -2824,6 +3498,97 @@ export interface EstimateResponseApi {
     free_only_monthly_credits_left: number
     /** Sampling rate applied to the projection. Echoed from the request. */
     sampling_rate: number
+}
+
+/**
+ * * `embedding_pick` - Embedding Pick
+ * * `unviewed_recent` - Unviewed Recent
+ * * `recent` - Recent
+ */
+export type HighlightFeedReasonEnumApi = (typeof HighlightFeedReasonEnumApi)[keyof typeof HighlightFeedReasonEnumApi]
+
+export const HighlightFeedReasonEnumApi = {
+    EmbeddingPick: 'embedding_pick',
+    UnviewedRecent: 'unviewed_recent',
+    Recent: 'recent',
+} as const
+
+/**
+ * * `failure` - Failure
+ * * `struggle` - Struggle
+ * * `revenue` - Revenue
+ */
+export type HighlightFeedCategoryEnumApi =
+    (typeof HighlightFeedCategoryEnumApi)[keyof typeof HighlightFeedCategoryEnumApi]
+
+export const HighlightFeedCategoryEnumApi = {
+    Failure: 'failure',
+    Struggle: 'struggle',
+    Revenue: 'revenue',
+} as const
+
+/**
+ * Machine-readable reason an observation made the feed; the frontend renders the copy.
+ */
+export interface HighlightFeedReasonApi {
+    /** Why the observation is in the feed: `embedding_pick` (the session reads like a failure, struggle, or revenue moment and ranks in its scanner's top fifth), `unviewed_recent` (new to you), `recent` (nothing special, newest available).
+     *
+     * * `embedding_pick` - Embedding Pick
+     * * `unviewed_recent` - Unviewed Recent
+     * * `recent` - Recent */
+    kind: HighlightFeedReasonEnumApi
+    /** What the session reads like, for `embedding_pick`.
+     *
+     * * `failure` - Failure
+     * * `struggle` - Struggle
+     * * `revenue` - Revenue */
+    watch_category?: HighlightFeedCategoryEnumApi
+    /**
+     * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
+     * @nullable
+     */
+    similar_count?: number | null
+    /**
+     * Distinct people across the session's feed group in the window, for `embedding_pick`. A finding that reached more people ranks higher.
+     * @nullable
+     */
+    affected_people?: number | null
+}
+
+/**
+ * One feed entry: the observation plus why it ranked.
+ */
+export interface HighlightFeedItemApi {
+    /** The observation, in the standard shape. */
+    observation: ReplayObservationApi
+    /** Why this observation made the feed. */
+    reason: HighlightFeedReasonApi
+}
+
+/**
+ * Response of GET /vision/scanners/highlight_feed/.
+ */
+export interface HighlightFeedResponseApi {
+    /** Succeeded observations in the window worth watching, most interesting first, each carrying the reason it ranked. Every observation that carries a finding is returned; observations that carry none (`unviewed_recent`, `recent`) are returned only to pad a near-empty feed to three items, so a quiet window answers with a handful of rows rather than a full page of newest clips. */
+    results: HighlightFeedItemApi[]
+    /** Whether a later page holds more ranked items. Request it with `offset` set past this page. */
+    has_more: boolean
+    /** The time this feed ranks as of. Send it back with later pages. */
+    as_of: string
+}
+
+/**
+ * Body of POST /vision/scanners/highlight_feed_impressions/.
+ */
+export interface HighlightFeedImpressionsApi {
+    /** The client's id for the feed load that showed these cards. One load counts each card once. */
+    feed_load_id: string
+    /**
+     * Observations the calling user saw in the Highlights feed, at most 100. Ids the user cannot read are ignored.
+     * @minItems 1
+     * @maxItems 100
+     */
+    observation_ids: string[]
 }
 
 /**
@@ -2911,254 +3676,6 @@ export interface ScannerStatsResponseApi {
     by_type: ScannerStatsByTypeApi
 }
 
-/**
- * * `signal_emitted` - Signal Emitted
- * * `unusual_verdict` - Unusual Verdict
- * * `notable` - Notable
- * * `verdict_yes` - Verdict Yes
- * * `outlier_score` - Outlier Score
- * * `rare_tag` - Rare Tag
- * * `novel_summary` - Novel Summary
- * * `friction` - Friction
- * * `jev_watchable` - Jev Watchable
- * * `embedding_pick` - Embedding Pick
- * * `unviewed_recent` - Unviewed Recent
- * * `recent` - Recent
- */
-export type WatchFeedReasonEnumApi = (typeof WatchFeedReasonEnumApi)[keyof typeof WatchFeedReasonEnumApi]
-
-export const WatchFeedReasonEnumApi = {
-    SignalEmitted: 'signal_emitted',
-    UnusualVerdict: 'unusual_verdict',
-    Notable: 'notable',
-    VerdictYes: 'verdict_yes',
-    OutlierScore: 'outlier_score',
-    RareTag: 'rare_tag',
-    NovelSummary: 'novel_summary',
-    Friction: 'friction',
-    JevWatchable: 'jev_watchable',
-    EmbeddingPick: 'embedding_pick',
-    UnviewedRecent: 'unviewed_recent',
-    Recent: 'recent',
-} as const
-
-/**
- * One signal an observation raised, named rather than counted.
- */
-export interface WatchFeedSignalApi {
-    /** Issue type: `bug`, `crash`, `design_flaw`, or `ux_friction`. */
-    problem_type: string
-    /** The finding in a few words, written by the scan. The full description lives on the signal itself. */
-    headline: string
-}
-
-/**
- * * `visible_error` - Error on screen
- * * `silent_failure` - Action silently failed
- * * `unresponsive` - Clicks went nowhere
- * * `slow_or_stuck` - Slow or stuck
- * * `blocked` - Blocked
- * * `cant_find` - Couldn't find it
- * * `confused` - Confused
- * * `workaround` - Took a workaround
- * * `abandoned` - Gave up
- * * `churn_signal` - Churn signal
- * * `success` - Worked well
- */
-export type JevWatchReasonEnumApi = (typeof JevWatchReasonEnumApi)[keyof typeof JevWatchReasonEnumApi]
-
-export const JevWatchReasonEnumApi = {
-    VisibleError: 'visible_error',
-    SilentFailure: 'silent_failure',
-    Unresponsive: 'unresponsive',
-    SlowOrStuck: 'slow_or_stuck',
-    Blocked: 'blocked',
-    CantFind: 'cant_find',
-    Confused: 'confused',
-    Workaround: 'workaround',
-    Abandoned: 'abandoned',
-    ChurnSignal: 'churn_signal',
-    Success: 'success',
-} as const
-
-/**
- * * `failure` - Failure
- * * `struggle` - Struggle
- * * `revenue` - Revenue
- */
-export type WatchFeedCategoryEnumApi = (typeof WatchFeedCategoryEnumApi)[keyof typeof WatchFeedCategoryEnumApi]
-
-export const WatchFeedCategoryEnumApi = {
-    Failure: 'failure',
-    Struggle: 'struggle',
-    Revenue: 'revenue',
-} as const
-
-/**
- * Machine-readable reason an observation made the feed; the frontend renders the copy.
- */
-export interface WatchFeedReasonApi {
-    /** Highest-priority rule the observation satisfied: `signal_emitted` (it pushed a signal), `unusual_verdict` (a monitor answer that is the minority for that scanner this window), `verdict_yes` (a monitor hit, when the window is too thin to know which answer is unusual), `outlier_score` (far from the scanner's window average), `rare_tag` (a tag uncommon for the scanner this window), `novel_summary` (a summary that reads unlike the scanner's other sessions this window), `notable` (the scan itself judged the session worth watching), `friction` (the scan describes errors, retries, or dead ends), `jev_watchable` (the decision model judged the session worth watching; teams on the Jev ranker experiment only), `embedding_pick` (the session reads like a failure, struggle, or revenue moment and ranks in its scanner's top fifth; teams on the embedding ranker only), `unviewed_recent` (new to you), `recent` (nothing special, newest available).
-     *
-     * * `signal_emitted` - Signal Emitted
-     * * `unusual_verdict` - Unusual Verdict
-     * * `notable` - Notable
-     * * `verdict_yes` - Verdict Yes
-     * * `outlier_score` - Outlier Score
-     * * `rare_tag` - Rare Tag
-     * * `novel_summary` - Novel Summary
-     * * `friction` - Friction
-     * * `jev_watchable` - Jev Watchable
-     * * `embedding_pick` - Embedding Pick
-     * * `unviewed_recent` - Unviewed Recent
-     * * `recent` - Recent */
-    kind: WatchFeedReasonEnumApi
-    /**
-     * Signals this observation emitted, for `signal_emitted`.
-     * @nullable
-     */
-    signals_count?: number | null
-    /** Issue type of each emitted signal (`bug`, `crash`, `design_flaw`, `ux_friction`), one entry per signal in the order raised, for `signal_emitted`. Absent on signals scanned before this shipped. */
-    problem_types?: string[]
-    /** Each emitted signal in the order raised, for `signal_emitted`. Carries what the card needs to name the findings instead of counting them. Absent on sessions scanned before this shipped, which carry `problem_types` alone. */
-    signals?: WatchFeedSignalApi[]
-    /**
-     * The monitor's answer, for `unusual_verdict`.
-     * @nullable
-     */
-    verdict?: string | null
-    /**
-     * Share (0-1) of the scanner's window observations with this answer, for `unusual_verdict`.
-     * @nullable
-     */
-    verdict_share?: number | null
-    /**
-     * The scan's own 0-1 judgment of how much a team would benefit from watching, for `notable`.
-     * @nullable
-     */
-    notability?: number | null
-    /**
-     * The decision model's 0-1 judgment that the session is worth watching, for `jev_watchable`.
-     * @nullable
-     */
-    jev_probability?: number | null
-    /**
-     * The scan's own sentence naming why the session is worth watching. Present on the `notable` and `jev_watchable` reason kinds when the scan itself found the session notable, and preferred over copy derived from the reason kind. Absent on observations scanned before notability shipped.
-     * @nullable
-     */
-    notability_reason?: string | null
-    /** Why the decision model rated the session worth watching, picked from a fixed list, for `jev_watchable`. Absent when no reason on the list fits, or on sessions judged before reasons shipped.
-     *
-     * * `visible_error` - Error on screen
-     * * `silent_failure` - Action silently failed
-     * * `unresponsive` - Clicks went nowhere
-     * * `slow_or_stuck` - Slow or stuck
-     * * `blocked` - Blocked
-     * * `cant_find` - Couldn't find it
-     * * `confused` - Confused
-     * * `workaround` - Took a workaround
-     * * `abandoned` - Gave up
-     * * `churn_signal` - Churn signal
-     * * `success` - Worked well */
-    watch_reason?: JevWatchReasonEnumApi
-    /**
-     * The observation's score, for `outlier_score`.
-     * @nullable
-     */
-    score?: number | null
-    /**
-     * The scanner's mean score in the window, for `outlier_score`.
-     * @nullable
-     */
-    window_mean?: number | null
-    /**
-     * The rare tag that ranked the observation, for `rare_tag`.
-     * @nullable
-     */
-    tag?: string | null
-    /**
-     * Share (0-1) of the scanner's window observations carrying `tag`, for `rare_tag`.
-     * @nullable
-     */
-    tag_share?: number | null
-    /** What the session reads like, for `embedding_pick`.
-     *
-     * * `failure` - Failure
-     * * `struggle` - Struggle
-     * * `revenue` - Revenue */
-    watch_category?: WatchFeedCategoryEnumApi
-    /**
-     * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
-     * @nullable
-     */
-    similar_count?: number | null
-    /**
-     * Distinct people across the session's duplicate group in the window, for `embedding_pick`. A finding that reached more people ranks higher.
-     * @nullable
-     */
-    affected_people?: number | null
-}
-
-/**
- * One feed entry: the observation plus why it ranked.
- */
-export interface WatchFeedItemApi {
-    /** The observation, in the standard shape. */
-    observation: ReplayObservationApi
-    /** Why this observation made the feed. */
-    reason: WatchFeedReasonApi
-}
-
-/**
- * * `weighted-score` - Weighted Score
- * * `jev` - Jev
- * * `embedding` - Embedding
- */
-export type WatchFeedRankerEnumApi = (typeof WatchFeedRankerEnumApi)[keyof typeof WatchFeedRankerEnumApi]
-
-export const WatchFeedRankerEnumApi = {
-    WeightedScore: 'weighted-score',
-    Jev: 'jev',
-    Embedding: 'embedding',
-} as const
-
-/**
- * Response of GET /vision/scanners/watch_feed/.
- */
-export interface WatchFeedResponseApi {
-    /** Succeeded observations in the window worth watching, most interesting first, each carrying the reason it ranked. Every observation that carries a finding is returned; observations that carry none (`unviewed_recent`, `recent`) are returned only to pad a near-empty feed to three items, so a quiet window answers with a handful of rows rather than a full page of newest clips. */
-    results: WatchFeedItemApi[]
-    /** Whether a later page holds more ranked items. Request it with `offset` set past this page. */
-    has_more: boolean
-    /** The time this feed ranks as of. Send it back with later pages. */
-    as_of: string
-    /** Which ranker ordered this feed: `jev` ranks on the decision model's cached judgments, `embedding` on the rank the watch rank consumer wrote from the observation's embedding, `weighted-score` on the deterministic blend. The arm is decided server-side per team, so clients read it from here rather than evaluating the flag themselves.
-     *
-     * * `weighted-score` - Weighted Score
-     * * `jev` - Jev
-     * * `embedding` - Embedding */
-    ranker: WatchFeedRankerEnumApi
-    /**
-     * The team's variant of the `vision-watch-feed-ranker` experiment flag (`control`, `jev-shadow`, `jev`, `embedding`), or null when the team takes no part. Unlike `ranker`, it tells the shadow arm from control. Clients report it on the feed-viewed event as `$feature/vision-watch-feed-ranker`, which is the exposure the experiment counts.
-     * @nullable
-     */
-    ranker_variant: string | null
-}
-
-/**
- * Body of POST /vision/scanners/watch_feed_impressions/.
- */
-export interface WatchFeedImpressionsApi {
-    /** The client's id for the feed load that showed these cards. One load counts each card once. */
-    feed_load_id: string
-    /**
-     * Observations the calling user saw in What to watch, at most 100. Ids the user cannot read are ignored.
-     * @minItems 1
-     * @maxItems 100
-     */
-    observation_ids: string[]
-}
-
 export type VisionAlertsListParams = {
     /**
      * Number of results to return per page.
@@ -3201,6 +3718,96 @@ export const VisionAlertsEventsListKind = {
     Unsnooze: 'unsnooze',
 } as const
 
+export type VisionGroupsListParams = {
+    /**
+     * Split each group's window counts by experiment variant in `variants`. Use it on experiment scanners.
+     */
+    by_variant?: boolean
+    /**
+     * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Also count routine observations, so groups describe ordinary behavior and not only issues. Use it for experiment scanners, where the question is how each variant's users behave.
+     */
+    include_routine?: boolean
+    /**
+     * Page size.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * Rows to skip, for the next page.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * `people` (distinct people affected), `observations` (member count), `growth` (members gained over the same-length window before `date_from`), or `recent` (newest member first).
+     *
+     * * `people` - People
+     * * `observations` - Observations
+     * * `growth` - Growth
+     * * `recent` - Recent
+     * @minLength 1
+     */
+    order?: VisionGroupsListOrder
+    /**
+     * Only this scanner's clusters. Defaults to every scanner you can read.
+     */
+    scanner_id?: string
+    /**
+     * Experiment scanners only: count only members attributed to these variant keys (comma-separated). `__unattributed__` matches members with no attributed variant.
+     * @minLength 1
+     */
+    variant?: string
+}
+
+export type VisionGroupsListOrder = (typeof VisionGroupsListOrder)[keyof typeof VisionGroupsListOrder]
+
+export const VisionGroupsListOrder = {
+    People: 'people',
+    Observations: 'observations',
+    Growth: 'growth',
+    Recent: 'recent',
+} as const
+
+export type VisionGroupsRetrieveParams = {
+    /**
+     * Split each group's window counts by experiment variant in `variants`. Use it on experiment scanners.
+     */
+    by_variant?: boolean
+    /**
+     * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Also count routine observations, so groups describe ordinary behavior and not only issues. Use it for experiment scanners, where the question is how each variant's users behave.
+     */
+    include_routine?: boolean
+    /**
+     * Only this scanner's clusters. Defaults to every scanner you can read.
+     */
+    scanner_id?: string
+    /**
+     * Experiment scanners only: count only members attributed to these variant keys (comma-separated). `__unattributed__` matches members with no attributed variant.
+     * @minLength 1
+     */
+    variant?: string
+}
+
 export type VisionObservationsListParams = {
     /**
      * Number of results to return per page.
@@ -3234,9 +3841,17 @@ export type VisionObservationsRetrieveParams = {
      */
     date_to?: string
     /**
+     * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
+     */
+    group?: string
+    /**
+     * With `group`, also list the group's routine observations, as the groups list does with the same flag.
+     */
+    include_routine?: boolean
+    /**
      * When true, return only observations that have a shared label (thumbs up or down); when false, only unlabeled observations.
      */
-    labeled?: string
+    labeled?: boolean
     /**
      * Filter scorer observations to those scoring at or below this value. Rows with no numeric score (other scanner types, failed or in-flight runs) are excluded.
      */
@@ -3266,6 +3881,10 @@ export type VisionObservationsRetrieveParams = {
      */
     tags?: string
     /**
+     * Only issue observations in this search theme, an `id` from the themes list. Pair it with the same `date_from` and `date_to` to list the observations the theme counted.
+     */
+    theme?: string
+    /**
      * Filter by trigger source (schedule, on_demand, retry, or backfill). Accepts a comma-separated list.
      */
     triggered_by?: string
@@ -3278,7 +3897,11 @@ export type VisionObservationsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     */
+    watch_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
      */
     watch_group?: string
 }
@@ -3361,6 +3984,15 @@ export type VisionObservationsSearchSuggestionsRetrieveParams = {
     scanner_id?: string
 }
 
+export type VisionRequestsListParams = {
+    /**
+     * Only requests made with this `reference`. Returns the newest 20 of the last 30 days at most.
+     * @minLength 1
+     * @maxLength 200
+     */
+    reference: string
+}
+
 export type VisionScannersListParams = {
     /**
      * Filter to scanners created by the given user IDs (comma-separated).
@@ -3375,7 +4007,7 @@ export type VisionScannersListParams = {
      */
     enabled?: string
     /**
-     * Filter to scanners whose targeting watches the given experiment.
+     * Filter to scanners whose scope watches the given experiment.
      */
     experiment_id?: string
     /**
@@ -3395,6 +4027,12 @@ export type VisionScannersListParams = {
      */
     scanner_type?: string
     /**
+     * Filter to scanners whose scope is of this kind.
+     *
+     * * `experiment` - Experiment
+     */
+    scope_kind?: VisionScannersListScopeKind
+    /**
      * Case-insensitive substring match across name, description, and the prompt in scanner_config.
      */
     search?: string
@@ -3403,6 +4041,12 @@ export type VisionScannersListParams = {
      */
     tags?: string
 }
+
+export type VisionScannersListScopeKind = (typeof VisionScannersListScopeKind)[keyof typeof VisionScannersListScopeKind]
+
+export const VisionScannersListScopeKind = {
+    Experiment: 'experiment',
+} as const
 
 export type VisionScannersImpactRetrieveParams = {
     /**
@@ -3473,6 +4117,14 @@ export type VisionScannersObservationsListParams = {
      */
     date_to?: string
     /**
+     * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
+     */
+    group?: string
+    /**
+     * With `group`, also list the group's routine observations, as the groups list does with the same flag.
+     */
+    include_routine?: boolean
+    /**
      * When true, return only observations that have a shared label (thumbs up or down); when false, only unlabeled observations.
      */
     labeled?: boolean
@@ -3513,6 +4165,10 @@ export type VisionScannersObservationsListParams = {
      */
     tags?: string
     /**
+     * Only issue observations in this search theme, an `id` from the themes list. Pair it with the same `date_from` and `date_to` to list the observations the theme counted.
+     */
+    theme?: string
+    /**
      * Filter by trigger source (schedule, on_demand, retry, or backfill). Accepts a comma-separated list.
      */
     triggered_by?: string
@@ -3525,7 +4181,11 @@ export type VisionScannersObservationsListParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     */
+    watch_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
      */
     watch_group?: string
 }
@@ -3544,9 +4204,17 @@ export type VisionScannersObservationsRetrieveParams = {
      */
     date_to?: string
     /**
+     * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
+     */
+    group?: string
+    /**
+     * With `group`, also list the group's routine observations, as the groups list does with the same flag.
+     */
+    include_routine?: boolean
+    /**
      * When true, return only observations that have a shared label (thumbs up or down); when false, only unlabeled observations.
      */
-    labeled?: string
+    labeled?: boolean
     /**
      * Filter scorer observations to those scoring at or below this value. Rows with no numeric score (other scanner types, failed or in-flight runs) are excluded.
      */
@@ -3576,6 +4244,10 @@ export type VisionScannersObservationsRetrieveParams = {
      */
     tags?: string
     /**
+     * Only issue observations in this search theme, an `id` from the themes list. Pair it with the same `date_from` and `date_to` to list the observations the theme counted.
+     */
+    theme?: string
+    /**
      * Filter by trigger source (schedule, on_demand, retry, or backfill). Accepts a comma-separated list.
      */
     triggered_by?: string
@@ -3588,7 +4260,11 @@ export type VisionScannersObservationsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     */
+    watch_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
      */
     watch_group?: string
 }
@@ -3606,6 +4282,14 @@ export type VisionScannersObservationsSignalReportsListParams = {
      * Only observations created at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone.
      */
     date_to?: string
+    /**
+     * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
+     */
+    group?: string
+    /**
+     * With `group`, also list the group's routine observations, as the groups list does with the same flag.
+     */
+    include_routine?: boolean
     /**
      * When true, return only observations that have a shared label (thumbs up or down); when false, only unlabeled observations.
      */
@@ -3639,6 +4323,10 @@ export type VisionScannersObservationsSignalReportsListParams = {
      */
     tags?: string
     /**
+     * Only issue observations in this search theme, an `id` from the themes list. Pair it with the same `date_from` and `date_to` to list the observations the theme counted.
+     */
+    theme?: string
+    /**
      * Filter by trigger source (schedule, on_demand, retry, or backfill). Accepts a comma-separated list.
      */
     triggered_by?: string
@@ -3651,7 +4339,11 @@ export type VisionScannersObservationsSignalReportsListParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     */
+    watch_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
      */
     watch_group?: string
 }
@@ -3694,9 +4386,17 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      */
     date_to?: string
     /**
+     * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
+     */
+    group?: string
+    /**
+     * With `group`, also list the group's routine observations, as the groups list does with the same flag.
+     */
+    include_routine?: boolean
+    /**
      * When true, return only observations that have a shared label (thumbs up or down); when false, only unlabeled observations.
      */
-    labeled?: string
+    labeled?: boolean
     /**
      * Filter scorer observations to those scoring at or below this value. Rows with no numeric score (other scanner types, failed or in-flight runs) are excluded.
      */
@@ -3726,6 +4426,10 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      */
     tags?: string
     /**
+     * Only issue observations in this search theme, an `id` from the themes list. Pair it with the same `date_from` and `date_to` to list the observations the theme counted.
+     */
+    theme?: string
+    /**
      * Filter by trigger source (schedule, on_demand, retry, or backfill). Accepts a comma-separated list.
      */
     triggered_by?: string
@@ -3738,16 +4442,25 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      */
     verdict?: string
     /**
-     * Only observations the watch feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     */
+    watch_category?: string
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
      */
     watch_group?: string
 }
 
-export type VisionScannersWatchFeedRetrieveParams = {
+export type VisionScannersHighlightFeedRetrieveParams = {
     /**
      * The time the first page loaded. Later pages rank as of that time: observations, views, dismissals and impressions after it are ignored, so pages do not shift under a reader who scrolls.
      */
     as_of?: string
+    /**
+     * Comma-separated kinds of moment to include: `failure` (errors, failed requests, dead ends), `struggle` (repeated attempts, rage clicks, abandoned forms), `revenue` (failed payments, cancellations, usage limits). Defaults to all three. A pick keeps its rank within its scanner, so leaving a kind out drops its sessions without promoting weaker ones.
+     * @minLength 1
+     */
+    categories?: string
     /**
      * Comma-separated user IDs. Restrict the feed to observations from scanners those users created.
      * @minLength 1
@@ -3790,12 +4503,7 @@ export type VisionScannersWatchFeedRetrieveParams = {
      * * `experiment` - Experiment
      * @minLength 1
      */
-    scanner_type?: VisionScannersWatchFeedRetrieveScannerType
-    /**
-     * Case-insensitive text to match against the scan's own words (title, summary, reasoning, and the notability sentence) and the scanner's name. Applied before ranking, so it searches the whole window rather than the items that would have surfaced without it.
-     * @minLength 1
-     */
-    search?: string
+    scanner_type?: VisionScannersHighlightFeedRetrieveScannerType
     /**
      * Comma-separated scanner tags to restrict the feed to. A team with many scanners uses these to follow one area without naming every scanner in it.
      * @minLength 1
@@ -3803,13 +4511,77 @@ export type VisionScannersWatchFeedRetrieveParams = {
     tags?: string
 }
 
-export type VisionScannersWatchFeedRetrieveScannerType =
-    (typeof VisionScannersWatchFeedRetrieveScannerType)[keyof typeof VisionScannersWatchFeedRetrieveScannerType]
+export type VisionScannersHighlightFeedRetrieveScannerType =
+    (typeof VisionScannersHighlightFeedRetrieveScannerType)[keyof typeof VisionScannersHighlightFeedRetrieveScannerType]
 
-export const VisionScannersWatchFeedRetrieveScannerType = {
+export const VisionScannersHighlightFeedRetrieveScannerType = {
     Monitor: 'monitor',
     Classifier: 'classifier',
     Scorer: 'scorer',
     Summarizer: 'summarizer',
     Experiment: 'experiment',
 } as const
+
+export type VisionThemesListParams = {
+    /**
+     * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Page size.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * Rows to skip, for the next page.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * `people` (distinct people affected), `observations` (member count), `growth` (members gained over the same-length window before `date_from`), or `recent` (newest member first).
+     *
+     * * `people` - People
+     * * `observations` - Observations
+     * * `growth` - Growth
+     * * `recent` - Recent
+     * @minLength 1
+     */
+    order?: VisionThemesListOrder
+    /**
+     * Only this scanner's clusters. Defaults to every scanner you can read.
+     */
+    scanner_id?: string
+}
+
+export type VisionThemesListOrder = (typeof VisionThemesListOrder)[keyof typeof VisionThemesListOrder]
+
+export const VisionThemesListOrder = {
+    People: 'people',
+    Observations: 'observations',
+    Growth: 'growth',
+    Recent: 'recent',
+} as const
+
+export type VisionThemesRetrieveParams = {
+    /**
+     * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Only this scanner's clusters. Defaults to every scanner you can read.
+     */
+    scanner_id?: string
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 import random
 import signal
@@ -178,6 +179,7 @@ def _is_dead_group_connection_error(error: BaseException, conn: psycopg.AsyncCon
         isinstance(error, psycopg.InterfaceError)
         or _is_connection_dropped_error(error)
         or _is_admin_shutdown_error(error)
+        or _is_read_only_transaction_error(error)
     )
 
 
@@ -246,6 +248,34 @@ def _is_executor_shutdown_error(error: BaseException) -> bool:
     return isinstance(error, RuntimeError) and _EXECUTOR_SHUTDOWN_ERROR_MARKER in str(error).lower()
 
 
+# libpq's bare English "Connection refused": the TCP connect to the queue DB was refused outright
+# because nothing is listening yet — a pod restarting during a deploy or failover, or a managed
+# Postgres instance mid-failover before the new primary's listener comes up. The connect fails
+# before any protocol handshake, so nothing was sent and nothing to roll back. Self-healing, like
+# the other startup/failover shapes above: the listener comes back within seconds, so this
+# shouldn't crash the consumer or page anyone. Distinct from the source-side postgres connector's
+# treatment of the same bare wording (sources/postgres/postgres.py): that host/port is customer
+# supplied, so a refusal there is a permanent misconfiguration rather than our own infra blipping.
+_CONNECTION_REFUSED_ERROR_MARKER = "connection refused"
+
+
+def _is_connection_refused_error(error: BaseException) -> bool:
+    if not isinstance(error, psycopg.OperationalError):
+        return False
+    return _CONNECTION_REFUSED_ERROR_MARKER in str(error).lower()
+
+
+# SQLSTATE 25006: a managed-Postgres failover promotes a standby and demotes the old
+# primary to read-only before DNS or the pooler cut the client over to the new primary, so
+# the socket stays open and accepts reads while every write is rejected. Unlike the
+# connection-drop shapes above, the session itself is fine — redialing is still the fix,
+# because the fresh connection resolves to the new primary once the cutover lands. Mirrors
+# the app-DB handling of the same failover shape in
+# products/warehouse_sources/backend/temporal/data_imports/workflow_activities/repartition_table.py.
+def _is_read_only_transaction_error(error: BaseException) -> bool:
+    return isinstance(error, psycopg.errors.ReadOnlySqlTransaction)
+
+
 def _is_transient_queue_db_error(error: BaseException) -> bool:
     """Whether `error` is the queue DB being briefly unavailable rather than a bug.
 
@@ -260,6 +290,8 @@ def _is_transient_queue_db_error(error: BaseException) -> bool:
         or _is_connection_dropped_error(error)
         or _is_pooler_query_wait_timeout_error(error)
         or _is_pooler_login_retry_cached_error(error)
+        or _is_connection_refused_error(error)
+        or _is_read_only_transaction_error(error)
     )
 
 
@@ -580,6 +612,7 @@ class BatchConsumer:
         # batch_id -> the attempt this consumer wrote as 'executing', for the shutdown marker.
         self._executing: dict[str, ExecutingAttempt] = {}
         self._last_stuck_log_monotonic = 0.0
+        self._stack_dumped_batch_id: str | None = None
         # Consecutive failed polls, for the poll-failure liveness trip.
         self._consecutive_poll_failures = 0
         self._last_poll_failure_log_monotonic = 0.0
@@ -749,6 +782,10 @@ class BatchConsumer:
                 conn = await self._ensure_queue_conn(conn_attr)
                 return await operation(conn)
             except Exception as error:
+                if _is_read_only_transaction_error(error):
+                    # Drop the session also when this is the last attempt, because the next
+                    # cycle would otherwise reuse a connection that is still on the read-only node.
+                    await self._drop_conn(conn_attr)
                 if (
                     attempt == QUEUE_RETRY_MAX_ATTEMPTS
                     or not _is_retryable_queue_db_error(error)
@@ -901,6 +938,19 @@ class BatchConsumer:
                         logger.warning(self._event("poll_failed_queue_db_connect_timeout"), error=str(e))
                     elif _is_admin_shutdown_error(e):
                         logger.warning(self._event("poll_failed_queue_db_admin_shutdown"), error=str(e))
+                    else:
+                        self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
+                    self._note_poll_failure("db_unreachable", duration=time.monotonic() - poll_start)
+                    await self._wait_or_shutdown(self._poll_retry_delay())
+                    continue
+                except Exception as e:
+                    # Mirrors the trailing fallback in _recovery_loop and the startup sweep: not
+                    # every queue-DB failure (e.g. ReadOnlySqlTransaction from a failover) is an
+                    # OperationalError, so a bare except on that class alone would let it escape
+                    # this loop uncaught and crash the whole consumer instead of waiting out the
+                    # blip like every other transient shape here does.
+                    if _is_schema_lag_error(e):
+                        logger.warning(self._event("poll_failed_queue_db_schema_lag"), error=str(e))
                     else:
                         self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
                     self._note_poll_failure("db_unreachable", duration=time.monotonic() - poll_start)
@@ -1803,10 +1853,11 @@ class BatchConsumer:
             and (await self._retry_budget_spent(status_conn, batch, attempt, limit=self._config.max_attempts))[0]
         ):
             reason = f"max retries exceeded: {err}"
-            if isinstance(err, NonReportableError):
-                # A sustained blip (e.g. TransientObjectStoreError) stays out of error tracking
-                # even once this batch's own retry budget runs out — it's still an infra
-                # condition, not a pipeline defect, no matter how many attempts it survived.
+            if self._adapter.is_expected_user_error(err) or isinstance(err, NonReportableError):
+                # Expected upstream/customer condition, or a sustained blip (e.g.
+                # TransientObjectStoreError) — stays out of error tracking even once this
+                # batch's own retry budget runs out — it's still not a pipeline defect, no
+                # matter how many attempts it survived.
                 logger.warning(
                     self._event("batch_failed_no_retries_left"),
                     batch_id=batch.id,
@@ -2011,10 +2062,16 @@ class BatchConsumer:
             now = time.monotonic()
             oldest_id, oldest_started = min(self._inflight_started.items(), key=lambda kv: kv[1])
             if now - oldest_started > timeout:
+                progress = self._inflight_progress.get(oldest_id)
+                phase, phase_seconds = progress.snapshot() if progress is not None else ("unknown", 0.0)
+                if self._stack_dumped_batch_id != oldest_id:
+                    # Worker threads can hang in native code while the event loop stays alive, so the
+                    # timer-based stall dump never fires. Dump once per stuck batch before the pod restarts.
+                    self._stack_dumped_batch_id = oldest_id
+                    logger.error(self._event("stuck_batch_stack_dump"), batch_id=oldest_id, phase=phase)
+                    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
                 if now - self._last_stuck_log_monotonic > 60:
                     self._last_stuck_log_monotonic = now
-                    progress = self._inflight_progress.get(oldest_id)
-                    phase, phase_seconds = progress.snapshot() if progress is not None else ("unknown", 0.0)
                     logger.error(
                         self._event("stuck_batch_watchdog_tripped"),
                         batch_id=oldest_id,
@@ -2313,6 +2370,11 @@ class BatchConsumer:
                     # being wrong — nothing to retry with here, so the lease just expires
                     # per the comment above.
                     logger.warning(self._event("release_all_owned_connection_dropped"), error=str(e))
+                elif _is_read_only_transaction_error(e):
+                    # A failover mid-teardown rejects the DELETE the same way it would any
+                    # other write; nothing to retry with here either, so the lease just
+                    # expires per the comment above.
+                    logger.warning(self._event("release_all_owned_read_only_transaction"), error=str(e))
                 else:
                     logger.exception(self._event("release_all_owned_failed_on_shutdown"))
                     capture_exception(e)

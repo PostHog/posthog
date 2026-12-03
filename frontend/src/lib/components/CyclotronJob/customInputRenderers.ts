@@ -12,6 +12,7 @@ export interface CustomInputRendererProps {
     // account-properties editor) so they can offer `{event.*}` autocomplete. Optional — most
     // renderers ignore it.
     sampleGlobalsWithInputs?: CyclotronJobInvocationGlobalsWithInputs | null
+    templateId?: string
 }
 
 export const CUSTOM_INPUT_RENDERERS: Record<
@@ -44,11 +45,18 @@ export const CUSTOM_INPUT_RENDERERS: Record<
     task_mcp_installations: lazyWithRetry(
         () => import('products/tasks/frontend/components/TaskConnectorsPicker/CyclotronJobInputTaskConnectors')
     ),
+    task_sandbox_environment: lazyWithRetry(
+        () =>
+            import('products/tasks/frontend/components/TaskSandboxEnvironmentPicker/CyclotronJobInputTaskSandboxEnvironment')
+    ),
     replay_vision_scan: lazyWithRetry(
         () => import('products/replay_vision/frontend/components/WorkflowScanSetup/CyclotronJobInputReplayVisionScan')
     ),
     signals_scout: lazyWithRetry(
         () => import('products/signals/frontend/components/ScoutPicker/CyclotronJobInputScoutPicker')
+    ),
+    posthog_survey: lazyWithRetry(
+        () => import('products/surveys/frontend/components/WorkflowSurveyPicker/CyclotronJobInputSurveyPicker')
     ),
     task_skills: lazyWithRetry(
         () => import('products/tasks/frontend/components/TaskSkillsPicker/CyclotronJobInputTaskSkills')

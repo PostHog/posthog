@@ -1,32 +1,52 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import router, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 import structlog
+
+from posthog.github.installations import installation_team_ids
+from posthog.ingress.dispatch.database import bounded_statement_timeout
+from posthog.models.github_integration_base import GitHubIntegrationBase
+from posthog.models.team import Team
 
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.artefact_schemas import PullRequestLink
 from products.signals.backend.claim_display_name import claim_display_name
 from products.signals.backend.models import SignalReport, SignalReportArtefact, SignalReportPullRequest
+from products.signals.backend.pull_request_merger import PullRequestMerger
+from products.signals.backend.report_content_gates import team_report_monitoring_enabled
 
 if TYPE_CHECKING:
-    from products.signals.backend.report_assignments import PullRequestDetails
+    from products.signals.backend.implementation_pr import ImplementationPr
+    from products.signals.backend.report_assignments import MergerLookups, PullRequestDetails
 
 logger = structlog.get_logger(__name__)
 
 PARTICIPANT_REFRESH_DEDUPE_SECONDS = 60
+# The comment write runs inside the webhook request, so a slow database must not hold the delivery.
+_COMMENT_WRITE_TIMEOUT_MS = 500
 
 
 class PullRequestStateSource(StrEnum):
     GITHUB = "github"
     TASK_OUTPUT = "task_output"
     LEGACY_ASSIGNMENT = "legacy_assignment"
+
+
+def _record_merger(pr: SignalReportPullRequest, merged_by: PullRequestMerger | None) -> list[str]:
+    """Store who merged the pull request, once. Returns the fields that changed."""
+    if pr.state != SignalReportPullRequest.State.MERGED or pr.merged_by_login is not None or merged_by is None:
+        return []
+    pr.merged_by_login = merged_by.login
+    pr.merged_by_github_id = merged_by.github_id
+    return ["merged_by_login", "merged_by_github_id"]
 
 
 def schedule_participant_refresh(pr: SignalReportPullRequest) -> None:
@@ -69,9 +89,14 @@ def reconcile_reports_for_pull_request(*, team_id: int, pr_id: str) -> None:
     pr = SignalReportPullRequest.objects.for_team(team_id).get(id=pr_id)
     report_ids = report_ids_for_implementation_pr(team_id=team_id, repository=pr.repository, pr_number=pr.number)
     with transaction.atomic():
-        reports = SignalReport.objects.select_for_update().filter(team_id=team_id, id__in=report_ids).order_by("id")
+        reports = (
+            SignalReport.objects.select_for_update(no_key=True)
+            .filter(team_id=team_id, id__in=report_ids)
+            .order_by("id")
+        )
+        merger_lookups: MergerLookups = {}
         for report in reports:
-            apply_report_completion(report)
+            apply_report_completion(report, merger_lookups=merger_lookups)
             schedule_report_replacements(team_id, str(report.id))
 
 
@@ -107,20 +132,27 @@ def link_pull_request(
         defaults={"url": details.url},
     )
     pr = SignalReportPullRequest.objects.for_team(report.team_id).select_for_update().get(id=pr.id)
+    previous_state = pr.state
+    update_fields: list[str] = []
     if pr.state != SignalReportPullRequest.State.MERGED and details.state != SignalReportPullRequest.State.UNKNOWN:
         # Imported/task snapshots must not overwrite a state already verified with GitHub.
         if state_source == PullRequestStateSource.GITHUB or pr.checked_at is None:
-            previous_state = pr.state
             pr.state = details.state
             if state_source == PullRequestStateSource.GITHUB:
                 pr.checked_at = timezone.now()
-            pr.save(update_fields=["state", "checked_at", "updated_at"])
-            # Wait for the complete PR batch and release its locks before locking shared reports.
-            transaction.on_commit(partial(reconcile_reports_for_pull_request, team_id=report.team_id, pr_id=str(pr.id)))
-            if state_source != PullRequestStateSource.LEGACY_ASSIGNMENT:
-                from products.signals.backend.inbox_push_notifications import schedule_pull_request_ready_push
+            update_fields.extend(["state", "checked_at"])
+    if pr.state == SignalReportPullRequest.State.MERGED and pr.merged_at is None and details.merged_at is not None:
+        pr.merged_at = details.merged_at
+        update_fields.append("merged_at")
+    update_fields.extend(_record_merger(pr, details.merged_by))
+    if update_fields:
+        pr.save(update_fields=[*update_fields, "updated_at"])
+        # Wait for the complete PR batch and release its locks before locking shared reports.
+        transaction.on_commit(partial(reconcile_reports_for_pull_request, team_id=report.team_id, pr_id=str(pr.id)))
+        if state_source != PullRequestStateSource.LEGACY_ASSIGNMENT:
+            from products.signals.backend.inbox_push_notifications import schedule_pull_request_ready_push
 
-                schedule_pull_request_ready_push(pr, previous_state=previous_state)
+            schedule_pull_request_ready_push(pr, previous_state=previous_state)
     links = SignalReportArtefact.objects.filter(
         team_id=report.team_id,
         report_id=report.id,
@@ -128,7 +160,8 @@ def link_pull_request(
         claim_id=claim_id,
         type=SignalReportArtefact.ArtefactType.PULL_REQUEST,
     )
-    if not links.exists():
+    new_link = not links.exists()
+    if new_link:
         link = SignalReportArtefact.add_log(
             team_id=report.team_id,
             report_id=str(report.id),
@@ -140,7 +173,8 @@ def link_pull_request(
         link.save(update_fields=["pull_request"])
         if (
             state_source != PullRequestStateSource.LEGACY_ASSIGNMENT
-            and report.status in {SignalReport.Status.RESOLVED, SignalReport.Status.MONITORING}
+            and report.status
+            in {SignalReport.Status.RESOLVED, SignalReport.Status.CLOSED, SignalReport.Status.MONITORING}
             and pr.state not in {SignalReportPullRequest.State.MERGED, SignalReportPullRequest.State.CLOSED}
         ):
             report.save(update_fields=report.transition_to(SignalReport.Status.READY))
@@ -161,6 +195,31 @@ def link_pull_request(
             schedule_pull_request_label(
                 team_id=report.team_id, report_id=str(report.id), pr_url=pr.url, pr_state=pr.state
             )
+    if (
+        actor.kind == "task"
+        and actor.task_id
+        and (new_link or state_source == PullRequestStateSource.TASK_OUTPUT)
+        and state_source != PullRequestStateSource.LEGACY_ASSIGNMENT
+        and pr.state
+        in {
+            SignalReportPullRequest.State.DRAFT,
+            SignalReportPullRequest.State.OPEN,
+            SignalReportPullRequest.State.UNKNOWN,
+        }
+    ):
+        from products.signals.backend.support_writeback import task_can_write_support_ticket_update
+
+        if task_can_write_support_ticket_update(
+            team_id=report.team_id, report_id=str(report.id), task_id=actor.task_id, pr_url=pr.url
+        ):
+            from products.signals.backend.tasks import write_pull_request_to_support_tickets
+
+            transaction.on_commit(
+                partial(
+                    write_pull_request_to_support_tickets.delay, report.team_id, str(report.id), pr.url, actor.task_id
+                ),
+                robust=True,
+            )
     if notify_reviewers and state_source != PullRequestStateSource.LEGACY_ASSIGNMENT:
         # Every verified PR refresh can change paths, ownership, membership, or linked identities.
         # The assignment worker is bounded and replaces only the owners named by its own latest
@@ -175,21 +234,67 @@ def link_pull_request(
     return pr
 
 
-def apply_report_completion(report: SignalReport) -> None:
+def _repair_missing_merge_times(report: SignalReport, prs: Sequence["ImplementationPr"]) -> None:
+    from products.signals.backend.report_assignments import MAX_PR_NUMBER, MAX_REPOSITORY_LENGTH, PullRequestDetails
+    from products.signals.backend.tasks import refresh_pull_request_review_decision
+
+    for pr in prs:
+        if pr.state != "merged" or pr.merged_at is not None:
+            continue
+        parsed = GitHubIntegrationBase.parse_pull_request_url(pr.url)
+        if parsed is None or not 0 < parsed.number <= MAX_PR_NUMBER or len(parsed.repository) > MAX_REPOSITORY_LENGTH:
+            continue
+        stored = link_pull_request(
+            report=report,
+            details=PullRequestDetails(
+                url=pr.url, repository=parsed.repository.lower(), number=parsed.number, state="merged", merged=True
+            ),
+            actor=ArtefactAttribution.from_task(pr.task_id) if pr.task_id else ArtefactAttribution.system(),
+            claim_id=pr.claim_id,
+            state_source=PullRequestStateSource.TASK_OUTPUT,
+            notify_reviewers=False,
+        )
+        transaction.on_commit(
+            partial(
+                refresh_pull_request_review_decision.delay,
+                team_id=report.team_id,
+                repository=stored.repository,
+                pr_number=stored.number,
+            )
+        )
+
+
+def apply_report_completion(report: SignalReport, *, merger_lookups: "MergerLookups | None" = None) -> None:
     from products.signals.backend.implementation_pr import fetch_implementation_prs_for_reports
     from products.signals.backend.report_assignments import _apply_pr_report_state
     from products.signals.backend.supersession import pending_replacement
 
-    if pending_replacement(report.team_id, str(report.id)) is not None:
+    if pending_replacement(report.team_id, str(report.id), using="default") is not None:
         return
 
-    states = [
-        pr.state
-        for pr in fetch_implementation_prs_for_reports([str(report.id)], team_id=report.team_id).get(str(report.id), [])
-    ]
-    state = completion_state(states)
+    prs = fetch_implementation_prs_for_reports([str(report.id)], team_id=report.team_id, using="default").get(
+        str(report.id), []
+    )
+    state = completion_state([pr.state for pr in prs])
     if state is not None:
-        _apply_pr_report_state(report, state)
+        merged_prs = [pr for pr in prs if pr.state == "merged"]
+        merge_times = [pr.merged_at for pr in merged_prs if pr.merged_at is not None]
+        merged_at = max(merge_times) if merge_times and len(merge_times) == len(merged_prs) else None
+        _apply_pr_report_state(
+            report,
+            state,
+            merged_at=merged_at,
+            prs=[pr for pr in prs if pr.state == state],
+            merger_lookups=merger_lookups,
+        )
+        if (
+            state == "merged"
+            and merged_at is None
+            and report.status
+            in {SignalReport.Status.READY, SignalReport.Status.PENDING_INPUT, SignalReport.Status.FAILED}
+            and team_report_monitoring_enabled(report.team_id)
+        ):
+            _repair_missing_merge_times(report, prs)
 
 
 def import_report_pull_requests(report: SignalReport, *, notify_reviewers: bool = False) -> None:
@@ -269,7 +374,13 @@ def import_report_pull_requests(report: SignalReport, *, notify_reviewers: bool 
 
 
 def update_pull_request_state(
-    *, team_id: int, repository: str, number: int, state: str, merged_at: datetime | None = None
+    *,
+    team_id: int,
+    repository: str,
+    number: int,
+    state: str,
+    merged_at: datetime | None = None,
+    merged_by: PullRequestMerger | None = None,
 ) -> int:
     report_ids = SignalReportArtefact.objects.filter(
         team_id=team_id,
@@ -279,7 +390,9 @@ def update_pull_request_state(
     ).values_list("report_id", flat=True)
     with transaction.atomic():
         reports = list(
-            SignalReport.objects.select_for_update().filter(team_id=team_id, id__in=report_ids).order_by("id")
+            SignalReport.objects.select_for_update(no_key=True)
+            .filter(team_id=team_id, id__in=report_ids)
+            .order_by("id")
         )
         pr = (
             SignalReportPullRequest.objects.for_team(team_id)
@@ -296,17 +409,19 @@ def update_pull_request_state(
         if pr.state != SignalReportPullRequest.State.MERGED:
             pr.state = state
         update_fields = ["state", "checked_at", "updated_at"]
-        if merged_at is not None:
+        if state == SignalReportPullRequest.State.MERGED and pr.merged_at is None and merged_at is not None:
             pr.merged_at = merged_at
             update_fields.append("merged_at")
+        update_fields.extend(_record_merger(pr, merged_by))
         pr.checked_at = timezone.now()
         pr.save(update_fields=update_fields)
         schedule_participant_refresh(pr)
         from products.signals.backend.inbox_push_notifications import schedule_pull_request_ready_push
 
         schedule_pull_request_ready_push(pr, previous_state=previous_state)
+        merger_lookups: MergerLookups = {}
         for report in reports:
-            apply_report_completion(report)
+            apply_report_completion(report, merger_lookups=merger_lookups)
         return len(reports)
 
 
@@ -320,3 +435,40 @@ def update_pull_request_review_decision(
         .filter(repository=repository.lower(), number=number)
         .update(review_decision=review_decision, updated_at=timezone.now())
     )
+
+
+def record_pull_request_comment(payload: Mapping[str, Any]) -> None:
+    """Count a person's conversation comment on a linked pull request as activity on it.
+
+    GitHub sends such a comment as an `issue_comment` event and never as a `pull_request` event.
+    Without this write the pull request looks untouched while people discuss it, and the inactivity
+    sweep in report_auto_close.py closes it.
+    """
+    if payload.get("action") != "created":
+        return
+    issue = payload.get("issue") or {}
+    # The event also covers plain issues, which share their number sequence with pull requests.
+    if not issue.get("pull_request"):
+        return
+    # CI and review bots comment on every push. Their comments do not show that a person still
+    # follows the work, and counting them would keep every pull request open.
+    author = (payload.get("comment") or {}).get("user") or {}
+    if (author.get("type") or "").lower() == "bot":
+        return
+    repository = (payload.get("repository") or {}).get("full_name")
+    number = issue.get("number")
+    if not repository or not isinstance(number, int):
+        return
+    team_ids = installation_team_ids(dict(payload))
+    if not team_ids:
+        return
+    # A linked row belongs to the root project, so the id of an environment stands for its parent.
+    parent_ids = Team.objects.filter(pk__in=team_ids, parent_team_id__isnull=False).values("parent_team_id")
+    # A failure is left to reach the dispatcher. It then releases its mark on the delivery, so a
+    # redelivery runs this write again; a caught failure would count as an accepted delivery.
+    with bounded_statement_timeout(_COMMENT_WRITE_TIMEOUT_MS, aliases=[router.db_for_write(SignalReportPullRequest)]):
+        # One statement covers every project on the installation, so the time a delivery takes
+        # does not grow with their number.
+        SignalReportPullRequest.objects.unscoped().filter(
+            Q(team_id__in=team_ids) | Q(team_id__in=parent_ids), repository=repository.lower(), number=number
+        ).update(updated_at=timezone.now())

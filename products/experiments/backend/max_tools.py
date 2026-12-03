@@ -10,7 +10,7 @@ from posthog.sync import database_sync_to_async
 
 from products.experiments.backend.experiment_service import ExperimentService
 from products.experiments.backend.experiment_summary_data_service import ExperimentSummaryDataService
-from products.experiments.backend.hogql_queries.utils import get_experiment_stats_method
+from products.experiments.backend.facade.contracts import ExperimentAssistantContext
 from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, experiment_eligibility_error
 
@@ -120,7 +120,9 @@ class CreateExperimentTool(MaxTool):
 
         @database_sync_to_async
         def create_experiment() -> Experiment:
-            existing_experiment = Experiment.objects.filter(team=self._team, name=name, deleted=False).first()
+            existing_experiment = (
+                Experiment.objects.on_exact_team(self._team.id).not_deleted().filter(name=name).first()
+            )
             if existing_experiment:
                 raise ValueError(f"An experiment with name '{name}' already exists")
 
@@ -136,7 +138,9 @@ class CreateExperimentTool(MaxTool):
                     f"Update the flag's variants, or create a new flag with the create_feature_flag tool."
                 )
 
-            existing_experiment_with_flag = Experiment.objects.filter(feature_flag=feature_flag, deleted=False).first()
+            existing_experiment_with_flag = (
+                Experiment.objects.for_feature_flags([feature_flag.id]).not_deleted().first()
+            )
             if existing_experiment_with_flag:
                 raise ValueError(
                     f"Feature flag '{feature_flag_key}' is already used by experiment '{existing_experiment_with_flag.name}'"
@@ -260,7 +264,9 @@ class ExperimentSummaryTool(MaxTool):
             return f"Experiment {experiment_id} not found", {"error": "not_found"}
 
         # Before the metric queries run, so a denied user costs no ClickHouse work
-        await self.check_object_access(experiment, "viewer", resource="experiment", action="read")
+        await self.check_object_access(
+            experiment_context.object_access_ref(experiment), "viewer", resource="experiment", action="read"
+        )
 
         data_service = ExperimentSummaryDataService(self._team, self._user)
 
@@ -271,7 +277,7 @@ class ExperimentSummaryTool(MaxTool):
 
         summary_context = summary_data.context
 
-        formatted_data = await experiment_context.format_experiment_results_data(
+        formatted_data = experiment_context.format_experiment_results_data(
             experiment,
             exposures=summary_context.exposures,
             primary_metrics_results=summary_context.primary_metrics_results,
@@ -295,19 +301,18 @@ class ExperimentSummaryTool(MaxTool):
 
     def _build_result(
         self,
-        experiment: Experiment,
+        experiment: ExperimentAssistantContext,
         formatted_data: str,
         primary_metrics: list,
         secondary_metrics: list,
     ) -> tuple[str, dict[str, Any]]:
         """Build the final result tuple with artifact metadata."""
-        stats_method = get_experiment_stats_method(experiment)
-        variants = [v.get("key") for v in experiment.feature_flag.variants if v.get("key")]
+        variants = [v.key for v in experiment.feature_flag_variants if v.key]
 
         return formatted_data, {
             "experiment_id": experiment.id,
             "experiment_name": experiment.name,
-            "stats_method": stats_method,
+            "stats_method": experiment.stats_method,
             "variants": variants,
             "has_results": bool(primary_metrics or secondary_metrics),
         }

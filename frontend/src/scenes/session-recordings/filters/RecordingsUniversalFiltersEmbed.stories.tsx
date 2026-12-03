@@ -56,7 +56,7 @@ export const ProductAnalyticsOverLimit: Story = {
     decorators: [
         mswDecorator({
             get: {
-                '/api/billing/': () => [200, billingJsonWithProductAnalyticsOverLimit],
+                '/api/organizations/:organization_id/billing/': () => [200, billingJsonWithProductAnalyticsOverLimit],
             },
         }),
     ],
@@ -66,7 +66,7 @@ export const ProductAnalyticsUnderLimit: Story = {
     decorators: [
         mswDecorator({
             get: {
-                '/api/billing/': () => [200, billingJson],
+                '/api/organizations/:organization_id/billing/': () => [200, billingJson],
             },
         }),
     ],
@@ -78,7 +78,6 @@ export const ProductAnalyticsUnderLimit: Story = {
 // those alone leaves it disabled.
 export const ScannerCrossSell: Story = {
     parameters: {
-        featureFlags: [FEATURE_FLAGS.VISION_ENTRYPOINT_REPLAY_FILTERS],
         pageUrl: combineUrl(urls.replay(), {
             showFilters: true,
             filters: {

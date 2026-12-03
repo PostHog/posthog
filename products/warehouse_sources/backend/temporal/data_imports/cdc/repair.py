@@ -27,11 +27,14 @@ from __future__ import annotations
 
 import typing
 import datetime as dt
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import structlog
 
 from posthog.redis import get_client
 
+from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
     ExternalDataSchema,
@@ -76,18 +79,27 @@ def repair_cdc_source(source: ExternalDataSource) -> int:
     ``CDCRepairInProgress`` when another repair holds the lock; lets engine/RPC errors
     propagate for the caller to surface — the flow is safe to re-run after any failure.
     """
+    with repair_lock(source) as acquired:
+        if not acquired:
+            raise CDCRepairInProgress("A repair is already running for this source. Try again in a few minutes.")
+        return _repair_locked(source)
+
+
+@contextmanager
+def repair_lock(source: ExternalDataSource) -> Iterator[bool]:
+    """Hold the source's repair lock for the block, yielding whether it was free to take."""
     redis = get_client()
     lock_key = _repair_lock_key(str(source.id))
-    if not redis.set(lock_key, "1", nx=True, ex=REPAIR_LOCK_TTL_SECONDS):
-        raise CDCRepairInProgress("A repair is already running for this source. Try again in a few minutes.")
+    acquired = bool(redis.set(lock_key, "1", nx=True, ex=REPAIR_LOCK_TTL_SECONDS))
     try:
-        return _repair_locked(source)
+        yield acquired
     finally:
-        # Best-effort: the TTL reaps the lock if this delete is lost.
-        try:
-            redis.delete(lock_key)
-        except Exception:
-            logger.warning("cdc_repair_lock_release_failed", source_id=str(source.id), exc_info=True)
+        if acquired:
+            # Best-effort: the TTL reaps the lock if this delete is lost.
+            try:
+                redis.delete(lock_key)
+            except Exception:
+                logger.warning("cdc_repair_lock_release_failed", source_id=str(source.id), exc_info=True)
 
 
 def _repair_locked(source: ExternalDataSource) -> int:
@@ -124,7 +136,7 @@ def _repair_locked(source: ExternalDataSource) -> int:
     # A sync that hands over after its table's reset leaves the reset pending on a streaming table,
     # whose next run wipes it. Capture finishes those resets once the syncs stop, after this repair.
     # They wait for the slot as well, because the one they would snapshot against is gone until
-    # `recreate_slot` below, and a capture run firing meanwhile must not start that snapshot.
+    # `recreate_stream` below, and a capture run firing meanwhile must not start that snapshot.
     handed_over = {
         schema.id
         for schema in all_cdc_schemas
@@ -152,9 +164,9 @@ def _repair_locked(source: ExternalDataSource) -> int:
     for schema_id in all_cdc_schema_ids:
         purge_buffer_prefix(source.team_id, str(schema_id), log, strict=True)
 
-    default_schema = (source.job_inputs or {}).get("schema")
+    default_schema = SourceInputsStore.load_settings(source).get("schema")
     try:
-        resource_fields = adapter.recreate_slot(
+        resource_fields = adapter.recreate_stream(
             source, tables=[cdc_qualified_table_name(schema, default_schema) for schema in cdc_schemas]
         )
     except Exception as e:
@@ -167,9 +179,8 @@ def _repair_locked(source: ExternalDataSource) -> int:
             raise
         raise CDCRepairError(customer_message) from e
 
-    source.job_inputs = {**(source.job_inputs or {}), **resource_fields}
     source.status = ExternalDataSource.Status.RUNNING
-    source.save(update_fields=["job_inputs", "status", "updated_at"])
+    SourceInputsStore.update_runtime(source, resource_fields, extra_update_fields=("status", "updated_at"))
 
     _resume_schedules(source, reset_now)
 
@@ -216,7 +227,7 @@ def _require_broken_evidence(
         return
 
     live_status = adapter.get_status(source)
-    if live_status.get("slot_exists") is False or live_status.get("publication_exists") is False:
+    if not adapter.capture_resources_present(live_status):
         return
 
     raise CDCRepairError(

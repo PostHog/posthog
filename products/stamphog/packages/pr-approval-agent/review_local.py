@@ -42,6 +42,9 @@ comes from the environment (ANTHROPIC_API_KEY).
 `--pregate` is the server's gate-only pre-check (see pregate()). The server runs it on the worker,
 in a temporary tree that holds the trusted policy files, this engine and, when the server could read
 them, the PR head's AGENT_APPROVALS.md files, before it waits for other bots or makes a sandbox.
+`--attest` runs the same gates in the same tree before the server posts an approval (see attest()).
+`--attestation-proof` tells the server's reviewer routing what the pinned attestations prove about the
+PR (see attestation_proof()), so routing verifies a proof with the engine's own rules.
 """
 
 import os
@@ -52,6 +55,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from attestations import pending_check_names
 from familiarity import (
     AuthorFamiliarity,
     _band,
@@ -68,6 +72,7 @@ from familiarity import (
 from gates import POLICY, assign_tier, dependency_manifests_without_lockfile, substantive_size
 from gateway import SUMMARY_MODEL
 from github import (
+    GITATTRIBUTES_PATH,
     TRUSTED_REACTOR_BOTS,
     CommitProvenance,
     PRData,
@@ -78,12 +83,12 @@ from github import (
     _reaction_emoji,
     git_touched_paths,
     is_bot_author,
+    linguist_generated_paths,
     pr_provenance,
     provenance_from_messages,
 )
-from migration_risk import migration_check_pending
-from policy import FamiliarityPolicy
-from review_pr import REPO_ROOT, GateResult, Pipeline, flush_analytics
+from policy import Attestation, FamiliarityPolicy
+from review_pr import ATTESTATION_LIFTED_GATES, REPO_ROOT, GateResult, Pipeline, flush_analytics
 from version import STAMPHOG_VERSION
 
 # The hosted server exports the sandbox's wall clock in milliseconds right before `uv run`, so the
@@ -144,6 +149,20 @@ def _convert_api_file(f: dict) -> dict:
         "binary": is_binary,
         "status": _api_file_status(str(f.get("status", "modified"))),
     }
+
+
+def _trusted_generated_paths(files: list[dict]) -> frozenset[str]:
+    """The changed paths that the server's trusted root .gitattributes marks linguist-generated.
+
+    The server writes the default branch's root .gitattributes into the sandbox checkout and into the
+    pre-check and attest tree, replacing the PR head's copy, so all three runs read the same text.
+    A git failure raises instead of exempting nothing: one run alone exempting nothing could post a
+    size refusal the others would not reach, and a crash takes the safe path in each runtime.
+    """
+    attributes_file = REPO_ROOT / GITATTRIBUTES_PATH
+    if not attributes_file.is_file():
+        return frozenset()
+    return linguist_generated_paths([f["filename"] for f in files], attributes_file.read_text(encoding="utf-8"))
 
 
 def _build_pr_data(context: dict, *, checkout: bool = True) -> PRData:
@@ -272,11 +291,13 @@ def _build_pr_data(context: dict, *, checkout: bool = True) -> PRData:
         review_comments=review_comments,
         check_runs=context.get("check_runs") or [],
         author_is_bot=is_bot_author(user),
+        author_id=int(user.get("id") or 0),
         pr_reactions=pr_reactions,
         body=pr.get("body") or "",
         discussion=_normalize_discussion_for_prompt(context.get("discussion") or []),
         default_branch=default_branch,
         review_evidence=review_evidence,
+        generated_paths=_trusted_generated_paths(files),
     )
 
 
@@ -307,7 +328,7 @@ def _author_team_slugs(context: dict) -> set[str]:
 
 
 def _run_gates_offline(pipeline: Pipeline) -> None:
-    """Run the four deterministic gate checks, the same ones that _run_gates runs.
+    """Run the deterministic gate checks, the same ones that _run_gates runs.
 
     Mirrors Pipeline._run_gates without the console output. Set `pipeline.author_team_slugs` first
     (see _author_team_slugs), or the membership checks call `gh`, which the sandbox cannot do.
@@ -315,6 +336,7 @@ def _run_gates_offline(pipeline: Pipeline) -> None:
     gates = [
         ("prerequisites", pipeline._check_prerequisites),
         ("deny-list", pipeline._check_deny_list),
+        ("every_file_attested", pipeline._check_every_file_attested),
         ("size", pipeline._check_size),
         ("tier", pipeline._check_tier),
     ]
@@ -416,27 +438,28 @@ def _attach_familiarity(pipeline: Pipeline, context: dict) -> None:
     pipeline.classification["familiarity"] = fam
 
 
-def _blocked_only_by_pending_migration_check(pipeline: Pipeline) -> bool:
-    """True when only the unfinished migration analyzer keeps this PR from a review.
+_TIER_OR_LIFTED_GATES = ATTESTATION_LIFTED_GATES | {"tier"}
 
-    `Pipeline._only_pending_migration_check` cannot answer this. It disqualifies the PR on any
-    failing gate other than the deny-list, and a migrations deny always pulls the tier gate down to
-    T2-never as well. That method therefore returns False for every migration PR that it exists to
-    catch.
 
-    This function derives the tier again with the migrations deny removed, rather than special-casing
-    the gate. A PR that is T2 for another reason (breadth, size, a second deny) therefore stays
-    refused, and does not wait for a check that cannot change the outcome.
+def _blocked_only_by_pending_attestations(pipeline: Pipeline) -> list[Attestation]:
+    """The unfinished checks that alone keep this PR from a review, or nothing.
+
+    `Pipeline._only_pending_attestations` cannot answer this. It disqualifies the PR on any
+    failing gate other than the deny-list, and a deny always sets the tier gate to T2-never as
+    well. That method returns nothing for every PR that it exists to catch.
+
+    This function derives the tier again with the denies removed. A PR that is T2 for another
+    reason (breadth, size) stays refused, and does not wait for a check that cannot change the
+    outcome.
     """
     pr = pipeline.pr
     cl = pipeline.classification
-    if cl.get("deny_categories") != ["migrations"]:
-        return False
-    if not migration_check_pending(pr.check_runs, pr.file_paths):
-        return False
-    if any(not gate.passed and gate.gate not in ("deny-list", "tier") for gate in pipeline.gate_results):
-        return False
-    tier_without_migrations = assign_tier(
+    pending = pipeline.pending_lifting_attestations()
+    if not pending:
+        return []
+    if any(not gate.passed and gate.gate not in _TIER_OR_LIFTED_GATES for gate in pipeline.gate_results):
+        return []
+    tier_without_denies = assign_tier(
         deny_categories=[],
         allow_listed_only=bool(cl.get("allow_listed_only")),
         is_test_only=bool(cl.get("is_test_only")),
@@ -446,12 +469,12 @@ def _blocked_only_by_pending_migration_check(pipeline: Pipeline) -> bool:
         breadth=cl.get("breadth", ""),
         commit_type=cl.get("commit_type"),
     )
-    return tier_without_migrations != "T2-never"
+    return pending if tier_without_denies != "T2-never" else []
 
 
 # Gates the pre-check evaluates from the same inputs the sandbox uses, so a failure here is a
 # failure there. The size gate is not in this set: see _size_denial_is_final.
-_CHECKOUT_FREE_GATES = frozenset({"prerequisites", "deny-list", "tier"})
+_CHECKOUT_FREE_GATES = frozenset({"prerequisites", "deny-list", "every_file_attested", "tier"})
 
 
 def _size_denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bool:
@@ -468,16 +491,16 @@ def _size_denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bo
     """
     if folder_policies_known:
         return True
-    lines, files = substantive_size(pipeline.pr.files)
+    size = substantive_size(pipeline.pr.files, pipeline.pr.generated_paths)
     line_contract = POLICY.overrides.get("size_gate.max_lines")
     file_contract = POLICY.overrides.get("size_gate.max_files")
     line_ceiling = max(POLICY.size_gate.max_lines, line_contract.ceiling if line_contract else 0)
     file_ceiling = max(POLICY.size_gate.max_files, file_contract.ceiling if file_contract else 0)
-    return lines > line_ceiling or files > file_ceiling
+    return size.lines > line_ceiling or size.files > file_ceiling
 
 
-def _pending_migration_outcome_is_known(pipeline: Pipeline, folder_policies_known: bool) -> bool:
-    """True when the pre-check reaches the same pending-migration decision as the sandbox.
+def _pending_attestation_outcome_is_known(pipeline: Pipeline, folder_policies_known: bool) -> bool:
+    """True when the pre-check reaches the same pending-attestation decision as the sandbox.
 
     That decision reads the whole gate set. Only two inputs of it need a checkout: the folder size
     grants, which ``folder_policies_known`` supplies, and the manifest scripts scan, which reads git
@@ -489,16 +512,15 @@ def _pending_migration_outcome_is_known(pipeline: Pipeline, folder_policies_know
 def _denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bool:
     """True when the full sandbox review of this PR must also end REFUSED.
 
-    A migrations-only deny with a pending `Migration risk` check ends as WAIT in the sandbox (see
-    _blocked_only_by_pending_migration_check). Unless the pre-check can settle that decision, only a
+    A deny that a pending check may lift ends as WAIT in the sandbox (see
+    _blocked_only_by_pending_attestations). Unless the pre-check can settle that decision, only a
     failing prerequisite, which both runs see identically, keeps that case final.
     """
     failed = {gate.gate for gate in pipeline.gate_results if not gate.passed}
     if (
-        pipeline.classification.get("deny_categories") == ["migrations"]
-        and migration_check_pending(pipeline.pr.check_runs, pipeline.pr.file_paths)
+        pipeline.pending_lifting_attestations()
         and "prerequisites" not in failed
-        and not _pending_migration_outcome_is_known(pipeline, folder_policies_known)
+        and not _pending_attestation_outcome_is_known(pipeline, folder_policies_known)
     ):
         return False
     return bool(failed & _CHECKOUT_FREE_GATES) or (
@@ -506,14 +528,15 @@ def _denial_is_final(pipeline: Pipeline, folder_policies_known: bool) -> bool:
     )
 
 
-def _pending_migration_wait() -> dict:
-    """The WAIT the full review returns while the `Migration risk` check has not reported."""
+def _pending_attestation_wait(pipeline: Pipeline, pending: list[Attestation]) -> dict:
+    """The WAIT the full review returns while a check that may lift the deny has not reported."""
+    # The server queues no review of a self-driving inbox PR when a check reports.
+    again = "on the next push" if pipeline.self_driving else "when the check reports, or on the next push"
     return {
         "verdict": "WAIT",
         "reasoning": (
-            "The `Migration risk` check has not finished for this commit, so stamphog cannot "
-            "tell a safe migration from a risky one yet. The review runs again on the next "
-            "push, or you can re-request it once the check reports."
+            f"The {pending_check_names(pending)} check has not finished for this commit, so it is not yet clear "
+            f"whether the change it covers is safe. Another review runs {again}."
         ),
         "risk": "unknown",
         "issues": [],
@@ -521,9 +544,17 @@ def _pending_migration_wait() -> dict:
 
 
 def _not_final_reason(pipeline: Pipeline) -> str:
-    """Why a pre-check that did not settle the verdict leaves it to the sandbox, for telemetry."""
+    """Why a pre-check that did not settle the verdict leaves it to the sandbox.
+
+    The server records it for telemetry. Its gate check for other products (`logic/approval_gates.py`) also reads
+    ``no_failing_gate`` as "the gates pass", so that value must mean that no input the pre-check skipped can add a
+    failure.
+    """
     failed = {gate.gate for gate in pipeline.gate_results if not gate.passed}
     if not failed:
+        # The manifest scripts scan reads git, so it did not run here. In the sandbox it can still add a deny.
+        if dependency_manifests_without_lockfile(pipeline.pr.file_paths):
+            return "dependency_manifest"
         return "no_failing_gate"
     if failed == {"size"}:
         return "size_folder_override"
@@ -533,9 +564,21 @@ def _not_final_reason(pipeline: Pipeline) -> str:
 def _gate_refusal_reasoning(pipeline: Pipeline) -> str:
     """The refusal text when no LLM summary is available: the failing gates' own messages."""
     failed = "\n".join(f"- {gate.gate}: {gate.message}" for gate in pipeline.gate_results if not gate.passed)
-    return (
-        f"stamphog's deterministic gates refused this PR, so no agent review ran. A human review is needed.\n\n{failed}"
+    return f"The auto-approval rules refused this PR, so no automated review ran. A human review is needed.\n\n{failed}"
+
+
+def _pipeline_without_checkout(context: dict) -> Pipeline:
+    pipeline = Pipeline(
+        0,
+        context.get("repo") or "",
+        self_driving=bool(context.get("self_driving_review")),
+        review_trigger=str(context.get("review_trigger") or ""),
+        admitted_bot=str(context.get("admitted_bot") or ""),
+        head_checkout=True,
+        checkout=False,
     )
+    pipeline.pr = _build_pr_data(context, checkout=False)
+    return pipeline
 
 
 def pregate(context: dict) -> dict:
@@ -543,12 +586,12 @@ def pregate(context: dict) -> dict:
 
     It drives the same Pipeline steps as run(), on the same context, with no checkout and no LLM.
     ``final`` is True only when the sandbox review would end with the same verdict as ``result``,
-    which is a gate refusal or a pending-migration WAIT. The server then posts ``result`` as the
+    which is a gate refusal or a pending-attestation WAIT. The server then posts ``result`` as the
     verdict and skips the sandbox. Any other outcome falls through to the full
     review, which runs every gate again.
 
-    A pending `Migration risk` check that alone blocks the review is final too, as the same WAIT the
-    sandbox would return, when the pre-check can settle it (see _pending_migration_outcome_is_known).
+    A pending check that alone blocks the review is final too, as the same WAIT the sandbox would
+    return, when the pre-check can settle it (see _pending_attestation_outcome_is_known).
 
     A gate refusal takes its reasoning from ``refusal_reasoning`` in the context, which the server
     fills with a short LLM summary, or else from the gate messages. ``needs_summary`` tells the server
@@ -557,15 +600,7 @@ def pregate(context: dict) -> dict:
     ``folder_policies_known`` in the context means the server placed the PR head's AGENT_APPROVALS.md
     files in the pre-check tree. ``not_final_reason`` names why a non-final outcome needs the sandbox.
     """
-    pipeline = Pipeline(
-        0,
-        context.get("repo") or "",
-        self_driving=bool(context.get("self_driving_review")),
-        review_trigger=str(context.get("review_trigger") or ""),
-        head_checkout=True,
-        checkout=False,
-    )
-    pipeline.pr = _build_pr_data(context, checkout=False)
+    pipeline = _pipeline_without_checkout(context)
     # Only the server's commit messages work here, because the pre-check tree is not a git
     # repository. Without them, provenance stays null on the fast-path event.
     if "commit_messages" in context:
@@ -573,19 +608,19 @@ def pregate(context: dict) -> dict:
     folder_policies_known = context.get("folder_policies_known") is True
     outcome = {"final": False, "needs_summary": False, "summary_model": SUMMARY_MODEL, "result": None}
 
-    if pipeline.pr.author_is_bot and not pipeline.self_driving:
+    if pipeline.refuses_bot_author():
         pipeline._refuse_bot_author()
         return {**outcome, "final": True, "result": pipeline.to_dict()}
 
     pipeline.author_team_slugs = _author_team_slugs(context)
     pipeline._classify()
     _run_gates_offline(pipeline)
-    if _blocked_only_by_pending_migration_check(pipeline):
-        if not _pending_migration_outcome_is_known(pipeline, folder_policies_known):
+    if pending := _blocked_only_by_pending_attestations(pipeline):
+        if not _pending_attestation_outcome_is_known(pipeline, folder_policies_known):
             return {**outcome, "not_final_reason": "pending_migration_check"}
         pipeline.final_verdict = "WAIT"
-        pipeline.reviewer_output = _pending_migration_wait()
-        pipeline._capture_review_completed(pipeline._gate_verdict(), "PENDING-MIGRATION-CHECK")
+        pipeline.reviewer_output = _pending_attestation_wait(pipeline, pending)
+        pipeline._capture_review_completed(pipeline._gate_verdict(), "PENDING-ATTESTATION")
         return {**outcome, "final": True, "result": pipeline.to_dict()}
     if not _denial_is_final(pipeline, folder_policies_known):
         return {**outcome, "not_final_reason": _not_final_reason(pipeline)}
@@ -601,6 +636,55 @@ def pregate(context: dict) -> dict:
     return {**outcome, "final": True, "needs_summary": True, "result": pipeline.to_dict()}
 
 
+def attest(context: dict) -> dict:
+    """Gate-only check that the hosted server runs before it posts an approval from the sandbox.
+
+    The sandbox prints its verdict and its gate results on stdout, and the server cannot authenticate
+    that output. So the server runs the deterministic gates again on the worker, under the trusted
+    policy and on the file list it read from GitHub. ``attested`` is True only when this run reaches
+    every condition that the sandbox needs before it may ask the LLM: no refused bot author, every
+    gate passed, and no reviewer in flight. ``reason`` names the first condition that failed.
+
+    Two inputs come from the checkout in the sandbox, so an unknown value fails the check rather
+    than guessing. The folder files can lower a size ceiling, so ``folder_policies_known`` must be
+    set. The manifest scripts scan can add a deny, so each dependency manifest without its lockfile
+    needs its texts in ``manifest_contents``. Without them the reason is ``dependency_manifest``,
+    and ``manifests`` names the paths for the server to read and pass in on a second run.
+    """
+    pipeline = _pipeline_without_checkout(context)
+
+    def outcome(reason: str) -> dict:
+        gates = [{"gate": g.gate, "passed": g.passed, "message": g.message} for g in pipeline.gate_results]
+        # The server gives an approval that a lift made possible no approval retention.
+        lifted = bool(pipeline.classification.get("lifted_files"))
+        return {"attested": not reason, "reason": reason, "gates": gates, "lifted": lifted}
+
+    if pipeline.refuses_bot_author():
+        return outcome("bot_author")
+    if context.get("folder_policies_known") is not True:
+        return outcome("folder_policies_unknown")
+    manifests = dependency_manifests_without_lockfile(pipeline.pr.file_paths)
+    manifest_contents = context.get("manifest_contents")
+    if manifests:
+        if not isinstance(manifest_contents, dict) or any(path not in manifest_contents for path in manifests):
+            return {**outcome("dependency_manifest"), "manifests": manifests}
+        pipeline.manifest_contents = manifest_contents
+
+    pipeline.author_team_slugs = _author_team_slugs(context)
+    pipeline._classify()
+    _run_gates_offline(pipeline)
+    if any(not gate.passed for gate in pipeline.gate_results):
+        return outcome("gate_failed")
+    if pipeline._in_flight_bot_reviewers() or pipeline.pr.pending_review_evidence():
+        return outcome("review_in_flight")
+    return outcome("")
+
+
+def attestation_proof(context: dict) -> dict:
+    """What the pinned attestations prove about the PR. See ``Pipeline.attestation_proof``."""
+    return _pipeline_without_checkout(context).attestation_proof()
+
+
 def run(context: dict) -> dict:
     """Run the full offline review and return the to_dict() contract."""
     # The hosted server sets self_driving_review only for PRs it verified came from a self-driving
@@ -612,6 +696,7 @@ def run(context: dict) -> dict:
         context.get("repo") or "",
         self_driving=bool(context.get("self_driving_review")),
         review_trigger=str(context.get("review_trigger") or ""),
+        admitted_bot=str(context.get("admitted_bot") or ""),
         head_checkout=True,
     )
     pipeline.pr = _build_pr_data(context)
@@ -619,7 +704,7 @@ def run(context: dict) -> dict:
     # properties are null for every hosted review.
     pipeline.provenance = _context_provenance(context, pipeline.pr)
 
-    if pipeline.pr.author_is_bot and not pipeline.self_driving:
+    if pipeline.refuses_bot_author():
         pipeline._refuse_bot_author()
         return pipeline.to_dict()
 
@@ -636,10 +721,10 @@ def run(context: dict) -> dict:
         # every refusal to a ReviewHog handoff and strips the trigger label. A refusal would
         # therefore escalate a transient check to a second review agent, and force the author to
         # re-request the review that it displaced.
-        if _blocked_only_by_pending_migration_check(pipeline):
+        if pending := _blocked_only_by_pending_attestations(pipeline):
             pipeline.final_verdict = "WAIT"
-            pipeline.reviewer_output = _pending_migration_wait()
-            pipeline._capture_review_completed(gate_verdict, "PENDING-MIGRATION-CHECK")
+            pipeline.reviewer_output = _pending_attestation_wait(pipeline, pending)
+            pipeline._capture_review_completed(gate_verdict, "PENDING-ATTESTATION")
             return pipeline.to_dict()
 
         # Mirror review_pr.py's in-flight reviewer-bot handling, minus the wait: there is no token in
@@ -671,7 +756,7 @@ def run(context: dict) -> dict:
             pipeline.reviewer_output = {
                 "verdict": "WAIT",
                 "reasoning": (
-                    f"{reviewers} {verb} still reviewing this commit, so stamphog does not approve yet. "
+                    f"{reviewers} {verb} still reviewing this commit, so it can't be auto-approved yet. "
                     "The review runs again on the next push, or you can re-request it once that review finishes."
                 ),
                 "risk": "unknown",
@@ -720,6 +805,14 @@ def main() -> None:
     parser.add_argument("--context", required=True, help="Path to the review context JSON")
     parser.add_argument("--repo-dir", default=None, help="Checkout directory (defaults to cwd)")
     parser.add_argument("--pregate", action="store_true", help="Gates only, no checkout and no LLM (server pre-check)")
+    parser.add_argument(
+        "--attest", action="store_true", help="Gates only, no checkout and no LLM (server check before an approval)"
+    )
+    parser.add_argument(
+        "--attestation-proof",
+        action="store_true",
+        help="What the pinned attestations prove about the PR, no checkout and no LLM (server reviewer routing)",
+    )
     args = parser.parse_args()
 
     if args.repo_dir:
@@ -732,6 +825,14 @@ def main() -> None:
         pregate_result = pregate(context)
         flush_analytics()
         print(json.dumps(pregate_result), flush=True)
+        return
+    if args.attest:
+        # A crash exits non-zero, and the server treats that as a failed check and posts no approval.
+        print(json.dumps(attest(context)), flush=True)
+        return
+    if args.attestation_proof:
+        # A crash exits non-zero, and the server then routes the PR to every owner.
+        print(json.dumps(attestation_proof(context)), flush=True)
         return
 
     launched_at = _launched_at_ms()

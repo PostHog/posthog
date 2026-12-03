@@ -20,6 +20,8 @@ import type {
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import { dataWarehouseSceneLogic } from '../dataWarehouseSceneLogic'
+import { HoglakeCredentials } from './HoglakeCredentials'
+import { MyHoglakeCredentials } from './MyHoglakeCredentials'
 import { TrinoConnectionDetails } from './TrinoConnectionDetails'
 import { trinoCombinedStatus } from './trinoWarehouseStatus'
 import type { TrinoCombinedState } from './trinoWarehouseStatus'
@@ -166,9 +168,11 @@ export function SettingsTab(): JSX.Element {
                 <LemonBanner type="warning" onClose={clearInitialPassword}>
                     <div className="space-y-2">
                         <strong>Save your password now — it won't be shown again.</strong>
-                        <CodeSnippet compact thing="password">
-                            {initialPassword}
-                        </CodeSnippet>
+                        <div className="ph-no-capture">
+                            <CodeSnippet compact thing="password">
+                                {initialPassword}
+                            </CodeSnippet>
+                        </div>
                     </div>
                 </LemonBanner>
             )}
@@ -368,6 +372,14 @@ export function SettingsTab(): JSX.Element {
                         : isReady &&
                           teamOnboarded &&
                           warehouseStatus?.connection && <ConnectionDetails connection={warehouseStatus.connection} />}
+
+                    {/* Hoglake credentials reach only a hoglake catalog: a DuckLake one has nothing behind them. */}
+                    {isTrino && isReady && trinoStatus?.state === 'ready' && warehouseStatus?.trino?.hoglake && (
+                        <>
+                            <MyHoglakeCredentials />
+                            <HoglakeCredentials />
+                        </>
+                    )}
 
                     {isReady && !teamOnboarded && adminRestrictionReason && (
                         <div className="border rounded p-4 space-y-3">

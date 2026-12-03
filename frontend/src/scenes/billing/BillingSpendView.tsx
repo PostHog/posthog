@@ -12,6 +12,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonInputSelect } from 'lib/lemon-ui/LemonInputSelect/LemonInputSelect'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
@@ -26,7 +27,6 @@ import { BillingChart } from './BillingChart'
 import { BillingDataTable } from './BillingDataTable'
 import { BillingEarlyAccessBanner } from './BillingEarlyAccessBanner'
 import { BillingEmptyState } from './BillingEmptyState'
-import { billingLogic } from './billingLogic'
 import { BillingNoAccess } from './BillingNoAccess'
 import { billingSpendLogic } from './billingSpendLogic'
 import { TOP_PROJECTS_OPTIONS } from './constants'
@@ -262,12 +262,13 @@ export function BillingSpendView(): JSX.Element {
                                             !selectionCoversEveryProject(filters.team_ids, teamOptions)
                                                 ? `Selected projects in this period (${filters.team_ids.length})`
                                                 : 'All projects in this period',
-                                        onClick: () => window.location.assign(spendExportUrl),
+                                        onClick: () => spendExportUrl && window.location.assign(spendExportUrl),
                                     },
                                     filters.breakdowns?.includes('team') && filters.top_projects
                                         ? {
                                               label: `The chart's series (top ${filters.top_projects} and the rest folded)`,
-                                              onClick: () => window.location.assign(spendChartExportUrl),
+                                              onClick: () =>
+                                                  spendChartExportUrl && window.location.assign(spendChartExportUrl),
                                           }
                                         : null,
                                 ]}
@@ -300,6 +301,7 @@ export function BillingSpendView(): JSX.Element {
                         showLegend={false}
                         interval={filters.interval}
                         billingPeriodMarkers={billingPeriodMarkers}
+                        periodMarkerKind="pricing_reset"
                         chartType={effectiveChartType}
                         cumulativeLabel="Cumulative spend"
                     />

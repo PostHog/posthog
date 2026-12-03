@@ -76,15 +76,10 @@ export interface PropertyFilterInternalProps {
     hideBehavioralCohorts?: boolean
     /** Mark each cohort row with what feature flags can do with it. See `TaxonomicFilterProps`. */
     showCohortFlagTargeting?: boolean
+    allowNonCapturedPersonProperties?: boolean
     addFilterDocLink?: string
     endpointFilters?: Record<string, any>
     hogQLGlobals?: Record<string, any>
-    /**
-     * `'input'` renders the replay-style input-box add-filter trigger; `'button'`
-     * (the default) renders a button. Only has an effect on the rebuild menu
-     * (`TAXONOMIC_FILTER_MENU_REBUILD`).
-     */
-    triggerVariant?: 'button' | 'input'
     /**
      * Statically known value suggestions per property key, replacing API-fetched ones.
      * Return an empty array to disable suggestions for a key, or null to fall back

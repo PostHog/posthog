@@ -9,10 +9,24 @@ import type { SourceSceneTab } from './frontend/scenes/SourceScene/SourceScene'
 
 export const manifest: ProductManifest = {
     name: 'Data ops',
+    activityDescribers: {
+        [ActivityScope.DATA_WAREHOUSE_SAVED_QUERY]: () =>
+            import('scenes/data-warehouse/saved_queries/activityDescriptions').then(
+                (module) => module.dataWarehouseSavedQueryActivityDescriber
+            ),
+        [ActivityScope.EXTERNAL_DATA_SOURCE]: () =>
+            import('./frontend/shared/components/activityDescriptions').then(
+                (module) => module.externalDataSourceActivityDescriber
+            ),
+        [ActivityScope.EXTERNAL_DATA_SCHEMA]: () =>
+            import('./frontend/shared/components/activityDescriptions').then(
+                (module) => module.externalDataSourceActivityDescriber
+            ),
+    },
     scenes: {
         DataOps: {
             name: 'Data ops',
-            import: () => import('./frontend/scenes/DataOpsScene/DataWarehouseScene'),
+            import: () => import('./frontend/scenes/WarehouseDataOpsEntry/DataOpsEntryScene'),
             projectBased: true,
             activityScope: 'DataWarehouse',
             description: "Manage your organization's shared data warehouse.",
@@ -51,6 +65,11 @@ export const manifest: ProductManifest = {
             projectBased: true,
             name: 'Connect data warehouse source',
         },
+        DataWarehouseMigrationConnect: {
+            import: () => import('./frontend/scenes/MigrationConnectScene/MigrationConnectScene'),
+            projectBased: true,
+            name: 'Import from Fivetran',
+        },
         DataWarehouseSourceSchema: {
             import: () => import('./frontend/scenes/SchemaScene/SchemaScene'),
             projectBased: true,
@@ -63,8 +82,94 @@ export const manifest: ProductManifest = {
             description: 'Manage where your warehouse sources write the rows they sync.',
             iconType: 'data_warehouse',
         },
+        WarehouseDestinationConnect: {
+            import: () => import('./frontend/scenes/DestinationConnectScene/DestinationConnectScene'),
+            projectBased: true,
+            name: 'Connect warehouse destination',
+        },
+        Warehouse: {
+            name: 'Warehouse',
+            import: () => import('./frontend/scenes/WarehouseUpsellScene/WarehouseUpsellScene'),
+            projectBased: true,
+            description: 'Query your PostHog and source data with SQL in PostHog or from your own tools.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseOverview: {
+            name: 'Overview',
+            import: () => import('./frontend/scenes/WarehouseOverviewScene/WarehouseOverviewScene'),
+            projectBased: true,
+            description: 'See your warehouse spend, usage and pipeline health at a glance.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseUsage: {
+            name: 'Usage',
+            import: () => import('./frontend/scenes/WarehouseUsageScene/WarehouseUsageScene'),
+            projectBased: true,
+            description: "See what your organization's warehouse uses.",
+            iconType: 'data_warehouse',
+        },
+        WarehouseQueries: {
+            name: 'Queries',
+            import: () => import('./frontend/scenes/WarehouseQueriesScene/WarehouseQueriesScene'),
+            projectBased: true,
+            description: "Review the queries that run on your organization's warehouse.",
+            iconType: 'data_warehouse',
+        },
+        WarehouseStorage: {
+            name: 'Storage',
+            import: () => import('./frontend/scenes/WarehouseStorageScene/WarehouseStorageScene'),
+            projectBased: true,
+            description: "See how much data your organization's warehouse stores.",
+            iconType: 'data_warehouse',
+        },
+        WarehousePostHogData: {
+            name: 'PostHog data',
+            import: () => import('./frontend/scenes/WarehousePipelineHealthScene/WarehousePostHogDataScene'),
+            projectBased: true,
+            description: 'Check that your events and persons are landing in your warehouse.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseSourceData: {
+            name: 'Source data',
+            import: () => import('./frontend/scenes/WarehousePipelineHealthScene/WarehouseSourceDataScene'),
+            projectBased: true,
+            description: 'Check that the tables your sources sync are landing in your warehouse.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseAccess: {
+            name: 'Access',
+            import: () => import('./frontend/scenes/WarehouseAccessScene/WarehouseAccessScene'),
+            projectBased: true,
+            description: 'See the login that connects tools to your warehouse and reset its password.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseConnect: {
+            name: 'Connect',
+            import: () => import('./frontend/scenes/WarehouseConnectScene/WarehouseConnectScene'),
+            projectBased: true,
+            description: 'Connect the Trino CLI, Python, dbt, Metabase or Hex to your warehouse.',
+            iconType: 'data_warehouse',
+        },
+        WarehouseSettings: {
+            name: 'Settings',
+            import: () => import('./frontend/scenes/WarehouseSettingsScene/WarehouseSettingsScene'),
+            projectBased: true,
+            description: "Set up, check and remove your organization's warehouse.",
+            iconType: 'data_warehouse',
+        },
     },
     routes: {
+        // pinned: people bookmark these paths
+        '/warehouse': ['Warehouse', 'warehouse'],
+        '/warehouse/overview': ['WarehouseOverview', 'warehouseOverview'],
+        '/warehouse/usage': ['WarehouseUsage', 'warehouseUsage'],
+        '/warehouse/queries': ['WarehouseQueries', 'warehouseQueries'],
+        '/warehouse/storage': ['WarehouseStorage', 'warehouseStorage'],
+        '/warehouse/posthog-data': ['WarehousePostHogData', 'warehousePostHogData'],
+        '/warehouse/source-data': ['WarehouseSourceData', 'warehouseSourceData'],
+        '/warehouse/access': ['WarehouseAccess', 'warehouseAccess'],
+        '/warehouse/connect': ['WarehouseConnect', 'warehouseConnect'],
+        '/warehouse/settings': ['WarehouseSettings', 'warehouseSettings'],
         '/data-ops': ['DataOps', 'dataOps'],
         '/data-management/sources': ['Sources', 'sources'],
         '/data-management/sources/:sourceId/schemas/:schemaId': [
@@ -83,6 +188,8 @@ export const manifest: ProductManifest = {
         '/data-management/sources/:id/:tab': ['DataWarehouseSource', 'dataWarehouseSource'],
         '/data-warehouse/new-source': ['DataWarehouseSourceNew', 'dataWarehouseSourceNew'],
         '/data-warehouse/connect': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
+        '/data-warehouse/migrate/connect': ['DataWarehouseMigrationConnect', 'dataWarehouseMigrationConnect'],
+        '/data-warehouse/connect-destination': ['WarehouseDestinationConnect', 'warehouseDestinationConnect'],
     },
     redirects: {
         // Switching projects while in the new-source wizard truncates the URL to bare
@@ -101,6 +208,16 @@ export const manifest: ProductManifest = {
         '/data-management/sources/:id': ({ id }) => urls.dataWarehouseSource(id, 'schemas'),
     },
     urls: {
+        warehouse: (): string => '/warehouse',
+        warehouseOverview: (): string => '/warehouse/overview',
+        warehouseUsage: (): string => '/warehouse/usage',
+        warehouseQueries: (): string => '/warehouse/queries',
+        warehouseStorage: (): string => '/warehouse/storage',
+        warehousePostHogData: (): string => '/warehouse/posthog-data',
+        warehouseSourceData: (): string => '/warehouse/source-data',
+        warehouseAccess: (): string => '/warehouse/access',
+        warehouseConnect: (): string => '/warehouse/connect',
+        warehouseSettings: (): string => '/warehouse/settings',
         dataOps: (tab?: string): string => {
             const params = new URLSearchParams()
             if (tab) {
@@ -155,6 +272,9 @@ export const manifest: ProductManifest = {
             `/data-management/warehouse-destinations?destination=${encodeURIComponent(id)}`,
         dataWarehouseSourceConnect: (kind?: string): string =>
             `/data-warehouse/connect${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+        dataWarehouseMigrationConnect: (): string => '/data-warehouse/migrate/connect',
+        warehouseDestinationConnect: (kind?: string): string =>
+            `/data-warehouse/connect-destination${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
     },
     treeItemsProducts: [
         {
@@ -163,9 +283,9 @@ export const manifest: ProductManifest = {
             category: ProductItemCategory.DATA,
             type: 'sql',
             iconType: 'sql_editor',
-            iconColor: ['var(--color-product-data-warehouse-light)'],
+            iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
             href: urls.sqlEditor(),
-            searchKeywords: ['hogql', 'hogsql', 'query editor'],
+            searchKeywords: ['sql', 'hogql', 'hogsql', 'query editor'],
             sceneKey: 'SQLEditor',
             sceneKeys: ['SQLEditor'],
         },
@@ -179,8 +299,9 @@ export const manifest: ProductManifest = {
             searchTabs: [{ name: 'Monitoring', href: urls.dataOps('monitoring') }],
             flag: FEATURE_FLAGS.DATA_WAREHOUSE_SCENE,
             alternativeFlags: [FEATURE_FLAGS.MANAGED_TRINO_QUERY],
+            hiddenWhenFlags: [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE, FEATURE_FLAGS.DATA_AREA],
             iconType: 'data_warehouse',
-            iconColor: ['var(--color-product-data-warehouse-light)'],
+            iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
             sceneKey: 'DataOps',
             // Covers the data modeling scene keys too, so these rows stay highlighted on /models.
             // The generated list otherwise follows product membership and leaves them out.
@@ -193,8 +314,10 @@ export const manifest: ProductManifest = {
                 'DataWarehouseSource',
                 'DataWarehouseSourceNew',
                 'DataWarehouseSourceConnect',
+                'DataWarehouseMigrationConnect',
                 'DataWarehouseSourceSchema',
                 'WarehouseDestinations',
+                'WarehouseDestinationConnect',
             ],
         },
     ],
@@ -228,7 +351,7 @@ export const manifest: ProductManifest = {
             href: urls.warehouseDestinations(),
             flag: FEATURE_FLAGS.WAREHOUSE_MULTI_DESTINATION,
             sceneKey: 'WarehouseDestinations',
-            sceneKeys: ['WarehouseDestinations'],
+            sceneKeys: ['WarehouseDestinations', 'WarehouseDestinationConnect'],
         },
         {
             path: 'Managed viewsets',
@@ -248,8 +371,10 @@ export const manifest: ProductManifest = {
                 'DataWarehouseSource',
                 'DataWarehouseSourceNew',
                 'DataWarehouseSourceConnect',
+                'DataWarehouseMigrationConnect',
                 'DataWarehouseSourceSchema',
                 'WarehouseDestinations',
+                'WarehouseDestinationConnect',
             ],
         },
     ],

@@ -73,13 +73,14 @@ def _first_citation_video_s(model_output: dict[str, Any] | None, clock: VideoClo
 def _clamp_to_video(picked_s: float, duration_s: float) -> float:
     if duration_s <= 2 * _EDGE_MARGIN_S:
         return duration_s / 2
-    return min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S)
+    return float(min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S))
 
 
 def _pick_video_time_s(
     inputs: ObservationMediaInputs, model_output: dict[str, Any] | None, clock: VideoClock | None, duration_s: float
 ) -> float:
-    picked = float(inputs.thumbnail_video_s) if inputs.thumbnail_video_s is not None else None
+    # Not cast to float here: the model can return an integer too large for one, and the clamp below bounds it.
+    picked: float | None = inputs.thumbnail_video_s
     if picked is None:
         picked = _first_citation_video_s(model_output, clock)
     if picked is None and inputs.signal_video_times:
@@ -234,7 +235,6 @@ async def prepare_observation_media_activity(inputs: ObservationMediaInputs) -> 
                 small_media_asset_id=small_media_asset.id,
                 object_id=object_id,
                 video_start_ms=int(video_time_s * 1000),
-                rec_start_ms=source.clock.video_s_to_session_ms(video_time_s) if source.clock else None,
             )
         )
 
@@ -259,7 +259,6 @@ class _MediaLink:
     position: int
     asset_id: int
     video_start_ms: int
-    rec_start_ms: int | None
     content_location: str
     small_asset_id: int | None
     small_content_location: str | None
@@ -286,7 +285,6 @@ def _link_media(team_id: int, observation_id: UUID, links: list[_MediaLink]) -> 
                     "team_id": team_id,
                     "asset_id": link.asset_id,
                     "video_start_ms": link.video_start_ms,
-                    "rec_start_ms": link.rec_start_ms,
                     "small_asset_id": link.small_asset_id,
                 },
             )
@@ -356,7 +354,6 @@ async def finalize_observation_media_activity(inputs: FinalizeObservationMediaIn
                 position=frame.position,
                 asset_id=frame.media_asset_id,
                 video_start_ms=frame.video_start_ms,
-                rec_start_ms=frame.rec_start_ms,
                 content_location=_content_location(result.s3_uri),
                 small_asset_id=frame.small_media_asset_id if small else None,
                 small_content_location=_content_location(result.small_s3_uri)

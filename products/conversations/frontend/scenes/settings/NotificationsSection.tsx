@@ -1,63 +1,33 @@
 import { useActions, useValues } from 'kea'
+import { combineUrl } from 'kea-router'
 
 import { LemonButton, LemonCard, LemonDivider, Link } from '@posthog/lemon-ui'
 
 import { MemberSelectMultiple } from 'lib/components/MemberSelectMultiple'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { urls } from 'scenes/urls'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
+import { QuillNotificationsSection } from '../../components/QuillNotificationsSection/QuillNotificationsSection'
 import { BrowserNotificationsSection } from './BrowserNotificationsSection'
 import { supportSettingsLogic } from './supportSettingsLogic'
-
-interface WorkflowTemplate {
-    title: string
-    description: string
-    trigger: string
-}
-
-const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
-    {
-        title: 'New ticket → Slack channel',
-        description: 'Post a message to a chosen Slack channel whenever a customer opens a new ticket.',
-        trigger: '$conversation_ticket_created',
-    },
-    {
-        title: 'Team reply → email customer',
-        description:
-            'When a team member replies on a ticket, email the customer so they receive the response in their inbox.',
-        trigger: '$conversation_message_sent',
-    },
-    {
-        title: 'Customer message → notify team',
-        description: 'When a customer sends a message on a ticket, notify the assigned teammate by email or Slack.',
-        trigger: '$conversation_message_received',
-    },
-    {
-        title: 'SLA: no response in 4h → escalate',
-        description: 'If a ticket sits without a team reply for 4 hours, reassign to a lead and email the team.',
-        trigger: '$conversation_ticket_created',
-    },
-    {
-        title: 'First team reply → mark Pending',
-        description: 'When a team member sends the first reply, automatically move the ticket to Pending.',
-        trigger: '$conversation_message_sent',
-    },
-    {
-        title: 'Resolved → CSAT email',
-        description: 'When a ticket is resolved, wait an hour and email the customer a 1-question CSAT survey.',
-        trigger: '$conversation_ticket_status_changed',
-    },
-    {
-        title: 'VIP cohort → high priority + auto-assign',
-        description: 'Tickets from your VIP cohort get bumped to high priority and routed to the on-call lead.',
-        trigger: '$conversation_ticket_created',
-    },
-]
+import { SUPPORT_WORKFLOW_TEMPLATE_GROUPS } from './supportWorkflowTemplates'
 
 export function NotificationsSection(): JSX.Element {
     const { setNotificationRecipients } = useActions(supportSettingsLogic)
     const { notificationRecipients } = useValues(supportSettingsLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    if (todayRailNav) {
+        return (
+            <QuillNotificationsSection
+                workflowTemplateGroups={SUPPORT_WORKFLOW_TEMPLATE_GROUPS}
+                notificationRecipients={notificationRecipients}
+                onNotificationRecipientsChange={setNotificationRecipients}
+            />
+        )
+    }
 
     return (
         <>
@@ -86,24 +56,55 @@ export function NotificationsSection(): JSX.Element {
                 description={
                     <>
                         Build custom automations on top of support events.{' '}
+                        <Link to={combineUrl(urls.workflows('templates'), { tagFilter: 'support' }).url}>
+                            See all support templates
+                        </Link>{' '}
+                        ·{' '}
                         <Link to="https://posthog.com/docs/support/workflows" target="_blank">
                             Workflow docs
                         </Link>
                     </>
                 }
             >
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-w-[800px]">
-                    {WORKFLOW_TEMPLATES.map((template) => (
-                        <LemonCard key={template.title} hoverEffect={false} className="flex flex-col gap-2 px-4 py-3">
-                            <h4 className="font-semibold mb-0">{template.title}</h4>
-                            <p className="text-xs text-muted-alt mb-1 flex-1">{template.description}</p>
-                            <div className="flex items-center justify-between gap-2 mt-1">
-                                <code className="text-xs text-muted-alt truncate">{template.trigger}</code>
-                                <LemonButton type="secondary" size="small" to={urls.workflowNew()}>
-                                    Create workflow
-                                </LemonButton>
+                <div className="@container flex flex-col gap-6 max-w-[800px]">
+                    {SUPPORT_WORKFLOW_TEMPLATE_GROUPS.map((group) => (
+                        <section key={group.title} className="flex flex-col gap-2">
+                            <h4 className="font-semibold mb-0">{group.title}</h4>
+                            <div className="grid grid-cols-1 @xl:grid-cols-2 gap-3">
+                                {group.templates.map((template) => (
+                                    <LemonCard
+                                        key={template.templateId}
+                                        hoverEffect={false}
+                                        className="flex flex-col gap-2 px-4 py-3"
+                                    >
+                                        <p className="font-semibold mb-0">{template.title}</p>
+                                        <p className="text-xs text-muted-alt mb-1 flex-1">{template.description}</p>
+                                        <div className="flex items-center justify-between gap-2 mt-1">
+                                            <div
+                                                className="flex items-center gap-1 min-w-0 text-xs text-muted-alt"
+                                                title={template.triggers.join(', ')}
+                                            >
+                                                <code className="truncate">{template.triggers[0]}</code>
+                                                {template.triggers.length > 1 && (
+                                                    <span className="shrink-0">{`+${template.triggers.length - 1} more`}</span>
+                                                )}
+                                            </div>
+                                            <LemonButton
+                                                type="secondary"
+                                                size="small"
+                                                to={
+                                                    combineUrl(urls.workflowNew(), { templateId: template.templateId })
+                                                        .url
+                                                }
+                                                data-attr="support-settings-use-workflow-template"
+                                            >
+                                                Use template
+                                            </LemonButton>
+                                        </div>
+                                    </LemonCard>
+                                ))}
                             </div>
-                        </LemonCard>
+                        </section>
                     ))}
                 </div>
             </SceneSection>

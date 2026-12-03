@@ -3,16 +3,16 @@ import { router } from 'kea-router'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
-import { MAX_SIDE_PANEL_ID } from 'scenes/max/components/PhaiSidePanelChat'
-import { PhaiViewMode, maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
+import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { sessionRecordingEventUsageLogic } from 'scenes/session-recordings/sessionRecordingEventUsageLogic'
 import { urls } from 'scenes/urls'
 
+import { MAX_SIDE_PANEL_ID, type PhaiViewMode } from '~/layout/ai/aiPanelIds'
+import { ActiveCreation, runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelTab } from '~/types'
 
-import { ActiveCreation, runnerPanelLogic } from 'products/posthog_ai/frontend/api/logics'
 import { tasksRetrieve } from 'products/tasks/frontend/generated/api'
 import { TaskDetailDTOApi } from 'products/tasks/frontend/generated/api.schemas'
 
@@ -24,6 +24,7 @@ export interface PendingDebugChat {
     sessionRecordingId: string
     /** The panel's client key for the optimistic run. It is null until the panel opens that run. */
     streamKey: string | null
+    requestId?: string
 }
 
 /** What the remembered chat found, read from the task's latest run. */
@@ -67,7 +68,14 @@ export interface debugReplayChatLogicActions {
         options: string | undefined
         tab: SidePanelTab
     } // sidePanelStateLogic
-    debugChatRequested: (sessionRecordingId: string) => {
+    debugChatRequestFailed: (requestId: string) => {
+        requestId: string
+    }
+    debugChatRequested: (
+        sessionRecordingId: string,
+        requestId?: string
+    ) => {
+        requestId: string | undefined
         sessionRecordingId: string
     }
     forgetDebugChat: (sessionRecordingId: string) => {
@@ -119,7 +127,8 @@ export const debugReplayChatLogic = kea<debugReplayChatLogicType>([
         ],
     })),
     actions({
-        debugChatRequested: (sessionRecordingId: string) => ({ sessionRecordingId }),
+        debugChatRequested: (sessionRecordingId: string, requestId?: string) => ({ sessionRecordingId, requestId }),
+        debugChatRequestFailed: (requestId: string) => ({ requestId }),
         rememberDebugChat: (sessionRecordingId: string, taskId: string) => ({ sessionRecordingId, taskId }),
         forgetDebugChat: (sessionRecordingId: string) => ({ sessionRecordingId }),
         openDebugChat: (sessionRecordingId: string) => ({ sessionRecordingId }),
@@ -150,10 +159,21 @@ export const debugReplayChatLogic = kea<debugReplayChatLogicType>([
         pendingDebugChat: [
             null as PendingDebugChat | null,
             {
-                debugChatRequested: (_, { sessionRecordingId }) => ({ sessionRecordingId, streamKey: null }),
+                debugChatRequested: (_, { sessionRecordingId, requestId }) => ({
+                    sessionRecordingId,
+                    requestId,
+                    streamKey: null,
+                }),
+                debugChatRequestFailed: (state, { requestId }) =>
+                    state?.requestId === requestId && state.streamKey === null ? null : state,
                 setActiveCreation: (state, { creation }) => {
                     if (!state) {
                         return state
+                    }
+                    if (state.streamKey === null && state.requestId) {
+                        return creation.handoffRequestId === state.requestId
+                            ? { ...state, streamKey: creation.streamKey }
+                            : state
                     }
                     if (state.streamKey === null) {
                         // The run for the prompt opens without a task. A creation that already has a task is

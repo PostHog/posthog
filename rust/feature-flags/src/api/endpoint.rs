@@ -4,6 +4,7 @@ use crate::{
         concurrency_metrics::{ConcurrencyEnterTime, ConcurrencyLimitWait},
         errors::{ClientFacingError, FlagError},
         flags_rate_limiter::RateLimitResult,
+        request_outcome::OutcomeMarks,
         types::{
             FlagsQueryParams, FlagsResponse, FlagsResponseV4, LegacyFlagsResponse, ServiceResponse,
         },
@@ -17,7 +18,7 @@ use crate::{
         FLAG_BOT_DETECTED_COUNTER, FLAG_RATE_LIMIT_CHECK_TIME_MS, FLAG_TOKEN_EXTRACT_TIME_MS,
     },
     router,
-    team::request_blocklist,
+    team::request_lists,
     utils::{bot_detection, forwarded_for, user_agent::UserAgentInfo},
 };
 // TODO: stream this instead
@@ -235,6 +236,8 @@ pub async fn flags<C>(
     // the shim being removed or absent on routes that bypass it (e.g. a
     // future `/flags`-only sub-router).
     body_read_duration: Option<Extension<BodyReadDuration>>,
+    // Populated by the `record_request_outcome` middleware.
+    outcome_marks: Option<Extension<OutcomeMarks>>,
     headers: HeaderMap,
     method: Method,
     path: MatchedPath,
@@ -342,7 +345,7 @@ where
         .map(|v| v == "decide")
         .unwrap_or(false);
 
-    let origin_host = request_blocklist::origin_host(&headers);
+    let origin_host = request_lists::origin_host(&headers);
 
     // Mutable: the IP rate-limit and bot branches below mark fields on
     // it directly because they run outside the canonical-log scope.
@@ -360,6 +363,9 @@ where
         queue_time_ms,
         concurrency_limit_wait_ms,
         body_read_ms,
+        outcome_marks: outcome_marks
+            .map(|Extension(marks)| marks)
+            .unwrap_or_default(),
         ..Default::default()
     };
 

@@ -1,3 +1,6 @@
+from typing import TYPE_CHECKING
+
+from .agent_egress import AgentEgressProbeWorkflow
 from .bake_dev_stack_image.activation import ActivateDevStackImageWorkflow, activate_dev_stack_image
 from .bake_dev_stack_image.activities import bake_and_publish_dev_stack_image
 from .bake_dev_stack_image.workflow import BakeDevStackImageWorkflow
@@ -28,14 +31,13 @@ from .process_task.activities import (
     execute_task_in_sandbox,
     forward_pending_user_message,
     get_sandbox_exit_reason,
-    get_sandbox_for_repository,
     get_task_processing_context,
     inject_fresh_tokens_on_resume,
     invalidate_resume_snapshot,
     launch_agent_server,
     mark_repo_ready,
     materialize_context_layer_in_sandbox,
-    post_permission_delivery_failure_notice,
+    persist_agent_memory,
     post_slack_update,
     prepare_sandbox_for_repository,
     read_sandbox_logs,
@@ -46,13 +48,20 @@ from .process_task.activities import (
     restore_sandbox_connection_state,
     run_wizard,
     send_followup_to_sandbox,
-    send_permission_denial_guidance,
-    send_permission_response_to_sandbox,
     start_agent_server,
     start_dev_stack_preview,
+    switch_model_from_message,
     track_workflow_event,
     update_task_run_status,
     wait_dev_stack_preview,
+)
+from .process_task.activities.agent_egress import (
+    await_agent_egress_git,
+    cleanup_agent_egress,
+    initialize_agent_egress_git_grant,
+    prepare_agent_egress,
+    probe_agent_egress,
+    renew_agent_egress,
 )
 from .process_task.activities.feature_flags import is_slack_app_agent_design_enabled_for_task_activity
 from .process_task.activities.get_pr_babysit_snapshot import get_pr_babysit_snapshot
@@ -67,7 +76,11 @@ from .process_task.slack_agent_design_relay import SlackAgentDesignRelayWorkflow
 from .process_task.workflow import ProcessTaskWorkflow
 from .slack_relay import PostHogCodeAgentRelayWorkflow, relay_slack_message
 
+if TYPE_CHECKING:
+    from posthog.temporal.common.registration import ActivityDefinition
+
 WORKFLOWS = [
+    AgentEgressProbeWorkflow,
     TaskRunGatewayUsageWorkflow,
     ProcessTaskWorkflow,
     SlackAgentDesignRelayWorkflow,
@@ -78,7 +91,13 @@ WORKFLOWS = [
     ActivateDevStackImageWorkflow,
 ]
 
-ACTIVITIES = [
+ACTIVITIES: list[ActivityDefinition] = [
+    await_agent_egress_git,
+    prepare_agent_egress,
+    initialize_agent_egress_git_grant,
+    renew_agent_egress,
+    probe_agent_egress,
+    cleanup_agent_egress,
     reconcile_gateway_usage,
     # process_task activities
     get_task_processing_context,
@@ -91,7 +110,6 @@ ACTIVITIES = [
     clone_repository_in_sandbox,
     checkout_branch_in_sandbox,
     materialize_context_layer_in_sandbox,
-    get_sandbox_for_repository,
     execute_task_in_sandbox,
     run_wizard,
     forward_pending_user_message,
@@ -100,10 +118,9 @@ ACTIVITIES = [
     relay_sandbox_events_deferred_completion,
     get_sandbox_exit_reason,
     create_resume_snapshot,
-    post_permission_delivery_failure_notice,
-    send_permission_denial_guidance,
-    send_permission_response_to_sandbox,
+    persist_agent_memory,
     send_followup_to_sandbox,
+    switch_model_from_message,
     start_agent_server,
     launch_agent_server,
     await_agent_server_ready,

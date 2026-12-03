@@ -3,6 +3,8 @@ import React, { useEffect, useMemo } from 'react'
 import { useChartHover } from '../../core/chart-context'
 import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
 import { useLatest } from '../../core/hooks/useLatest'
+import { resolveAxisLineColor } from '../../core/canvas-renderer'
+import { useResolvedChartTheme } from '../../core/theme'
 import type { BarChartConfig, ChartTheme, LineChartConfig, Series, TooltipContext, ValueDomain } from '../../core/types'
 import { BarChart } from '../BarChart/BarChart'
 import { LineChart } from '../LineChart/LineChart'
@@ -17,7 +19,8 @@ export interface SparklineProps {
     /** Optional x-axis labels — when omitted, indices stand in. Consumers can look up
      *  the hovered index against their own labels. */
     labels?: string[]
-    theme: ChartTheme
+    /** Defaults to the nearest `ChartThemeProvider`, then the quill CSS vars. */
+    theme?: ChartTheme
     color?: string
     /** `line` (default) draws a gradient-filled trend line; `bar` draws stacked bars. */
     type?: 'line' | 'bar'
@@ -52,14 +55,15 @@ const BASE_CONFIG = {
 } as const
 // Reserve room for the hover highlight ring (radius + 2 = 6px) so it isn't clipped at the top/bottom edge.
 const LINE_MARGINS = { top: 6, right: 0, bottom: 6, left: 0 }
-// Bars have no hover ring — sit them flush on the baseline, with a sliver of headroom for the tallest stack.
-const BAR_MARGINS = { top: 2, right: 0, bottom: 0, left: 0 }
+// Bars have no hover ring. The bottom pixel row holds the baseline, and the top gives the tallest stack headroom.
+const BAR_MARGINS = { top: 2, right: 0, bottom: 1, left: 0 }
+// At sparkline size a full-strength axis line outweighs the bars it sits under.
+const BAR_BASELINE_SHARE = 50
 
 export function Sparkline(props: SparklineProps): React.ReactElement {
-    const { onError, ...rest } = props
     return (
-        <ChartErrorBoundary onError={onError}>
-            <SparklineInner {...rest} />
+        <ChartErrorBoundary onError={props.onError} resetKey={props.series ?? props.data}>
+            <SparklineInner {...props} />
         </ChartErrorBoundary>
     )
 }
@@ -68,7 +72,7 @@ function SparklineInner({
     data,
     series,
     labels,
-    theme,
+    theme: themeProp,
     color,
     type = 'line',
     height = 120,
@@ -80,7 +84,19 @@ function SparklineInner({
     tooltip,
     className,
     dataAttr,
-}: Omit<SparklineProps, 'onError'>): React.ReactElement {
+    onError,
+}: SparklineProps): React.ReactElement {
+    const resolvedTheme = useResolvedChartTheme(themeProp)
+    const theme = useMemo<ChartTheme>(() => {
+        const axisLineColor = resolveAxisLineColor(resolvedTheme)
+        if (type !== 'bar' || !axisLineColor) {
+            return resolvedTheme
+        }
+        return {
+            ...resolvedTheme,
+            axisLineColor: `color-mix(in oklab, ${axisLineColor} ${BAR_BASELINE_SHARE}%, transparent)`,
+        }
+    }, [resolvedTheme, type])
     const resolvedColor = color ?? theme.colors[0]
     const chartSeries = useMemo<Series[]>(() => {
         if (series) {
@@ -96,44 +112,54 @@ function SparklineInner({
         return [single]
     }, [series, data, resolvedColor, type, fillOpacity, dashedFromIndex])
     // Longest series, not just the first — a shorter/empty leading series must not truncate the labels.
-    const pointCount = useMemo(() => Math.max(0, ...chartSeries.map(({ data }) => data.length)), [chartSeries])
+    const pointCount = Math.max(0, ...chartSeries.map(({ data }) => data.length))
     const resolvedLabels = useMemo<string[]>(
         () => labels ?? Array.from({ length: pointCount }, (_, i) => String(i)),
         [labels, pointCount]
     )
-    const hasTooltip = tooltip != null
-    const config = useMemo<LineChartConfig & BarChartConfig>(
-        () => ({
-            ...BASE_CONFIG,
-            ...(type === 'bar'
-                ? {
-                      barCornerRadius: 2,
-                      margins: BAR_MARGINS,
-                      showCrosshair: false,
-                      // Sparkline bars can be a pixel tall, or absent at a zero bucket.
-                      tooltip: { hitArea: 'band' as const },
-                  }
-                : { showCrosshair: true, margins: LINE_MARGINS }),
-            ...(hasTooltip ? {} : { tooltip: { enabled: false } }),
-            ...(valueDomain ? { valueDomain } : {}),
-        }),
-        [type, hasTooltip, valueDomain]
-    )
-    const wrapperStyle = useMemo<React.CSSProperties | undefined>(() => (fill ? undefined : { height }), [fill, height])
+    const config: LineChartConfig & BarChartConfig = {
+        ...BASE_CONFIG,
+        ...(type === 'bar'
+            ? {
+                  barCornerRadius: 2,
+                  margins: BAR_MARGINS,
+                  showAxisLines: { x: true, y: false },
+                  showCrosshair: false,
+                  // Sparkline bars can be a pixel tall, or absent at a zero bucket.
+                  tooltip: { hitArea: 'band' as const },
+              }
+            : { showCrosshair: true, margins: LINE_MARGINS }),
+        ...(tooltip != null ? {} : { tooltip: { enabled: false } }),
+        ...(valueDomain ? { valueDomain } : {}),
+    }
 
     const watcher = onHoverIndexChange ? <HoverWatcher onHoverChange={onHoverIndexChange} /> : null
     return (
         <div
             className={`relative flex flex-col ${fill ? 'flex-1 min-h-0' : ''} ${className ?? ''}`}
-            style={wrapperStyle}
+            style={fill ? undefined : { height }}
             data-attr={dataAttr}
         >
             {type === 'bar' ? (
-                <BarChart series={chartSeries} labels={resolvedLabels} theme={theme} config={config} tooltip={tooltip}>
+                <BarChart
+                    series={chartSeries}
+                    labels={resolvedLabels}
+                    theme={theme}
+                    config={config}
+                    tooltip={tooltip}
+                    onError={onError}
+                >
                     {watcher}
                 </BarChart>
             ) : (
-                <LineChart series={chartSeries} labels={resolvedLabels} theme={theme} config={config} tooltip={tooltip}>
+                <LineChart
+                    series={chartSeries}
+                    labels={resolvedLabels}
+                    theme={theme}
+                    config={config}
+                    tooltip={tooltip}
+                    onError={onError}
+                >
                     {watcher}
                 </LineChart>
             )}

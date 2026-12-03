@@ -6,6 +6,7 @@ from django.utils import timezone
 from posthog.models.utils import UUIDModel, build_unique_relationship_check
 
 from products.dashboards.backend.constants import MAX_GROUP_KEY_LENGTH
+from products.dashboards.backend.facade.enums import DashboardTileBadge
 from products.dashboards.backend.models.dashboard import Dashboard
 
 
@@ -51,11 +52,6 @@ class ButtonTile(UUIDModel):
 
     class Meta:
         db_table = "posthog_buttontile"
-
-
-class DashboardTileBadge(models.TextChoices):
-    WINNER = "winner", "Winner"
-    CHEEKY_HOG = "cheeky-hog", "Cheeky hog"
 
 
 class DashboardTileManager(models.Manager):
@@ -227,7 +223,7 @@ class DashboardTile(models.Model):
                 raise ValidationError("This content is already on the destination dashboard.")
             stale.delete()
 
-    def copy_to_dashboard(self, dashboard: Dashboard, *, keep_group_key: bool = True) -> None:
+    def copy_to_dashboard(self, dashboard: Dashboard, *, keep_group_key: bool = True) -> "DashboardTile":
         """
         Place this tile's content on another dashboard: create a new row, or undelete a soft-deleted
         row for the same insight, text, or button (unique constraint would block a second insert otherwise).
@@ -275,9 +271,9 @@ class DashboardTile(models.Model):
             existing.badge = self.badge
             existing.filters_overrides = self.filters_overrides
             existing.save()
-            return
+            return existing
 
-        DashboardTile.objects.create(
+        return DashboardTile.objects.create(
             dashboard=dashboard,
             team_id=dashboard.team_id,
             insight=self.insight,

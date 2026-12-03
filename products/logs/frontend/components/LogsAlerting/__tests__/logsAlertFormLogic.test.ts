@@ -5,6 +5,9 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import { initKeaTests } from '~/test/init'
 import { AnyPropertyFilter, FilterLogicalOperator, UniversalFiltersGroup } from '~/types'
 
@@ -60,6 +63,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     evaluation_periods: 2,
     datapoints_to_alarm: 1,
     cooldown_minutes: 10,
+    send_resolved: false,
     state: LogsAlertConfigurationStateEnumApi.NotFiring,
     check_interval_minutes: 5,
     next_check_at: null,
@@ -69,6 +73,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     last_error_message: null,
     destination_types: [],
     platform_owned: false,
+    managed_via: {},
     state_timeline: [],
     first_enabled_at: null,
     created_at: '2024-01-01T00:00:00Z',
@@ -78,6 +83,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
         distinct_id: 'user-distinct-id',
         first_name: 'Test',
         email: 'test@example.com',
+        type: 'human',
         hedgehog_config: null,
     },
     updated_at: null,
@@ -99,6 +105,7 @@ const VALID_FORM_VALUES: LogsAlertFormType = {
     evaluationPeriods: 1,
     datapointsToAlarm: 1,
     cooldownMinutes: 0,
+    sendResolved: false,
     scheduleRestriction: null,
     groupBy: 'none',
     maxInstances: 20,
@@ -125,6 +132,19 @@ describe('logsAlertFormLogic', () => {
             results: [],
             count: 0,
         })
+    })
+
+    it.each([
+        ['a new alert', null, false],
+        ['an alert the platform owns', { ...MOCK_ALERT, platform_owned: true }, false],
+        ['an alert the logs stack owns', MOCK_ALERT, true],
+    ])('disables the resolve toggle only when the logs stack owns the alert: %s', (_, alert, disabled) => {
+        const logic = logsAlertFormLogic({ alert })
+        logic.mount()
+
+        expect(Boolean(logic.values.sendResolvedDisabledReason)).toBe(disabled)
+
+        logic.unmount()
     })
 
     describe('errors validation', () => {
@@ -474,6 +494,7 @@ describe('logsAlertFormLogic', () => {
                     evaluation_periods: 1,
                     datapoints_to_alarm: 1,
                     cooldown_minutes: 0,
+                    send_resolved: false,
                 })
             )
         })
@@ -516,6 +537,7 @@ describe('logsAlertFormLogic', () => {
             expect(logic.values.alertForm.evaluationPeriods).toBe(MOCK_ALERT.evaluation_periods)
             expect(logic.values.alertForm.datapointsToAlarm).toBe(MOCK_ALERT.datapoints_to_alarm)
             expect(logic.values.alertForm.cooldownMinutes).toBe(MOCK_ALERT.cooldown_minutes)
+            expect(logic.values.alertForm.sendResolved).toBe(false)
         })
 
         it('shows error toast when partial update API throws', async () => {
@@ -531,11 +553,19 @@ describe('logsAlertFormLogic', () => {
     })
 
     describe('grouping', () => {
+        const setGroupingFlag = (enabled: boolean): void => {
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.LOGS_ALERTS_GROUPING]: enabled })
+        }
+
+        beforeEach(() => setGroupingFlag(true))
+
         it.each<[string, LogsAlertConfigurationApi | null, LogsAlertConfigurationApi[], boolean]>([
             ['alert the source owns', MOCK_ALERT, [], false],
             ['alert the source owns in a team that has cut over', MOCK_ALERT, [PLATFORM_ALERT], false],
             ['alert the platform owns', PLATFORM_ALERT, [], true],
             ['alert that already groups', GROUPED_BY_SERVICE_ALERT, [], true],
+            ['new alert in a team that has no alerts', null, [], true],
             ['new alert in a team that has not cut over', null, [MOCK_ALERT], false],
             ['new alert in a team that has cut over', null, [MOCK_ALERT, PLATFORM_ALERT], true],
         ])('can group for %s', async (_, alert, teamAlerts, expected) => {
@@ -546,6 +576,23 @@ describe('logsAlertFormLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.canGroup).toBe(expected)
+            logic.unmount()
+        })
+
+        it.each<[string, LogsAlertConfigurationApi | null, LogsAlertConfigurationApi[], boolean, LogsAlertGroupBy]>([
+            ['alert the platform owns', PLATFORM_ALERT, [], false, 'none'],
+            ['alert that already groups', GROUPED_BY_SERVICE_ALERT, [], true, 'service'],
+            ['new alert in a team that has cut over', null, [MOCK_ALERT, PLATFORM_ALERT], false, 'none'],
+        ])('with the flag off, can group for %s', async (_, alert, teamAlerts, expected, lockedGroupBy) => {
+            setGroupingFlag(false)
+            givenTeamAlerts(teamAlerts)
+            const logic = logsAlertFormLogic({ alert })
+            logic.mount()
+
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.canGroup).toBe(expected)
+            expect(logic.values.lockedGroupBy).toBe(lockedGroupBy)
             logic.unmount()
         })
 

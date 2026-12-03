@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from queue import Queue
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -10,6 +14,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, patch
 
+from django.db import connection, transaction
 from django.test import override_settings
 from django.utils import timezone
 
@@ -17,6 +22,7 @@ from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from pydantic import JsonValue
 
+from posthog.errors import ClickHouseQueryTimeOut
 from posthog.llm.gateway_client import AIGatewayConfig, GatewayNotConfiguredError
 from posthog.models import Team
 from posthog.models.scoping import team_scope
@@ -28,6 +34,7 @@ from products.signals.backend.models import (
     SignalReportArtefact,
     SignalScoutRun,
     SignalScratchpad,
+    SignalSpend,
 )
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_REASON
 from products.signals.backend.scout_harness.tools.report import (
@@ -41,7 +48,7 @@ from products.signals.backend.scout_harness.tools.report import (
     emit_report_sync,
 )
 from products.signals.backend.scout_harness.tools.report_author import ScoutRunReportAuthor
-from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadEntry
+from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadEntry, ScratchpadRevivedExpiry
 from products.signals.backend.scout_harness.trial_gateway import create_trial_gateway_token, revoke_trial_gateway_token
 from products.signals.backend.scout_harness.trial_state import (
     ScoutTrialStateError,
@@ -50,11 +57,60 @@ from products.signals.backend.scout_harness.trial_state import (
     memory_snapshot,
 )
 from products.signals.backend.scout_report.persistence import MAX_REPORT_SIGNALS, set_scout_report_inferred_repository
+from products.signals.backend.spend import record_task_cost_delta
 from products.signals.backend.suggested_reviewer_index import report_ids_naming_reviewers
 from products.signals.backend.temporal.report_safety_judge import SafetyJudgeResponse
 from products.signals.backend.test.test_scout_harness_api import _authenticate_as_scout, _make_run
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.models import TaskRun
+
+
+@pytest.mark.django_db(transaction=True)
+def test_trial_memory_write_and_accounting_both_commit(team: Team) -> None:
+    with team_scope(team.id):
+        run = _make_run(team, metadata={"scout_trial": {"version": 1, "context_id": str(uuid4())}})
+    spend = SignalSpend.objects.for_team(team.id).create(
+        team_id=team.id,
+        kind=SignalSpend.Kind.SCOUT_RUN,
+        scout_run_id=run.id,
+        task_run_id=run.task_run_id,
+        spend=Decimal("4"),
+        billing_exempt=True,
+    )
+    trial_pid: Queue[int] = Queue()
+
+    def remember() -> None:
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '10s'")
+                    cursor.execute("SELECT pg_backend_pid()")
+                    trial_pid.put(cursor.fetchone()[0])
+                ScoutTrialStore(run, initial_memory=[]).remember(key="finding", content="Synthetic finding")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            TaskRun.objects.select_for_update().get(id=run.task_run_id, team_id=team.id)
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '10s'")
+                future = pool.submit(remember)
+                pid = trial_pid.get(timeout=10)
+                deadline = monotonic() + 10
+                while monotonic() < deadline:
+                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                    if cursor.fetchone()[0]:
+                        break
+                else:
+                    pytest.fail("Trial writer did not reach the held task run lock")
+            record_task_cost_delta(team_id=team.id, run_id=run.task_run_id, cost_delta_microusd=10_000)
+        future.result(timeout=15)
+
+    spend.refresh_from_db()
+    run.refresh_from_db()
+    assert spend.spend == run.total_spend == Decimal("5")
+    assert ScoutTrialStore(run, initial_memory=[]).search_memory(key="finding")[0].content == "Synthetic finding"
 
 
 class TestScoutTrialState(APIBaseTest):
@@ -96,6 +152,13 @@ class TestScoutTrialState(APIBaseTest):
         assert not own.forget(key=original.key)
         assert own.search_memory(key=original.key) == []
         assert sibling.search_memory(key=original.key)[0].content == "Second candidate"
+
+    def test_memory_search_filters_by_key_prefix(self) -> None:
+        store = ScoutTrialStore(self.scout_run, initial_memory=[])
+        store.remember(key="report:checkout", content="v")
+        store.remember(key="dedupe:checkout", content="filed as report:checkout")
+
+        assert [entry.key for entry in store.search_memory(key_prefix="report:")] == ["report:checkout"]
 
     def test_stale_store_instances_preserve_other_writes_and_task_state(self) -> None:
         first = ScoutTrialStore(self.scout_run, initial_memory=[])
@@ -184,6 +247,16 @@ class TestScoutTrialState(APIBaseTest):
         assert len(store.search_memory(include_expired=True)) == 3
         assert store.search_memory(key="new", keys_only=True)[0].content == ""
         assert store.search_memory(key="new", content_max_chars=8)[0].content == "Checkout"
+        [marker] = store.search_memory(key="expired")
+        assert (marker.content, marker.expired, marker.expires_at, marker.last_changed_by_skill) == (
+            "",
+            True,
+            (now - timedelta(seconds=1)).isoformat(),
+            None,
+        )
+        revived = store.remember(key="expired", content="Checkout revived detail")
+        assert revived.revived_expiry == ScratchpadRevivedExpiry(expires_at=(now - timedelta(seconds=1)).isoformat())
+        assert store.search_memory(key="expired")[0].revived_expiry is None
 
 
 @override_settings(
@@ -732,9 +805,7 @@ class TestScoutTrialReportCapture(APIBaseTest):
             )
         select_repository.assert_not_called()
         assert result.report_id is not None
-        report = self.store.get_report(result.report_id)
-        assert report is not None
-        assert report.operator_metadata["skipped_automatic_repository_selection"] is True
+        assert self.store.get_report(result.report_id) is not None
 
     @parameterized.expand(
         [(action, state) for action in ("emit-report", "edit-report") for state in ("invalid", "completed")]
@@ -865,6 +936,10 @@ class TestScoutTrialReportCapture(APIBaseTest):
             artefacts = self.client.get(f"{base}{report_id}/artefacts/")
             assert artefacts.status_code == 200
             assert artefacts.json()["count"] == detail.json()["artefact_count"]
+            notes = self.client.get(f"{base}{report_id}/artefacts/", {"type": "note"})
+            assert notes.status_code == 200
+            assert [row["type"] for row in notes.json()["results"]] == ["note"]
+            assert notes.json()["count"] == 1
             artefact_id = artefacts.json()["results"][0]["id"]
             assert self.client.get(f"{base}{report_id}/artefacts/{artefact_id}/").status_code == 200
             listed = self.client.get(base, {"search": "checkout", "limit": "1"})
@@ -941,16 +1016,31 @@ class TestScoutTrialReportCapture(APIBaseTest):
         may_read_snapshot.assert_any_call(metric)
         may_read_query.assert_any_call(metric)
 
-    def test_inbox_search_and_pagination_merge_private_edits_without_duplicates(self) -> None:
+    @parameterized.expand(
+        [("oldest", {"sort": "oldest"}, [0, 1, 2]), ("priority", {"ordering": "priority"}, [2, 1, 0])]
+    )
+    def test_inbox_search_and_pagination_merge_private_edits_without_duplicates(
+        self, _name: str, query: dict[str, str], order: list[int]
+    ) -> None:
         first = SignalReport.objects.create(team=self.team, title="Earlier report", summary="Original", status="ready")
         second = SignalReport.objects.create(team=self.team, title="Second report", summary="Original", status="ready")
+        SignalReportArtefact.objects.create(
+            team=self.team,
+            report=second,
+            type=SignalReportArtefact.ArtefactType.PRIORITY_JUDGMENT,
+            content=json.dumps({"priority": "P3"}),
+        )
         private_id = self._emit()
         edit_report_sync(
             team=self.team,
             author=ScoutRunReportAuthor(run=self.scout_run),
             report_id=str(first.id),
             title="A synthetic checkout revision",
+            priority="P4",
+            priority_explanation="The fixture affects an optional path.",
         )
+        report_ids = [str(first.id), str(second.id), private_id]
+        expected_ids = [report_ids[index] for index in order]
         base = f"/api/projects/{self.team.id}/signals/reports/"
         with (
             patch("products.signals.backend.views.trial_store_for_request", return_value=self.store),
@@ -959,27 +1049,52 @@ class TestScoutTrialReportCapture(APIBaseTest):
         ):
             results = []
             for offset in range(3):
-                response = self.client.get(base, {"sort": "oldest", "offset": str(offset), "limit": "1"})
+                response = self.client.get(base, {**query, "offset": str(offset), "limit": "1"})
                 assert response.status_code == 200
                 assert response.json()["count"] == 3
                 results.extend(response.json()["results"])
-            assert [row["id"] for row in results] == [str(first.id), str(second.id), private_id]
-            search = self.client.get(base, {"search": "checkout", "sort": "oldest"})
-            assert [row["id"] for row in search.json()["results"]] == [str(first.id), private_id]
+            assert [row["id"] for row in results] == expected_ids
+            search = self.client.get(base, {**query, "search": "checkout"})
+            assert [row["id"] for row in search.json()["results"]] == [
+                pk for pk in expected_ids if pk != str(second.id)
+            ]
             detail = self.client.get(f"{base}{first.id}/")
             assert detail.json()["title"] == "A synthetic checkout revision"
             count = self.client.get(base, {"search": "checkout", "count_only": "true"})
             assert count.json()["count"] == 2
             fetch_sources.reset_mock()
-            without_metadata = self.client.get(base, {"include_source_metadata": "false", "sort": "oldest"})
+            without_metadata = self.client.get(base, {**query, "include_source_metadata": "false"})
             assert without_metadata.status_code == 200
             rows = without_metadata.json()["results"]
-            assert [row["id"] for row in rows] == [str(first.id), str(second.id), private_id]
+            assert [row["id"] for row in rows] == expected_ids
             assert all(row["source_products"] == [] and row["scout_name"] is None for row in rows)
             fetch_sources.assert_not_called()
             assert self.store.invalid_reason() is None
         first.refresh_from_db()
         assert first.title == "Earlier report"
+
+    def test_inbox_list_preserves_source_metadata_failure_across_trial_rows(self) -> None:
+        edited = SignalReport.objects.create(team=self.team, title="Edited report", status="ready")
+        SignalReport.objects.create(team=self.team, title="Production report", status="ready")
+        edit_report_sync(
+            team=self.team,
+            author=ScoutRunReportAuthor(run=self.scout_run),
+            report_id=str(edited.id),
+            title="Private revision",
+        )
+        base = f"/api/projects/{self.team.id}/signals/reports/"
+        with (
+            patch("products.signals.backend.views.trial_store_for_request", return_value=self.store),
+            patch(
+                "products.signals.backend.views.fetch_source_products_for_reports",
+                side_effect=[ClickHouseQueryTimeOut(), {}],
+            ),
+            patch("products.signals.backend.views.fetch_implementation_prs_for_reports", return_value={}),
+        ):
+            response = self.client.get(base)
+
+        assert response.status_code == 200
+        assert response.json()["source_metadata_available"] is False
 
     @parameterized.expand(
         [

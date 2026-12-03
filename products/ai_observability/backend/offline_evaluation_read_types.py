@@ -5,6 +5,7 @@ from uuid import UUID
 
 from django.db import models
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.ai_observability.backend.offline_evaluation_service import OfflineEvaluationValidationError
@@ -79,6 +80,7 @@ class OfflineResultCellQuery:
 
 @frozen
 class OfflineExperimentAuthor:
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -91,7 +93,43 @@ class OfflineExperimentAuthor:
 
 
 @frozen
+class ExperimentScoreSource:
+    version_id: UUID
+    version: int
+    successful_items: int
+    value: float | None
+
+
+@frozen
+class ExperimentScoreInput:
+    alias: str
+    statistic: str
+    version_policy: str
+    status: str
+    value: float | None
+    sources: list[ExperimentScoreSource]
+
+
+@frozen
+class ExperimentScore:
+    definition_id: UUID
+    kind: str
+    config: dict[str, JSONValue]
+    scorer_version_id: UUID
+    version: int
+    name: str
+    status: str
+    value: ResultValue | None
+    passed: bool | None
+    inputs: list[ExperimentScoreInput]
+
+
+@frozen
 class OfflineExperimentRead:
+    experiment_score: ExperimentScore | None = None
+    suite_has_score: bool | None = None
+    updated_at: datetime | None = None
+    closed_item_count: int | None = None
     tags: tuple[str, ...] = ()
     created_by: OfflineExperimentAuthor | None = None
     id: UUID
@@ -120,6 +158,8 @@ class OfflineExperimentRead:
 
 @frozen
 class OfflineScorerVersionRead:
+    calculation: str = "reported"
+    composition: dict[str, JSONValue] | None = None
     id: UUID
     definition_id: UUID
     version: int
@@ -133,6 +173,10 @@ class OfflineScorerVersionRead:
 
 @frozen
 class OfflineResultRead:
+    is_stale: bool
+    revision: int = 0
+    score_updated_at: datetime | None = None
+    input_result_ids: list[UUID] | None = None
     id: UUID
     item_id: UUID
     scorer: OfflineScorerVersionRead
@@ -154,6 +198,8 @@ class OfflineResultCells:
 
 @frozen
 class OfflineItemRead:
+    revision: int = 0
+    content_updated_at: datetime | None = None
     model_version: str | None = None
     id: UUID
     experiment_id: UUID
@@ -176,6 +222,8 @@ class OfflineItemPage(CursorPage[OfflineItemRead]):
 
 @frozen
 class OfflinePayloadRead:
+    revision: int = 0
+    deleted_at: datetime | None = None
     id: UUID
     payload_state: str
     payload_expires_at: datetime | None
@@ -201,6 +249,7 @@ class OfflineCategorySummary:
 
 @frozen
 class OfflineScorerSummary:
+    not_requested_count: int = 0
     scorer: OfflineScorerVersionRead
     observed_item_count: int
     result_count: int
@@ -224,5 +273,5 @@ class OfflineScorerSummary:
 @frozen
 class OfflineHistoryPoint:
     experiment: OfflineExperimentRead
-    summary: OfflineScorerSummary
+    summary: OfflineScorerSummary | None
     breakdown_value: str | None = None

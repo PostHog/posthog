@@ -40,6 +40,348 @@ export interface AIReplyPlaybookApi {
     readonly max_chars: number
 }
 
+export type IntercomImportJobRegionEnumApi =
+    (typeof IntercomImportJobRegionEnumApi)[keyof typeof IntercomImportJobRegionEnumApi]
+
+export const IntercomImportJobRegionEnumApi = {
+    Us: 'us',
+    Eu: 'eu',
+    Au: 'au',
+} as const
+
+export interface IntercomImportStartApi {
+    /** Region where the Intercom workspace is hosted: us, eu, or au.
+     *
+     * * `us` - United States
+     * * `eu` - Europe
+     * * `au` - Australia */
+    region?: IntercomImportJobRegionEnumApi
+    /**
+     * Intercom access token with permission to read conversations and contacts.
+     * @maxLength 500
+     */
+    access_token: string
+    /**
+     * Optional support email channel to attach imported tickets to, so agents can reply by email. Omit or null to import tickets without an email channel.
+     * @nullable
+     */
+    default_email_channel_id?: string | null
+}
+
+/**
+ * * `pending` - Pending
+ * * `running` - Running
+ * * `completed` - Completed
+ * * `failed` - Failed
+ */
+export type ZendeskImportJobStatusEnumApi =
+    (typeof ZendeskImportJobStatusEnumApi)[keyof typeof ZendeskImportJobStatusEnumApi]
+
+export const ZendeskImportJobStatusEnumApi = {
+    Pending: 'pending',
+    Running: 'running',
+    Completed: 'completed',
+    Failed: 'failed',
+} as const
+
+export interface IntercomImportJobApi {
+    /** Unique identifier for the import job. */
+    readonly id: string
+    /** Current job state: pending, running, completed, or failed.
+     *
+     * * `pending` - Pending
+     * * `running` - Running
+     * * `completed` - Completed
+     * * `failed` - Failed */
+    readonly status: ZendeskImportJobStatusEnumApi
+    /** Intercom region used for this import job. */
+    readonly region: IntercomImportJobRegionEnumApi | null
+    /** Whether a stored Intercom access token exists for this job (the token is never returned). */
+    readonly has_credentials: boolean
+    /** Total number of conversations discovered for import. */
+    readonly total_conversations: number
+    /** Number of conversations processed so far. */
+    readonly processed_conversations: number
+    /** Number of conversations imported as tickets. */
+    readonly imported_conversations: number
+    /** Number of conversations skipped because they were already imported. */
+    readonly skipped_conversations: number
+    /** Number of conversations that failed to import. */
+    readonly failed_conversations: number
+    /**
+     * When the import started running.
+     * @nullable
+     */
+    readonly started_at: string | null
+    /**
+     * When the import reached a terminal state.
+     * @nullable
+     */
+    readonly finished_at: string | null
+    /**
+     * Generic, user-safe error message when the job failed.
+     * @nullable
+     */
+    readonly latest_error: string | null
+    /** When the import job was created. */
+    readonly created_at: string
+    /** When the import job was last updated. */
+    readonly updated_at: string
+}
+
+export interface IntercomImportErrorApi {
+    /** Human-readable error message. */
+    detail: string
+}
+
+/**
+ * * `shared` - Everyone in the project
+ * * `personal` - Only the creator
+ */
+export type TicketMacroVisibilityEnumApi =
+    (typeof TicketMacroVisibilityEnumApi)[keyof typeof TicketMacroVisibilityEnumApi]
+
+export const TicketMacroVisibilityEnumApi = {
+    Shared: 'shared',
+    Personal: 'personal',
+} as const
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
+ * * `engineering` - Engineering
+ * * `data` - Data
+ * * `product` - Product Management
+ * * `founder` - Founder
+ * * `leadership` - Leadership
+ * * `marketing` - Marketing
+ * * `sales` - Sales / Success
+ * * `student` - Student
+ * * `other` - Other
+ */
+export type RoleAtOrganizationEnumApi = (typeof RoleAtOrganizationEnumApi)[keyof typeof RoleAtOrganizationEnumApi]
+
+export const RoleAtOrganizationEnumApi = {
+    Engineering: 'engineering',
+    Data: 'data',
+    Product: 'product',
+    Founder: 'founder',
+    Leadership: 'leadership',
+    Marketing: 'marketing',
+    Sales: 'sales',
+    Student: 'student',
+    Other: 'other',
+} as const
+
+export type BlankEnumApi = (typeof BlankEnumApi)[keyof typeof BlankEnumApi]
+
+export const BlankEnumApi = {
+    '': '',
+} as const
+
+/**
+ * @nullable
+ */
+export type UserBasicApiHedgehogConfig = { [key: string]: unknown } | null
+
+export interface UserBasicApi {
+    readonly id: number
+    readonly uuid: string
+    /**
+     * @maxLength 200
+     * @nullable
+     */
+    distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
+    /** @maxLength 150 */
+    first_name?: string
+    /** @maxLength 150 */
+    last_name?: string
+    /** @maxLength 254 */
+    email: string
+    /** @nullable */
+    is_email_verified?: boolean | null
+    /** @nullable */
+    readonly hedgehog_config: UserBasicApiHedgehogConfig
+    role_at_organization?: RoleAtOrganizationEnumApi | BlankEnumApi | null
+}
+
+export interface TicketMacroApi {
+    /** UUID of the macro. */
+    readonly id: string
+    /**
+     * Name shown in the macro list and the composer menu.
+     * @maxLength 200
+     */
+    name: string
+    /**
+     * Slash command for this macro, without the leading slash. Lowercase letters, numbers, and hyphens. A shared shortcut is unique among the project's shared macros, and a personal one among the creator's personal macros. Null when the macro has no shortcut.
+     * @maxLength 50
+     * @nullable
+     */
+    shortcut?: string | null
+    /**
+     * Reply text in markdown. May contain {{customer.first_name}}, {{customer.name}}, {{customer.email}}, {{agent.first_name}}, {{agent.name}}, and {{ticket.number}}. Variables are filled in when an agent inserts the macro.
+     * @maxLength 10000
+     */
+    body: string
+    /** Who can see and use the macro. 'shared' is everyone in the project, the default. 'personal' is only the person who created it.
+     *
+     * * `shared` - Everyone in the project
+     * * `personal` - Only the creator */
+    visibility?: TicketMacroVisibilityEnumApi
+    /** How many times agents have inserted this macro. */
+    readonly usage_count: number
+    /**
+     * When an agent last inserted this macro. Null if it has never been used.
+     * @nullable
+     */
+    readonly last_used_at: string | null
+    /** When the macro was created. */
+    readonly created_at: string
+    /**
+     * When the macro was last edited. Null until the first edit.
+     * @nullable
+     */
+    readonly updated_at: string | null
+    /** The user who created this macro. Null when that user was deleted. */
+    readonly created_by: UserBasicApi | null
+}
+
+export interface PaginatedTicketMacroListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketMacroApi[]
+}
+
+export interface PatchedTicketMacroApi {
+    /** UUID of the macro. */
+    readonly id?: string
+    /**
+     * Name shown in the macro list and the composer menu.
+     * @maxLength 200
+     */
+    name?: string
+    /**
+     * Slash command for this macro, without the leading slash. Lowercase letters, numbers, and hyphens. A shared shortcut is unique among the project's shared macros, and a personal one among the creator's personal macros. Null when the macro has no shortcut.
+     * @maxLength 50
+     * @nullable
+     */
+    shortcut?: string | null
+    /**
+     * Reply text in markdown. May contain {{customer.first_name}}, {{customer.name}}, {{customer.email}}, {{agent.first_name}}, {{agent.name}}, and {{ticket.number}}. Variables are filled in when an agent inserts the macro.
+     * @maxLength 10000
+     */
+    body?: string
+    /** Who can see and use the macro. 'shared' is everyone in the project, the default. 'personal' is only the person who created it.
+     *
+     * * `shared` - Everyone in the project
+     * * `personal` - Only the creator */
+    visibility?: TicketMacroVisibilityEnumApi
+    /** How many times agents have inserted this macro. */
+    readonly usage_count?: number
+    /**
+     * When an agent last inserted this macro. Null if it has never been used.
+     * @nullable
+     */
+    readonly last_used_at?: string | null
+    /** When the macro was created. */
+    readonly created_at?: string
+    /**
+     * When the macro was last edited. Null until the first edit.
+     * @nullable
+     */
+    readonly updated_at?: string | null
+    /** The user who created this macro. Null when that user was deleted. */
+    readonly created_by?: UserBasicApi | null
+}
+
+export interface PylonImportStartApi {
+    /**
+     * Pylon API token whose role can read issues, messages, and contacts. The region (US or EU) is detected from the token.
+     * @maxLength 500
+     */
+    api_token: string
+    /**
+     * Optional support email channel to attach imported tickets to, so agents can reply by email. Omit or null to import tickets without an email channel.
+     * @nullable
+     */
+    default_email_channel_id?: string | null
+}
+
+export type PylonImportJobRegionEnumApi = (typeof PylonImportJobRegionEnumApi)[keyof typeof PylonImportJobRegionEnumApi]
+
+export const PylonImportJobRegionEnumApi = {
+    Us: 'us',
+    Eu: 'eu',
+} as const
+
+export interface PylonImportJobApi {
+    /** Unique identifier for the import job. */
+    readonly id: string
+    /** Current job state: pending, running, completed, or failed.
+     *
+     * * `pending` - Pending
+     * * `running` - Running
+     * * `completed` - Completed
+     * * `failed` - Failed */
+    readonly status: ZendeskImportJobStatusEnumApi
+    /** Pylon region the API token belongs to: us or eu. */
+    readonly region: PylonImportJobRegionEnumApi | null
+    /** Whether a stored Pylon API token exists for this job (the token is never returned). */
+    readonly has_credentials: boolean
+    /** Total number of issues discovered for import. */
+    readonly total_issues: number
+    /** Number of issues processed so far. */
+    readonly processed_issues: number
+    /** Number of issues imported as tickets. */
+    readonly imported_issues: number
+    /** Number of issues skipped because they were already imported. */
+    readonly skipped_issues: number
+    /** Number of issues that failed to import. */
+    readonly failed_issues: number
+    /**
+     * When the import started running.
+     * @nullable
+     */
+    readonly started_at: string | null
+    /**
+     * When the import reached a terminal state.
+     * @nullable
+     */
+    readonly finished_at: string | null
+    /**
+     * Generic, user-safe error message when the job failed.
+     * @nullable
+     */
+    readonly latest_error: string | null
+    /** When the import job was created. */
+    readonly created_at: string
+    /** When the import job was last updated. */
+    readonly updated_at: string
+}
+
+export interface PylonImportErrorApi {
+    /** Human-readable error message. */
+    detail: string
+}
+
 export interface SigningSecretApi {
     /**
      * Raw secret used to compute widget identity verification hashes (HMAC). Null until one exists.
@@ -130,12 +472,6 @@ export const TicketPriorityEnumApi = {
     Critical: 'critical',
 } as const
 
-export type BlankEnumApi = (typeof BlankEnumApi)[keyof typeof BlankEnumApi]
-
-export const BlankEnumApi = {
-    '': '',
-} as const
-
 /**
  * @nullable
  */
@@ -158,6 +494,15 @@ export interface TicketAssignmentApi {
     /** @nullable */
     readonly role: TicketAssignmentApiRole
 }
+
+export type LastMessageFromEnumApi = (typeof LastMessageFromEnumApi)[keyof typeof LastMessageFromEnumApi]
+
+export const LastMessageFromEnumApi = {
+    Customer: 'customer',
+    Teammate: 'teammate',
+    Ai: 'ai',
+    Workflow: 'workflow',
+} as const
 
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
@@ -228,6 +573,13 @@ export interface TicketApi {
     readonly last_message_at: string | null
     /** @nullable */
     readonly last_message_text: string | null
+    /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+    readonly last_message_from: LastMessageFromEnumApi | null
+    /**
+     * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+     * @nullable
+     */
+    readonly last_message_author_id: number | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */
@@ -260,6 +612,16 @@ export interface TicketApi {
     readonly github_issue_number: number | null
     /** @nullable */
     readonly zendesk_ticket_id: number | null
+    /**
+     * Intercom conversation id when the ticket was imported from Intercom. Null otherwise.
+     * @nullable
+     */
+    readonly intercom_conversation_id: string | null
+    /**
+     * Pylon issue id when the ticket was imported from Pylon. Null otherwise.
+     * @nullable
+     */
+    readonly pylon_issue_id: string | null
     /**
      * Customer's PostHog organization group key, resolved at ticket creation. Null when unknown.
      * @nullable
@@ -325,6 +687,19 @@ export interface RoleTicketAssigneeRequestApi {
 export type TicketAssigneeRequestApi = UserTicketAssigneeRequestApi | RoleTicketAssigneeRequestApi
 
 /**
+ * * `add` - add
+ * * `remove` - remove
+ * * `set` - set
+ */
+export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
+
+export const BulkUpdateTagsActionEnumApi = {
+    Add: 'add',
+    Remove: 'remove',
+    Set: 'set',
+} as const
+
+/**
  * Fields accepted when updating a ticket.
  */
 export interface TicketUpdateRequestApi {
@@ -364,8 +739,17 @@ export interface TicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -408,8 +792,17 @@ export interface PatchedTicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -421,6 +814,23 @@ export type RatingEnumApi = (typeof RatingEnumApi)[keyof typeof RatingEnumApi]
 export const RatingEnumApi = {
     Good: 'good',
     Bad: 'bad',
+} as const
+
+/**
+ * * `wrong_facts` - Wrong or made-up facts
+ * * `missed_question` - Missed the customer's question
+ * * `too_vague` - Too vague to act on
+ * * `wrong_tone` - Wrong tone or style
+ * * `should_not_run` - Should not have run on this ticket
+ */
+export type AiFeedbackReasonEnumApi = (typeof AiFeedbackReasonEnumApi)[keyof typeof AiFeedbackReasonEnumApi]
+
+export const AiFeedbackReasonEnumApi = {
+    WrongFacts: 'wrong_facts',
+    MissedQuestion: 'missed_question',
+    TooVague: 'too_vague',
+    WrongTone: 'wrong_tone',
+    ShouldNotRun: 'should_not_run',
 } as const
 
 /**
@@ -442,6 +852,11 @@ export interface AiFeedbackRequestApi {
      * @maxLength 2000
      */
     feedback_text?: string
+    /**
+     * Optional reasons for a bad rating. Ignored for a good rating.
+     * @maxItems 5
+     */
+    reasons?: AiFeedbackReasonEnumApi[]
 }
 
 /**
@@ -476,6 +891,25 @@ export interface TicketErrorApi {
     detail: string
     /** Machine-readable error code. */
     error_type?: string
+}
+
+/**
+ * Returned when a Support AI run was started for a ticket.
+ */
+export interface AiRerunResponseApi {
+    /** ID of the Support AI run that was started. */
+    workflow_id: string
+}
+
+export interface TicketAttachmentApi {
+    /** ID of the stored file. */
+    id: string
+    /** Public download URL of the stored file. */
+    url: string
+    /** Sanitized file name. */
+    name: string
+    /** Stored content type. Inline-safe images come back as their decoded image type. */
+    content_type: string
 }
 
 /**
@@ -551,7 +985,7 @@ export interface TicketNoteCreateRequestApi {
      * @maxLength 5000
      */
     message: string
-    /** Optional TipTap rich content JSON for the note. Omit it to show the markdown message. */
+    /** Optional TipTap rich content JSON for the note. Omit it to show the markdown message. Each image src must be the url of an image uploaded to this project. */
     rich_content?: unknown
 }
 
@@ -564,7 +998,7 @@ export interface PatchedTicketNoteUpdateRequestApi {
      * @maxLength 5000
      */
     message?: string
-    /** Optional TipTap rich content JSON. Omit or pass null to clear previous rich content so the thread falls back to the markdown message. */
+    /** Optional TipTap rich content JSON. Omit or pass null to clear previous rich content so the thread falls back to the markdown message. Each image src must be the url of an image uploaded to this project. */
     rich_content?: unknown
 }
 
@@ -579,7 +1013,7 @@ export interface TicketReplyRequestApi {
     message: string
     /** If true, store as an internal note (not sent to the customer). If false, the reply is delivered to the customer over the ticket's channel. */
     is_private?: boolean
-    /** Optional TipTap rich content JSON for formatted messages. */
+    /** Optional TipTap rich content JSON for formatted messages. When set, channels deliver this instead of message. Images need it: add a node {"type": "image", "attrs": {"src": <url>, "alt": <text>}} to the "doc" content. Each src must be the url of an image uploaded to this project, or the request fails with a 400. */
     rich_content?: unknown
 }
 
@@ -605,19 +1039,6 @@ export interface BulkUpdateStatusResponseApi {
     /** UUIDs of the tickets whose status changed. */
     ids: string[]
 }
-
-/**
- * * `add` - add
- * * `remove` - remove
- * * `set` - set
- */
-export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
-
-export const BulkUpdateTagsActionEnumApi = {
-    Add: 'add',
-    Remove: 'remove',
-    Set: 'set',
-} as const
 
 /**
  * Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).
@@ -686,7 +1107,7 @@ export interface ComposeTicketApi {
      * @maxLength 5000
      */
     message: string
-    /** TipTap rich content JSON for formatted messages. */
+    /** TipTap rich content JSON for formatted messages. Each image src must be the url of an image uploaded to this project. */
     rich_content?: unknown
     /**
      * Tags to apply to the new ticket, e.g. to mark its source. Each is normalized (lowercased, trimmed). Up to 100.
@@ -701,6 +1122,28 @@ export interface ComposeTicketResponseApi {
     id: string
     /** Human-readable ticket number. */
     ticket_number: number
+}
+
+export interface SetupTestTicketApi {
+    /**
+     * First customer message of the test ticket. Defaults to a short sample message.
+     * @maxLength 5000
+     */
+    message?: string
+}
+
+export interface TicketTagApi {
+    /** Tag name, as it appears on tickets. */
+    name: string
+}
+
+export interface PaginatedTicketTagListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketTagApi[]
 }
 
 export interface TicketUnreadCountResponseApi {
@@ -875,57 +1318,6 @@ export interface TicketViewFiltersApi {
     search?: string
 }
 
-/**
- * * `engineering` - Engineering
- * * `data` - Data
- * * `product` - Product Management
- * * `founder` - Founder
- * * `leadership` - Leadership
- * * `marketing` - Marketing
- * * `sales` - Sales / Success
- * * `student` - Student
- * * `other` - Other
- */
-export type RoleAtOrganizationEnumApi = (typeof RoleAtOrganizationEnumApi)[keyof typeof RoleAtOrganizationEnumApi]
-
-export const RoleAtOrganizationEnumApi = {
-    Engineering: 'engineering',
-    Data: 'data',
-    Product: 'product',
-    Founder: 'founder',
-    Leadership: 'leadership',
-    Marketing: 'marketing',
-    Sales: 'sales',
-    Student: 'student',
-    Other: 'other',
-} as const
-
-/**
- * @nullable
- */
-export type UserBasicApiHedgehogConfig = { [key: string]: unknown } | null
-
-export interface UserBasicApi {
-    readonly id: number
-    readonly uuid: string
-    /**
-     * @maxLength 200
-     * @nullable
-     */
-    distinct_id?: string | null
-    /** @maxLength 150 */
-    first_name?: string
-    /** @maxLength 150 */
-    last_name?: string
-    /** @maxLength 254 */
-    email: string
-    /** @nullable */
-    is_email_verified?: boolean | null
-    /** @nullable */
-    readonly hedgehog_config: UserBasicApiHedgehogConfig
-    role_at_organization?: RoleAtOrganizationEnumApi | BlankEnumApi | null
-}
-
 export interface TicketViewApi {
     /** Internal UUID of the view. */
     readonly id: string
@@ -995,22 +1387,6 @@ export interface ZendeskImportStartApi {
     default_email_channel_id?: string | null
 }
 
-/**
- * * `pending` - Pending
- * * `running` - Running
- * * `completed` - Completed
- * * `failed` - Failed
- */
-export type ZendeskImportJobStatusEnumApi =
-    (typeof ZendeskImportJobStatusEnumApi)[keyof typeof ZendeskImportJobStatusEnumApi]
-
-export const ZendeskImportJobStatusEnumApi = {
-    Pending: 'pending',
-    Running: 'running',
-    Completed: 'completed',
-    Failed: 'failed',
-} as const
-
 export interface ZendeskImportJobApi {
     /** Unique identifier for the import job. */
     readonly id: string
@@ -1064,6 +1440,17 @@ export interface ZendeskImportErrorApi {
     detail: string
 }
 
+export type ConversationsMacrosListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+}
+
 export type ConversationsTicketsListParams = {
     /**
      * Filter by AI triage outcome. Accepts a single value or a comma-separated list. Valid values: `persisted`, `suggested`, `escalated_with_findings`, `escalated_with_best`, `escalated_no_reply`, `skipped_unactionable`, `skipped_team_replied`, `skipped_channel_excluded`, `blocked_unsafe`, `blocked_unsafe_reply`, `clarified`, `suggested_clarification`, `in_progress`.
@@ -1099,6 +1486,7 @@ export type ConversationsTicketsListParams = {
     emails?: string
     /**
      * Number of results to return per page.
+     * @maximum 1000
      */
     limit?: number
     /**
@@ -1180,15 +1568,37 @@ export const ConversationsTicketsListSla = {
     OnTrack: 'on-track',
 } as const
 
+export type ConversationsTicketsAttachmentsCreateBody = {
+    /** File to attach. Must be under 20 MiB. */
+    file: Blob
+}
+
 export type ConversationsTicketsMessagesListParams = {
     /**
      * Number of results to return per page.
+     * @maximum 200
      */
     limit?: number
     /**
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string
 }
 
 export type ConversationsViewsListParams = {

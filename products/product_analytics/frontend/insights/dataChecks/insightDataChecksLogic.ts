@@ -6,20 +6,45 @@ import posthog from 'posthog-js'
 
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { keyForInsightLogicProps } from 'lib/insights/sharedUtils'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { uuid } from 'lib/utils/dom'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
-import { keyForInsightLogicProps } from 'scenes/insights/sharedUtils'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
+import type { QuerySourceUpdate } from 'scenes/insights/insightVizDataLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { cancelQueryOnServer, concurrencyController } from '~/queries/nodes/DataNode/dataNodeLogic'
+import {
+    isActionsNode,
+    isEventsNode,
+    isFunnelsQuery,
+    isGroupNode,
+    isInsightQueryWithSeries,
+    isInsightVizNode,
+} from '~/queries/schema/node-guards'
+import type {
+    DataNode,
+    ErrorTrackingQueryResponse,
+    HogQLAutocompleteResponse,
+    HogQLMetadataResponse,
+    HogQLQueryResponse,
+    HogQueryResponse,
+    LogAttributesQueryResponse,
+    LogValuesQueryResponse,
+    MetricsQueryResponse,
+    SessionsQueryResponse,
+    TraceSpansAggregationQueryResponse,
+    TraceSpansAttributeBreakdownQueryResponse,
+    TraceSpansQueryResponse,
+    TraceSpansTreeQueryResponse,
+} from '~/queries/schema/schema-general'
 import { NodeKind } from '~/queries/schema/schema-general'
 import type {
     FunnelsQuery,
@@ -29,14 +54,7 @@ import type {
     StickinessQuery,
     TrendsQuery,
 } from '~/queries/schema/schema-general'
-import {
-    isActionsNode,
-    isEventsNode,
-    isGroupNode,
-    isInsightQueryWithSeries,
-    isInsightVizNode,
-    shouldQueryBeAsync,
-} from '~/queries/utils'
+import { shouldQueryBeAsync } from '~/queries/utils'
 import { SidePanelTab } from '~/types'
 import type { AnyPropertyFilter, InsightLogicProps, TeamPublicType, TeamType } from '~/types'
 
@@ -144,33 +162,33 @@ export interface insightDataChecksLogicActions {
     loadData: (
         refresh?: RefreshType | undefined,
         alreadyRunningQueryId?: string | undefined,
-        overrideQuery?: import('~/queries/schema').DataNode<Record<string, any>> | undefined
+        overrideQuery?: DataNode<Record<string, any>> | undefined
     ) => {
-        overrideQuery: import('~/queries/schema').DataNode<Record<string, any>> | undefined
+        overrideQuery: DataNode<Record<string, any>> | undefined
         pollOnly: boolean
         queryId: string
         refresh: RefreshType | undefined
     } // insightVizDataLogic
     loadDataSuccess: (
         response:
+            | ErrorTrackingQueryResponse
+            | HogQLAutocompleteResponse
+            | HogQLMetadataResponse
+            | HogQLQueryResponse<any[]>
+            | HogQueryResponse
+            | LogAttributesQueryResponse
+            | LogValuesQueryResponse
+            | MetricsQueryResponse
             | Record<string, any>
-            | null
-            | import('~/queries/schema').ErrorTrackingQueryResponse
-            | import('~/queries/schema').HogQLAutocompleteResponse
-            | import('~/queries/schema').HogQLMetadataResponse
-            | import('~/queries/schema').HogQLQueryResponse<any[]>
-            | import('~/queries/schema').HogQueryResponse
-            | import('~/queries/schema').LogAttributesQueryResponse
-            | import('~/queries/schema').LogValuesQueryResponse
-            | import('~/queries/schema').MetricsQueryResponse
-            | import('~/queries/schema').SessionsQueryResponse
-            | import('~/queries/schema').TraceSpansAggregationQueryResponse
-            | import('~/queries/schema').TraceSpansAttributeBreakdownQueryResponse
-            | import('~/queries/schema').TraceSpansQueryResponse
-            | import('~/queries/schema').TraceSpansTreeQueryResponse,
+            | SessionsQueryResponse
+            | TraceSpansAggregationQueryResponse
+            | TraceSpansAttributeBreakdownQueryResponse
+            | TraceSpansQueryResponse
+            | TraceSpansTreeQueryResponse
+            | null,
         payload?:
             | {
-                  overrideQuery: import('~/queries/schema').DataNode<Record<string, any>> | undefined
+                  overrideQuery: DataNode<Record<string, any>> | undefined
                   pollOnly: boolean
                   queryId: string
                   refresh: RefreshType | undefined
@@ -178,30 +196,30 @@ export interface insightDataChecksLogicActions {
             | undefined
     ) => {
         payload?: {
-            overrideQuery: import('~/queries/schema').DataNode<Record<string, any>> | undefined
+            overrideQuery: DataNode<Record<string, any>> | undefined
             pollOnly: boolean
             queryId: string
             refresh: RefreshType | undefined
         }
         response:
+            | ErrorTrackingQueryResponse
+            | HogQLAutocompleteResponse
+            | HogQLMetadataResponse
+            | HogQLQueryResponse<any[]>
+            | HogQueryResponse
+            | LogAttributesQueryResponse
+            | LogValuesQueryResponse
+            | MetricsQueryResponse
             | Record<string, any>
+            | SessionsQueryResponse
+            | TraceSpansAggregationQueryResponse
+            | TraceSpansAttributeBreakdownQueryResponse
+            | TraceSpansQueryResponse
+            | TraceSpansTreeQueryResponse
             | null
-            | import('~/queries/schema').ErrorTrackingQueryResponse
-            | import('~/queries/schema').HogQLAutocompleteResponse
-            | import('~/queries/schema').HogQLMetadataResponse
-            | import('~/queries/schema').HogQLQueryResponse<any[]>
-            | import('~/queries/schema').HogQueryResponse
-            | import('~/queries/schema').LogAttributesQueryResponse
-            | import('~/queries/schema').LogValuesQueryResponse
-            | import('~/queries/schema').MetricsQueryResponse
-            | import('~/queries/schema').SessionsQueryResponse
-            | import('~/queries/schema').TraceSpansAggregationQueryResponse
-            | import('~/queries/schema').TraceSpansAttributeBreakdownQueryResponse
-            | import('~/queries/schema').TraceSpansQueryResponse
-            | import('~/queries/schema').TraceSpansTreeQueryResponse
     } // insightVizDataLogic
-    updateQuerySource: (querySource: import('scenes/insights/insightVizDataLogic').QuerySourceUpdate) => {
-        querySource: import('scenes/insights/insightVizDataLogic').QuerySourceUpdate
+    updateQuerySource: (querySource: QuerySourceUpdate) => {
+        querySource: QuerySourceUpdate
     } // insightVizDataLogic
     openSidePanel: (
         tab: SidePanelTab,
@@ -500,7 +518,13 @@ export const insightDataChecksLogic: LogicWrapper<insightDataChecksLogicType> = 
                     return null
                 }
                 const source = query.source
-                if (!isInsightQueryWithSeries(source) || !source.series.length || !source.series.every(readsEvents)) {
+                // A funnel with one step runs no query, and the server rejects it.
+                const minSeries = isFunnelsQuery(source) ? 2 : 1
+                if (
+                    !isInsightQueryWithSeries(source) ||
+                    source.series.length < minSeries ||
+                    !source.series.every(readsEvents)
+                ) {
                     return null
                 }
                 return { kind: NodeKind.InsightVizNode, source }
@@ -638,7 +662,7 @@ export const insightDataChecksLogic: LogicWrapper<insightDataChecksLogicType> = 
             if (values.postHogAIOpen) {
                 return
             }
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(postHogAIPromptOf(check)))
+            void openAiPrompt(postHogAIPromptOf(check))
             posthog.capture('insight data check fix applied', { check: check.key, fix: 'posthog_ai' })
         },
         excludeFromInsight: ({ check }) => {

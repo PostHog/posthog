@@ -16,12 +16,14 @@ import { NotFound } from 'lib/components/NotFound'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { hogFunctionConfigurationLogic } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
 import { HogFunctionFilters } from 'scenes/hog-functions/filters/HogFunctionFilters'
+import { HogFunctionLogFilters } from 'scenes/hog-functions/filters/HogFunctionLogFilters'
 import { HogFunctionMappings } from 'scenes/hog-functions/mapping/HogFunctionMappings'
 import { HogFunctionEventEstimates } from 'scenes/hog-functions/metrics/HogFunctionEventEstimates'
 import { SurveyResponseKeysReference } from 'scenes/surveys/components/SurveyResponseKeysReference'
 
 import { useAttachedContext, useToolStreamListener } from 'products/posthog_ai/frontend/api/logics'
 import { resolveToolCall } from 'products/posthog_ai/frontend/api/tools'
+import { DestinationWorkflowSuggestionModal } from 'products/workflows/frontend/DestinationWorkflowSuggestion/DestinationWorkflowSuggestionModal'
 
 import { humanizeHogFunctionType } from '../hog-function-utils'
 import { HogFunctionStatusIndicator } from '../misc/HogFunctionStatusIndicator'
@@ -229,6 +231,7 @@ export function HogFunctionConfiguration({
 
                                 {type === 'source_webhook' && <HogFunctionSourceWebhookInfo />}
                                 {showFilters && <HogFunctionFilters />}
+                                {type === 'transformation_log' && <HogFunctionLogFilters />}
                                 {survey && <SurveyResponseKeysReference questions={survey.questions} />}
                                 {showExpectedVolume ? <HogFunctionEventEstimates /> : null}
                             </div>
@@ -269,6 +272,7 @@ export function HogFunctionConfiguration({
                         </div>
                     </Form>
                 </div>
+                {type === 'destination' ? <DestinationWorkflowSuggestionModal /> : null}
             </BindLogic>
         </div>
     )

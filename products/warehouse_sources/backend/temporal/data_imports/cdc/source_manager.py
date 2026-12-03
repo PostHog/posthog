@@ -12,7 +12,7 @@ be in memory when the generator resumes.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from django.db import transaction
@@ -32,10 +32,11 @@ from posthog.sync import database_sync_to_async_pool
 
 from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_FLUSH_MAX_FILLED_EVENTS,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
-    SCD2_VALID_TO_COLUMN,
     TOAST_OMITTED_COLUMN,
+    HistoryNaming,
     build_scd2_table,
     companion_resource_name,
 )
@@ -46,8 +47,13 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import 
     parse_buffer_file_name,
     purge_buffer_prefix,
 )
-from products.warehouse_sources.backend.temporal.data_imports.cdc.companion_jobs import COMPANION_JOB_IDS_KEY
+from products.warehouse_sources.backend.temporal.data_imports.cdc.companion_jobs import (
+    COMPANION_JOB_IDS_KEY,
+    companions_completed,
+)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch import BUFFER_GENERATION_SEEN_KEY
 from products.warehouse_sources.backend.temporal.data_imports.cdc.lane_position import (
+    EMPTY_POSITION,
     LanePosition,
     content_columns,
     ensure_position_stats,
@@ -58,11 +64,15 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolutio
     drop_superseded_rows,
     has_engine_seq,
 )
-from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import snapshot_in_buffer
+from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import (
+    CDC_SNAPSHOT_POSITION_KEY,
+    snapshot_in_buffer,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     normalize_column_name,
     safe_parse_datetime,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.batcher import DEFAULT_CHUNK_SIZE
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import resolve_table_and_folder_names
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
@@ -70,7 +80,6 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.batching import (
     DEFAULT_BATCH_BYTE_LIMIT,
-    DEFAULT_BATCH_ROW_LIMIT,
     TableBatcher,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.db import db_read_with_retry
@@ -106,6 +115,7 @@ class CDCLane:
 
     resource_name: str
     write_mode: CDCWriteMode
+    history: HistoryNaming | None = None
 
 
 def serves_buffered_lane(schema: ExternalDataSchema) -> bool:
@@ -150,23 +160,23 @@ def purge_buffer_before_handover(schema: ExternalDataSchema, logger: FilteringBo
     purge_buffer_prefix(schema.team_id, str(schema.id), logger, strict=True)
 
 
-def served_lanes(schema: ExternalDataSchema) -> list[CDCLane]:
-    """The tables this schema's change stream feeds.
+def served_lanes(schema: ExternalDataSchema, history: HistoryNaming | None) -> list[CDCLane]:
+    """The tables this schema's change stream feeds. `history` names the history table, when the mode writes one.
 
     One entry per Delta table the mode writes, in the order a run writes them.
     An unrecognized mode returns nothing, which reads as "not a lane the buffer serves".
     """
-    return [
-        CDCLane(
-            resource_name=(
-                companion_resource_name(schema.name)
-                if mode == COMPANION_WRITE_MODE
-                else consolidated_resource_name(schema)
-            ),
-            write_mode=mode,
-        )
-        for mode in _LANE_WRITE_MODES.get(schema.cdc_table_mode, ())
-    ]
+    lanes: list[CDCLane] = []
+    for mode in _LANE_WRITE_MODES.get(schema.cdc_table_mode, ()):
+        if mode != COMPANION_WRITE_MODE:
+            lanes.append(CDCLane(resource_name=consolidated_resource_name(schema), write_mode=mode))
+        elif history is None:
+            raise ValueError(f"CDC schema {schema.name} writes a history table, but no history naming was given")
+        else:
+            lanes.append(
+                CDCLane(resource_name=companion_resource_name(schema.name, history), write_mode=mode, history=history)
+            )
+    return lanes
 
 
 # Slack when comparing an S3 mtime against a listing timestamp from our clock, so skew between the
@@ -177,6 +187,7 @@ _CONSUMED_MTIME_MARGIN = dt.timedelta(minutes=5)
 BUFFER_LISTED_AT_KEY = "cdc_buffer_listed_at"
 # File name to ETag of the files at the highest position that listing saw, kept beside it.
 BUFFER_LISTED_TAIL_KEY = "cdc_buffer_listed_tail"
+_LISTING_STAMP_KEYS = (BUFFER_LISTED_AT_KEY, BUFFER_LISTED_TAIL_KEY, BUFFER_GENERATION_SEEN_KEY)
 
 
 @frozen
@@ -187,6 +198,8 @@ class ListingProof:
     # File name to ETag of the files at the highest position the listing saw. A file still carrying
     # that ETag holds exactly what the run read.
     tail: Mapping[str, str]
+    # The buffer generation the run read before it listed. None on a stamp written before generations existed.
+    generation_seen: int | None = None
 
 
 def read_completed_listing_proof(schema: ExternalDataSchema) -> ListingProof | None:
@@ -229,9 +242,14 @@ def read_completed_listing_proof(schema: ExternalDataSchema) -> ListingProof | N
             continue
         if stamped.tzinfo is None:
             continue
-        if _companions_completed((snapshot or {}).get(COMPANION_JOB_IDS_KEY) or []):
+        if companions_completed((snapshot or {}).get(COMPANION_JOB_IDS_KEY) or []):
             tail = (snapshot or {}).get(BUFFER_LISTED_TAIL_KEY)
-            return ListingProof(listed_at=stamped, tail=tail if isinstance(tail, dict) else {})
+            seen = (snapshot or {}).get(BUFFER_GENERATION_SEEN_KEY)
+            return ListingProof(
+                listed_at=stamped,
+                tail=tail if isinstance(tail, dict) else {},
+                generation_seen=seen if isinstance(seen, int) and not isinstance(seen, bool) else None,
+            )
     return None
 
 
@@ -276,7 +294,7 @@ def buffer_may_have_expired_unread(schema: ExternalDataSchema, now: dt.datetime)
         .order_by("-created_at")
         .values_list("schema_snapshot", flat=True)[:_PROOF_SEARCH_DEPTH]
     )
-    return not any(_companions_completed((snapshot or {}).get(COMPANION_JOB_IDS_KEY) or []) for snapshot in reads)
+    return not any(companions_completed((snapshot or {}).get(COMPANION_JOB_IDS_KEY) or []) for snapshot in reads)
 
 
 async def buffer_expired_unread(schema: ExternalDataSchema) -> bool:
@@ -284,6 +302,22 @@ async def buffer_expired_unread(schema: ExternalDataSchema) -> bool:
     return await database_sync_to_async_pool(db_read_with_retry)(
         lambda: buffer_may_have_expired_unread(schema, timezone.now())
     )
+
+
+def stamp_listing_on_job(
+    job_id: str, team_id: int, listed_at: dt.datetime, tail: Mapping[str, str], *, generation_seen: int
+) -> None:
+    from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+
+    # Field-scoped: job completion writes status and finished_at, never the snapshot. The
+    # row lock keeps the companion ids a writer on the same JSON puts there.
+    with transaction.atomic():
+        job = ExternalDataJob.objects.select_for_update().get(id=job_id, team_id=team_id)
+        snapshot = dict(job.schema_snapshot or {})
+        snapshot[BUFFER_LISTED_AT_KEY] = listed_at.isoformat()
+        snapshot[BUFFER_LISTED_TAIL_KEY] = dict(tail)
+        snapshot[BUFFER_GENERATION_SEEN_KEY] = generation_seen
+        ExternalDataJob.objects.filter(id=job.id).update(schema_snapshot=snapshot)
 
 
 def clear_listing(job_id: str, team_id: int) -> None:
@@ -306,20 +340,8 @@ def clear_listing(job_id: str, team_id: int) -> None:
         stamped = dict(job.schema_snapshot or {}) if job is not None else {}
         if job is None or not stamped.get(BUFFER_LISTED_AT_KEY):
             return
-        snapshot = {k: v for k, v in stamped.items() if k not in (BUFFER_LISTED_AT_KEY, BUFFER_LISTED_TAIL_KEY)}
+        snapshot = {k: v for k, v in stamped.items() if k not in _LISTING_STAMP_KEYS}
         ExternalDataJob.objects.filter(id=job.id).update(schema_snapshot=snapshot)
-
-
-def _companions_completed(companion_job_ids: list[str]) -> bool:
-    """Whether every companion table this run also wrote finished with it."""
-    from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
-
-    if not companion_job_ids:
-        return True
-    statuses = ExternalDataJob.objects.filter(id__in=companion_job_ids).values_list("status", flat=True)
-    return len(statuses) == len(companion_job_ids) and all(
-        status == ExternalDataJob.Status.COMPLETED for status in statuses
-    )
 
 
 # A run whose companion failed proves nothing, so look past it — but never far: an older listing
@@ -331,7 +353,9 @@ _PROOF_SEARCH_DEPTH = 10
 _PROOF_WINDOW = dt.timedelta(days=2)
 
 
-def _history_transform(replay: ReplayFilter, key_columns: list[str]) -> Callable[[pa.Table], pa.Table]:
+def _history_transform(
+    replay: ReplayFilter, key_columns: list[str], history: HistoryNaming
+) -> Callable[[pa.Table], pa.Table]:
     """Replay first, then stamp the SCD2 validity columns onto what is left.
 
     Derived here rather than in the loader so the staged parquet is complete on its own: a loader
@@ -349,16 +373,30 @@ def _history_transform(replay: ReplayFilter, key_columns: list[str]) -> Callable
         table = replay.apply(table)
         if not table.num_rows:
             return table
-        # No guard on the columns already being there: a source that owns `valid_from` fails
+        # No guard on the columns already being there: a source that owns a validity column fails
         # loudly inside `build_scd2_table`, where a skip would let the writer close rows against
         # customer data.
-        return build_scd2_table(table, key_columns)
+        return build_scd2_table(table, key_columns, history)
 
     return _apply
 
 
+def _seed_position(schema: ExternalDataSchema) -> LanePosition:
+    """Where a history table that holds only its snapshot seed stops.
+
+    The seed carries no position, and a resnapshot that stays in the buffer keeps changes from before
+    the snapshot read. The merge lane converges over them, but the history lane would version each one
+    a second time. Every change at or below the recorded position is in the seed.
+    """
+    recorded = (schema.sync_type_config or {}).get(CDC_SNAPSHOT_POSITION_KEY)
+    if not isinstance(recorded, int) or isinstance(recorded, bool):
+        return EMPTY_POSITION
+    # `drop_superseded_rows` keeps rows at the position itself, and those are in the seed too.
+    return LanePosition(position=recorded + 1, applied={})
+
+
 async def build_output_lanes(
-    schema: ExternalDataSchema, job: ExternalDataJob, logger: FilteringBoundLogger
+    schema: ExternalDataSchema, job: ExternalDataJob, logger: FilteringBoundLogger, history: HistoryNaming | None
 ) -> tuple[list[OutputLane], int | None]:
     """Every table this run writes, and the position below which the buffer is settled.
 
@@ -370,11 +408,11 @@ async def build_output_lanes(
 
     The floor is the lowest position any lane holds — a file below it is settled for every table.
     A lane whose table reports no position holds the floor open, so nothing is deleted until every
-    lane can prove where it stops.
+    lane can prove where it stops. A history table holding only its seed stops at the snapshot's position.
     """
     lanes: list[OutputLane] = []
     positions: list[int | None] = []
-    for index, lane in enumerate(served_lanes(schema)):
+    for index, lane in enumerate(served_lanes(schema, history)):
         delta_table = await DeltaTableRef(
             lane.resource_name, job, logger, expect_missing=schema.table_id is None
         ).get_delta_table()
@@ -382,12 +420,14 @@ async def build_output_lanes(
         keys = [normalize_column_name(name) for name in schema.primary_key_columns or []]
         if delta_table is not None:
             # Before the read, so this run's own write is the one that carries the statistic.
-            await ensure_position_stats(delta_table, [*keys, *([SCD2_VALID_TO_COLUMN] if is_append else [])])
+            await ensure_position_stats(delta_table, [*keys, *([lane.history.valid_to] if lane.history else [])])
         # Without primary keys an identity is just the operation, which matches rows the table
         # has never held. Ask for none instead: the lane then replays, which duplicates history
         # rather than losing it, and duplication is the direction that can be repaired.
         key_columns = [*keys, CDC_OP_COLUMN] if keys else None
         position = await read_lane_position(delta_table, key_columns=key_columns if is_append else None)
+        if lane.history is not None and position.position is None:
+            position = _seed_position(schema)
         positions.append(position.position)
         replay = ReplayFilter(position)
         lanes.append(
@@ -395,7 +435,7 @@ async def build_output_lanes(
                 name=lane.resource_name,
                 cdc_write_mode=lane.write_mode,
                 billable=index == 0,
-                transform=_history_transform(replay, keys) if is_append else replay.apply,
+                transform=_history_transform(replay, keys, lane.history) if lane.history else replay.apply,
             )
         )
     floor = None if any(p is None for p in positions) else min(p for p in positions if p is not None)
@@ -521,6 +561,7 @@ class ReplayFilter:
         # Taken from the position itself, so the batch is keyed exactly as the table was read.
         self._key_columns = list(position.key_columns)
         self._content_schema = position.content_schema
+        self._non_content = position.non_content_columns
         self._content_matched = position.content_matched
         self._load_applied = position.load_applied
         self.rows_skipped = 0
@@ -541,6 +582,7 @@ class ReplayFilter:
         self._load_applied = None
         self._applied = {key: list(rows) for key, rows in resolved.applied.items()}
         self._content_schema = resolved.content_schema
+        self._non_content = resolved.non_content_columns
         self._content_matched = resolved.content_matched
 
     def _count_skipped(self, dropped: int, reason: str) -> None:
@@ -612,7 +654,7 @@ class ReplayFilter:
         still compare different: dropping it would make a wrong match likelier, and a wrong match
         is a lost change where a missed one is only a copy.
         """
-        names = content_columns(table.column_names)
+        names = content_columns(table.column_names, self._non_content)
         if self._content_schema is None:
             return table.select(names).to_pylist(), set()
         columns: list[pa.ChunkedArray] = []
@@ -664,6 +706,39 @@ def _same_content(batch_row: dict[str, Any], held_row: dict[str, Any], skip: set
     return True
 
 
+def _filled_row_flags(table: pa.Table) -> list[bool] | None:
+    """Which rows the loader must fill from the Delta table: DELETEs and rows with TOAST-omitted columns."""
+    has_ops = CDC_OP_COLUMN in table.column_names
+    has_omitted = TOAST_OMITTED_COLUMN in table.column_names
+    if not has_ops and not has_omitted:
+        return None
+    ops = table.column(CDC_OP_COLUMN).to_pylist() if has_ops else [None] * table.num_rows
+    omitted = table.column(TOAST_OMITTED_COLUMN).to_pylist() if has_omitted else [None] * table.num_rows
+    return [op == "D" or bool(columns) for op, columns in zip(ops, omitted)]
+
+
+def _slices_within_fill_limit(table: pa.Table, fill_limit: int) -> Iterator[tuple[pa.Table, int]]:
+    """Cut `table` into position-ordered slices that each hold at most `fill_limit` filled rows.
+
+    Yields each slice with its filled-row count. Capture caps each buffer file at the same limit,
+    but the consumer does not rely on that, because files already in the buffer can exceed it.
+    """
+    flags = _filled_row_flags(table)
+    if flags is None:
+        yield table, 0
+        return
+    start = 0
+    filled = 0
+    for index, flag in enumerate(flags):
+        if not flag:
+            continue
+        if filled == fill_limit:
+            yield table.slice(start, index - start), filled
+            start, filled = index, 0
+        filled += 1
+    yield table.slice(start), filled
+
+
 class CDCSourceManager:
     """Reads one schema's buffered change events in position order, deleting what is settled."""
 
@@ -674,11 +749,14 @@ class CDCSourceManager:
         *,
         deletion_floor: int | None = None,
         proof: ListingProof | None = None,
+        generation_seen: int,
     ) -> None:
         self._inputs = inputs
         self._logger = logger
         self._deletion_floor = deletion_floor
         self._proof = proof
+        # Read off the schema before the listing, so the stamp never claims writes the listing could miss.
+        self._generation_seen = generation_seen
 
     def _is_consumed(self, file: _BufferFile) -> bool:
         """Whether every table this schema feeds already holds this file's rows.
@@ -747,21 +825,11 @@ class CDCSourceManager:
         that run's completion which turns it into proof. A crash leaves the job un-completed, so a
         partial run can never prove anything, and a no-op tick never lists and never stamps.
         """
-        from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
-
-        def _stamp() -> None:
-            # Field-scoped: job completion writes status and finished_at, never the snapshot. The
-            # row lock keeps the companion ids a writer on the same JSON puts there.
-            with transaction.atomic():
-                job = ExternalDataJob.objects.select_for_update().get(
-                    id=self._inputs.job_id, team_id=self._inputs.team_id
-                )
-                snapshot = dict(job.schema_snapshot or {})
-                snapshot[BUFFER_LISTED_AT_KEY] = listed_at.isoformat()
-                snapshot[BUFFER_LISTED_TAIL_KEY] = dict(tail)
-                ExternalDataJob.objects.filter(id=job.id).update(schema_snapshot=snapshot)
-
-        await database_sync_to_async_pool(db_read_with_retry)(_stamp)
+        await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: stamp_listing_on_job(
+                self._inputs.job_id, self._inputs.team_id, listed_at, tail, generation_seen=self._generation_seen
+            )
+        )
 
     async def _list_buffer_files(self) -> list[_BufferFile]:
         """Buffer files under this schema's prefix, in position order.
@@ -809,8 +877,9 @@ class CDCSourceManager:
     async def get_items(
         self,
         *,
-        batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
+        batch_row_limit: int = DEFAULT_CHUNK_SIZE,
         batch_byte_limit: int = DEFAULT_BATCH_BYTE_LIMIT,
+        batch_fill_limit: int = CDC_FLUSH_MAX_FILLED_EVENTS,
     ) -> AsyncGenerator[pa.Table]:
         """Every buffered change, once, in position order — for all of this schema's lanes.
 
@@ -820,12 +889,20 @@ class CDCSourceManager:
 
         Files every table has settled are deleted here, before they are read, so the run that
         proves them consumed is never the one that deletes them.
+
+        The pipeline does not coalesce CDC tables, so the row limit is the pipeline's own chunk size: a
+        stream of plain inserts still lands in batches as large as before.
+
+        A batch also closes at `batch_fill_limit` rows that the loader fills from the Delta table.
+        Those rows are only keys or partial rows here, so the row and byte limits cannot see that
+        the loader reads a full stored row back for each one.
         """
         listed_at = dt.datetime.now(tz=dt.UTC)
         files = await self._list_buffer_files()
         tail = _listing_tail(files)
         await self.stamp_listing(listed_at, tail)
         batch: TableBatcher[str] = TableBatcher(row_limit=batch_row_limit, byte_limit=batch_byte_limit)
+        batch_filled = 0
 
         async with aget_s3_client() as s3:
             for file in files:
@@ -850,9 +927,16 @@ class CDCSourceManager:
                 if table.num_rows == 0:
                     continue
 
-                if batch.add(table):
-                    yield self._finalize_batch(batch.tables)
-                    batch.reset()
+                for piece, piece_filled in _slices_within_fill_limit(table, batch_fill_limit):
+                    if batch and batch_filled + piece_filled > batch_fill_limit:
+                        yield self._finalize_batch(batch.tables)
+                        batch.reset()
+                        batch_filled = 0
+                    batch_filled += piece_filled
+                    if batch.add(piece):
+                        yield self._finalize_batch(batch.tables)
+                        batch.reset()
+                        batch_filled = 0
 
             if batch:
                 yield self._finalize_batch(batch.tables)

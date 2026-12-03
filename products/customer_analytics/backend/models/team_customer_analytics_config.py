@@ -29,10 +29,14 @@ class TeamCustomerAnalyticsConfig(models.Model):
     payment_event = field_access_control(models.JSONField(default=dict), "project", "admin")
     account_group_type_index = field_access_control(models.IntegerField(null=True, blank=True), "project", "admin")
     default_pinned_properties = field_access_control(models.JSONField(default=list), "project", "admin")
+    role_default_pinned_properties = field_access_control(
+        models.JSONField(default=list, db_default=[]), "project", "admin"
+    )
     account_track_rules = field_access_control(
         models.JSONField(default=default_account_track_rules), "project", "admin"
     )
     account_track_rules_enabled_at = models.DateTimeField(null=True, blank=True)
+    properties = models.JSONField(default=dict, db_default={})
 
     def to_cache_key_dict(self) -> dict:
         return {

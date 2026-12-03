@@ -7,8 +7,9 @@ import posthog from 'posthog-js'
 import { IconBug, IconCheckbox, IconDashboard, IconGraph, IconNotebook } from '@posthog/icons'
 
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
-import { DashboardLoadAction, RefreshStatus, dashboardLogic } from 'scenes/dashboard/dashboardLogic'
+import type { RefreshStatus } from 'scenes/dashboard/dashboardLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
 import { NotebookListItemType } from 'scenes/notebooks/types'
@@ -67,6 +68,15 @@ const addOrUpdateEntity = <TContext extends EntityWithIdAndType>(state: TContext
 
 const removeEntity = <TContext extends EntityWithIdAndType>(state: TContext[], id: string | number): TContext[] =>
     state.filter((item) => item.id !== id)
+
+const PICKER_GROUP_CONTEXT_TYPES: Partial<Record<TaxonomicFilterGroupType, MaxContextType>> = {
+    [TaxonomicFilterGroupType.Events]: MaxContextType.EVENT,
+    [TaxonomicFilterGroupType.Actions]: MaxContextType.ACTION,
+    [TaxonomicFilterGroupType.Insights]: MaxContextType.INSIGHT,
+    [TaxonomicFilterGroupType.Dashboards]: MaxContextType.DASHBOARD,
+    [TaxonomicFilterGroupType.Notebooks]: MaxContextType.NOTEBOOK,
+    [TaxonomicFilterGroupType.ErrorTrackingIssues]: MaxContextType.ERROR_TRACKING_ISSUE,
+}
 
 // A throw while building scene context blanks out ALL of PostHog AI's auto-collected context
 // (e.g. PostHog AI reporting it has no dashboard and falling back to search). The selector that
@@ -155,7 +165,7 @@ export interface maxContextLogicActions {
     addOrUpdateContextErrorTrackingIssue: (data: { id: string; name?: string | null }) => {
         data: {
             id: string
-            name?: string | null | undefined
+            name?: string | null
         }
     }
     addOrUpdateContextEvaluation: (data: {
@@ -166,11 +176,11 @@ export interface maxContextLogicActions {
         name?: string | null
     }) => {
         data: {
-            description?: string | null | undefined
+            description?: string | null
             evaluation_type: EvaluationRuntime
-            hog_source?: string | null | undefined
+            hog_source?: string | null
             id: string
-            name?: string | null | undefined
+            name?: string | null
         }
     }
     addOrUpdateContextEvent: (data: EventDefinition) => {
@@ -188,7 +198,7 @@ export interface maxContextLogicActions {
     addOrUpdateContextNotebook: (data: { short_id: string; title?: string | null }) => {
         data: {
             short_id: string
-            title?: string | null | undefined
+            title?: string | null
         }
     }
     handleTaxonomicFilterChange: (
@@ -238,6 +248,9 @@ export interface maxContextLogicActions {
     }
     resetContext: () => {
         value: true
+    }
+    restoreContext: (context: Partial<MaxUIContext>) => {
+        context: Partial<MaxUIContext>
     }
     setSelectedContextOption: (value: string) => {
         value: string
@@ -332,6 +345,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
             item: TaxonomicItem
         ) => ({ value, groupType, item }),
         resetContext: true,
+        restoreContext: (context: Partial<MaxUIContext>) => ({ context }),
     }),
     reducers({
         loadedEntities: [
@@ -355,6 +369,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextInsight: (state: MaxInsightContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.insights ?? [],
             },
         ],
         contextDashboards: [
@@ -365,6 +380,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextDashboard: (state: MaxDashboardContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.dashboards ?? [],
             },
         ],
         contextEvents: [
@@ -375,6 +391,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextEvent: (state: MaxEventContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.events ?? [],
             },
         ],
         contextActions: [
@@ -385,6 +402,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextAction: (state: MaxActionContext[], { id }: { id: string | number }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.actions ?? [],
             },
         ],
         contextErrorTrackingIssues: [
@@ -397,6 +415,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextErrorTrackingIssue: (state: MaxErrorTrackingIssueContext[], { id }: { id: string }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.error_tracking_issues ?? [],
             },
         ],
         contextNotebooks: [
@@ -408,6 +427,7 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 ) => addOrUpdateEntity(state, notebookToMaxContextPayload(data)),
                 removeContextNotebook: (state: MaxNotebookContext[], { id }: { id: string }) => removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.notebooks ?? [],
             },
         ],
         contextEvaluations: [
@@ -430,11 +450,15 @@ export const maxContextLogic = kea<maxContextLogicType>([
                 removeContextEvaluation: (state: MaxEvaluationContext[], { id }: { id: string }) =>
                     removeEntity(state, id),
                 resetContext: () => [],
+                restoreContext: (_, { context }) => context.evaluations ?? [],
             },
         ],
     }),
-    listeners(({ actions, cache }) => ({
+    listeners(({ actions, cache, values }) => ({
         openContextPicker: () => {
+            posthog.capture('max context picker opened', {
+                has_page_context: values.contextOptions.length > 0,
+            })
             dashboardsModel.mount()
             dashboardsModel.actions.loadDashboardsIfNeeded()
         },
@@ -497,6 +521,15 @@ export const maxContextLogic = kea<maxContextLogicType>([
             let dashboard = data.preloaded
 
             if (!dashboard || !dashboard.tiles) {
+                const dashboardModule = await import('scenes/dashboard/dashboardLogic').catch((error) => {
+                    posthog.captureException(error, { feature: 'max_context_dashboard' })
+                    lemonToast.error('Could not load the dashboard. Try again.')
+                    return null
+                })
+                if (!dashboardModule) {
+                    return
+                }
+                const { DashboardLoadAction, dashboardLogic } = dashboardModule
                 const dashboardLogicInstance = dashboardLogic.build({ id: data.id })
                 dashboardLogicInstance.mount()
 
@@ -563,6 +596,14 @@ export const maxContextLogic = kea<maxContextLogicType>([
             groupType: TaxonomicFilterGroupType
             item: TaxonomicItem
         }) => {
+            posthog.capture('max context added', {
+                group_type: groupType,
+                context_type:
+                    groupType === TaxonomicFilterGroupType.MaxAIContext
+                        ? (item as MaxContextTaxonomicFilterOption).type
+                        : PICKER_GROUP_CONTEXT_TYPES[groupType],
+                from_page_tab: groupType === TaxonomicFilterGroupType.MaxAIContext,
+            })
             try {
                 if (groupType === TaxonomicFilterGroupType.Events) {
                     actions.addOrUpdateContextEvent(item as EventDefinition)

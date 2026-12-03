@@ -14,7 +14,6 @@ from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, models, transaction
 from django.utils import timezone
@@ -27,8 +26,9 @@ from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.event_usage import report_user_action
+from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.github_integration_base import GitHubIntegrationError, _is_safe_github_repo_path
-from posthog.models.integration import GitHubIntegration, Integration
+from posthog.models.integration import GitHubIntegration
 from posthog.models.integration_repository_cache import (
     GITHUB_REPOSITORY_FULL_CACHE_TTL_SECONDS,
     GitHubRepositoryFullCache,
@@ -36,14 +36,13 @@ from posthog.models.integration_repository_cache import (
 )
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.permissions import posthog_feature_flag_enabled
+from posthog.synthetic_user import SyntheticUser
 
 from .learning_settings import get_environment_business_knowledge_config
 from .models import TeamBusinessKnowledgeConfig
 
 logger = structlog.get_logger(__name__)
 
-GITHUB_REPOS_FLAG = "business-knowledge-github-repos"
 MAX_GITHUB_REPOS = 100
 MAX_SEARCH_HITS = 20
 MAX_README_HITS = 5
@@ -80,9 +79,18 @@ class GithubReposError(Exception):
     """User-safe failure. The message is shown to the caller."""
 
 
+class NoRepositoriesSelected(GithubReposError):
+    """The project has not selected any repository for business knowledge."""
+
+
 class RepositoryHitKind(models.TextChoices):
     PATH = "path", "Path"
     README = "readme", "Readme"
+
+
+class RepositoryVisibility(models.TextChoices):
+    PUBLIC = "public", "Public"
+    PRIVATE = "private", "Private"
 
 
 class RepositoryCacheStatus(models.TextChoices):
@@ -122,21 +130,7 @@ class RepositoryFile:
     truncated: bool
 
 
-def has_github_repos_feature_flag(team: Team, distinct_id: str) -> bool:
-    """Same person, organization and project context as the API permission, so the prompt and the tools agree.
-
-    On in DEBUG so a local playground can call the tools.
-    """
-    if settings.DEBUG:
-        return True
-    return posthog_feature_flag_enabled(
-        GITHUB_REPOS_FLAG, distinct_id, organization_id=team.organization_id, team_id=team.id
-    )
-
-
-def repository_tools_enabled(team: Team, distinct_id: str) -> bool:
-    if not has_github_repos_feature_flag(team, distinct_id):
-        return False
+def repository_tools_enabled(team: Team) -> bool:
     integration_id, repos = selected_repositories(team)
     return integration_id is not None and bool(repos)
 
@@ -158,7 +152,7 @@ def connection_status(team: Team) -> dict[str, Any]:
     repos = _repo_names(config.github_repos) if config is not None else []
     integration = _integration_for(team.id, integration_id) if integration_id is not None else None
     if integration is None:
-        return {"connected": False, "integration_id": None, "integration_name": "", "repos": []}
+        return {"connected": False, "integration_id": None, "integration_name": "", "repos": [], "repo_visibility": []}
     account = integration.config.get("account", {}) if isinstance(integration.config, dict) else {}
     name = account.get("name", "") if isinstance(account, dict) else ""
     return {
@@ -166,7 +160,29 @@ def connection_status(team: Team) -> dict[str, Any]:
         "integration_id": integration.id,
         "integration_name": name if isinstance(name, str) else "",
         "repos": repos,
+        "repo_visibility": _repo_visibility(integration, repos),
     }
+
+
+def _repo_visibility(integration: IntegrationRecord, repos: list[str]) -> list[dict[str, str]]:
+    # A cache read only, so the status endpoint never waits on GitHub. Repositories cached before
+    # GitHub's `private` flag was stored have no entry, and the UI shows no label for them.
+    listed = GitHubIntegration(
+        integration, source="business_knowledge", priority=Priority.NORMAL
+    ).list_all_cached_repositories(allow_refresh=False)
+    private_by_name = {
+        item["full_name"].lower(): item["private"]
+        for item in listed
+        if isinstance(item, dict) and isinstance(item.get("full_name"), str) and isinstance(item.get("private"), bool)
+    }
+    return [
+        {
+            "full_name": full_name,
+            "visibility": RepositoryVisibility.PRIVATE if private_by_name[full_name] else RepositoryVisibility.PUBLIC,
+        }
+        for full_name in repos
+        if full_name in private_by_name
+    ]
 
 
 def connect_github(team: Team, integration_id: int) -> dict[str, Any]:
@@ -209,19 +225,19 @@ def select_github_repos(team: Team, repos: list[str]) -> dict[str, Any]:
 
 def search_repositories(
     team: Team,
-    user: User,
+    user: User | SyntheticUser,
     query: str,
     repo: str | None,
     library_id: UUID | None = None,
 ) -> RepositorySearchOutcome:
-    integration, allowed = _require_allowlist(team)
+    try:
+        integration, allowed = _require_allowlist(team)
+    except NoRepositoriesSelected:
+        # Agents call this on every project that has the tool, so an unset feature is an empty answer, not a failure.
+        return _empty_search(team, user, library_id)
     allowed = _restrict_to_library(team, allowed, library_id, repo)
     if not allowed:
-        outcome = RepositorySearchOutcome(hits=[], repositories=[])
-        _capture_tool(
-            team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
-        )
-        return outcome
+        return _empty_search(team, user, library_id)
     targets = _targets(allowed, repo)
     terms = search_terms(query)
     if not terms:
@@ -242,8 +258,16 @@ def search_repositories(
     return outcome
 
 
+def _empty_search(team: Team, user: User | SyntheticUser, library_id: UUID | None) -> RepositorySearchOutcome:
+    outcome = RepositorySearchOutcome(hits=[], repositories=[])
+    _capture_tool(
+        team, user, "search", 0, [], result_chars=_serialized_chars(outcome), library_scoped=library_id is not None
+    )
+    return outcome
+
+
 def read_repository_file(
-    team: Team, user: User, repo: str, path: str, library_id: UUID | None = None
+    team: Team, user: User | SyntheticUser, repo: str, path: str, library_id: UUID | None = None
 ) -> RepositoryFile:
     integration, allowed = _require_allowlist(team)
     full_name = repo.lower()
@@ -268,7 +292,7 @@ def read_repository_file(
     return loaded
 
 
-def _fetch_file(team: Team, integration: Integration, full_name: str, path: str, sha: str) -> RepositoryFile:
+def _fetch_file(team: Team, integration: IntegrationRecord, full_name: str, path: str, sha: str) -> RepositoryFile:
     try:
         payload = GitHubIntegration(
             integration, source="business_knowledge", priority=Priority.NORMAL
@@ -356,10 +380,10 @@ def search_terms(query: str) -> list[str]:
     return terms
 
 
-def _require_allowlist(team: Team) -> tuple[Integration, list[str]]:
+def _require_allowlist(team: Team) -> tuple[IntegrationRecord, list[str]]:
     integration_id, allowed = selected_repositories(team)
     if integration_id is None or not allowed:
-        raise GithubReposError("No GitHub repositories are selected for business knowledge.")
+        raise NoRepositoriesSelected("No GitHub repositories are selected for business knowledge.")
     integration = _integration_for(team.id, integration_id)
     if integration is None:
         raise GithubReposError("GitHub installation not found on this project.")
@@ -370,7 +394,7 @@ def _require_allowlist(team: Team) -> tuple[Integration, list[str]]:
     return integration, allowed
 
 
-def _installation_repo_names(integration: Integration) -> set[str]:
+def _installation_repo_names(integration: IntegrationRecord) -> set[str]:
     # A pure read of the stored repository list, so a repository removed from the installation
     # stops being searchable as soon as that list refreshes, even while its cache row remains.
     listed = GitHubIntegration(
@@ -613,10 +637,13 @@ def _ilike_pattern(term: str) -> str:
     return f"%{escaped}%"
 
 
-def _integration_for(team_id: int, integration_id: int | None) -> Integration | None:
+def _integration_for(team_id: int, integration_id: int | None) -> IntegrationRecord | None:
     if integration_id is None:
         return None
-    return Integration.objects.filter(id=integration_id, team_id=team_id, kind="github").first()
+    try:
+        return IntegrationManager.github.oauth.get(team_id, integration_id)
+    except IntegrationNotFound:
+        return None
 
 
 def _repo_names(value: object) -> list[str]:
@@ -631,7 +658,7 @@ def _serialized_chars(result: RepositorySearchOutcome | RepositoryFile) -> int:
 
 def _capture_tool(
     team: Team,
-    user: User,
+    user: User | SyntheticUser,
     tool: str,
     result_count: int,
     states: list[RepositoryCacheState],
