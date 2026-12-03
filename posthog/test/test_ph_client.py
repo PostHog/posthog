@@ -430,6 +430,7 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "agentic_login": f"https://us.posthog.com/agentic/login?token={RESET_TOKEN}&team_id=2",
                 "stripe_login": f"/api/partners/stripe/login?team_id=2&token={RESET_TOKEN}",
                 "encoded_login": f"/agentic/login?to%6Ben={RESET_TOKEN}%2Dx#{RESET_TOKEN}",
+                "quoted_login": f"/agentic/login?utm=it's&token={RESET_TOKEN}",
                 "kept": 1,
             },
         }
@@ -449,6 +450,7 @@ class TestSensitiveUrlRedaction(SimpleTestCase):
                 "agentic_login": "https://us.posthog.com/agentic/login?:query",
                 "stripe_login": "/api/partners/stripe/login?:query",
                 "encoded_login": "/agentic/login?:query",
+                "quoted_login": "/agentic/login?:query",
                 "kept": 1,
             },
         )
