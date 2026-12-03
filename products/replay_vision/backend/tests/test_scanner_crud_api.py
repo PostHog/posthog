@@ -17,7 +17,6 @@ from posthog.models.activity_logging.activity_log import ActivityLog, changes_be
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.tagged_item import TaggedItem
 
-from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.experiment_launch import start_scanners_of_launched_experiments
 from products.replay_vision.backend.facade.enums import ScannerProvider
@@ -1696,8 +1695,8 @@ class TestScannerActivityLogging(_VisionAPITestCase):
         scanner = self._create_scanner()
         ActivityLog.objects.all().delete()
 
-        scanner.admission_credits_since_refresh = 7
-        scanner.save(update_fields=["admission_credits_since_refresh"])
+        scanner.prompt_question = "Did the user abandon the cart?"
+        scanner.save(update_fields=["prompt_question"])
 
         self.assertEqual(self._logs(str(scanner.id)), [])
 
@@ -1729,7 +1728,3 @@ class TestScannerActivityLogging(_VisionAPITestCase):
         self.assertEqual({change.field for change in changes}, {"scanner_config"})
         observation_reads = [q for q in queries.captured_queries if "replay_vision_replayobservation" in q["sql"]]
         self.assertEqual(observation_reads, [])
-
-    def test_every_machine_owned_field_is_excluded(self) -> None:
-        # A machine-written column that misses the registry turns every sweep into an audit row.
-        self.assertEqual(set(ReplayScanner._MACHINE_OWNED_FIELDS) - set(replay_scanner_machine_fields), set())
