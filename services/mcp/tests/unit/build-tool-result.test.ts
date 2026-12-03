@@ -12,6 +12,7 @@ import {
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
 import { CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
+import { toolResultImages, withImages } from '@/tools/tool-utils'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
@@ -514,6 +515,37 @@ describe('buildToolResultPayload — non-query use cases', () => {
         })
 
         expect(payload.content).toEqual([{ type: 'text', text: 'informational result' }])
+    })
+
+    it.each(['optimized', 'json'] as const)(
+        'sends attached images as image content after the text, not inside it (%s)',
+        (outputFormat) => {
+            const image = { data: 'iVBORw0KGgoAAAANSUhEUg'.repeat(50), mimeType: 'image/png' as const }
+
+            const payload = buildToolResultPayload({
+                handlerResult: withImages({ summary: 'Rendered dashboard 1' }, [image, image]),
+                toolName: 'screenshot',
+                params: { output_format: outputFormat },
+            })
+
+            expect(payload.content).toEqual([
+                { type: 'text', text: expect.stringContaining('Rendered dashboard 1') },
+                { type: 'image', ...image },
+                { type: 'image', ...image },
+            ])
+            expect(payload.content[0].text).not.toContain(image.data)
+            expect(estimateResponseTokens(payload)).toBe(estimateTokens(payload.content[0].text))
+        }
+    )
+
+    it('keeps an array result an array when images are attached', () => {
+        const image = { data: 'iVBORw0KGgo', mimeType: 'image/png' as const }
+
+        const result = withImages([{ id: 1 }, { id: 2 }], [image])
+
+        expect(Array.isArray(result)).toBe(true)
+        expect(result).toHaveLength(2)
+        expect(toolResultImages(result)).toEqual([image])
     })
 
     it('passes string handler results through verbatim (no character-indexed expansion)', () => {

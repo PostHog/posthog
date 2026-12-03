@@ -33,9 +33,11 @@ import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NU
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
+import { buildToolResultPayload } from '@/lib/build-tool-result'
 import { MCPClientProfile } from '@/lib/client-detection'
 import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import type { SkillInvocation } from '@/tools/exec-learn'
+import { withImages } from '@/tools/tool-utils'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolDefinition } from '@/tools/toolDefinitions'
 
 function makeState(overrides: Partial<ResolvedState> = {}): ResolvedState {
@@ -933,6 +935,29 @@ describe('Hono MCP analytics contexts', () => {
                 $mcp_tool_category: 'Data catalog',
             })
             expect(payload.properties.$ai_output_state).toHaveLength(30_000)
+        })
+
+        it('captures neither the span nor the tool call with the base64 of an image result', async () => {
+            const data = 'iVBORw0KGgo'.repeat(100)
+            const handlerResult = withImages({ summary: 'Rendered dashboard 1' }, [{ data, mimeType: 'image/png' }])
+            const output = buildToolResultPayload({ handlerResult, toolName: 'screenshot', params: {} })
+
+            await trackToolCall('screenshot', 12, false, makeState(), undefined, { response: handlerResult })
+            await trackToolSpan('screenshot', makeState(), { durationMs: 100, isError: false, output })
+
+            const captured = [
+                JSON.stringify(mockCaptureToolCall.mock.calls[0]![0].response),
+                mockCaptureAi.mock.calls[0]![0].properties.$ai_output_state,
+            ]
+            for (const text of captured) {
+                expect(text).toContain('Rendered dashboard 1')
+                expect(text).not.toContain(data)
+            }
+            expect(JSON.parse(captured[1]!).content[1]).toEqual({
+                type: 'image',
+                mimeType: 'image/png',
+                data: '[image omitted, 825 bytes]',
+            })
         })
 
         it('records the error message on failed calls', async () => {

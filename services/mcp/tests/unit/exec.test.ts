@@ -35,7 +35,7 @@ import {
 } from '@/tools/exec'
 import { type ExecLearnGuide, ExecLearnCatalog, LEARN_GUIDE_TOKEN_BUDGET } from '@/tools/exec-learn'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
-import { withInformationalResponse } from '@/tools/tool-utils'
+import { omittedImagesNote, withImages, withInformationalResponse } from '@/tools/tool-utils'
 import { getToolDefinition } from '@/tools/toolDefinitions'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
@@ -119,7 +119,7 @@ describe('exec tool', () => {
             const result = (await exec.handler(context, {
                 command: `call query-error-tracking-issues-list ${JSON.stringify(params)}`,
             })) as ToolResultPayload
-            const text = result.content.map((block) => block.text).join('\n')
+            const text = result.content[0].text
 
             expect(request).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining(params) }))
             expect(text).not.toContain(STRUCTURED_CONTENT_ONLY_TEXT)
@@ -759,6 +759,26 @@ describe('exec tool', () => {
             const structured = result.structuredContent as { results: unknown }
             expect(structured.results).toEqual([{ data: [1, 2, 3], count: 6 }])
             expect(result._meta[APP_DATA_META_KEY]).toBeUndefined()
+        })
+
+        it.each([
+            ['an MCP client', { deliversImages: true }],
+            ['the CLI', {}],
+        ])('passes a tool result image through to %s, or names it in the text', async (label, options) => {
+            const image = { data: 'iVBORw0KGgo'.repeat(20), mimeType: 'image/png' as const }
+            const tool = makeMockTool({ handler: async () => withImages({ summary: 'Rendered dashboard 1' }, [image]) })
+            const exec = createExec([tool], undefined, options)
+
+            const result = await exec.handler(mockContext, { command: 'call mock-tool' })
+
+            if (label === 'the CLI') {
+                expect(result).toBe(`summary: Rendered dashboard 1\n\n${omittedImagesNote([image])}`)
+            } else {
+                expect((result as ToolResultPayload).content).toEqual([
+                    { type: 'text', text: 'summary: Rendered dashboard 1' },
+                    { type: 'image', ...image },
+                ])
+            }
         })
 
         it.each([[undefined], ['cline'], ['claude-code'], ['slack'], ['posthog_code']])(

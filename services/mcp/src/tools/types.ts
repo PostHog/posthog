@@ -236,6 +236,10 @@ export const POSTHOG_META_KEY = 'com.posthog.mcp' as const
 export const POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY = '__formatted_results_override' as const
 export const POSTHOG_INFORMATIONAL_RESPONSE_KEY = '__informational_response' as const
 export const POSTHOG_TEXT_PROJECTION_KEY = '__text_projection' as const
+// A symbol key, so that serializers, analytics capture and the text formatters never see the image bytes.
+export const POSTHOG_IMAGES_KEY: unique symbol = Symbol('posthog.mcp.images')
+
+export type ToolResultImage = { data: string; mimeType: 'image/png' }
 
 export type PostHogToolMeta = {
     /**

@@ -44,6 +44,7 @@ import { EXECUTE_SQL_TOOL_NAME } from './posthogAiTools/executeSql'
 import { TOKEN_CHAR_LIMIT, listAvailablePaths, resolveSchemaPath, summarizeSchema } from './schema-utils'
 import { type BuiltInSkillHint, formatSkillLookupMiss, type SkillLookupMissKind } from './skills/notFound'
 import { compileSearchPattern, isRegexPattern, searchToolsRanked, searchToolsRegex } from './tool-search'
+import { omittedImagesNote, toolResultImages } from './tool-utils'
 import { getToolDefinitions, type FlagGatedTool, type ScopeGatedTool } from './toolDefinitions'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
@@ -286,6 +287,8 @@ export interface ExecToolOptions {
      * re-homed onto `_meta`. Computed from the client profile at the call site.
      */
     isInlineExecUiHost?: boolean
+    /** The caller is an MCP client, so a result's images go out as image content instead of a text note. */
+    deliversImages?: boolean
     appendTimeSeriesChartData?: boolean
     mcpClientName?: string | undefined
     toolResultTokenLimit?: number | undefined
@@ -2502,7 +2505,12 @@ export function createExecTool(
                         })
                     }
                     const isInlineUiAppHost = isPostHogCodeConsumer(mcpConsumer) || options.isInlineExecUiHost === true
-                    if (includeAppData || (tool._meta?.ui?.resourceUri && isInlineUiAppHost)) {
+                    const images = toolResultImages(result)
+                    if (
+                        includeAppData ||
+                        (tool._meta?.ui?.resourceUri && isInlineUiAppHost) ||
+                        (images.length > 0 && options.deliversImages === true)
+                    ) {
                         const isStringResult = typeof result === 'string'
                         const distinctId =
                             !isStringResult && tool._meta?.ui?.resourceUri ? await context.getDistinctId() : undefined
@@ -2561,6 +2569,9 @@ export function createExecTool(
                     } else {
                         outputText = formatResponse(result)
                         bodySource = typeof result === 'string' ? undefined : toonResponseBody(result)
+                    }
+                    if (images.length > 0 && !useJson) {
+                        outputText = `${outputText}\n\n${omittedImagesNote(images)}`
                     }
                     const chartData =
                         !useJson && options.appendTimeSeriesChartData ? buildTimeSeriesChartData(result) : undefined

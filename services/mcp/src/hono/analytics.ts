@@ -627,8 +627,27 @@ function capturedPayload(
             ? { parameters: redactForCapture(parameters) }
             : {}),
         ...(response !== undefined && !isError && shouldCaptureToolOutput(toolName, parameters, isError)
-            ? { response: redactForCapture(omitAppData(response)) }
+            ? { response: redactForCapture(omitAppData(omitImageData(response))) }
             : {}),
+    }
+}
+
+// The pinned analytics SDK does not redact large base64 strings, so image bytes are replaced by their size.
+function omitImageData(output: unknown): unknown {
+    const content = (output as { content?: unknown } | null | undefined)?.content
+    if (!Array.isArray(content) || !content.some((part) => (part as { type?: unknown })?.type === 'image')) {
+        return output
+    }
+    return {
+        ...(output as Record<string, unknown>),
+        content: content.map((part) => {
+            const { type, data, mimeType } = part as { type?: unknown; data?: unknown; mimeType?: unknown }
+            if (type !== 'image') {
+                return part
+            }
+            const bytes = typeof data === 'string' ? Math.floor((data.length * 3) / 4) : 0
+            return { type, mimeType, data: `[image omitted, ${bytes} bytes]` }
+        }),
     }
 }
 
@@ -672,8 +691,9 @@ export async function trackToolSpan(toolName: string, state: ResolvedState, meta
         const { properties, groups } = buildBaseProperties(state, analyticsContext)
         const toolCategory = getToolCategory(toolName)
         const inputState = shouldCaptureToolInput(toolName, meta.input) ? serializeSpanState(meta.input) : undefined
+        const output = omitImageData(meta.output)
         const outputState = serializeSpanState(
-            state.clientProfile.consumer === 'posthog_ai' ? omitAppData(meta.output) : meta.output
+            state.clientProfile.consumer === 'posthog_ai' ? omitAppData(output) : output
         )
 
         getPostHogClient().captureAi({

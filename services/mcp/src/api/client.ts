@@ -211,6 +211,11 @@ export interface SearchResponse {
     counts?: Record<string, number | null>
 }
 
+export interface ApiBytesResponse {
+    bytes: Uint8Array
+    headers: Headers
+}
+
 export type Result<T, E = Error> = { success: true; data: T } | { success: false; error: E }
 
 export interface DataWarehouseSyncWarning {
@@ -438,7 +443,8 @@ export class ApiClient {
         body?: Record<string, unknown>
         query?: Record<string, unknown>
         headers?: Record<string, string>
-        responseType?: 'json' | 'text'
+        /** `bytes` resolves to an `ApiBytesResponse`. */
+        responseType?: 'json' | 'text' | 'bytes'
         /** Per-attempt deadline for a JSON response. Defaults to the path-based deadline. */
         timeoutMs?: number
         /** Cancels the request, including any wait before a retry. */
@@ -503,6 +509,7 @@ export class ApiClient {
         const result = await this.fetchJson<T>(url, fetchOptions, {
             idempotent: opts.idempotent,
             timeoutMs: opts.timeoutMs,
+            bytes: opts.responseType === 'bytes',
         })
 
         if (!result.success) {
@@ -753,7 +760,11 @@ export class ApiClient {
     private async fetchJson<T>(
         url: string,
         options?: RequestInit,
-        { idempotent = false, timeoutMs: timeoutOverrideMs }: { idempotent?: boolean; timeoutMs?: number } = {}
+        {
+            idempotent = false,
+            timeoutMs: timeoutOverrideMs,
+            bytes: readBytes = false,
+        }: { idempotent?: boolean; timeoutMs?: number; bytes?: boolean } = {}
     ): Promise<Result<T>> {
         const method = options?.method ?? 'GET'
         const isSafeMethod = idempotent || SAFE_HTTP_METHODS.has(method.toUpperCase())
@@ -778,6 +789,7 @@ export class ApiClient {
             }
             let response: Response
             let bodyText: string
+            let bodyBytes: Uint8Array | undefined
             const deadline = new AbortController()
             const timer = setTimeout(
                 () =>
@@ -791,9 +803,14 @@ export class ApiClient {
                 response = await this.fetch(url, { ...options, signal })
                 // Read the body inside the same guard as the connection: a stream cut
                 // short throws here, and that failure is transport, not a bad response.
-                bodyText = releaseRead
-                    ? await readReleaseResponse(response, releaseRead[1] === undefined)
-                    : await response.text()
+                if (readBytes && response.ok) {
+                    bodyBytes = new Uint8Array(await response.arrayBuffer())
+                    bodyText = ''
+                } else {
+                    bodyText = releaseRead
+                        ? await readReleaseResponse(response, releaseRead[1] === undefined)
+                        : await response.text()
+                }
             } catch (error) {
                 if (error instanceof PostHogApiError || error instanceof MCPToolResultError) {
                     return { success: false, error }
@@ -878,6 +895,11 @@ export class ApiClient {
 
             if (!response.ok) {
                 return { success: false, error: this.buildApiError(response, bodyText, url, method) }
+            }
+
+            if (bodyBytes) {
+                const data: ApiBytesResponse = { bytes: bodyBytes, headers: response.headers }
+                return { success: true, data: data as T }
             }
 
             if (!bodyText) {
