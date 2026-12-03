@@ -44,7 +44,7 @@ const counterHogFlowInvocationsTriggered = new Counter({
 
 const counterHogFlowsSkippedByTriggerType = new Counter({
     name: 'cdp_hog_flows_skipped_by_trigger_type_total',
-    help: 'Active workflows a batch did not load because the consumer does not run their trigger type. Stays at zero while CDP_HOGFLOW_LOAD_ONLY_RUNNABLE is off.',
+    help: 'Active workflows a batch did not load because the consumer does not run their trigger type. Counted only when the batch reaches the run-building step, so a batch dropped earlier counts nothing. Stays at zero while CDP_HOGFLOW_LOAD_ONLY_RUNNABLE is off.',
     labelNames: ['consumer'],
 })
 

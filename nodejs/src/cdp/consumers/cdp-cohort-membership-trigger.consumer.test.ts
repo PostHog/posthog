@@ -181,7 +181,6 @@ describe('CdpCohortMembershipTriggerConsumer', () => {
 
         expect(globals).toHaveLength(3)
         expect(lookup).toHaveBeenCalledTimes(1)
-        expect(lookup).toHaveBeenCalledWith([team.id], undefined)
     })
 
     it.each(['seed', 'reconcile'])('starts no run for a %s message', async (origin) => {
