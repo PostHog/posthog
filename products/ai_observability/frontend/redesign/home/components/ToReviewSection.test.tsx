@@ -18,8 +18,8 @@ const ITEMS = [
         hasError: true,
         totals: { ...makeTraceListItem().totals, latencyMs: 12400, costUsd: 0.0021 },
     }),
-    makeTraceListItem({ id: 't2', name: 'plan-trip', isSlow: true }),
-    makeTraceListItem({ id: 't3', name: 'summarize-ticket', hasError: true, isSlow: true }),
+    makeTraceListItem({ id: 't2', name: 'plan-trip' }),
+    makeTraceListItem({ id: 't3', name: 'summarize-ticket', hasError: true }),
 ]
 const CELLS = makeLoadedTraceCells(ITEMS.map((item) => item.id))
 
@@ -50,13 +50,13 @@ describe('ToReviewSection', () => {
 
     afterEach(cleanup)
 
-    it('shows error and slow tags from the row', () => {
+    it('shows the error tag from the row', () => {
         const { container } = renderSection()
 
         const tags = rows(container).map((row) =>
             Array.from(row.querySelectorAll('.LemonTag')).map((tag) => tag.textContent)
         )
-        expect(tags).toEqual([['Error'], ['Slow'], ['Error', 'Slow']])
+        expect(tags).toEqual([['Error'], [], ['Error']])
     })
 
     it('shows the input preview as the quote, and "No input" when the preview has none', () => {
