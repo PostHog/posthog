@@ -1,4 +1,5 @@
 import { useValues } from 'kea'
+import { router } from 'kea-router'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -28,7 +29,14 @@ export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_le
     )
 }
 
+// Both menus offer the action, so a second click while the first converts would create a second board.
+let converting = false
+
 export async function convertDashboardToV2(dashboard: DashboardType): Promise<void> {
+    if (converting) {
+        return
+    }
+    converting = true
     // Opened during the click, because a browser blocks a tab opened after the request returns.
     const tab = window.open('', '_blank')
     try {
@@ -59,9 +67,13 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
         if (tab) {
             tab.opener = null
             tab.location.href = addProjectIdIfMissing(urls.dashboardV2(uid))
+        } else {
+            router.actions.push(urls.dashboardV2(uid))
         }
     } catch {
         tab?.close()
         lemonToast.error("Couldn't convert this dashboard. Try again, and if it keeps happening contact support.")
+    } finally {
+        converting = false
     }
 }

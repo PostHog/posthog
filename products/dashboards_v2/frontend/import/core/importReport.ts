@@ -2,11 +2,7 @@ import { slugify } from 'lib/utils/strings'
 
 import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard/document/dashboardTypes'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
-import type { ChartConfig, ChartTarget } from '../../panels/chart/chartSpec'
-import { barSpec } from '../../panels/chart/viz/bar/barSpec'
-import { bigNumberSpec } from '../../panels/chart/viz/bigNumber/bigNumberSpec'
-import { lineSpec } from '../../panels/chart/viz/line/lineSpec'
-import { metricSpec } from '../../panels/chart/viz/metric/metricSpec'
+import { BUILT_IN_VIZ_SPECS, type ChartConfig, type ChartTarget } from '../../panels/chart/chartSpec'
 import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import type { PanelQuery } from '../../query/querySchema'
@@ -206,10 +202,7 @@ export function isBoardTime(end: string): boolean {
 
 const MIN_SIZES: Record<string, { minW: number; minH: number }> = {
     markdown: markdownSpec.size,
-    line: lineSpec.size,
-    bar: barSpec.size,
-    metric: metricSpec.size,
-    'big-number': bigNumberSpec.size,
+    ...Object.fromEntries(BUILT_IN_VIZ_SPECS.map((spec) => [spec.type, spec.size])),
 }
 
 /**

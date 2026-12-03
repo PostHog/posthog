@@ -14,6 +14,7 @@ import {
 } from '../../filters/variable/variableFilterSpec'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
 import type { SavedPanel } from '../../panels/core/panelSchema'
+import { MAX_QUERY_TEXT } from '../../query/querySchema'
 import {
     type ImportResult,
     type ImportedVariable,
@@ -67,6 +68,21 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     ScatterPlot: { type: 'scatter' },
 }
 
+// The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
+const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
+    TwoDimensionalHeatmap: 'heatmaps of trends',
+    CalendarHeatmap: 'calendar heatmaps',
+    BoxPlot: 'box plots of trends',
+    SlopeGraph: 'slope graphs of trends',
+    ScatterPlot: 'scatter plots of trends',
+}
+
+// A funnel shown over time or as time to convert returns series or a histogram, not steps.
+const VIZ_BY_FUNNEL_TYPE: Record<string, ChartConfig['viz']> = {
+    trends: { type: 'line' },
+    time_to_convert: { type: 'bar' },
+}
+
 const TEXT_APPEARANCE: SavedPanel['appearance'] = { backgroundColor: 'transparent', border: false }
 
 const UNSUPPORTED_DISPLAYS: Record<string, string> = { WorldMap: 'world maps' }
@@ -76,7 +92,8 @@ const DISPLAY_KINDS = new Set(['TrendsQuery', 'StickinessQuery', 'HogQLQuery'])
 
 // Web links and in-app paths only, so a converted link never runs script.
 const SAFE_URL = /^(https?:\/\/|\/(?![/\\]))/i
-const LEADING_HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*(?:\n+|$)/
+// One quantifier per run of spaces, so a long run can't backtrack. The closing `#`s and spaces are trimmed after.
+const LEADING_HEADING = /^\s*#{1,6}[ \t]+([^\n]*)(?:\n+|$)/
 const V1_RELATIVE = /^-(\d+)([hdwmy])$/
 // v1 writes months as `m`; boards read `m` as minutes and `M` as months.
 const V2_UNIT: Record<string, string> = { h: 'h', d: 'd', w: 'w', m: 'M', y: 'y' }
@@ -149,7 +166,14 @@ function displayOf(query: Json): unknown {
 
 function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
     const source = insightSource(query)
-    const byKind = own(VIZ_BY_KIND, String(source?.kind))
+    if (source?.kind === 'FunnelsQuery') {
+        const funnelType = source.funnelsFilter?.funnelVizType
+        return {
+            viz: (typeof funnelType === 'string' && own(VIZ_BY_FUNNEL_TYPE, funnelType)) || VIZ_BY_KIND.FunnelsQuery,
+        }
+    }
+    // The table wrapper is checked first, as unwrapping it would draw a SQL table as a line.
+    const byKind = own(VIZ_BY_KIND, String(query?.kind)) ?? own(VIZ_BY_KIND, String(source?.kind))
     if (byKind) {
         return { viz: byKind }
     }
@@ -167,8 +191,9 @@ function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
 function markdownPanel(body: string): SavedPanel {
     const heading = LEADING_HEADING.exec(body)
     const rest = heading ? body.slice(heading[0].length) : ''
-    if (heading && rest.trim()) {
-        return { type: 'markdown', title: heading[1], config: { text: rest }, appearance: TEXT_APPEARANCE }
+    const title = heading ? heading[1].replace(/[ \t#]+$/, '') : ''
+    if (title && rest.trim()) {
+        return { type: 'markdown', title, config: { text: rest }, appearance: TEXT_APPEARANCE }
     }
     return { type: 'markdown', config: { text: body }, appearance: TEXT_APPEARANCE }
 }
@@ -191,7 +216,9 @@ function variableFilters(
         } else if (raw !== undefined && raw !== null) {
             values = [String(raw)]
         }
-        const problem = variableNameProblem(name, filters)
+        // Board variables hold text, and HogQL would bind a number or boolean sent as text as a string.
+        const typed = [raw].flat().some((value) => typeof value === 'number' || typeof value === 'boolean')
+        const problem = typed ? 'typed' : variableNameProblem(name, filters)
         if (problem) {
             report.note(`The SQL variable ${inline(name)} couldn't become a filter, so queries use its saved value.`)
         } else {
@@ -211,6 +238,29 @@ function variableFilters(
         })
     }
     return { filters, imported }
+}
+
+/** What boards can't run or draw about this query, or undefined when a chart can show it. */
+function unsupportedQuery(query: Json, display: unknown): string | undefined {
+    if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
+        return UNSUPPORTED_DISPLAYS[display]
+    }
+    const source = insightSource(query)
+    if (source?.kind === 'TrendsQuery' && typeof display === 'string' && own(UNFRAMED_TRENDS_DISPLAYS, display)) {
+        return UNFRAMED_TRENDS_DISPLAYS[display]
+    }
+    // The query batch endpoint runs queries on ClickHouse only, and refuses a target longer than `MAX_QUERY_TEXT`.
+    if (
+        [query, source].some(
+            (node) => node?.connectionId || ![undefined, null, 'default'].includes(node?.executionTarget)
+        )
+    ) {
+        return 'queries on a direct warehouse connection'
+    }
+    if (JSON.stringify({ query }).length > MAX_QUERY_TEXT) {
+        return 'queries this long'
+    }
+    return undefined
 }
 
 interface ConvertedTile {
@@ -234,15 +284,16 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         title = String(insight.name || insight.derived_name || 'Untitled insight')
         from = String(insightSource(query)?.kind ?? 'insight')
         const display = displayOf(query)
+        let what: string | undefined
         if (!query || typeof query !== 'object' || !query.kind) {
             status = 'unsupported'
             reasons.push('This insight has no query to copy.')
             panel = notePanel(title, '**Not supported yet:** this insight has no query.', [])
-        } else if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
+        } else if ((what = unsupportedQuery(query, display))) {
             report.query(false)
             status = 'unsupported'
-            reasons.push(`Boards don't have ${UNSUPPORTED_DISPLAYS[display]} yet.`)
-            panel = notePanel(title, `**Not supported yet:** ${UNSUPPORTED_DISPLAYS[display]}`, [])
+            reasons.push(`Boards don't have ${what} yet.`)
+            panel = notePanel(title, `**Not supported yet:** ${what}`, [])
         } else {
             report.query(true)
             const { viz, lossy } = chartViz(query)
@@ -348,6 +399,12 @@ export function importPostHog(input: unknown): ImportResult {
         items.map((item) => importedTile(item.id, boardPlace(item.place, top), item.panel))
     const topOf = (items: Converted[]): number => Math.min(...items.map((item) => item.place.y))
 
+    // v1 shows ungrouped tiles after every group.
+    const ungrouped = groups.get(null)
+    if (ungrouped) {
+        groups.delete(null)
+        groups.set(null, ungrouped)
+    }
     const tabs: GridTab[] = []
     const grouped = [...groups.keys()].some((key) => key !== null)
     if (grouped && root.customization?.group_display === 'tabs') {

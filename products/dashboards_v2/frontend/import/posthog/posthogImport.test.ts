@@ -87,8 +87,8 @@ describe('importPostHog', () => {
             name: 'Grouped',
             customization: { group_display: display, groups: { main: { title: 'Main' } } },
             tiles: [
-                insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
                 insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
+                insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
             ],
         }).dashboard
 
@@ -129,6 +129,38 @@ describe('importPostHog', () => {
             tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
         })
         expect(report.tiles.map((tile) => tile.title)).toEqual(['Kept'])
+    })
+
+    const hogql = { kind: 'HogQLQuery', query: 'select 1' }
+    const funnel = (funnelVizType: string): object => ({
+        kind: 'InsightVizNode',
+        source: { kind: 'FunnelsQuery', series: [], funnelsFilter: { funnelVizType } },
+    })
+    it.each([
+        ['a SQL table', { kind: 'DataTableNode', source: hogql }, { type: 'table' }],
+        ['a funnel over time', funnel('trends'), { type: 'line' }],
+        ['a time to convert funnel', funnel('time_to_convert'), { type: 'bar' }],
+        ['a trends scatter plot', trends('ScatterPlot'), null],
+        ['a direct warehouse query', { kind: 'DataVisualizationNode', source: { ...hogql, connectionId: 'c' } }, null],
+    ])('draws %s as a chart that can show it, or keeps it as a note', (_name, query, viz) => {
+        const { dashboard: board } = importPostHog({ tiles: [insightTile('Tile', query)] })
+        const panel = (board.tabs[0] as any).tiles[0].panel
+        expect(viz ? panel.config.viz : panel.type).toEqual(viz ?? 'markdown')
+    })
+
+    it('grows a tile to its chart type minimum size', () => {
+        const { dashboard: board } = importPostHog({
+            tiles: [insightTile('Small table', trends('ActionsTable'), { x: 0, y: 0, w: 2, h: 2 })],
+        })
+        expect((board.tabs[0] as any).tiles[0].place).toMatchObject({ w: 6, h: 10 })
+    })
+
+    it('keeps a number or boolean SQL variable at its saved value instead of a text filter', () => {
+        const { dashboard: board } = importPostHog({
+            tiles: [],
+            variables: { a: { code_name: 'amount', value: 10 }, b: { code_name: 'on', value: true } },
+        })
+        expect(board.filters?.map((filter) => filter.type)).toEqual(['time'])
     })
 
     it('keeps a heading-only text card as its text', () => {
