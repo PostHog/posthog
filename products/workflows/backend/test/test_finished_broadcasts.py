@@ -1,0 +1,224 @@
+from datetime import timedelta
+from io import StringIO
+from typing import Any
+
+from posthog.test.base import BaseTest
+from unittest.mock import MagicMock, patch
+
+from django.core.management import call_command
+from django.utils import timezone
+
+from celery.exceptions import Retry
+from parameterized import parameterized
+
+from posthog.models.activity_logging.activity_log import ActivityLog
+
+from products.workflows.backend.facade.enums import HogFlowBatchJobState
+from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
+from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
+from products.workflows.backend.services.batch_jobs import set_batch_job_status
+from products.workflows.backend.services.finished_broadcasts import BroadcastCheck, archive_broadcast_if_finished
+from products.workflows.backend.tasks.batch_jobs import (
+    BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS,
+    BROADCAST_ARCHIVE_MAX_RETRIES,
+    archive_broadcast_when_finished,
+)
+
+SERVICE = "products.workflows.backend.services.finished_broadcasts"
+TRIGGER = {"id": "trigger", "name": "Audience", "type": "trigger", "config": {"type": "batch", "filters": {}}}
+EMAIL = {"id": "email", "name": "Email", "type": "function_email", "config": {"inputs": {}}}
+PUSH = {"id": "push", "name": "Push", "type": "function_push", "config": {"inputs": {}}}
+EXIT = {"id": "exit", "name": "Exit", "type": "exit", "config": {}}
+DELAY = {"id": "delay", "name": "Delay", "type": "delay", "config": {"delay_duration": "1d"}}
+SPLIT = {"id": "split", "name": "A/B", "type": "random_cohort_branch", "config": {"cohorts": []}}
+
+
+def in_flight(count: Any) -> MagicMock:
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"count": count, "by_action": {}, "position_unknown": 0}
+    return response
+
+
+class TestArchiveFinishedBroadcast(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.an_hour_ago = timezone.now() - timedelta(hours=1)
+        self.flag = patch(f"{SERVICE}.posthoganalytics.feature_enabled", return_value=True)
+        self.flag_mock = self.flag.start()
+        self.addCleanup(self.flag.stop)
+        self.count = patch(f"{SERVICE}.get_hog_flow_in_flight_count", return_value=in_flight(0))
+        self.count_mock = self.count.start()
+        self.addCleanup(self.count.stop)
+        self.reload = patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+        self.reload_mock = self.reload.start()
+        self.addCleanup(self.reload.stop)
+
+    def _broadcast(
+        self,
+        actions: list[dict] | None = None,
+        origin_product: str | None = "broadcasts",
+        job: str | None = "completed",
+    ) -> HogFlow:
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Spring sale",
+            status=HogFlow.State.ACTIVE,
+            origin_product=origin_product,
+            trigger=TRIGGER["config"],
+            actions=actions or [TRIGGER, EMAIL, EXIT],
+        )
+        if job is not None:
+            # bulk_create skips the post_save hook that would dispatch the run to the CDP API.
+            HogFlowBatchJob.objects.bulk_create([HogFlowBatchJob(team=self.team, hog_flow=flow, status=job)])
+        self._age(flow)
+        return flow
+
+    def _age(self, flow: HogFlow) -> None:
+        HogFlow.objects.filter(pk=flow.pk).update(updated_at=self.an_hour_ago)
+        HogFlowBatchJob.objects.filter(hog_flow=flow).update(updated_at=self.an_hour_ago)
+        HogFlowSchedule.objects.filter(hog_flow=flow).update(updated_at=self.an_hour_ago)
+
+    def _schedule(self, flow: HogFlow, status: str) -> None:
+        HogFlowSchedule.objects.create(
+            team=self.team, hog_flow=flow, rrule="FREQ=WEEKLY;COUNT=3", starts_at=self.an_hour_ago, status=status
+        )
+        self._age(flow)
+
+    def _check(self, flow: HogFlow) -> BroadcastCheck:
+        with self.captureOnCommitCallbacks(execute=True):
+            return archive_broadcast_if_finished(team_id=self.team.id, hog_flow_id=flow.id)
+
+    @parameterized.expand(
+        [
+            ("email broadcast", [TRIGGER, EMAIL, EXIT], "completed"),
+            ("push broadcast", [TRIGGER, PUSH, EXIT], "completed"),
+            ("partially failed send", [TRIGGER, EMAIL, EXIT], "partially_failed"),
+        ]
+    )
+    def test_archives_a_finished_broadcast_as_a_system_change(self, _name: str, actions: list, job: str) -> None:
+        flow = self._broadcast(actions=actions, job=job)
+        self._schedule(flow, HogFlowSchedule.Status.COMPLETED)
+
+        assert self._check(flow) == BroadcastCheck.ARCHIVED
+
+        flow.refresh_from_db()
+        assert (flow.status, flow.disabled_from_active) == (HogFlow.State.ARCHIVED, True)
+        self.reload_mock.assert_called_once_with(team_id=self.team.id, hog_flow_ids=[str(flow.id)])
+        [entry] = list(ActivityLog.objects.filter(scope="HogFlow", item_id=str(flow.id)))
+        assert (entry.activity, entry.is_system, entry.user) == ("updated", True, None)
+        assert entry.detail is not None
+        status_change = next(c for c in entry.detail["changes"] if c["field"] == "status")
+        assert (status_change["before"], status_change["after"]) == ("active", "archived")
+
+    @parameterized.expand(
+        [
+            ("runs still in the job queue", {"in_flight": in_flight(3)}, BroadcastCheck.STILL_SENDING),
+            ("job queue count unavailable", {"in_flight": ConnectionError()}, BroadcastCheck.COUNT_UNAVAILABLE),
+            ("job queue count malformed", {"in_flight": in_flight(None)}, BroadcastCheck.COUNT_UNAVAILABLE),
+            ("batch run waiting", {"job": "waiting"}, BroadcastCheck.MORE_TO_SEND),
+            ("batch run queued", {"job": "queued"}, BroadcastCheck.MORE_TO_SEND),
+            ("batch run sending", {"job": "active"}, BroadcastCheck.MORE_TO_SEND),
+            ("never sent", {"job": None}, BroadcastCheck.NEVER_SENT),
+            ("recurring", {"schedule": HogFlowSchedule.Status.ACTIVE}, BroadcastCheck.MORE_TO_SEND),
+            ("paused schedule", {"schedule": HogFlowSchedule.Status.PAUSED}, BroadcastCheck.MORE_TO_SEND),
+            ("batch run finished a moment ago", {"recent_job": True}, BroadcastCheck.RECENTLY_CHANGED),
+            ("workflow tagged as a broadcast", {"origin_product": None}, BroadcastCheck.NOT_A_BROADCAST),
+            ("broadcast with a delay", {"actions": [TRIGGER, DELAY, EMAIL, EXIT]}, BroadcastCheck.NOT_A_BROADCAST),
+            ("broadcast with an A/B split", {"actions": [TRIGGER, SPLIT, EMAIL]}, BroadcastCheck.NOT_A_BROADCAST),
+            ("flag off for the team", {"flag": False}, BroadcastCheck.NOT_ACTIVE),
+        ]
+    )
+    def test_leaves_the_broadcast_active(self, _name: str, case: dict, expected: BroadcastCheck) -> None:
+        flow = self._broadcast(
+            actions=case.get("actions"),
+            origin_product=case.get("origin_product", "broadcasts"),
+            job=case.get("job", "completed"),
+        )
+        if "schedule" in case:
+            self._schedule(flow, case["schedule"])
+        if case.get("recent_job"):
+            HogFlowBatchJob.objects.filter(hog_flow=flow).update(updated_at=timezone.now())
+        if isinstance(case.get("in_flight"), Exception):
+            self.count_mock.side_effect = case["in_flight"]
+        elif "in_flight" in case:
+            self.count_mock.return_value = case["in_flight"]
+        if case.get("flag") is False:
+            self.flag_mock.return_value = False
+
+        assert self._check(flow) == expected
+
+        flow.refresh_from_db()
+        assert flow.status == HogFlow.State.ACTIVE
+        self.reload_mock.assert_not_called()
+
+    def test_leaves_the_broadcast_active_when_a_run_starts_after_the_queue_check(self) -> None:
+        flow = self._broadcast()
+
+        def start_a_run(**_kwargs: object) -> MagicMock:
+            HogFlowBatchJob.objects.bulk_create([HogFlowBatchJob(team=self.team, hog_flow=flow, status="queued")])
+            return in_flight(0)
+
+        self.count_mock.side_effect = start_a_run
+
+        assert self._check(flow) == BroadcastCheck.MORE_TO_SEND
+        flow.refresh_from_db()
+        assert flow.status == HogFlow.State.ACTIVE
+
+    @parameterized.expand(
+        [
+            ("broadcast completes", "broadcasts", HogFlowBatchJobState.COMPLETED, True),
+            ("broadcast settles partially failed", "broadcasts", HogFlowBatchJobState.PARTIALLY_FAILED, True),
+            ("broadcast fails", "broadcasts", HogFlowBatchJobState.FAILED, False),
+            ("batch workflow completes", None, HogFlowBatchJobState.COMPLETED, False),
+        ]
+    )
+    def test_a_finished_send_queues_the_first_check(
+        self, _name: str, origin_product: str | None, status: HogFlowBatchJobState, queued: bool
+    ) -> None:
+        flow = self._broadcast(origin_product=origin_product, job="active")
+        job = HogFlowBatchJob.objects.get(hog_flow=flow)
+
+        with patch.object(archive_broadcast_when_finished, "apply_async") as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                set_batch_job_status(team_id=self.team.id, batch_job_id=job.id, status=status)
+
+        if queued:
+            enqueue.assert_called_once_with(
+                args=(self.team.id, str(flow.id)), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
+            )
+        else:
+            enqueue.assert_not_called()
+
+    def test_the_check_retries_while_sends_are_queued_then_gives_up(self) -> None:
+        flow = self._broadcast()
+        self.count_mock.return_value = in_flight(2)
+
+        with self.assertRaises(Retry):
+            archive_broadcast_when_finished.apply(args=(self.team.id, str(flow.id)), retries=0)
+        result = archive_broadcast_when_finished.apply(
+            args=(self.team.id, str(flow.id)), retries=BROADCAST_ARCHIVE_MAX_RETRIES
+        )
+
+        assert result.state == "SUCCESS"
+        flow.refresh_from_db()
+        assert flow.status == HogFlow.State.ACTIVE
+
+    @parameterized.expand(
+        [("dry run", [], "would_archive: 1", "active"), ("apply", ["--apply"], "archived: 1", "archived")]
+    )
+    def test_backfill_command(self, _name: str, flags: list[str], line: str, status: str) -> None:
+        finished = self._broadcast()
+        recurring = self._broadcast()
+        self._schedule(recurring, HogFlowSchedule.Status.ACTIVE)
+        self.flag_mock.return_value = False
+        out = StringIO()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("archive_finished_broadcasts", "--team-id", str(self.team.id), *flags, stdout=out)
+
+        assert line in out.getvalue()
+        assert "more_to_send: 1" in out.getvalue()
+        finished.refresh_from_db()
+        recurring.refresh_from_db()
+        assert (finished.status, recurring.status) == (status, HogFlow.State.ACTIVE)

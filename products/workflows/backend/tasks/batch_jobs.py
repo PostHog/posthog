@@ -1,5 +1,8 @@
+from uuid import UUID
+
 from django.db import DatabaseError
 
+import structlog
 from celery import Task, shared_task
 
 from posthog.scoping_audit import skip_team_scope_audit
@@ -14,6 +17,9 @@ from products.workflows.backend.services.batch_audience_snapshot import (
 )
 from products.workflows.backend.services.batch_jobs import resume_batch_jobs_waiting_for_cohort
 from products.workflows.backend.services.batch_run_outcome import settle_batch_job_outcome
+from products.workflows.backend.services.finished_broadcasts import archive_broadcast_if_finished
+
+logger = structlog.get_logger(__name__)
 
 # The first check waits for the child runs of a small audience to execute and for their metrics to
 # reach ClickHouse. Later checks follow at a fixed interval, and the check gives up waiting after a day.
@@ -111,3 +117,46 @@ def settle_batch_run_outcome(self: Task, team_id: int, batch_job_id: str) -> Non
 
 def schedule_batch_run_settle(*, team_id: int, batch_job_id: str) -> None:
     settle_batch_run_outcome.apply_async(args=(team_id, batch_job_id), countdown=BATCH_RUN_SETTLE_FIRST_CHECK_SECONDS)
+
+
+# The first check runs after the quiet period that follows a completed run, so a normal send is archived
+# on it. Later checks back off to the maximum interval and give up after about a week.
+BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS = 20 * 60
+BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS = 30 * 60
+BROADCAST_ARCHIVE_MAX_RETRIES = 7 * 24 * 2
+
+
+class BroadcastStillSending(Exception):
+    pass
+
+
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    # A check reads state and makes a conditional write, so a task a dying worker held runs again.
+    acks_late=True,
+    reject_on_worker_lost=True,
+    autoretry_for=(Exception,),
+    retry_backoff=60,
+    retry_backoff_max=BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS,
+    retry_jitter=False,
+    max_retries=BROADCAST_ARCHIVE_MAX_RETRIES,
+)
+@skip_team_scope_audit
+def archive_broadcast_when_finished(self: Task, team_id: int, hog_flow_id: str) -> None:
+    result = archive_broadcast_if_finished(team_id=team_id, hog_flow_id=UUID(hog_flow_id))
+    if not result.check_again:
+        return
+    if self.request.retries >= BROADCAST_ARCHIVE_MAX_RETRIES:
+        logger.warning(
+            "finished_broadcast_check_gave_up", team_id=team_id, hog_flow_id=hog_flow_id, result=result.value
+        )
+        return
+    raise BroadcastStillSending(f"{hog_flow_id}: {result.value}")
+
+
+def schedule_broadcast_archive_check(*, team_id: int, hog_flow_id: str) -> None:
+    archive_broadcast_when_finished.apply_async(
+        args=(team_id, hog_flow_id), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
+    )
