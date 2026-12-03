@@ -548,6 +548,21 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         assert Team.objects.count() == team_count
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_again") is not None
 
+    def test_paying_partner_confirm_refuses_a_member_of_an_exclusive_organization(self) -> None:
+        self.partner.update_provisioning(pays_for_customers=True)
+        Organization.objects.filter(id=self.organization.id).update(
+            enforce_exclusive_membership=True,
+            available_product_features=[{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}],
+        )
+        organization_count = Organization.objects.count()
+        self._set_pending_auth("state_exclusive", self.user.email)
+
+        refused = self._confirm_as_shown("state_exclusive")
+
+        assert (refused.status_code, refused.json()) == (403, {"error": "exclusive_membership"})
+        assert Organization.objects.count() == organization_count
+        assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_exclusive") is not None
+
     def test_confirm_consumes_pending_state(self):
         self._set_pending_auth("state_consume", self.user.email)
         self._confirm("state_consume", self.team.id)
