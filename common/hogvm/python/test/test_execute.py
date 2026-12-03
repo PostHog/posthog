@@ -1360,13 +1360,30 @@ class TestBytecodeExecute:
                 """,
                 "after catch return",
             ),
+            (
+                "non_string_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(123);
+                """,
+                123,
+            ),
         ]
     )
-    def test_return_from_try_unwinds_throw_stack(self, _name: str, program: str, expected_message: str) -> None:
+    def test_return_from_try_unwinds_throw_stack(self, _name: str, program: str, expected_message: str | int) -> None:
         with pytest.raises(UncaughtHogVMException) as exc_info:
             self._run_program(program)
         assert exc_info.value.type == "Error"
         assert exc_info.value.message == expected_message
+        assert str(exc_info.value) == f"Error('{expected_message}')"
 
     @parameterized.expand(
         [

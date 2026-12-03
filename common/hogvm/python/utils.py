@@ -28,17 +28,17 @@ class HogVMException(Exception):
 
 class UncaughtHogVMException(HogVMException):
     type: str
-    message: str
+    message: object
     payload: Any
 
-    def __init__(self, type, message, payload):
+    def __init__(self, type: str, message: object, payload: object) -> None:
         super().__init__(message)
         self.type = type
         self.message = message
         self.payload = payload
 
-    def __str__(self):
-        msg = self.message.replace("'", "\\'")
+    def __str__(self) -> str:
+        msg = str(self.message).replace("'", "\\'")
         return f"{self.type}('{msg}')"
 
 
