@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+# Inline script metadata (PEP 723). `uv run toolbox.py` reads it and installs the
+# dependencies in an isolated environment. Plain `python toolbox.py` ignores it.
+# The floor is the current SDK major, not the newest release. 8.0 has every SDK call
+# that telemetry.py makes. The 7-day exclude-newer cutoff matches the monorepo
+# pyproject.toml, so a floor on a newer release cannot resolve.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "posthog>=8,<9",
+# ]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
+# ///
 """
 Toolbox command for connecting to PostHog toolbox pods in a Kubernetes environment.
 """
