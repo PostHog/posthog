@@ -1929,7 +1929,6 @@ class FeatureFlagSerializer(
 
     @extend_schema_field(FeatureFlagReplicationTargetSerializer(many=True))
     def get_replication(self, feature_flag: FeatureFlag) -> list[dict[str, Any]]:
-        # Other flags skip the read.
         if not _replicates_to_projects(feature_flag):
             return []
         targets = getattr(feature_flag, "_replication_targets", None)
