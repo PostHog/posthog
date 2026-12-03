@@ -57,7 +57,7 @@ Say why you picked it, in one line.
 
 - On/off, to turn a feature on for some people.
 - Multivariate, to serve two or more versions.
-- Remote config, to deliver a value the app reads without a deploy, like a color or a model name. People who don't know it exists won't ask for it, so name it when a request fits.
+- Remote config, to deliver a value the app reads without a deploy, like a color or a model name. People who don't know it exists won't ask for it, so name it when a request fits. See "Remote config" below.
 
 ## Step 3: Pick where the flag evaluates
 
@@ -98,13 +98,20 @@ Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/
 ## Remote config
 
 Create the flag with `is_remote_configuration: true`, and put the value in `filters.payloads.true` as a JSON-encoded string.
-Start with a value that changes nothing, such as `{"backgroundColor": null}`, so creating the flag doesn't change the app.
+Start with a value that changes nothing, such as `{"backgroundColor": null}`, so turning the flag on doesn't change the app.
+For that value, send `"filters": {"payloads": {"true": "{\"backgroundColor\": null}"}}`.
+The flag starts on or off like any other flag. An off remote config flag serves null, whatever its value.
+Leave out release conditions, the rollout question and the blast radius check. Remote config serves one value to everyone.
+Anyone with the project token can read the value, even when only a server reads it. Never put an API key, password or other secret in it. Point the person to their own secret store instead.
+
 Tell the person how their app reads the value:
 
 - In the browser: `posthog.getFeatureFlagResult('<key>')?.payload`.
-- On a server: `getRemoteConfigPayload('<key>')` in Node, or `get_remote_config_payload('<key>')` in Python and Ruby. The server SDK needs a project secret API key with the `feature_flag:read` scope.
+- On a server: `getRemoteConfigPayload('<key>')` in Node, `get_remote_config_payload('<key>')` in Ruby, or `get_remote_config_payload('<key>')` in Python, which returns a JSON string to parse with `json.loads`. The server SDK needs a project secret API key with the `feature_flag:read` scope.
 
-Reading a remote config value doesn't count as evaluating the flag, so `feature-flags-status-retrieve` can show it as never called while the app reads it.
+A server read with `getRemoteConfigPayload` or `get_remote_config_payload` doesn't count as a flag call, so `feature-flags-status-retrieve` can show the flag as never called while a server reads it. A browser read with `getFeatureFlagResult` does count.
+
+In the report and the closing question, say that setting the real value, such as `{"backgroundColor": "#1d4aff"}`, is what changes the app. Offer it as the next step, after turning the flag on if it's off.
 
 ## Step 5: Check it works
 
