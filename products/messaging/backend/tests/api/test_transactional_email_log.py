@@ -369,12 +369,13 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             {"structure": EMAIL_STATUS_EVENTS_KAFKA_COLUMNS, "rows": "\n".join(produced)},
         )
 
-        response = self.client.get(self._url(), {"status": "failed", "reason": reason})
+        filtered = self.client.get(self._url(), {"status": "failed", "reason": reason})
+        unfiltered = self.client.get(self._url())
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert [(r["recipient"], r["status"], r["reason"], r["template_name"]) for r in response.json()["results"]] == [
-            ("refused@example.com", "failed", reason, "Password reset")
-        ]
+        assert [
+            [(r["recipient"], r["status"], r["reason"], r["template_name"]) for r in response.json()["results"]]
+            for response in (filtered, unfiltered)
+        ] == [[("refused@example.com", "failed", reason, "Password reset")]] * 2
 
     def _secret_key_client(self) -> APIClient:
         raw_token = generate_random_token_secret()
