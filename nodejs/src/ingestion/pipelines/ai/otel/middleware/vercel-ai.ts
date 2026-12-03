@@ -181,6 +181,54 @@ function numericValue(value: unknown): number | null {
     return null
 }
 
+function parseTelemetryValue(value: unknown): unknown {
+    if (typeof value !== 'string') {
+        return value
+    }
+    try {
+        return parseJSON(value)
+    } catch {
+        return value
+    }
+}
+
+function embeddingInput(props: Record<string, unknown>): unknown[] | undefined {
+    const values = props['ai.values']
+    if (Array.isArray(values)) {
+        return values.map(parseTelemetryValue)
+    }
+    const value = props['ai.value']
+    return value === undefined ? undefined : [parseTelemetryValue(value)]
+}
+
+// AI SDK embedding spans carry their model, usage and input only as ai.* attributes,
+// which STRIP_KEYS deletes, so they must be copied before the strip. Values the
+// gen_ai.* mapping already set take precedence.
+function mapEmbeddingAttributes(event: PluginEvent): void {
+    const props = event.properties
+    if (event.event !== '$ai_embedding' || !props) {
+        return
+    }
+    const modelId = props['ai.model.id']
+    if (props['$ai_model'] === undefined && isNonEmptyString(modelId)) {
+        props['$ai_model'] = modelId
+    }
+    const provider = props['ai.model.provider']
+    if (props['$ai_provider'] === undefined && isNonEmptyString(provider)) {
+        props['$ai_provider'] = provider
+    }
+    const tokens = numericValue(props['ai.usage.tokens'])
+    if (props['$ai_input_tokens'] === undefined && tokens !== null) {
+        props['$ai_input_tokens'] = tokens
+    }
+    if (props['$ai_input'] === undefined) {
+        const input = embeddingInput(props)
+        if (input !== undefined) {
+            props['$ai_input'] = input
+        }
+    }
+}
+
 function process(event: PluginEvent, next: () => void): void {
     if (!event.properties) {
         return next()
@@ -424,6 +472,8 @@ function process(event: PluginEvent, next: () => void): void {
             }
         }
     }
+
+    mapEmbeddingAttributes(event)
 
     for (const key of STRIP_KEYS) {
         delete props[key]

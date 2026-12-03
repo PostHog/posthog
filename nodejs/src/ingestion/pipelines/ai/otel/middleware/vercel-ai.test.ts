@@ -699,6 +699,72 @@ describe('vercel-ai middleware', () => {
         })
     })
 
+    describe('$ai_embedding', () => {
+        const DO_EMBED_SPAN = {
+            'ai.operationId': 'ai.embedMany.doEmbed',
+            'ai.model.id': 'text-embedding-3-small',
+            'ai.model.provider': 'openai.embedding',
+            'ai.usage.tokens': 14,
+            'ai.values': [JSON.stringify('first note'), JSON.stringify('second note')],
+            'ai.embeddings': [JSON.stringify([0.1, 0.2]), JSON.stringify([0.3, 0.4])],
+            $ai_parent_id: 'embed-many-span',
+        }
+
+        it('maps model, provider, tokens and input from an AI SDK v6 doEmbed span', () => {
+            const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN })
+            convertOtelEvent(event)
+
+            expect(event.properties).toMatchObject({
+                $ai_model: 'text-embedding-3-small',
+                $ai_provider: 'openai.embedding',
+                $ai_input_tokens: 14,
+                $ai_input: ['first note', 'second note'],
+            })
+            expect(Object.keys(event.properties!).filter((key) => key.startsWith('ai.'))).toEqual([])
+        })
+
+        it.each([
+            ['a single ai.value', { 'ai.values': undefined, 'ai.value': JSON.stringify('only note') }, ['only note']],
+            ['an unparseable value', { 'ai.values': ['not json {'] }, ['not json {']],
+        ])('maps %s to $ai_input', (_label, overrides, expectedInput) => {
+            const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN, ...overrides })
+            convertOtelEvent(event)
+
+            expect(event.properties!['$ai_input']).toEqual(expectedInput)
+        })
+
+        it.each([NaN, 'n/a', undefined])('leaves $ai_input_tokens unset for token count %p', (tokens) => {
+            const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN, 'ai.usage.tokens': tokens })
+            convertOtelEvent(event)
+
+            expect(event.properties!['$ai_input_tokens']).toBeUndefined()
+        })
+
+        it('keeps gen_ai values over ai.* fallbacks', () => {
+            const event = createEvent('$ai_embedding', {
+                ...DO_EMBED_SPAN,
+                'gen_ai.response.model': 'text-embedding-3-large',
+                'gen_ai.provider.name': 'openai',
+                'gen_ai.usage.input_tokens': 9,
+            })
+            convertOtelEvent(event)
+
+            expect(event.properties).toMatchObject({
+                $ai_model: 'text-embedding-3-large',
+                $ai_provider: 'openai',
+                $ai_input_tokens: 9,
+            })
+        })
+
+        it('does not map embedding fields onto the parent embedMany span', () => {
+            const event = createEvent('$ai_span', { ...DO_EMBED_SPAN, 'ai.operationId': 'ai.embedMany' })
+            convertOtelEvent(event)
+
+            expect(event.properties!['$ai_input_tokens']).toBeUndefined()
+            expect(event.properties!['$ai_input']).toBeUndefined()
+        })
+    })
+
     describe('AI SDK 7 gen_ai-native spans', () => {
         it('processes a gen_ai-native generation that carries only ai.usage.* and ai.telemetry.metadata.*', () => {
             // @ai-sdk/otel's OpenTelemetry integration drops ai.operationId and
