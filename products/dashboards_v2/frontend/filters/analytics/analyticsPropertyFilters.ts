@@ -1,11 +1,18 @@
-import type { BreakdownFilter } from '~/queries/schema/schema-general'
+import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
-import { type EventPropertyFilter, type PersonPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
+import {
+    type CohortPropertyFilter,
+    type EventPropertyFilter,
+    type PersonPropertyFilter,
+    PropertyFilterType,
+    PropertyOperator,
+} from '~/types'
 
 import {
     BREAKDOWN_FILTER_TYPE,
     type BreakdownFilterConfig,
     type BreakdownFilterValue,
+    breakdownPicks,
 } from '../breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../filtersContext'
 import {
@@ -23,7 +30,7 @@ function isSelectFilter(filter: AppliedFilter): filter is AppliedFilter<SelectFi
     return filter.type === SELECT_FILTER_TYPE && Array.isArray(filter.value)
 }
 
-export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter
+export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter | CohortPropertyFilter
 
 /**
  * The applied filters an analytics query understands, as property filters to add to its `properties`. A query runner
@@ -34,6 +41,14 @@ export function analyticsPropertyFilters(filters: AppliedFilter[]): AnalyticsPro
     return filters.flatMap((filter): AnalyticsPropertyFilter[] => {
         if (isPropertyFilter(filter)) {
             const { key, source } = filter.config
+            if (source === 'cohort') {
+                return filter.value.map(({ operator }) => ({
+                    type: PropertyFilterType.Cohort,
+                    key: 'id',
+                    value: Number(key),
+                    operator,
+                }))
+            }
             return filter.value.map(({ operator, value }) => {
                 const condition = { key, operator, value: value ?? operator }
                 return source === 'person'
@@ -65,9 +80,13 @@ function isBreakdownFilter(
 const KINDS_WITH_BREAKDOWN = new Set(['TrendsQuery', 'FunnelsQuery', 'RetentionQuery'])
 
 export function analyticsBreakdownFilter(filters: AppliedFilter[], kind: string): BreakdownFilter | undefined {
-    const breakdown = filters.find(isBreakdownFilter)
-    if (!breakdown || !KINDS_WITH_BREAKDOWN.has(kind)) {
+    const picks = breakdownPicks(filters.find(isBreakdownFilter)?.value)
+    if (picks.length === 0 || !KINDS_WITH_BREAKDOWN.has(kind)) {
         return undefined
     }
-    return { breakdown: breakdown.value.key, breakdown_type: breakdown.value.type as BreakdownType }
+    // Funnels and Retention split by one property, so they take the first.
+    if (picks.length === 1 || kind !== 'TrendsQuery') {
+        return { breakdown: picks[0].key, breakdown_type: picks[0].type as BreakdownType }
+    }
+    return { breakdowns: picks.map(({ key, type }) => ({ property: key, type: type as MultipleBreakdownType })) }
 }

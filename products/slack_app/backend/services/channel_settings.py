@@ -5,7 +5,7 @@ The settings apply only while the ``slack-app-web-settings`` flag is on for the 
 question. Rows are read first, so the flag is checked only for a channel that has a setting.
 
 - Project: a row's default project wins over the personal and workspace defaults, for an author who can open it.
-- Repository and question mode: the row of the organization that owns the routed project.
+- Repository, question mode and task instructions: the row of the organization that owns the routed project.
 - Question mode: ``ask`` and ``never`` make the author's mode stricter. ``auto`` applies only to an author who
   never picked a mode, and it replaces the workspace default for them. An author's own pick always wins.
 """
@@ -44,6 +44,7 @@ def channel_default_integration_ids(slack_workspace_id: str, slack_channel_id: s
 class _OrganizationChannelRow:
     default_repository: str | None = None
     untagged_question_mode: str | None = None
+    task_instructions: str | None = None
 
 
 def _organization_row(integration: WorkspaceIntegration, slack_channel_id: str | None) -> _OrganizationChannelRow:
@@ -55,7 +56,7 @@ def _organization_row(integration: WorkspaceIntegration, slack_channel_id: str |
             slack_channel_id=slack_channel_id,
             organization_id=integration.team.organization_id,
         )
-        .values("default_repository", "untagged_question_mode")
+        .values("default_repository", "untagged_question_mode", "task_instructions")
         .first()
     )
     return _OrganizationChannelRow(**row) if row is not None else _OrganizationChannelRow()
@@ -66,6 +67,13 @@ def channel_default_repository(integration: WorkspaceIntegration, slack_channel_
     if repository is None or not is_slack_app_web_settings_enabled(integration):
         return None
     return repository
+
+
+def channel_task_instructions(integration: WorkspaceIntegration, slack_channel_id: str | None) -> str | None:
+    instructions = _organization_row(integration, slack_channel_id).task_instructions
+    if not instructions or not is_slack_app_web_settings_enabled(integration):
+        return None
+    return instructions
 
 
 def resolve_channel_untagged_question_mode(

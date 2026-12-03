@@ -8,7 +8,7 @@ saves and shows as an error tile instead of blocking the whole board.
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 
 from posthog.paging import Page, PageRequest
@@ -20,6 +20,7 @@ from products.dashboards.backend.facade.contracts import (
     BoardReadOnly,
     BoardSpecInvalid,
     BoardSummary,
+    BoardUidTaken,
     BoardVersionConflict,
     BoardVersionNotFound,
     BoardVersionSummary,
@@ -92,17 +93,29 @@ def _row_ids(ids: frozenset[str]) -> list[UUID]:
     return row_ids
 
 
+def _visible(rows, access: BoardListAccess | None):
+    if access is None:
+        return rows
+    own = Q(created_by_id=access.viewer_id)
+    if access.only_allowed:
+        return rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
+    if access.blocked_ids:
+        return rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    return rows
+
+
 def list_boards(team_id: int, page: PageRequest, access: BoardListAccess | None) -> Page[BoardSummary]:
-    rows = _live(team_id).defer("spec").order_by("-last_modified_at")
-    if access is not None:
-        own = Q(created_by_id=access.viewer_id)
-        if access.only_allowed:
-            rows = rows.filter(Q(id__in=_row_ids(access.allowed_ids)) | own)
-        elif access.blocked_ids:
-            rows = rows.exclude(Q(id__in=_row_ids(access.blocked_ids)) & ~own)
+    rows = _visible(_live(team_id).defer("spec").order_by("-last_modified_at"), access)
     count = rows.count()
     results = [BoardSummary(**_summary_fields(row)) for row in rows[page.offset : page.offset + page.limit]]
     return Page(results=results, count=count)
+
+
+def hidden_board_ids(team_id: int, access: BoardListAccess) -> list[str]:
+    # Deleted boards count too, so their earlier activity stays hidden after a delete.
+    boards = DashboardV2Board.objects.for_team(team_id)
+    visible = _visible(boards, access).values_list("id", flat=True)
+    return [str(board_id) for board_id in boards.exclude(id__in=visible).values_list("id", flat=True)]
 
 
 def get_board(team_id: int, uid: str) -> BoardDetail:
@@ -210,3 +223,32 @@ def delete_board(team_id: int, uid: str, user_id: int) -> None:
         board.deleted = True
         board.last_modified_by_id = user_id
         board.save(update_fields=["deleted", "last_modified_by", "last_modified_at"])
+
+
+def get_deleted_board(team_id: int, uid: str) -> BoardDetail:
+    # A deleted board frees its uid, so several deleted rows can share one. Undo targets the newest.
+    board = (
+        DashboardV2Board.objects.for_team(team_id).filter(uid=uid, deleted=True).order_by("-last_modified_at").first()
+    )
+    if board is None:
+        raise BoardNotFound(uid)
+    return _detail(board)
+
+
+def undelete_board(team_id: int, uid: str, board_id: UUID, user_id: int) -> BoardDetail:
+    try:
+        with transaction.atomic():
+            board = (
+                DashboardV2Board.objects.for_team(team_id)
+                .select_for_update()
+                .filter(id=board_id, uid=uid, deleted=True)
+                .first()
+            )
+            if board is None:
+                raise BoardNotFound(uid)
+            board.deleted = False
+            board.last_modified_by_id = user_id
+            board.save(update_fields=["deleted", "last_modified_by", "last_modified_at"])
+    except IntegrityError:
+        raise BoardUidTaken(uid)
+    return _detail(board)
