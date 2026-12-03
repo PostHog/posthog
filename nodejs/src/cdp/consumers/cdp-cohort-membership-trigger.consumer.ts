@@ -220,7 +220,10 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
         // One lookup per team per batch: a cohort recompute fills whole batches with one team's changes.
         // Load errors propagate, so the batch fails, the offsets stay put and the consumer retries.
         const teamIds = [...new Set(changes.map((change) => change.team_id))]
-        const hogFlowsByTeam = await this.hogFlowPipeline.loadHogFlowsForTeams(teamIds, COHORT_HOG_FLOW_TRIGGER_TYPES)
+        const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(
+            teamIds,
+            this.hogFlowPipeline.triggerTypesToLoad(COHORT_HOG_FLOW_TRIGGER_TYPES)
+        )
 
         const events: HogFunctionInvocationGlobals[] = []
         await Promise.all(

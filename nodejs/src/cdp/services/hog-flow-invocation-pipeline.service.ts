@@ -101,18 +101,18 @@ export class HogFlowInvocationPipeline {
         if (!toLoad) {
             return await this.deps.hogFlowManager.getHogFlowsForTeams(teamIds)
         }
-        const [hogFlowsByTeam, allIdsByTeam] = await Promise.all([
-            this.deps.hogFlowManager.getHogFlowsForTeams(teamIds, toLoad),
+        const [allIdsByTeam, runnableIdsByTeam] = await Promise.all([
             this.deps.hogFlowManager.getHogFlowIdsForTeams(teamIds),
+            this.deps.hogFlowManager.getHogFlowIdsForTeams(teamIds, toLoad),
         ])
         const skipped = teamIds.reduce(
-            (sum, teamId) => sum + (allIdsByTeam[teamId]?.length ?? 0) - (hogFlowsByTeam[teamId]?.length ?? 0),
+            (sum, teamId) => sum + (allIdsByTeam[teamId]?.length ?? 0) - (runnableIdsByTeam[teamId]?.length ?? 0),
             0
         )
         if (skipped > 0) {
             counterHogFlowsSkippedByTriggerType.labels({ consumer: this.deps.consumerName }).inc(skipped)
         }
-        return hogFlowsByTeam
+        return await this.deps.hogFlowManager.getHogFlowsForTeams(teamIds, toLoad)
     }
 
     public async buildInvocations(

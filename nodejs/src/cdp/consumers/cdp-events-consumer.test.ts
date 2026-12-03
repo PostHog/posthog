@@ -1292,36 +1292,41 @@ describe('hog flow processing', () => {
         })
 
         it.each([
-            [false, ['event', 'webhook']],
-            [true, ['event']],
+            [false, 0],
+            [true, 1],
         ])(
-            'with CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s loads the flows of trigger types %j',
-            async (loadOnlyRunnable, expected) => {
+            'with CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s runs the event workflow and skips %s webhook workflow',
+            async (loadOnlyRunnable, expectedSkipped) => {
                 hub.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE = loadOnlyRunnable
                 const eventFlow = await _insertHogFlow(
                     hub.postgres,
                     new FixtureHogFlowBuilder()
                         .withTeamId(team.id)
-                        .withSimpleWorkflow({ trigger: { type: 'event', filters: {} } })
+                        .withSimpleWorkflow({
+                            trigger: {
+                                type: 'event',
+                                filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters ?? {},
+                            },
+                        })
                         .build()
                 )
-                const webhookFlow = await _insertHogFlow(
+                await _insertHogFlow(
                     hub.postgres,
                     new FixtureHogFlowBuilder()
                         .withTeamId(team.id)
                         .withSimpleWorkflow({ trigger: { type: 'webhook', template_id: 'test', inputs: {} } })
                         .build()
                 )
-                const idsByType: Record<string, string> = { event: eventFlow.id, webhook: webhookFlow.id }
+                const skippedCounter = register.getSingleMetric(
+                    'cdp_hog_flows_skipped_by_trigger_type_total'
+                ) as Counter
+                skippedCounter.reset()
 
-                const flowsByTeam = await (processor as any)['hogFlowPipeline'].loadHogFlowsForTeams(
-                    [team.id],
-                    ['event']
-                )
+                const { invocations } = await processor.processBatch([globals])
 
-                expect(flowsByTeam[team.id].map((flow: HogFlow) => flow.id).sort()).toEqual(
-                    expected.map((type) => idsByType[type]).sort()
-                )
+                expect(invocations.map((invocation) => invocation.functionId)).toEqual([eventFlow.id])
+                const skipped = (await skippedCounter.get()).values.reduce((sum, { value }) => sum + value, 0)
+                expect(skipped).toBe(expectedSkipped)
             }
         )
 

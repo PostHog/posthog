@@ -149,12 +149,11 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         hogTypes: HogFunctionTypeType[],
         hogFlowTriggerTypes: readonly HogFlowTriggerType[] | undefined
     ): Promise<TeamWork | null> {
-        const loaded = await this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes)
-        if (!loaded) {
-            return null
-        }
-        const hogFlows = await this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes)
-        return { ...loaded, hogFlows }
+        const [loaded, hogFlows] = await Promise.all([
+            this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes),
+            this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes),
+        ])
+        return loaded ? { ...loaded, hogFlows } : null
     }
 
     private async loadTeamWithHogFunctionsAndFlowIds(
