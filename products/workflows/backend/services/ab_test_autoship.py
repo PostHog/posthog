@@ -6,6 +6,7 @@ from typing import Any, Final
 from django.core.cache import cache
 
 import structlog
+from rest_framework.exceptions import APIException
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse
 
@@ -167,7 +168,9 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
         )
     except Exception as error:
         # Experiments refuses a ship for lost flag access or an approval policy, which won't clear by itself,
-        # so the job stops and the creator ships it.
+        # so the job stops and the creator ships it. Approvals has no facade to import its exception from.
+        if not isinstance(error, APIException) and type(error).__name__ != "ApprovalRequired":
+            raise
         # The notice is idempotent, so an evicted key costs only one more try.
         cache.set(_refused_key(experiment_id), True, timeout=REFUSED_TIMEOUT)
         logger.warning(
