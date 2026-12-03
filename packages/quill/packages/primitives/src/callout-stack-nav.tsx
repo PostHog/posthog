@@ -5,11 +5,7 @@ import { Button } from './button'
 
 type CalloutStackNavDirection = 'previous' | 'next'
 
-/**
- * Set by CalloutStack on its front callout only, so that callout renders the
- * previous and next buttons beside its close button. Callouts outside a stack,
- * and the ones behind the front, get null and render no navigation.
- */
+/** Provided by CalloutStack to its front callout only, so no other callout renders navigation. */
 type CalloutStackNavContextValue = {
     position: number
     count: number
@@ -21,7 +17,6 @@ type CalloutStackNavContextValue = {
 
 const CalloutStackNavContext = React.createContext<CalloutStackNavContextValue | null>(null)
 
-/** The `< 2/5 >` group. Callout renders it when CalloutStack provides the context. */
 function CalloutStackNav({ nav }: { nav: CalloutStackNavContextValue }): React.ReactElement {
     return (
         <div

@@ -9,7 +9,6 @@ import {
 } from './callout-stack-nav'
 import { cn } from './lib/utils'
 
-/** How many callouts peek out under the front one. The rest wait, hidden, behind them. */
 const PEEK_DEPTH = 2
 
 type CalloutStackProps = Omit<React.ComponentProps<'div'>, 'children'> & {
@@ -17,28 +16,17 @@ type CalloutStackProps = Omit<React.ComponentProps<'div'>, 'children'> & {
     children?: React.ReactNode
     /** The callouts drop into the stack one after another when it mounts. Skipped under reduced motion. */
     animateIn?: boolean
-    /** Zero-based position of the front callout, for a controlled stack. */
     index?: number
-    /** Starting position of the front callout, for an uncontrolled stack. */
     defaultIndex?: number
     onIndexChange?: (index: number) => void
     previousLabel?: string
     nextLabel?: string
-    /** Accessible name of the navigation group. Receives the one-based position. */
     positionLabel?: (position: number, count: number) => string
 }
 
 const defaultPositionLabel = (position: number, count: number): string => `Message ${position} of ${count}`
 
-/**
- * Shows several callouts in the space of one: the front callout in full, the
- * next ones peeking out under it, and previous and next buttons beside the
- * front callout's close button. Navigation wraps around, so a button never
- * becomes disabled while it has focus.
- *
- * The caller owns dismissal, as with a lone Callout: remove the child and the
- * one behind it moves to the front.
- */
+/** Navigation wraps around, so a button never becomes disabled while it has focus. */
 const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(function CalloutStack(
     {
         className,
@@ -62,7 +50,6 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
     // Dismissing the last callout leaves the index past the end, so clamp it rather than store a correction.
     const front = Math.max(0, Math.min(requestedIndex, count - 1))
 
-    // Set by a click on the front callout's buttons; the new front callout moves focus to the same button.
     const pendingFocus = React.useRef<CalloutStackNavDirection | null>(null)
 
     const onNavigate = (direction: CalloutStackNavDirection): void => {
@@ -97,7 +84,6 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
             {...props}
         >
             {items.map((item, i) => {
-                // Distance behind the front callout, counting forward and wrapping, so "next" brings depth 1 forward.
                 const depth = (i - front + count) % count
                 return (
                     <CalloutStackItem key={item.key ?? i} depth={depth} pendingFocus={pendingFocus}>

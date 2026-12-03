@@ -71,7 +71,6 @@ function NoticeCallout({ notice, onDismiss }: { notice: Notice; onDismiss?: () =
     )
 }
 
-/** Dismissing a callout removes it, and the one behind it moves to the front. */
 function DismissibleStack({ animateIn }: { animateIn?: boolean }): React.ReactElement {
     const [notices, setNotices] = React.useState(NOTICES)
     const [key, setKey] = React.useState(0)
