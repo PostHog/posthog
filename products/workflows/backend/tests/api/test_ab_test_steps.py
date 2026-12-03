@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -16,7 +17,9 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days
+from products.workflows.backend.services.hog_flow_writes import _save_live
 
 STEP_ID = "ab_1"
 
@@ -210,6 +213,7 @@ class TestABTestSteps(APIBaseTest):
 
     def test_publishing_launches_the_experiment_and_leaves_the_step_its_id(self):
         graph = _graph()
+        graph["name"] = "w" * 400
         graph["actions"][2] = {"id": "exit_a", "name": "Wait", "type": "delay", "config": {"delay_duration": "3d"}}
         graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
         graph["edges"].append({"from": "exit_a", "to": "exit_c", "type": "continue"})
@@ -221,6 +225,7 @@ class TestABTestSteps(APIBaseTest):
         experiment = Experiment.objects.get(id=config["experiment_id"], team=self.team)
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
         assert config == {"experiment_id": experiment.id}
+        assert experiment.feature_flag.key == f"workflow-ab-{flow_id}-{STEP_ID}" and len(experiment.name) == 400
         assert experiment.start_date is not None and experiment.feature_flag.active
         assert [(v["key"], v["rollout_percentage"]) for v in variants] == [("control", 50), ("test", 50)]
         assert experiment.feature_flag.ensure_experience_continuity and experiment.only_count_matured_users
@@ -231,7 +236,13 @@ class TestABTestSteps(APIBaseTest):
         guardrails = [(metric["name"], metric.get("goal")) for metric in experiment.metrics_secondary or []]
         assert guardrails == [("Bounces", "decrease"), ("Spam complaints", "decrease")]
 
-    @parameterized.expand([("a key without experiment:write", "key"), ("no edit access to experiments", "access")])
+    @parameterized.expand(
+        [
+            ("a key without experiment:write", "key"),
+            ("no edit access to experiments", "access"),
+            ("no edit access to experiments, enabling through Canvas", "canvas"),
+        ]
+    )
     def test_publishing_refuses_a_caller_who_cannot_start_experiments(self, _name: str, missing: str):
         headers = {}
         if missing == "key":
@@ -249,15 +260,61 @@ class TestABTestSteps(APIBaseTest):
 
         with _flag(True):
             flow_id = self._create(_graph()).json()["id"]
+            if missing == "canvas":
+                with self.assertRaisesMessage(ValidationError, "edit access to experiments"):
+                    set_workflow_enabled(team_id=self.team.id, user_id=self.user.id, workflow_id=flow_id, enabled=True)
+            else:
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                    {"status": "active"},
+                    format="json",
+                    headers=headers,
+                )
+                assert response.status_code == 400, response.json()
+                assert ("experiment:write" if missing == "key" else "edit access to experiments") in str(
+                    response.json()
+                )
+
+        assert not Experiment.objects.filter(team=self.team).exists()
+
+    def test_staging_an_ab_test_on_a_live_workflow_needs_no_experiment_access(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
+        graph = _graph()
+        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
+        flow = HogFlow.objects.create(
+            team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
+        )
+        operations = [
+            {"op": "add_action", "action": ab_test},
+            {"op": "add_action", "action": exit_b},
+            {"op": "remove_edge", "edge": live_edge},
+            *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
+        ]
+
+        with _flag(True):
             response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-                {"status": "active"},
+                f"/api/projects/{self.team.id}/hog_flows/{flow.id}/graph",
+                {"operations": operations},
                 format="json",
-                headers=headers,
+                HTTP_X_POSTHOG_CLIENT="mcp",
             )
 
-        assert response.status_code == 400, response.json()
-        assert ("experiment:write" if missing == "key" else "edit access to experiments") in str(response.json())
+        assert response.status_code == 200, response.json()
+        assert "ab_test" in [action["type"] for action in HogFlow.objects.get(id=flow.id).draft["actions"]]
+
+    def test_a_save_validated_before_a_publish_keeps_the_launched_experiment(self):
+        published = _graph()
+        published["actions"][1]["config"] = {"experiment_id": 42}
+        flow = HogFlow.objects.create(team=self.team, name="A/B flow", status="active", **published)
+
+        _save_live(flow, {"actions": _graph()["actions"]}, user_id=self.user.id)
+
+        assert HogFlow.objects.get(id=flow.id).actions[1]["config"] == {"experiment_id": 42}
         assert not Experiment.objects.filter(team=self.team).exists()
 
     def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):

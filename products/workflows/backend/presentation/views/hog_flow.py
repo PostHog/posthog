@@ -4152,12 +4152,14 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
             {"actions": "Publishing an A/B test needs a key with the experiment:write scope."}
         )
     user = getattr(request, "user", None)
-    if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
+    # Canvas enables a workflow with no request, as the user it names.
+    user_id = user.pk if user is not None and user.is_authenticated else context.get("user_id")
+    if user_id is None or isinstance(user, SyntheticUser):
         return
     if not authorization.check(
         resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.pk),
         action=Action.EDIT,
-        subject=Subject(user_id=user.pk),
+        subject=Subject(user_id=user_id),
     ):
         raise serializers.ValidationError(
             {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
@@ -4766,7 +4768,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
-            _refuse_launch_without_experiment_access(self.context, get_team(), actions)
+                _refuse_launch_without_experiment_access(self.context, get_team(), actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
@@ -4921,7 +4923,7 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
                 locked,
                 data={"status": target},
                 partial=True,
-                context={"team_id": team_id, "get_team": lambda: team},
+                context={"team_id": team_id, "get_team": lambda: team, "user_id": user_id},
             )
             serializer.is_valid(raise_exception=True)
             return dict(serializer.validated_data)

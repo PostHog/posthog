@@ -30,7 +30,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
 )
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
-from products.workflows.backend.services.ab_tests import launch_ab_tests
+from products.workflows.backend.services.ab_tests import launch_ab_tests, published_ab_test_configs
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import rate_limit_change_unpaces_batch
 from products.workflows.backend.services.conversion_goals import record_conversion_goals
@@ -194,6 +194,7 @@ def _save_live(
         )
     previous_conversion = instance.conversion
     was_active = instance.status == HogFlow.State.ACTIVE
+    published = published_ab_test_configs(instance.actions)
     for attr, value in data.items():
         setattr(instance, attr, value)
     if instance.status == HogFlow.State.ACTIVE:
@@ -205,6 +206,7 @@ def _save_live(
             workflow_name=instance.name or "Workflow",
             actions=instance.actions,
             edges=instance.edges,
+            published=published,
         )
     instance.save()
     # Runs start only while a workflow is active. The outgoing goal is stamped too: runs that started under it

@@ -239,12 +239,32 @@ def _funnel(name: str, series: dict[str, Any], days: int, **extra: Any) -> dict[
     }
 
 
+def published_ab_test_configs(actions: list) -> dict[str, dict]:
+    return {
+        action["id"]: action["config"]
+        for action in actions or []
+        if action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" in (action.get("config") or {})
+    }
+
+
 def launch_ab_tests(
-    *, team_id: int, user_id: int | None, workflow_id: str, workflow_name: str, actions: list, edges: list
+    *,
+    team_id: int,
+    user_id: int | None,
+    workflow_id: str,
+    workflow_name: str,
+    actions: list,
+    edges: list,
+    published: dict[str, dict] | None = None,
 ) -> list:
     """Create and launch an experiment for each draft ab_test step, and leave the step only its id.
 
-    Runs inside the publish save, so a failure rolls back both the experiments and the publish."""
+    Runs inside the publish save, so a failure rolls back both the experiments and the publish.
+    `published` holds the steps the stored workflow already launched: a request validated before
+    an earlier publish still carries their drafts, and they keep their experiment instead."""
+    for action in actions:
+        if action.get("type") == AB_TEST_ACTION_TYPE and action.get("id") in (published or {}):
+            action["config"] = (published or {})[action["id"]]
     drafts = [
         action
         for action in actions
@@ -273,8 +293,9 @@ def launch_ab_tests(
             team=team,
             user=user,
             input_dto=CreateExperimentInput(
-                name=f"{workflow_name}: {step.get('name') or step['id']}",
-                feature_flag_key=re.sub(r"[^a-zA-Z0-9_-]", "-", f"workflow-ab-{workflow_id[:8]}-{step['id']}")[:400],
+                name=f"{workflow_name}: {step.get('name') or step['id']}"[:400],
+                # The whole id, since ids made within a minute share their first characters.
+                feature_flag_key=re.sub(r"[^a-zA-Z0-9_-]", "-", f"workflow-ab-{workflow_id}-{step['id']}")[:400],
                 feature_flag_config={
                     "filters": {
                         "multivariate": {
