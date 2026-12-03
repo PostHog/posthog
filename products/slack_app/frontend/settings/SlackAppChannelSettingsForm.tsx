@@ -129,7 +129,7 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Task instructions"
-                help="The agent follows these instructions in all tasks that start in this channel. PostHog also uses them to decide which messages without a tag to answer. The request and the instructions of each person have priority."
+                help="The agent follows these instructions in all tasks that start in this channel. PostHog also uses them to decide which messages without a tag to answer. When PostHog answers questions in this channel, only project admins can change them. The request and the instructions of each person have priority."
             >
                 <LemonTextArea
                     value={draft.task_instructions ?? ''}

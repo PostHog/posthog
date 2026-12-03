@@ -24,7 +24,6 @@ from products.slack_app.backend.models import SlackChannelSettings, SlackSetting
 from products.slack_app.backend.temporal.activities.untagged_question import (
     ANSWERABLE_QUESTION_ID,
     IN_SCOPE_QUESTION_ID,
-    ChannelContext,
     UntaggedQuestionVerdict,
     classify_untagged_question,
     classify_untagged_question_activity,
@@ -58,15 +57,14 @@ class TestClassifyUntaggedQuestion(SimpleTestCase):
                 "How many people signed up last week?",
                 team_id=1,
                 distinct_id="user-1",
-                channel_context=ChannelContext(purpose="Report papercuts here.", task_instructions="Open a draft PR."),
+                task_instructions="Pick up papercuts and open a draft PR.",
             )
 
         assert (verdict.answerable if verdict else None) == expected
-        # The message and the channel text travel as state, never inside the instructions.
+        # The message and the channel's instructions travel as state, never inside the question instructions.
         assert client.decide.call_args.kwargs["state"] == {
             "message": "How many people signed up last week?",
-            "channel_purpose": "Report papercuts here.",
-            "task_instructions": "Open a draft PR.",
+            "task_instructions": "Pick up papercuts and open a draft PR.",
         }
         instructions = [question.instructions for question in client.decide.call_args.kwargs["questions"].values()]
         assert not any("papercuts" in text or "draft PR" in text for text in instructions)
@@ -201,7 +199,7 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         assert mock_prompt.called is expect_prompt
         assert [c.kwargs["event"] for c in capture_factory.return_value.call_args_list] == expect_events
 
-    def test_the_override_notice_reaches_an_author_once(self):
+    def test_the_override_notice_reaches_an_author_once_and_retries_after_a_failure(self):
         SlackSettings.objects.create(
             slack_workspace_id="T_WS", slack_user_id="U_ALICE", untagged_question_mode=UntaggedFollowupMode.NEVER
         )
@@ -214,14 +212,19 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         with (
             patch("posthoganalytics.feature_enabled", return_value=True),
             patch(f"{MODULE}.channel_is_ext_shared", return_value=False),
-            patch(f"{MODULE}.post_slack_ephemeral") as mock_ephemeral,
+            patch(f"{MODULE}.post_slack_ephemeral", side_effect=[RuntimeError("slack down"), None]) as mock_ephemeral,
         ):
-            request_untagged_question_confirmation_activity(self.inputs)
-            request_untagged_question_confirmation_activity(self.inputs)
+            for _ in range(3):
+                request_untagged_question_confirmation_activity(self.inputs)
 
-        assert [(c.kwargs["channel"], c.kwargs["user"]) for c in mock_ephemeral.call_args_list] == [("C1", "U_ALICE")]
+        # The first post fails, the second one lands, and the third answer sends nothing.
+        assert [(c.kwargs["channel"], c.kwargs["user"]) for c in mock_ephemeral.call_args_list] == [
+            ("C1", "U_ALICE"),
+            ("C1", "U_ALICE"),
+        ]
 
-    def test_the_classifier_reads_the_channels_purpose_and_task_instructions(self):
+    @parameterized.expand([("privacy mode on", True), ("privacy mode off", False)])
+    def test_the_classifier_reads_the_channels_task_instructions(self, _name, privacy_mode):
         SlackChannelSettings.objects.create(
             slack_workspace_id="T_WS",
             slack_channel_id="C1",
@@ -230,20 +233,16 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         )
         client = MagicMock()
         client.decide.return_value = _result(NoulAnswer(probability=0.1), NoulAnswer(probability=0.1))
-        # A private channel has no stored description, so the purpose comes from Slack.
-        channel_info = {"purpose": {"value": "Report papercuts &amp; bugs here."}}
         with (
             patch("posthoganalytics.feature_enabled", return_value=True),
-            patch(f"{MODULE}.build_system_one_client", return_value=client),
-            patch(f"{MODULE}.fetch_channel_info", return_value=channel_info),
+            patch(f"{MODULE}.build_system_one_client", return_value=client) as build_client,
+            patch("ee.hogai.utils.feature_flags.is_privacy_mode_enabled", return_value=privacy_mode),
         ):
             assert classify_untagged_question_activity(self.inputs) is False
 
-        state = client.decide.call_args.kwargs["state"]
-        assert (state["channel_purpose"], state["task_instructions"]) == (
-            "Report papercuts & bugs here.",
-            "Open a draft PR for each report.",
-        )
+        assert client.decide.call_args.kwargs["state"]["task_instructions"] == "Open a draft PR for each report."
+        # With privacy mode the gateway keeps no copy of the message or the instructions.
+        assert build_client.call_args.kwargs["privacy_mode"] is privacy_mode
 
     @parameterized.expand(
         [

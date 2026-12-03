@@ -492,6 +492,62 @@ class TestSlackAppSettings(APIBaseTest):
         assert response.status_code == expected_status
         assert SlackChannelSettings.objects.get(slack_channel_id="C111").untagged_question_mode == expected_mode
 
+    @parameterized.expand(
+        [
+            ("a channel that answers automatically", "auto", status.HTTP_403_FORBIDDEN, "Keep replies short."),
+            ("a channel that only answers mentions", "never", status.HTTP_200_OK, "Act on every post."),
+        ]
+    )
+    def test_in_a_channel_that_answers_only_an_admin_changes_the_task_instructions(
+        self, _name: str, stored_mode: str, expected_status: int, expected_instructions: str
+    ) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
+        SlackChannelSettings.objects.create(
+            slack_workspace_id=SLACK_TEAM_ID,
+            slack_channel_id="C111",
+            organization=self.organization,
+            untagged_question_mode=stored_mode,
+            task_instructions="Keep replies short.",
+        )
+
+        response = self.client.put(
+            self._url("channels/C111/"),
+            {
+                "default_integration_id": None,
+                "default_repository": None,
+                "untagged_question_mode": stored_mode,
+                "task_instructions": "Act on every post.",
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status
+        assert SlackChannelSettings.objects.get(slack_channel_id="C111").task_instructions == expected_instructions
+
+    @parameterized.expand(
+        [
+            ("the only project of the organization", False, status.HTTP_200_OK),
+            ("one of two projects of the organization", True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_the_question_mode_needs_the_right_in_every_project_of_the_organization(
+        self, _name: str, second_project: bool, expected_status: int
+    ) -> None:
+        self._set_level(OrganizationMembership.Level.MEMBER)
+        self.integration.created_by = self.user
+        self.integration.save()
+        if second_project:
+            other_installer = User.objects.create(email="installer@example.com")
+            self._slack_install(Team.objects.create(organization=self.organization), created_by=other_installer)
+
+        response = self.client.put(
+            self._url("channels/C111/"),
+            {"default_integration_id": None, "default_repository": None, "untagged_question_mode": "auto"},
+            format="json",
+        )
+
+        assert response.status_code == expected_status
+
     def test_any_member_changes_task_instructions_but_a_task_cannot(self) -> None:
         self._set_level(OrganizationMembership.Level.MEMBER)
         body = {"default_integration_id": None, "default_repository": None, "untagged_question_mode": None}

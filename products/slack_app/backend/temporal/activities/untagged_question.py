@@ -2,13 +2,10 @@
 
 Nobody asked PostHog anything, so the bar is high on purpose: a wrong answer interrupts a
 conversation in public. Jev, a System One decision model, answers two yes/no questions about
-the message, and both must clear a strict threshold. The channel's Slack purpose and task
-instructions tell the first question what the team wants picked up there. Without them it
-picks up only requests for information. A missed message costs the author one @PostHog,
-which they can still type.
+the message, and both must clear a strict threshold. The channel's task instructions tell the
+first question what the team wants picked up there. Without them it picks up only requests for
+information. A missed message costs the author one @PostHog, which they can still type.
 """
-
-import html
 
 from django.core.cache import cache
 
@@ -29,7 +26,7 @@ from products.slack_app.backend.services.channel_settings import (
     channel_task_instructions,
     resolve_channel_untagged_question_mode,
 )
-from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared, fetch_channel_info
+from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
 from products.slack_app.backend.services.slack_messages import post_slack_ephemeral
 from products.slack_app.backend.services.slack_settings import own_untagged_question_mode
 from products.slack_app.backend.services.workspace_integrations import (
@@ -57,21 +54,20 @@ UNTAGGED_QUESTION_MIN_PROBABILITY = 0.85
 IN_SCOPE_QUESTION_ID = "in_scope"
 ANSWERABLE_QUESTION_ID = "answerable_by_posthog"
 
-# The Slack purpose is short, and the instructions field stops at 2,000 characters, so this cap only bounds old rows.
-MAX_CHANNEL_CONTEXT_CHARS = 2000
+# The instructions field stops at 2,000 characters, so this cap only bounds old rows.
+MAX_TASK_INSTRUCTIONS_CHARS = 2000
 # Once per person and channel in this window, so a person who posts often is not told on every post.
 OVERRIDE_NOTICE_INTERVAL_SECONDS = 30 * 24 * 60 * 60
-# Read from Slack on the untagged path, because the stored description covers only public channels.
-CHANNEL_PURPOSE_CACHE_SECONDS = 60 * 60
+# Long enough for one Slack call, short enough that a failed notice is tried again on the next answer.
+OVERRIDE_NOTICE_CLAIM_SECONDS = 60
 
 IN_SCOPE_INSTRUCTIONS = (
     "`message` is a new top-level post in a team's Slack channel. Nobody tagged an assistant in it. "
-    "`channel_purpose` is the channel's own Slack description, and `task_instructions` is what the team told the "
-    "assistant to do in this channel. Either one can be empty. "
+    "`task_instructions` is what the team told the assistant to do in this channel. It can be empty. "
     "Is `message` something the team wants the assistant to act on in this channel?"
 )
 IN_SCOPE_TRUE = (
-    "When `channel_purpose` and `task_instructions` are empty, or do not say which messages to act on: the author "
+    "When `task_instructions` is empty, or does not say which messages to act on: the author "
     "asks for a specific piece of information or a specific analysis that they do not have yet. "
     "Examples: how many users signed up last week, why did checkout conversion drop yesterday, "
     "which feature flag controls the new onboarding, are there errors on the billing page since the deploy. "
@@ -80,7 +76,7 @@ IN_SCOPE_TRUE = (
     "A request to find where something lives, such as which file sends a tracking call, is a lookup. "
     "A question about why a number or an error count changed asks for an analysis, even when it names the "
     "change it saw. "
-    "When `channel_purpose` or `task_instructions` names the kind of message to act on, such as bug reports, "
+    "When `task_instructions` names the kind of message to act on, such as bug reports, "
     "papercuts, feature requests or every post: the message is of that kind, even when it is a statement and not "
     "a question. The message can be in any language."
 )
@@ -124,23 +120,14 @@ class UntaggedQuestionVerdict:
         return min(self.in_scope, self.answerable_by_posthog) >= UNTAGGED_QUESTION_MIN_PROBABILITY
 
 
-@frozen
-class ChannelContext:
-    purpose: str = ""
-    task_instructions: str = ""
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.purpose and not self.task_instructions
-
-
 def classify_untagged_question(
     event_text: str,
     *,
     team_id: int,
     distinct_id: str | None,
     trace_id: str | None = None,
-    channel_context: ChannelContext | None = None,
+    task_instructions: str = "",
+    privacy_mode: bool = False,
 ) -> UntaggedQuestionVerdict | None:
     """Ask the decision model whether PostHog can answer this message. ``None`` means no verdict.
 
@@ -150,7 +137,6 @@ def classify_untagged_question(
     text = event_text.strip()
     if not text:
         return None
-    context = channel_context or ChannelContext()
     # No TypeSafe fallback: the message is customer text, and TypeSafe is a third party.
     client = build_system_one_client(
         model=UNTAGGED_QUESTION_DECISION_MODEL,
@@ -160,14 +146,11 @@ def classify_untagged_question(
         trace_id=trace_id,
         properties={CLASSIFIER_PROPERTY: "untagged_question"},
         timeout=UNTAGGED_QUESTION_TIMEOUT_SECONDS,
+        privacy_mode=privacy_mode,
     )
-    # The channel text comes from people other than the author, so it stays in the state with the message.
+    # The instructions come from people other than the author, so they stay in the state with the message.
     result = client.decide(
-        state={
-            "message": text,
-            "channel_purpose": context.purpose[:MAX_CHANNEL_CONTEXT_CHARS],
-            "task_instructions": context.task_instructions[:MAX_CHANNEL_CONTEXT_CHARS],
-        },
+        state={"message": text, "task_instructions": task_instructions.strip()[:MAX_TASK_INSTRUCTIONS_CHARS]},
         questions={
             IN_SCOPE_QUESTION_ID: NoulQuestion(
                 instructions=IN_SCOPE_INSTRUCTIONS,
@@ -189,28 +172,6 @@ def classify_untagged_question(
     return UntaggedQuestionVerdict(in_scope=in_scope.probability, answerable_by_posthog=answerable.probability)
 
 
-def _channel_purpose(integration: WorkspaceIntegration, slack_channel_id: str) -> str:
-    key = f"slack_app_channel_purpose:{integration.integration_id or ''}:{slack_channel_id}"
-    cached = cache.get(key)
-    if cached is not None:
-        return cached
-    info = fetch_channel_info(SlackIntegration(integration), slack_channel_id) or {}
-    # Slack escapes &, < and > in this text.
-    purpose = html.unescape(str((info.get("purpose") or {}).get("value") or "")).strip()
-    # A failed lookup is cached as empty too, so a channel the app cannot read costs one call per window.
-    cache.set(key, purpose, timeout=CHANNEL_PURPOSE_CACHE_SECONDS)
-    return purpose
-
-
-def channel_context(integration: WorkspaceIntegration, slack_channel_id: str | None) -> ChannelContext:
-    if not slack_channel_id:
-        return ChannelContext()
-    return ChannelContext(
-        purpose=_channel_purpose(integration, slack_channel_id),
-        task_instructions=(channel_task_instructions(integration, slack_channel_id) or "").strip(),
-    )
-
-
 def _load_integration(inputs: PostHogCodeSlackMentionWorkflowInputs) -> WorkspaceIntegration:
     return require_workspace_integration(inputs.integration_id, inputs.slack_team_id)
 
@@ -228,15 +189,19 @@ def classify_untagged_question_activity(inputs: PostHogCodeSlackMentionWorkflowI
     if user is None:
         return False
 
+    # Deferred like the other ee imports in this product, so ee stays off the import path of every caller.
+    from ee.hogai.utils.feature_flags import is_privacy_mode_enabled  # noqa: PLC0415
+
     verdict: UntaggedQuestionVerdict | None = None
-    context = channel_context(integration, inputs.event.get("channel"))
+    instructions = channel_task_instructions(integration, inputs.event.get("channel")) or ""
     try:
         verdict = classify_untagged_question(
             inputs.event.get("text") or "",
             team_id=integration.team_id,
             distinct_id=user.distinct_id,
             trace_id=_thread_trace_id(inputs.slack_team_id, inputs.event.get("ts")),
-            channel_context=context,
+            task_instructions=instructions,
+            privacy_mode=is_privacy_mode_enabled(integration.team),
         )
     except SystemOneNotConfigured:
         logger.info("slack_app_untagged_question_system_one_not_configured")
@@ -252,7 +217,7 @@ def classify_untagged_question_activity(inputs: PostHogCodeSlackMentionWorkflowI
         answerable=answerable,
         in_scope=verdict.in_scope if verdict else None,
         answerable_by_posthog=verdict.answerable_by_posthog if verdict else None,
-        has_channel_context=not context.is_empty,
+        has_task_instructions=bool(instructions),
         threshold=UNTAGGED_QUESTION_MIN_PROBABILITY,
     )
     # The message text stays out of this event: its author never addressed PostHog.
@@ -265,7 +230,7 @@ def classify_untagged_question_activity(inputs: PostHogCodeSlackMentionWorkflowI
         answerable=answerable,
         in_scope=verdict.in_scope if verdict else None,
         answerable_by_posthog=verdict.answerable_by_posthog if verdict else None,
-        has_channel_context=not context.is_empty,
+        has_task_instructions=bool(instructions),
         threshold=UNTAGGED_QUESTION_MIN_PROBABILITY,
     )
     if not answerable:
@@ -356,7 +321,8 @@ def _notify_channel_mode_override(integration: WorkspaceIntegration, event: dict
     ):
         return
     key = f"slack_app_channel_mode_override_notice:{slack_workspace_id}:{channel}:{slack_user_id}"
-    if not cache.add(key, True, timeout=OVERRIDE_NOTICE_INTERVAL_SECONDS):
+    # A short claim stops two concurrent answers from both posting. The long window starts only after Slack accepts.
+    if not cache.add(key, True, timeout=OVERRIDE_NOTICE_CLAIM_SECONDS):
         return
     try:
         post_slack_ephemeral(
@@ -370,5 +336,7 @@ def _notify_channel_mode_override(integration: WorkspaceIntegration, event: dict
         )
     except Exception:
         logger.warning("slack_app_channel_mode_override_notice_failed", integration_id=integration.id)
+        cache.delete(key)
         return
+    cache.set(key, True, timeout=OVERRIDE_NOTICE_INTERVAL_SECONDS)
     capture_slack_event(integration, "slack app channel mode override noticed", slack_user_id=slack_user_id)
