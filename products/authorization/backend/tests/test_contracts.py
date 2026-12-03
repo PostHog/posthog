@@ -5,7 +5,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.authorization.backend.facade.contracts import ObjectIds, Resource, Subject
+from products.authorization.backend.facade.contracts import ObjectIds, ParentCheck, Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
 
 PROJECT = Resource(type=ResourceType.PROJECT, id="1")
@@ -61,3 +61,12 @@ class TestObjectIds(SimpleTestCase):
     def test_creator_exemption_needs_the_user_id(self) -> None:
         with self.assertRaises(ValueError):
             ObjectIds(ids=frozenset(), complete=True, creator_exempt=True)
+
+    def test_a_row_the_parent_can_hide_needs_a_check(self) -> None:
+        parent_check = ParentCheck(type=ResourceType.EXTERNAL_DATA_SOURCE, parent_ids=None)
+        result = ObjectIds(ids=frozenset(), complete=True, excluded=True, parent_check=parent_check)
+        assert result.restricts
+        with self.assertRaises(ValueError):
+            result.allows("1")
+        with self.assertRaises(ValueError):
+            ObjectIds(ids=frozenset(), complete=False, parent_check=parent_check)

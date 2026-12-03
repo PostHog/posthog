@@ -144,6 +144,19 @@ class DeleteRelationshipRequest:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ParentCheck:
+    """Rows of a list that the parent's rules can still hide, for a type that falls back to a parent.
+
+    `type` is the parent's type, such as the source of a warehouse table. `parent_ids` names the parents
+    whose rules can hide a row, so only a row with one of these parents needs a check. None means that
+    every row with a parent needs a check.
+    """
+
+    type: ResourceType
+    parent_ids: frozenset[str] | None
+
+
+@dataclass(frozen=True, kw_only=True)
 class ObjectIds:
     """The resources of one type a subject may act on, as the short list that differs from the rest.
 
@@ -157,6 +170,8 @@ class ObjectIds:
     still apply the exemption.
     `complete=False` means the list was capped. `ids` is then empty and `excluded` False, so the caller
     fails closed.
+    `parent_check` is set when the parent's rules can hide rows that `ids` allow. A row with a parent that
+    `parent_check` names is then allowed only when a `check` of that row, with its parent, also allows it.
     """
 
     ids: frozenset[str]
@@ -164,9 +179,10 @@ class ObjectIds:
     excluded: bool = False
     creator_exempt: bool = False
     creator_user_id: int | None = None
+    parent_check: ParentCheck | None = None
 
     def __post_init__(self) -> None:
-        if not self.complete and (self.ids or self.excluded):
+        if not self.complete and (self.ids or self.excluded or self.parent_check):
             raise ValueError("A capped result allows nothing, so the caller fails closed.")
         if self.creator_exempt and self.creator_user_id is None:
             raise ValueError("A creator exemption needs the creator's user id.")
@@ -174,10 +190,15 @@ class ObjectIds:
     @property
     def restricts(self) -> bool:
         """Whether applying the result can remove rows."""
-        return not (self.excluded and not self.ids)
+        return not (self.excluded and not self.ids) or self.parent_check is not None
 
     def allows(self, id: str, *, created_by_user_id: int | None = None) -> bool:
-        """Whether one resource is allowed. Same rule as the QuerySet and HogQL adapters, for one object."""
+        """Whether one resource is allowed. Same rule as the QuerySet and HogQL adapters, for one object.
+
+        It cannot read the parent's rules, so it raises when `parent_check` is set. Use `check` for that row.
+        """
+        if self.parent_check is not None:
+            raise ValueError("The parent's rules can hide this row, so check it with `check` and its parent.")
         if not self.complete:
             return False
         if self.creator_exempt and created_by_user_id == self.creator_user_id:

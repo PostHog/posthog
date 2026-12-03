@@ -123,7 +123,8 @@ def list_objects(
     VIEW and QUERY return an inclusion or exclusion filter for rows. A complete result with
     `excluded=True` allows every ID except those returned. Other actions retain inclusion-only IDs.
     An incomplete result allows nothing. `creator_exempt` requests a creator predicate only when
-    the rules permit it.
+    the rules permit it. For a type that falls back to a parent, such as a warehouse table, `parent_check`
+    names the rows that the parent's rules can still hide, which the caller checks one by one.
 
     The current access rules list only VIEW and QUERY. `resource` names a type and its `project_id`,
     or `ResourceType.PROJECT` and an `organization_id`. A project list without an `organization_id`
