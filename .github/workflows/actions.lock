@@ -37,13 +37,11 @@ workflows:
         - 'docker/setup-buildx-action@v4.0.0'
     '.github/workflows/cd-aeo-image.yml':
         - 'actions/checkout@v6.0.2'
-        - 'actions/create-github-app-token@v3.1.1'
         - 'aws-actions/amazon-ecr-login@v2.1.2'
         - 'aws-actions/configure-aws-credentials@v6.1.0'
         - 'depot/build-push-action@v1.17.0'
         - 'depot/setup-action@v1.7.1'
         - 'docker/metadata-action@v6.0.0'
-        - 'peter-evans/repository-dispatch@v4.0.1'
         - 'posthog/.github@main'
     '.github/workflows/cd-llm-analytics-image.yml':
         - 'actions/checkout@v6.0.2'
@@ -464,11 +462,6 @@ dependencies:
         commit: 'sha1-06d7254b4aeba4491a66a7e0f755b107f7373ccd'
         owner_id: 2450292
         repo_id: 401700365
-    'peter-evans/repository-dispatch@v4.0.1':
-        ref: 'v4.0.1'
-        commit: 'sha1-28959ce8df70de7be546dd1250a005dd32156697'
-        owner_id: 18365890
-        repo_id: 220359305
     'planetscale/ghcommit-action@v0.2.20':
         ref: 'v0.2.20'
         commit: 'sha1-25309d8005ac7c3bcd61d3fe19b69e0fe47dbdde'

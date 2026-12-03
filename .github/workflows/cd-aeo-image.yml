@@ -3,8 +3,8 @@
 #
 # Built from Dockerfile.aeo, which bakes the ONNX sentiment models the worker loads. Modeled on
 # cd-llm-analytics-image.yml: PR builds with the build-aeo-image label push to posthog-aeo-prs, and master builds push
-# to posthog-aeo where CD_DEPLOY_ENABLED is set. After a master build, separate jobs publish the ordered release tag
-# (r<ordinal>-<sha6>) as an alias of the built digest and dispatch the temporal-worker-aeo deploy.
+# to posthog-aeo where CD_DEPLOY_ENABLED is set. After a master build, a separate job publishes the ordered release tag
+# (r<ordinal>-<sha6>) as an alias of the built digest. Kargo deploys temporal-worker-aeo from that tag.
 #
 name: AEO Container Image CD
 
@@ -172,66 +172,6 @@ jobs:
             - name: Warn when image annotations are missing
               if: ${{ always() && (steps.docker-meta.outcome != 'success' || steps.image-annotations.outcome != 'success' || steps.image-annotations.outputs.value == '') }}
               run: echo "::warning::OCI image annotations are missing because annotation generation did not complete successfully."
-
-    deploy_dispatch:
-        name: Trigger deployment
-        needs: posthog_aeo_build
-        if: >-
-            needs.posthog_aeo_build.result == 'success'
-            && github.repository_owner == 'PostHog'
-            && vars.CD_DEPLOY_ENABLED == 'true'
-            && github.ref == 'refs/heads/master'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 10
-        permissions:
-            contents: read
-
-        steps:
-            - name: Check out
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
-              with:
-                  ref: ${{ github.sha }}
-                  persist-credentials: false
-                  sparse-checkout: .github/actions/get-pr-labels
-                  sparse-checkout-cone-mode: false
-
-            - name: Get deployer token
-              id: deployer
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
-              with:
-                  client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
-                  owner: PostHog
-                  repositories: charts
-
-            - name: Get PR labels
-              id: labels
-              uses: ./.github/actions/get-pr-labels
-              with:
-                  token: ${{ secrets.GITHUB_TOKEN }}
-
-            - name: Trigger AEO Temporal Worker deployment
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: peter-evans/repository-dispatch@v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ needs.posthog_aeo_build.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-aeo",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ github.event.head_commit.timestamp }}"
-                      }
 
     ordered_image_alias:
         name: Publish ordered image alias
