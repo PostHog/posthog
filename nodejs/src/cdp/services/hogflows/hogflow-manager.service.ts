@@ -332,6 +332,8 @@ export class HogFlowManagerService {
         return byTeam
     }
 
+    // Must select every flow the subscription matcher's hasWaitUntilOrConversion accepts, or their parked
+    // runs never wake. Kept out of the per-team listing because it reads each flow's whole `actions`.
     private async fetchTeamWaitOrConversionHogFlowIds(teamIds: string[]): Promise<Record<string, HogFlow['id'][]>> {
         const validIds = validTeamIds(teamIds)
         const response = await this.postgres.query<Pick<HogFlow, 'id' | 'team_id'>>(
