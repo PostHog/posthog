@@ -23,6 +23,7 @@ from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_CLIENT_SECRET,
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
+    ConcurrentRedeemAfterRead,
     ProvisioningTestBase,
     provisioning_config,
 )
@@ -128,6 +129,14 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
         res = self._exchange_code(code, verifier)
         assert res.status_code == 400
         assert res.json()["error"] == "invalid_grant"
+
+    def test_code_redeemed_by_a_concurrent_request_mints_nothing(self):
+        code, verifier = self._mint_auth_code()
+        with patch("ee.api.agentic_provisioning.views.oauth_token.provisioning_cache", ConcurrentRedeemAfterRead()):
+            res = self._exchange_code(code, verifier)
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert not OAuthAccessToken.objects.filter(application=self.partner).exists()
 
     @parameterized.expand(
         [

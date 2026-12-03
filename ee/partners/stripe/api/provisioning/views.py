@@ -335,8 +335,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
         # Consume the code before rate limiting so a leaked auth code can't be replayed
         # to burn the bucket. Auth codes are single-use by spec, so the tradeoff
         # (rate-limited client loses the code) is acceptable - clients can
-        # re-initiate the OAuth flow if rate-limited.
-        provisioning_cache.delete(cache_key)
+        # re-initiate the OAuth flow if rate-limited. Two concurrent requests can both read
+        # the code, so only the one whose delete removes the key may mint tokens.
+        if not provisioning_cache.delete(cache_key):
+            capture_provisioning_event("token_exchange", "code_already_redeemed", grant_type="authorization_code")
+            raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
         enforce_stripe_rate_limit(TokenExchangesThrottle, request, self)
 

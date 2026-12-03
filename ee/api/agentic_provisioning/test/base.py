@@ -5,7 +5,7 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
 from posthog.test.base import APIBaseTest
@@ -133,6 +133,16 @@ def _delete_lagging_replica_keys() -> None:
         redis_cache = caches[alias]
         assert isinstance(redis_cache, RedisCache)
         redis_cache.delete_pattern("*")
+
+
+class ConcurrentRedeemAfterRead:
+    def get(self, key: str) -> Any:
+        value = provisioning_cache.get(key)
+        provisioning_cache.delete(key)
+        return value
+
+    def delete(self, key: str) -> bool:
+        return provisioning_cache.delete(key)
 
 
 class ProvisioningTestBase(APIBaseTest):
