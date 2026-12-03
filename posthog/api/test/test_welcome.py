@@ -153,6 +153,22 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual(len(data["recent_activity"]), 1)
         self.assertEqual(data["recent_activity"][0]["entity_name"], "My insight")
 
+    def test_recent_activity_excludes_v2_boards(self):
+        for item_id, detail in [("1", {"name": "Classic"}), ("b-1", {"name": "Board", "type": "dashboard_v2"})]:
+            ActivityLog.objects.create(
+                team_id=self.team.id,
+                organization_id=self.organization.id,
+                scope="Dashboard",
+                activity="updated",
+                item_id=item_id,
+                detail=detail,
+                user=self.user,
+                is_system=False,
+                was_impersonated=False,
+            )
+        response = self.client.get("/api/organizations/@current/welcome/current/")
+        self.assertEqual([a["entity_name"] for a in response.json()["recent_activity"]], ["Classic"])
+
     def test_recent_activity_insight_url_uses_short_id(self):
         ActivityLog.objects.create(
             team_id=self.team.id,

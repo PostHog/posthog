@@ -430,6 +430,8 @@ def _get_recent_activity(team_ids: list[int], since: datetime) -> list[dict[str,
             is_system=False,
             was_impersonated=False,
         )
+        # The payload is cached for the whole org, so per-viewer board rules can't apply here.
+        .exclude(scope="Dashboard", detail__contains={"type": "dashboard_v2"})
         .select_related("user")
         .order_by("-created_at")[: _RECENT_ACTIVITY_MAX_ITEMS * 4]
     )
