@@ -654,7 +654,7 @@ jobs:
         # dominates and the larger runner only buys vCPU minutes. See "Sizing the Playwright job" in
         # .agents/skills/authoring-ci-workflows/SKILL.md. Talk to #team-devex before changing the size or
         # the worker counts below; they are tuned against each other.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && (startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04-16' || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && (startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04-16' || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04-8core' }}
         timeout-minutes: 45
         permissions:
             contents: read
