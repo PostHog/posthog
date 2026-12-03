@@ -70,7 +70,6 @@ import {
     IconSignal,
     IconSpotlight,
     IconStack,
-    IconStar,
     IconStethoscope,
     IconSupport,
     IconTableOfContents,
@@ -497,10 +496,6 @@ const iconTypes: Record<FileSystemIconType, { icon: JSX.Element; iconColor?: Fil
     web_script: {
         icon: <IconCode />,
         iconColor: ['var(--color-product-web-scripts-light)', 'var(--color-product-web-scripts-dark)'],
-    },
-    core_event: {
-        icon: <IconStar />,
-        iconColor: ['var(--color-product-core-events-light)', 'var(--color-product-core-events-dark)'],
     },
     property_group: {
         icon: <IconFolder />,

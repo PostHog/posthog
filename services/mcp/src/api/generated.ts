@@ -35309,56 +35309,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `acquisition` - Acquisition
-     * * `activation` - Activation
-     * * `monetization` - Monetization
-     * * `expansion` - Expansion
-     * * `referral` - Referral
-     * * `retention` - Retention
-     * * `churn` - Churn
-     * * `reactivation` - Reactivation
-     */
-    export type CoreEventCategoryEnum = typeof CoreEventCategoryEnum[keyof typeof CoreEventCategoryEnum];
-
-
-    export const CoreEventCategoryEnum = {
-      Acquisition: 'acquisition',
-      Activation: 'activation',
-      Monetization: 'monetization',
-      Expansion: 'expansion',
-      Referral: 'referral',
-      Retention: 'retention',
-      Churn: 'churn',
-      Reactivation: 'reactivation',
-    } as const;
-
-    export interface CoreEvent {
-      readonly id: string;
-      /**
-         * Display name for this core event
-         * @maxLength 255
-         */
-      name: string;
-      /** Optional description */
-      description?: string;
-      /** Lifecycle category for this core event
-       *
-       * * `acquisition` - Acquisition
-       * * `activation` - Activation
-       * * `monetization` - Monetization
-       * * `expansion` - Expansion
-       * * `referral` - Referral
-       * * `retention` - Retention
-       * * `churn` - Churn
-       * * `reactivation` - Reactivation */
-      category: CoreEventCategoryEnum;
-      /** Filter configuration - event, action, or data warehouse node */
-      filter: unknown;
-      readonly created_at: string;
-      readonly updated_at: string;
-    }
-
-    /**
      * * `pending` - Pending
      * * `completed` - Completed
      * * `skipped` - Skipped
@@ -86148,15 +86098,6 @@ export namespace Schemas {
       results: ConversationMinimal[];
     }
 
-    export interface PaginatedCoreEventList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: CoreEvent[];
-    }
-
     export interface PaginatedCrossProjectDashboardListItemList {
       count: number;
       /** @nullable */
@@ -96570,32 +96511,6 @@ export namespace Schemas {
     export interface PatchedConversionGoalUpdate {
       /** The fields to change, merged into the stored goal — anything you leave out is kept, and the goal keeps its position in the list. schema_map is merged key by key. The merged result must still match one of the ConversionGoalFilter shapes. Send `kind` only to change the goal's shape, in which case the goal is replaced rather than merged and the whole new shape is required. conversion_goal_id comes from the URL and any value sent is ignored. */
       goal?: ConversionGoalPatch;
-    }
-
-    export interface PatchedCoreEvent {
-      readonly id?: string;
-      /**
-         * Display name for this core event
-         * @maxLength 255
-         */
-      name?: string;
-      /** Optional description */
-      description?: string;
-      /** Lifecycle category for this core event
-       *
-       * * `acquisition` - Acquisition
-       * * `activation` - Activation
-       * * `monetization` - Monetization
-       * * `expansion` - Expansion
-       * * `referral` - Referral
-       * * `retention` - Retention
-       * * `churn` - Churn
-       * * `reactivation` - Reactivation */
-      category?: CoreEventCategoryEnum;
-      /** Filter configuration - event, action, or data warehouse node */
-      filter?: unknown;
-      readonly created_at?: string;
-      readonly updated_at?: string;
     }
 
     /**
@@ -150412,17 +150327,6 @@ export namespace Schemas {
     };
 
     export type ConversationsViewsListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
-
-    export type CoreEventsListParams = {
     /**
      * Number of results to return per page.
      */

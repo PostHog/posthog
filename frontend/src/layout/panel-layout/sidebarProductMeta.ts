@@ -36,8 +36,6 @@ const descriptions: Record<string, string> = {
         'Group people by what they do and who they are. Reuse those audiences in analysis, feature targeting, and experiments.',
     'SQL variables':
         'Define reusable values for SQL queries so you can change a shared parameter without editing every query.',
-    'Core events':
-        'Choose the events that signal meaningful use of your product. Give your team a shared starting point for understanding customer activity.',
     'Revenue definitions':
         'Tell PostHog which events represent revenue and where to find their amounts and currencies. Use consistent revenue measures across your analyses.',
     'Property groups':
@@ -140,7 +138,6 @@ const examples: Record<string, string> = {
     Workflows: 'Send a follow-up when someone completes an onboarding step.',
     Actions: 'Combine related clicks into a single event for analysis.',
     Annotations: 'Mark a release date to help explain a change in a chart.',
-    'Core events': 'Define the events that represent meaningful product usage.',
     Destinations: 'Send captured events to another tool your team uses.',
     'Event definitions': 'Check what an event means before adding it to an insight.',
     'Event ingestion filtering': 'Filter unwanted events before they enter your project.',

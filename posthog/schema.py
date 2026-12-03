@@ -87,7 +87,6 @@ from posthog.schema_enums import (
     Compare as Compare,
     ComparisonPeriod as ComparisonPeriod,
     ConversionRateInputType as ConversionRateInputType,
-    CoreEventCategory as CoreEventCategory,
     CountPerActorMathType as CountPerActorMathType,
     CurrencyCode as CurrencyCode,
     Curve as Curve,
@@ -36508,25 +36507,6 @@ class CachedHogQLQueryResponse(BaseModel):
             " the user can't access."
         ),
     )
-
-
-class CoreEvent(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    category: CoreEventCategory = Field(
-        ...,
-        description="Category (acquisition, activation, retention, referral, revenue)",
-    )
-    description: str | None = Field(default=None, description="Optional description")
-    filter: EventsNode | ActionsNode | DataWarehouseNode = Field(
-        ...,
-        description=(
-            "Filter configuration - event, action, or data warehouse node (includes math support for sum, etc.)"
-        ),
-    )
-    id: str = Field(..., description="Unique identifier")
-    name: str = Field(..., description="Display name")
 
 
 class CustomerAnalyticsConfig(BaseModel):

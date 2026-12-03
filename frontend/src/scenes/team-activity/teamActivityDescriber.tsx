@@ -24,7 +24,6 @@ import { CurrencyCode } from '~/queries/schema/schema-general'
 import { ActivityScope, GroupType, PathCleaningFilter, TeamSurveyConfigType, TeamType } from '~/types'
 
 import { ThemeName } from '../dataThemeLogic'
-import { coreEventsConfigurationDescriber } from './core_events_config/coreEventsConfigurationDescriber'
 import { customerAnalyticsConfigurationDescriber } from './customer_analytics_config/customerAnalyticsConfigurationDescriber'
 import { marketingAnalyticsConfigurationDescriber } from './marketing_analytics_config/marketingAnalyticsConfigurationDescriber'
 import { revenueAnalyticsConfigurationDescriber } from './revenue_analytics_config/revenueAnalyticsConfigurationDescriber'
@@ -841,7 +840,6 @@ const TEAM_PROPERTIES_MAPPING: Record<
     customer_analytics_config: customerAnalyticsConfigurationDescriber,
     marketing_analytics_config: marketingAnalyticsConfigurationDescriber,
     revenue_analytics_config: revenueAnalyticsConfigurationDescriber,
-    core_events_config: coreEventsConfigurationDescriber,
 
     // Experiments defaults, written by the experiments_config endpoint and logged under the Team scope
     default_experiment_stats_method: createExperimentsDefaultHandler('default statistical method for experiments'),

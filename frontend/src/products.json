@@ -314,7 +314,6 @@
             "type": "hog_function/destination",
             "intents": []
         },
-        { "path": "Core events", "category": "Schema", "iconType": "core_event", "type": null, "intents": [] },
         {
             "path": "Warehouse properties",
             "category": "Schema",
