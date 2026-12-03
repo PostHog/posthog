@@ -1972,6 +1972,7 @@ class TestDuckLakeRegistrationTrigger:
         started = [c for c in mock_logger.info.call_args_list if c.args[0] == "ducklake_registration_workflow_started"]
         assert [c.kwargs["registration_allowed"] for c in started] == expected_logged
 
+    @pytest.mark.django_db
     @patch(f"{_TRIGGERS}.is_global_flag_enabled", return_value=True)
     @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
@@ -1985,10 +1986,7 @@ class TestDuckLakeRegistrationTrigger:
         def flags_api(key: str, distinct_id: str, *, only_evaluate_locally: bool, **kwargs: object) -> bool | None:
             return None if only_evaluate_locally else False
 
-        with (
-            patch("products.managed_warehouse.backend.logic.access.posthoganalytics.feature_enabled", flags_api),
-            patch("products.managed_warehouse.backend.logic.access.background_loading_configured", return_value=False),
-        ):
+        with patch("posthoganalytics.feature_enabled", flags_api):
             trigger_ducklake_register_data_imports(self._signal(), "prepared/folder")
 
         assert client.start_workflow.call_count == 0
