@@ -221,6 +221,8 @@ class EventTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[EventTax
             # ClickHouse evaluates the properties document for every row that passes WHERE, before it sorts and
             # applies LIMIT. The native events table builds that document from separate columns, which is expensive
             # for each row. The lower bound on the timestamp excludes the events that are older than the sample.
+            # The native events table rejects a function on the whole document, so the sample returns the documents
+            # and the select around it extracts the keys and values.
             query = parse_select(
                 """
                         SELECT
@@ -232,20 +234,25 @@ class EventTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[EventTax
                             SELECT
                                 JSONExtractKeysAndValues(properties, 'String') as kv,
                                 timestamp
-                            FROM
-                                events
-                            WHERE {subquery_filter} AND timestamp >= (
-                                SELECT min(timestamp)
-                                FROM (
-                                    SELECT timestamp
-                                    FROM events
-                                    WHERE {subquery_filter}
-                                    ORDER BY timestamp desc
-                                    LIMIT {sampled_events}
+                            FROM (
+                                SELECT
+                                    properties,
+                                    timestamp
+                                FROM
+                                    events
+                                WHERE {subquery_filter} AND timestamp >= (
+                                    SELECT min(timestamp)
+                                    FROM (
+                                        SELECT timestamp
+                                        FROM events
+                                        WHERE {subquery_filter}
+                                        ORDER BY timestamp desc
+                                        LIMIT {sampled_events}
+                                    )
                                 )
+                                ORDER BY timestamp desc
+                                LIMIT {sampled_events}
                             )
-                            ORDER BY timestamp desc
-                            LIMIT {sampled_events}
                         )
                         ARRAY JOIN kv.1 AS key, kv.2 AS value
                         WHERE {omit_filter} AND value IS NOT NULL AND value != ''

@@ -138,8 +138,9 @@ export function PropertyDefinitionsTable(): JSX.Element {
                         to={urls.insightNewHogQL({
                             query:
                                 'SELECT arrayJoin(JSONExtractKeys(properties)) AS property_key, count()\n' +
-                                (filters.type === 'person' ? 'FROM persons\n' : 'FROM events\n') +
-                                (filters.type === 'person' ? '' : 'WHERE {filters}\n') +
+                                (filters.type === 'person'
+                                    ? 'FROM persons\n'
+                                    : 'FROM (SELECT properties FROM events WHERE {filters} LIMIT 10000)\n') +
                                 'GROUP BY property_key\n' +
                                 'ORDER BY count() DESC',
                             filters: { dateRange: { date_from: '-24h' } },

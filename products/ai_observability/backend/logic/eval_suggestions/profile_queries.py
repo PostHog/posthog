@@ -92,9 +92,12 @@ FROM (
                 arrayJoin(JSONExtractKeysAndValues(properties, 'String')) AS kv,
                 tupleElement(kv, 1) AS key,
                 replaceRegexpAll(tupleElement(kv, 2), {numeric_suffix}, '') AS value
-            FROM events
-            WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
-              AND cityHash64(toString(properties.$ai_trace_id)) % 1000 < {per_mille}
+            FROM (
+                SELECT properties
+                FROM events
+                WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
+                  AND cityHash64(toString(properties.$ai_trace_id)) % 1000 < {per_mille}
+            )
         )
         WHERE NOT startsWith(key, '$') AND notEmpty(value) AND length(value) <= {max_value_length}
         GROUP BY key, value
