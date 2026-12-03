@@ -505,8 +505,13 @@ if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]
 then
     echo "OK, Restarting the stack!"
     sudo -E docker-compose up -d --remove-orphans
+    if ! sudo -E ./posthog/bin/merge-objectstorage-hobby; then
+        echo "⚠️  Could not finish moving the old objectstorage data. It is still on disk."
+        echo "   Run ./posthog/bin/merge-objectstorage-hobby again once the stack is up."
+    fi
 else
-    echo "OK, we are leaving the stack OFFLINE. Run 'sudo -E docker-compose up -d --remove-orphans' when you are ready to start it."
+    echo "OK, we are leaving the stack OFFLINE. Run 'sudo -E docker-compose up -d --remove-orphans' when you are ready to start it,"
+    echo "then ./posthog/bin/merge-objectstorage-hobby to move the old objectstorage data."
     exit
 fi
 

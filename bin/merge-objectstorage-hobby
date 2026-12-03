@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+
+set -e
+set -o pipefail
+
+# Hobby used to run two SeaweedFS servers: objectstorage for general storage, and an open-access
+# seaweedfs server for session recordings and the symbol sets cymbal reads. objectstorage now runs
+# on the seaweedfs volume, so recordings stay in place. This script copies what is left on the
+# old objectstorage-data volume (exports, uploaded media, symbol sets, AI blobs) into
+# objectstorage. bin/upgrade-hobby and the hobby installer run it after every start. It skips
+# objects that already exist, so a run that fails partway continues on the next upgrade, and it
+# never deletes the old volume.
+
+MARKER="OBJECTSTORAGE_MERGED"
+SOURCE_CONTAINER="posthog-objectstorage-legacy"
+
+if command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE=(docker-compose)
+else
+    COMPOSE=(docker compose)
+fi
+
+# Compose drops the quotes around a .env value, so drop them here too. bin/upgrade-hobby reads
+# .env the same way.
+read_env_value() {
+    grep "^$1=" .env | tail -n 1 | cut -d '=' -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+
+stop_source() {
+    docker rm -f "$SOURCE_CONTAINER" >/dev/null 2>&1 || true
+}
+
+if [ ! -f .env ]; then
+    echo "❌ No .env here. Run this from the directory that holds your docker-compose.yml."
+    exit 1
+fi
+
+if [ "$(read_env_value "$MARKER" || true)" = "done" ]; then
+    exit 0
+fi
+
+KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
+SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
+if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
+    echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env."
+    exit 1
+fi
+
+TARGET=$("${COMPOSE[@]}" ps -q objectstorage 2>/dev/null | head -1)
+if [ -z "$TARGET" ]; then
+    echo "❌ The objectstorage service is not running. Start the stack, then run this again."
+    exit 1
+fi
+
+# The volume name carries the compose project name, which depends on the install directory.
+PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$TARGET")
+NETWORK=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$TARGET" | head -1)
+IMAGE=$(docker inspect -f '{{.Config.Image}}' "$TARGET")
+VOLUME="${PROJECT}_objectstorage-data"
+
+if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+    # A new install never had a second store.
+    echo "$MARKER=done" >> .env
+    exit 0
+fi
+
+echo "Waiting for objectstorage to register its buckets and keys..."
+for _ in $(seq 1 60); do
+    if [ "$(docker inspect -f '{{.State.Health.Status}}' "$TARGET")" = "healthy" ]; then
+        break
+    fi
+    sleep 5
+done
+if [ "$(docker inspect -f '{{.State.Health.Status}}' "$TARGET")" != "healthy" ]; then
+    echo "❌ objectstorage did not become healthy. Run this again once it is."
+    exit 1
+fi
+
+echo "Copying $VOLUME into objectstorage..."
+stop_source
+trap stop_source EXIT
+
+# The old server's flags. Its identities live on the volume, so it accepts the install keys.
+docker run -d \
+    --name "$SOURCE_CONTAINER" \
+    --network "$NETWORK" \
+    -v "$VOLUME:/data" \
+    --entrypoint /usr/bin/weed \
+    "$IMAGE" \
+    server -master.port=19001 -s3 -s3.port=19000 -dir=/data -volume.max=1000 -master.volumePreallocate=false >/dev/null
+
+ready=false
+for _ in $(seq 1 60); do
+    if docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" | grep -q posthog; then
+        ready=true
+        break
+    fi
+    sleep 2
+done
+if [ "$ready" != true ]; then
+    echo "❌ The old objectstorage volume did not start. Nothing was copied."
+    exit 1
+fi
+
+# The copy tool reads its source from OBJECT_STORAGE_* and its destination from
+# SESSION_RECORDING_V2_S3_*. Both are exported and passed by name with -e, so the keys stay out
+# of the docker compose arguments, which every account on the host can read. NODE_ENV=development
+# clears the tool's guard against running outside development; both endpoints are on the
+# stack's own network. general-storage is the whole posthog bucket apart from recordings and the
+# query cache, which PostHog rebuilds.
+export OBJECT_STORAGE_ACCESS_KEY_ID="$KEY"
+export OBJECT_STORAGE_SECRET_ACCESS_KEY="$SECRET"
+export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
+export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
+
+for service in general-storage ai-blobs; do
+    "${COMPOSE[@]}" run --rm --no-deps -T \
+        -e NODE_ENV=development \
+        -e OBJECT_STORAGE_ENDPOINT="http://$SOURCE_CONTAINER:19000" \
+        -e OBJECT_STORAGE_ACCESS_KEY_ID \
+        -e OBJECT_STORAGE_SECRET_ACCESS_KEY \
+        -e SESSION_RECORDING_V2_S3_ENDPOINT="http://objectstorage:19000" \
+        -e SESSION_RECORDING_V2_S3_ACCESS_KEY_ID \
+        -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
+        plugins \
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate
+done
+
+stop_source
+trap - EXIT
+
+echo "$MARKER=done" >> .env
+echo ""
+echo "✅ Object storage now runs on one server."
+echo "The old copy is still on disk. Once your exports, media and source maps look right in"
+echo "PostHog, free the space with:"
+echo ""
+echo "  docker volume rm $VOLUME"
+echo ""

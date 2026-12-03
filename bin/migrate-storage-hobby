@@ -3,35 +3,30 @@
 set -e
 set -o pipefail
 
-# Copies objects out of the legacy MinIO volume into the SeaweedFS services that replaced
-# it. MinIO is no longer a service in docker-compose.hobby.yml, so the source is a
-# temporary container mounted on the orphaned volume. Each destination is the store the
-# stack actually reads that data from.
+# Copies objects out of the legacy MinIO volume into objectstorage, the SeaweedFS server
+# that replaced it. MinIO is no longer a service in docker-compose.hobby.yml, so the source
+# is a temporary container mounted on the orphaned volume.
 
 MINIO_IMAGE="quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z"
 SOURCE_CONTAINER="posthog-legacy-minio"
-# The temporary MinIO source keeps the fixed keys it ran with. The SeaweedFS destinations use
-# this install's keys from .env.
+# The temporary MinIO source keeps the fixed keys it ran with. The destination uses this
+# install's keys from .env.
 S3_KEY="object_storage_root_user"
 S3_SECRET="object_storage_root_password"
 
 OBJECTSTORAGE_ENDPOINT="http://objectstorage:19000"
-SEAWEEDFS_ENDPOINT="http://seaweedfs:8333"
 
 # `service|destination`, in run order. general-storage covers the whole posthog bucket
 # apart from session recordings and the query cache, so a prefix no one listed here still
-# comes across. source-maps repeats a prefix general-storage already copied, because
-# cymbal reads symbol sets from seaweedfs while Django reads them from objectstorage.
+# comes across.
 ALL_SERVICES=(
     "general-storage|$OBJECTSTORAGE_ENDPOINT"
     "ai-blobs|$OBJECTSTORAGE_ENDPOINT"
-    "source-maps|$SEAWEEDFS_ENDPOINT"
-    "session-recordings|$SEAWEEDFS_ENDPOINT"
-    "session-recordings-lts|$SEAWEEDFS_ENDPOINT"
+    "session-recordings|$OBJECTSTORAGE_ENDPOINT"
+    "session-recordings-lts|$OBJECTSTORAGE_ENDPOINT"
 )
 
-# Destinations for a single-service run. A named prefix goes to the store the app reads
-# it from, so `source-maps` on its own lands where Django looks.
+# Services a single run can name.
 SINGLE_SERVICES=(
     "general-storage|$OBJECTSTORAGE_ENDPOINT"
     "ai-blobs|$OBJECTSTORAGE_ENDPOINT"
@@ -39,8 +34,8 @@ SINGLE_SERVICES=(
     "media-uploads|$OBJECTSTORAGE_ENDPOINT"
     "source-maps|$OBJECTSTORAGE_ENDPOINT"
     "query-cache|$OBJECTSTORAGE_ENDPOINT"
-    "session-recordings|$SEAWEEDFS_ENDPOINT"
-    "session-recordings-lts|$SEAWEEDFS_ENDPOINT"
+    "session-recordings|$OBJECTSTORAGE_ENDPOINT"
+    "session-recordings-lts|$OBJECTSTORAGE_ENDPOINT"
 )
 
 if command -v docker-compose >/dev/null 2>&1; then
@@ -64,10 +59,9 @@ the MinIO format, so your old objects sit in the `objectstorage` volume until th
 copies them across. Run it from the directory that holds your docker-compose.yml, with
 the stack up.
 
-A full run copies the whole `posthog` bucket into objectstorage, the `ai-blobs` bucket
-into objectstorage, and session recordings into seaweedfs. Symbol sets are copied to both
-stores, because cymbal reads them from seaweedfs and Django reads them from objectstorage.
-The query cache is skipped, because PostHog rebuilds it.
+A full run copies the whole `posthog` bucket, session recordings included, and the
+`ai-blobs` bucket into objectstorage. The query cache is skipped, because PostHog
+rebuilds it.
 
 Usage:
   ./posthog/bin/migrate-storage-hobby                 Copy everything

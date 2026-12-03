@@ -33,10 +33,8 @@ Upgrade first, wait for the stack to come up, then run this from the directory t
 The script starts a temporary MinIO container on the stack's network, mounted on the old volume, and copies bucket contents through the running services.
 It copies:
 
-- the whole `posthog` bucket into `objectstorage`, so a prefix that no list here mentions still comes across
+- the whole `posthog` bucket into `objectstorage`, session recordings included, so a prefix that no list here mentions still comes across
 - the `ai-blobs` bucket into `objectstorage`
-- session recordings into `seaweedfs`
-- symbol sets into `seaweedfs` as well, because cymbal reads them there while Django reads them from `objectstorage`
 
 The query cache is the one thing left behind, because PostHog rebuilds it.
 
@@ -57,6 +55,18 @@ It picks that volume by name (`<project>_objectstorage`) and refuses to guess wh
 `bin/hobby-installer` does not run `bin/upgrade-hobby`, so it cannot show that prompt.
 Its preflight checks warn instead, whenever the legacy volume is still on the host, and ask you to confirm before the upgrade continues.
 The warning clears once you copy the objects across and delete the old volume.
+
+## One object store
+
+Hobby later ran two SeaweedFS servers: `objectstorage`, and an open-access `seaweedfs` server for session recordings and the symbol sets cymbal reads.
+Django wrote symbol sets to `objectstorage`, so cymbal never found source maps uploaded with `posthog-cli`.
+Hobby now runs only `objectstorage`, and every service signs its requests with the install's keys.
+
+- `objectstorage` runs on the old `seaweedfs` volume, so session recordings, usually the largest data, stay in place.
+- It takes over the old server's container name, `seaweedfs-main`. SeaweedFS does not lock its data directory, and Compose refuses to start a second container with that name, so two servers never share the volume.
+- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby` and the installer run it after the stack starts.
+- The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
+- At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
 
 ## Upgrade rendering checks
 
