@@ -147,7 +147,8 @@ function ProviderImportModalContent(): JSX.Element {
 
 export function ProviderImportModal(): JSX.Element {
     useMountedLogic(customerIOImportLogic)
-    const { isImportModalOpen, selectedProvider, showsAutomationImport } = useValues(providerImportLogic)
+    const { isImportModalOpen, ignoreCloseRequests, selectedProvider, showsAutomationImport } =
+        useValues(providerImportLogic)
     const { closeImportModal } = useActions(providerImportLogic)
     const { isAdminOrOwner } = useValues(organizationLogic)
 
@@ -181,7 +182,7 @@ export function ProviderImportModal(): JSX.Element {
                           : 'Bring your data with you when you move to PostHog.'
                 }
                 isOpen={isImportModalOpen}
-                onClose={closeImportModal}
+                onClose={() => !ignoreCloseRequests && closeImportModal()}
                 width={640}
             >
                 <ProviderImportModalContent />

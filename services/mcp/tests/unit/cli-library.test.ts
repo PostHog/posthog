@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 import { createApiToolLibrary, toApiToolError } from '@/cli/library'
+import type { ApiToolLibrary } from '@/cli/library-types'
 import {
     ExecCommandError,
     MCPToolResultError,
@@ -13,7 +14,10 @@ import {
 import { getToolDefinition } from '@/tools/toolDefinitions'
 
 describe('CLI tool library', () => {
-    const library = createApiToolLibrary()
+    let library: ApiToolLibrary
+    beforeAll(async () => {
+        library = await createApiToolLibrary()
+    })
 
     it('describes every tool with its catalog group and required scopes', () => {
         const tools = library.tools()
@@ -38,6 +42,27 @@ describe('CLI tool library', () => {
         if (!result.valid) {
             expect(result.error).toContain('limit')
         }
+    })
+
+    it.each([
+        { flags: { 'warehouse-multi-destination': true }, shown: true },
+        { flags: { 'warehouse-multi-destination': false }, shown: false },
+        { flags: undefined, shown: false },
+    ])('shows a tool behind a feature flag only when the flag is on: $flags', async ({ flags, shown }) => {
+        const asked: string[][] = []
+        const gated = await createApiToolLibrary(
+            flags
+                ? {
+                      featureFlags: async (keys) => {
+                          asked.push(keys)
+                          return flags
+                      },
+                  }
+                : {}
+        )
+
+        expect(gated.tools().some((tool) => tool.name === 'external-data-destinations-connect-link')).toBe(shown)
+        expect(asked).toEqual(flags ? [expect.arrayContaining(['warehouse-multi-destination'])] : [])
     })
 
     it('lists the scopes a key is missing for a tool', () => {
