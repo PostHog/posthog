@@ -73,7 +73,6 @@ export enum PluginServerMode {
     cdp_rerun_worker = 'cdp-rerun-worker',
     cdp_dlq_replay = 'cdp-dlq-replay',
     recording_api = 'recording-api',
-    ingestion_v2_combined = 'ingestion-v2-combined',
     ingestion_traces = 'ingestion-traces',
     cdp_hogflow_scheduler = 'cdp-hogflow-scheduler',
     ingestion_api = 'ingestion-api',
@@ -127,13 +126,6 @@ export type CommonConfig = BaseServerConfig & {
 
     // PersonHog gRPC
     PERSONHOG_ENABLED: boolean
-    /**
-     * Which world the ingestion persons store writes: 'pg' (default),
-     * 'personhog', or 'shadow' (pg authoritative, personhog best-effort).
-     * Until the merge saga lands, merge events fail loudly in personhog
-     * mode, so it is only safe for traffic that produces none.
-     */
-    PERSONS_STORE_MODE: string
     /** Host and port of the personhog identity server. */
     PERSONHOG_IDENTITY_ADDR: string
     PERSONHOG_ADDR: string
@@ -228,6 +220,7 @@ export type CommonConfig = BaseServerConfig & {
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
     CAPTURE_INTERNAL_URL: string
+    CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
     MMDB_FILE_LOCATION: string
     LAZY_LOADER_DEFAULT_BUFFER_MS: number
@@ -259,6 +252,8 @@ export type CommonConfig = BaseServerConfig & {
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: number
     // When false, a connection over the limit opens anyway and only the metric counts it, to size the limit first.
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: boolean
+    // Comma-separated team ids whose connections skip the limit, such as '2'.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: string
 
     // PostHog analytics
     POSTHOG_API_KEY: string
@@ -302,6 +297,7 @@ export type ExternalRequestConfig = Pick<
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS'
 >
 
 const EXTERNAL_REQUEST_NUMBER_KEYS = new Set<string>([
@@ -359,6 +355,7 @@ export function getExternalRequestConfig(): ExternalRequestConfig {
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: stringToBoolean(
             process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
         ),
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS ?? '',
     }
 }
 
@@ -423,7 +420,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_ENABLED: false,
         PERSONHOG_ADDR: '',
         PERSONHOG_LEADER_ADDR: '',
-        PERSONS_STORE_MODE: 'pg',
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
@@ -508,6 +504,9 @@ export function getDefaultCommonConfig(): CommonConfig {
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
+        CAPTURE_AI_INTERNAL_URL: isProdEnv()
+            ? 'http://capture-ai.capture-ai.svc.cluster.local:3000'
+            : 'http://localhost:8010',
         CAPTURE_CONFIG_REDIS_HOST: null,
         MMDB_FILE_LOCATION: '../share/GeoLite2-City.mmdb',
         LAZY_LOADER_DEFAULT_BUFFER_MS: 10,
@@ -531,6 +530,7 @@ export function getDefaultCommonConfig(): CommonConfig {
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: 0,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: 50,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: false,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: '',
 
         // PostHog analytics
         POSTHOG_API_KEY: '',

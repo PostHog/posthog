@@ -337,6 +337,20 @@ describe('todayShellLogic', () => {
     })
 
     test.each([
+        ['monitor', 'monitor'],
+        ['home', 'analytics'],
+    ] as const)('opening MCP analytics with the %s pane open shows the %s pane', (openPane, pane) => {
+        const flags = { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true, [FEATURE_FLAGS.MONITOR_AREA]: true }
+        featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+        const logic = todayShellLogic()
+        logic.mount()
+
+        logic.actions.pickPane(openPane)
+        router.actions.push('/project/1/mcp-analytics/dashboard')
+        expect(logic.values.activePane).toBe(pane)
+    })
+
+    test.each([
         ['home', 'new', {}, urls.projectHomepage()],
         ['spaces', 'new', {}, urls.taskNewSession()],
         ['spaces', 'legacy', {}, urls.ai()],

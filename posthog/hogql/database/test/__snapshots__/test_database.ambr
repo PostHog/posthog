@@ -3161,7 +3161,7 @@
               },
               "engine": {
                   "chain": null,
-                  "description": "Answer engine: claude-web-search, openai-web-search, or exa-answer.",
+                  "description": "Answer engine: claude-web-search or openai-web-search. Older checks may hold exa-answer or perplexity-web-search.",
                   "fields": null,
                   "hogql_value": "engine",
                   "id": null,
@@ -6994,7 +6994,7 @@
               },
               "status": {
                   "chain": null,
-                  "description": "Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+                  "description": "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Matches the status the source API reports.",
                   "fields": null,
                   "hogql_value": "status",
                   "id": null,
@@ -20936,7 +20936,7 @@
               },
               "engine": {
                   "chain": null,
-                  "description": "Answer engine: claude-web-search, openai-web-search, or exa-answer.",
+                  "description": "Answer engine: claude-web-search or openai-web-search. Older checks may hold exa-answer or perplexity-web-search.",
                   "fields": null,
                   "hogql_value": "engine",
                   "id": null,
@@ -24769,7 +24769,7 @@
               },
               "status": {
                   "chain": null,
-                  "description": "Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+                  "description": "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Matches the status the source API reports.",
                   "fields": null,
                   "hogql_value": "status",
                   "id": null,

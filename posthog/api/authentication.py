@@ -149,6 +149,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("posthog.auth")
 mfa_logger = structlog.get_logger("posthog.auth.mfa")
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 
 class WebauthnCredentialPrecheck(TypedDict):
@@ -225,6 +226,18 @@ def axes_locked_out(*args, **kwargs):
     )
 
 
+def _log_sso_login_start_failure(request: HttpRequest, backend: str, error: Exception) -> None:
+    if backend == "oidc":
+        oidc_logger.warning(
+            "oidc_sign_in_start_failed",
+            failure_type=type(error).__name__,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+        )
+    else:
+        logger.warning("SSO login failed, redirecting to login page", exc_info=error)
+
+
 def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     sso_login_throttle = SSOLoginThrottle()
     if not sso_login_throttle.allow_request(cast(Request, request), view=cast(APIView, None)):
@@ -284,7 +297,7 @@ def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     except (AuthFailed, AuthMissingParameter, AuthConnectionError) as e:
         # AuthConnectionError covers an unreachable IdP or a TLS cert that fails during OIDC discovery -
         # it's a sibling of AuthFailed (not a subclass), so it would otherwise surface as an unhandled 500.
-        logger.warning("SSO login failed, redirecting to login page", exc_info=e)
+        _log_sso_login_start_failure(request, backend, e)
         return redirect(sso_failure_redirect_url(request, "improperly_configured_sso", is_reauth=is_reauth))
 
 
@@ -2018,11 +2031,18 @@ def _notify_social_login(request: HttpRequest, user: User, backend_name: str) ->
 
 
 def social_login_notification(
-    strategy: DjangoStrategy, backend, user: User | None = None, is_new: bool = False, **kwargs
-):
+    strategy: DjangoStrategy, backend: BaseAuth, user: User | None = None, is_new: bool = False, **kwargs: Any
+) -> None:
     """Final pipeline step to notify on OAuth/SAML login"""
     if not user:
         return
+
+    if backend.name == "oidc":
+        setattr(
+            strategy.request,
+            signal_handlers.OIDC_LOGIN_CONFIG_ATTR,
+            cast("MultitenantOIDCAuth", backend).identity_provider_config,
+        )
 
     if strategy.session_get("reauth") == "true":
         return

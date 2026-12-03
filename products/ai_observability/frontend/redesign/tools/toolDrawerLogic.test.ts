@@ -10,6 +10,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import type { TracePageRequestApi, ToolListItemApi } from '../../generated/api.schemas'
+import { diagnosticsDrawerLogic } from '../diagnostics/diagnosticsDrawerLogic'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { TRACE_CELL_URLS, makeTraceListPage, makeTracePreview } from '../traces/testFixtures'
 import { TOOL_DETAIL_URL, makeToolDetail, makeToolListItem } from './testFixtures'
@@ -24,14 +25,17 @@ const TRACE_CALLS_URL = '/api/projects/:team_id/ai_observability/tools/trace_cal
 const SELECTION = { date_from: '-30d', filter_test_accounts: 'true' }
 const LIST_URL = combineUrl(LIST_PATH, { ...SELECTION, tool_search: 'lookup' }).url
 const NARROWER_RANGE = '-14d'
+const TOO_LONG_RANGE = '-365d'
+const RANGE_TOO_LONG = { type: 'validation_error', code: 'range_too_long', detail: 'Pick a range of 90 days or less.' }
 
-type DrawerRead = 'detail' | 'failures' | 'calls'
+type DrawerRead = 'detail' | 'failures' | 'calls' | 'previews'
 
 describe('toolDrawerLogic', () => {
-    let reads: { read: DrawerRead; key?: string; params: Record<string, string> }[]
+    let reads: { read: DrawerRead; key?: string; params: Record<string, string>; signal?: AbortSignal }[]
     let failing: { read: DrawerRead; status: number; body?: Record<string, string> } | null
     let detailFailures: number | null
     let held: Promise<void> | null
+    let tracesHeld: Promise<void> | null
     let callTraces: string[]
     let previewsHeld: Promise<void> | null
     let previewReads: string[][]
@@ -39,6 +43,7 @@ describe('toolDrawerLogic', () => {
     let capture: jest.SpyInstance
     let logic: ReturnType<typeof toolDrawerLogic.build>
 
+    const drawer = (): ReturnType<typeof diagnosticsDrawerLogic.build> => diagnosticsDrawerLogic({ kind: 'tool' })
     const param = (name: string): string | null => new URLSearchParams(router.values.location.search).get(name)
     const readsOf = (read: DrawerRead): Record<string, string>[] =>
         reads.filter((entry) => entry.read === read).map((entry) => entry.params)
@@ -60,6 +65,7 @@ describe('toolDrawerLogic', () => {
         failing = null
         detailFailures = 12
         held = null
+        tracesHeld = null
         callTraces = ['call-1', 'call-2']
         previewsHeld = null
         previewReads = []
@@ -87,8 +93,9 @@ describe('toolDrawerLogic', () => {
                 [TRACES_URL]: async ({ request }) => {
                     const searchParams = new URL(request.url).searchParams
                     const read: DrawerRead = searchParams.has('failed_tool') ? 'failures' : 'calls'
-                    reads.push({ read, params: Object.fromEntries(searchParams) })
+                    reads.push({ read, params: Object.fromEntries(searchParams), signal: request.signal })
                     await held
+                    await tracesHeld
                     if (failing?.read === read) {
                         return [failing.status, { detail: 'failed' }]
                     }
@@ -116,6 +123,9 @@ describe('toolDrawerLogic', () => {
                     const body: TracePageRequestApi = await request.json()
                     previewReads.push(body.trace_ids)
                     await previewsHeld
+                    if (failing?.read === 'previews') {
+                        return [500, { detail: 'failed' }]
+                    }
                     return [200, { items: body.trace_ids.map((id) => makeTracePreview(id)) }]
                 },
             },
@@ -137,14 +147,14 @@ describe('toolDrawerLogic', () => {
         logic.actions.openTool(opened)
 
         expect(param('tool')).toEqual(NAME_KEY)
-        expect(logic.values.item).toEqual(opened)
+        expect(drawer().values.item).toEqual(opened)
         await expectLogic(logic).toFinishAllListeners()
         expect(readsOf('detail')).toEqual([SELECTION])
         expect(reads.find((entry) => entry.read === 'detail')?.key).toEqual(NAME_KEY)
         expect(readsOf('failures')).toEqual([{ ...SELECTION, failed_tool: NAME, limit: '5' }])
         expect(readsOf('calls')).toEqual([{ ...SELECTION, tool: NAME, limit: '5' }])
+        expect(drawer().values.item).toMatchObject({ calls: 900 })
         expect(logic.values).toMatchObject({
-            item: { calls: 900 },
             showsFailures: true,
             recentFailuresLoad: { status: 'ready' },
             recentCallsLoad: { status: 'ready' },
@@ -171,7 +181,8 @@ describe('toolDrawerLogic', () => {
     it('reads the recent failures of a tool a direct link opens once its detail shows failures', async () => {
         await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
 
-        expect(logic.values).toMatchObject({ openName: NAME, showsFailures: true, detailLoad: { status: 'ready' } })
+        expect(logic.values).toMatchObject({ openName: NAME, showsFailures: true })
+        expect(drawer().values.detailLoad).toMatchObject({ status: 'ready' })
         expect(reads.map(({ read }) => read).sort()).toEqual(['calls', 'detail', 'failures'])
         expect(captured('llma diagnostics entity opened')).toEqual([{ kind: 'tool', trigger: 'url' }])
     })
@@ -192,16 +203,6 @@ describe('toolDrawerLogic', () => {
         expect(logic.values.traceSection).toEqual('failures')
         expect(logic.values.traceRows.map((traceRow) => traceRow.traceId)).toEqual(['failed-1'])
     })
-
-    it.each(['../../../../users/@me', 'a/b', 'key=='])(
-        'reads nothing for a tool param the server never hands out: %s',
-        async (value) => {
-            await mountAt(combineUrl(LIST_URL, { tool: value }).url)
-
-            expect(logic.values.openKey).toBeNull()
-            expect(readsOf('detail')).toEqual([])
-        }
-    )
 
     it('reads a preview once for a trace both sections show while its first read is in flight', async () => {
         callTraces = ['failed-1', 'call-1']
@@ -229,31 +230,47 @@ describe('toolDrawerLogic', () => {
         })
 
         shellScopeLogic.actions.setDateRange(NARROWER_RANGE, null)
-        await expectLogic(logic).toDispatchActions(['loadToolDetail', 'loadToolRecentCalls'])
+        await expectLogic(logic).toDispatchActions([drawer().actionTypes.loadEntityDetail, 'loadToolRecentCalls'])
 
+        expect(drawer().values).toMatchObject({ item: null, detailLoad: { status: 'loading' } })
         expect(logic.values).toMatchObject({
-            item: null,
-            detailLoad: { status: 'loading' },
             recentFailuresLoad: { status: 'loading' },
             recentCallsLoad: { status: 'loading' },
             traceRows: [],
         })
         release()
         await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.item?.calls).toEqual(300)
+        expect(drawer().values.item).toMatchObject({ calls: 300 })
     })
 
     it('closes a trace open over one tool when another tool opens', async () => {
-        await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY, trace: 'call-1', ts: '2026-09-01', step: 'step-1' }).url)
+        await mountAt(
+            combineUrl(LIST_URL, {
+                tool: NAME_KEY,
+                trace: 'call-1',
+                ts: '2026-09-01',
+                step: 'step-1',
+                trace_section: 'failures',
+            }).url
+        )
 
         logic.actions.openTool(makeToolListItem({ key: 'f7e6d5c4b3a29180', name: 'other' }))
 
-        expect([param('tool'), param('trace'), param('ts'), param('step')]).toEqual([
+        expect([param('tool'), param('trace'), param('ts'), param('step'), param('trace_section')]).toEqual([
             'f7e6d5c4b3a29180',
             null,
             null,
             null,
+            null,
         ])
+    })
+
+    it('drops the tool and the trace section, and only them, when it closes', async () => {
+        await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY, trace_section: 'failures' }).url)
+
+        drawer().actions.close()
+
+        expect([param('tool'), param('trace_section'), param('tool_search')]).toEqual([null, null, 'lookup'])
     })
 
     it('links to every trace that called the tool in the same selection, without the list view or any search', async () => {
@@ -270,11 +287,8 @@ describe('toolDrawerLogic', () => {
         failing = { read: 'detail', status: 404 }
         await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
 
-        expect(logic.values).toMatchObject({
-            item: null,
-            detailLoad: { status: 'not_found' },
-            recentCallsLoad: { status: 'ready', value: [] },
-        })
+        expect(drawer().values).toMatchObject({ item: null, detailLoad: { status: 'not_found' } })
+        expect(logic.values.recentCallsLoad).toEqual({ status: 'ready', value: [] })
         expect(readsOf('calls')).toEqual([])
         expect(captured('llma diagnostics read failed')).toEqual([])
         await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
@@ -282,29 +296,41 @@ describe('toolDrawerLogic', () => {
     })
 
     it.each([
-        ['detail', 'detailLoad', 'detail'],
-        ['failures', 'recentFailuresLoad', 'recent_traces'],
-        ['calls', 'recentCallsLoad', 'recent_traces'],
-    ] as const)(
-        'shows a failed %s read, reports it, and reads only it again on retry',
-        async (read, loadKey, tracked) => {
-            silenceKeaLoadersErrors()
-            await mountAt(LIST_URL)
-            failing = { read, status: 500 }
-            logic.actions.openTool(row())
-            await expectLogic(logic).toFinishAllListeners()
+        ['failures', () => logic.values.recentFailuresLoad],
+        ['calls', () => logic.values.recentCallsLoad],
+    ] as const)('shows a failed %s read, reports it, and reads only it again on retry', async (read, shownLoad) => {
+        silenceKeaLoadersErrors()
+        await mountAt(LIST_URL)
+        failing = { read, status: 500 }
+        logic.actions.openTool(row())
+        await expectLogic(logic).toFinishAllListeners()
 
-            expect(logic.values[loadKey]).toEqual({ status: 'error' })
-            expect(captured('llma diagnostics read failed')).toEqual([{ kind: 'tool', read: tracked }])
+        expect(shownLoad()).toEqual({ status: 'error' })
+        expect(captured('llma diagnostics read failed')).toEqual([{ kind: 'tool', read: 'recent_traces' }])
 
-            failing = null
-            await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+        failing = null
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
 
-            expect(logic.values[loadKey]).toMatchObject({ status: 'ready' })
-            expect(readsOf(read)).toHaveLength(2)
-            expect(reads).toHaveLength(4)
-        }
-    )
+        expect(shownLoad()).toMatchObject({ status: 'ready' })
+        expect(readsOf(read)).toHaveLength(2)
+        expect(reads).toHaveLength(4)
+    })
+
+    it('reads the failed trace previews of both sections again on retry, once for a trace both show', async () => {
+        callTraces = ['failed-1', 'call-1']
+        failing = { read: 'previews', status: 500 }
+        await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
+        expect(logic.values.previews.get('failed-1')).toEqual({ status: 'error' })
+        expect(logic.values.previews.get('call-1')).toEqual({ status: 'error' })
+        previewReads = []
+
+        failing = null
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+
+        expect(previewReads.flat().sort()).toEqual(['call-1', 'failed-1'])
+        expect(logic.values.previews.get('failed-1')).toEqual({ status: 'ready', value: makeTracePreview('failed-1') })
+        expect(logic.values.previews.get('call-1')).toEqual({ status: 'ready', value: makeTracePreview('call-1') })
+    })
 
     it("reads each shown trace's calls of the open tool once, for both sections", async () => {
         callTraces = ['failed-1', 'call-1']
@@ -325,7 +351,7 @@ describe('toolDrawerLogic', () => {
         logic.actions.openTool(row())
         await waitFor(() => expect(readsOf('calls')).toHaveLength(1))
 
-        logic.actions.close()
+        drawer().actions.close()
         release()
         await expectLogic(logic).toFinishAllListeners()
 
@@ -334,20 +360,21 @@ describe('toolDrawerLogic', () => {
         expect(captured('llma diagnostics read failed')).toEqual([])
     })
 
-    it('shows the range too long message for a range the server refuses, with no retry', async () => {
-        silenceKeaLoadersErrors()
-        failing = {
-            read: 'detail',
-            status: 422,
-            body: { type: 'validation_error', code: 'range_too_long', detail: 'Pick a range of 90 days or less.' },
-        }
-
+    it('drops the recent calls read of a range the server refuses', async () => {
         await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
-
-        expect(logic.values.detailLoad).toEqual({
-            status: 'range_too_long',
-            detail: 'Pick a range of 90 days or less.',
+        silenceKeaLoadersErrors()
+        failing = { read: 'detail', status: 422, body: RANGE_TOO_LONG }
+        let release = (): void => {}
+        tracesHeld = new Promise((resolve) => {
+            release = resolve
         })
-        expect(captured('llma diagnostics read failed')).toEqual([])
+
+        shellScopeLogic.actions.setDateRange(TOO_LONG_RANGE, null)
+        await waitFor(() => expect(drawer().values.rangeTooLong).not.toBeNull())
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        const refused = reads.filter(({ read, params }) => read !== 'detail' && params.date_from === TOO_LONG_RANGE)
+        expect(refused.map(({ read, signal }) => [read, signal?.aborted])).toEqual([['calls', true]])
     })
 })

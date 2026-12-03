@@ -9,6 +9,7 @@ import { useChartTheme } from 'lib/charts/hooks'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { dataThemeLogic } from 'lib/logic/dataThemeLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
@@ -17,6 +18,8 @@ import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
@@ -24,9 +27,8 @@ import type { Dashboard } from '../dashboard/document/dashboardTypes'
 import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
-import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
-import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
-import { setTime } from '../filters/filtersContext'
+import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
+import type { FilterPreset } from '../filters/presets/filterPresets'
 import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -34,6 +36,7 @@ import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
+import { AppearanceProvider, type ColorTheme } from '../panels/core/appearance'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -42,6 +45,7 @@ import {
     savedDashboardLogicProps,
     dashboardSceneLogic,
 } from './dashboardSceneLogic'
+import { DashboardSceneMenuBar } from './DashboardSceneMenuBar'
 
 // TODO(2026-11-27): Remove with the kitchen sink fixture. It shows a host coloring a tile from the chart's data.
 const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => {
@@ -58,6 +62,28 @@ export const scene: SceneExport = {
     paramsToProps: ({ params: { uid } }): DashboardSceneLogicProps => ({ uid }),
 }
 
+function eventPropertyIs(label: string, key: string, value: string): FilterPreset['filters'][number] {
+    return {
+        filter: { type: 'property', label, config: { key, source: 'event' } },
+        value: [{ operator: 'exact', value: [value] }],
+    }
+}
+
+// TODO(2026-12-03): replace with presets the host product supplies, such as web analytics' saved presets.
+// Temporary so the scene shows the Presets menu before any product passes its own.
+const DEMO_PRESETS: FilterPreset[] = [
+    { key: 'mobile', label: 'Mobile', filters: [eventPropertyIs('Device type', '$device_type', 'Mobile')] },
+    { key: 'desktop', label: 'Desktop', filters: [eventPropertyIs('Device type', '$device_type', 'Desktop')] },
+    {
+        key: 'chrome-desktop',
+        label: 'Chrome on desktop',
+        filters: [
+            eventPropertyIs('Device type', '$device_type', 'Desktop'),
+            eventPropertyIs('Browser', '$browser', 'Chrome'),
+        ],
+    },
+]
+
 export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     return (
         // The boards API needs both flags, so the scene does too.
@@ -71,8 +97,6 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
         </FlaggedFeature>
     )
 }
-
-const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.type !== BREAKDOWN_FILTER_TYPE)
 
 /**
  * Adds "Copy link" to each tile and section, and scrolls to the tile a link names. The link carries the tab, which
@@ -130,6 +154,14 @@ function useTileLinks(
     )
 }
 
+const BUILT_IN_COLOR_THEMES: ColorTheme[] = [
+    {
+        id: 'ocean',
+        name: 'Ocean',
+        colors: ['#0b5394', '#1c8ad6', '#2bb3c0', '#5fd3a6', '#1a3a5c', '#7fb3e0', '#127a77', '#a8e6cf'],
+    },
+]
+
 function DashboardV2(): JSX.Element {
     const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
     const { loadBoard } = useActions(savedDashboardLogic)
@@ -140,6 +172,15 @@ function DashboardV2(): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
+    const { themes } = useValues(dataThemeLogic)
+    // PostHog's own theme is what charts draw with when nothing is picked, so "Default" already stands for it.
+    const colorThemes = useMemo(
+        (): ColorTheme[] => [
+            ...BUILT_IN_COLOR_THEMES,
+            ...(themes ?? []).filter((theme) => !theme.is_global).map(({ id, name, colors }) => ({ id, name, colors })),
+        ],
+        [themes]
+    )
     const { currentTeamId, timezone } = useValues(teamLogic)
     // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
     const shownTabId = activeTab?.id ?? activeTabId
@@ -179,29 +220,23 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
-    // The batch carries property filters only, so a breakdown there would split nothing.
+    const filterKinds = useMemo(() => analyticsFilterKinds({ timezone }), [timezone])
     const filters = useMemo<FiltersController>(
-        () => ({
-            types: runsRealQueries ? REAL_QUERY_FILTER_TYPES : ANALYTICS_FILTER_TYPES,
-            values: filterValues,
-            onValueChange: setFilterValue,
-            time: { timezone },
-        }),
-        [runsRealQueries, filterValues, setFilterValue, timezone]
+        () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue, presets: DEMO_PRESETS }),
+        [filterKinds, filterValues, setFilterValue]
     )
     const dashboardActions = useCallback(
         (actions: MenuAction[]): MenuAction[] => [
             {
                 key: 'import',
-                label: 'Import from Grafana or New Relic',
+                label: 'Import a dashboard',
                 dataAttr: 'dashboard-v2-import-open-dialog',
                 // Without real queries, charts show sample numbers, which would pass as the imported board's own.
                 disabledReason: runsRealQueries
                     ? disabledReasonFor('addTab')
                     : 'Importing needs live queries, which are not on for you yet',
                 onSelect: () => setImporting(true),
-                group: 'dashboard',
+                group: 'import',
             },
             ...actions,
         ],
@@ -237,31 +272,36 @@ function DashboardV2(): JSX.Element {
     }
     return (
         <ChartThemeProvider value={chartTheme}>
-            <DashboardView
-                surface="dashboard-v2-scene"
-                dashboard={dashboard}
-                activeTabId={activeTabId}
-                panels={panels}
-                disabledReasonFor={disabledReasonFor}
-                onEdit={applyDashboardEdit}
-                onActiveTabChange={setActiveTab}
-                tileActions={tileActions}
-                history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
-                dashboardActions={dashboardActions}
-                refresh={{}}
-                filters={filters}
-                header={<DashboardHeader dashboard={dashboard} />}
-            />
-            <SaveConflictDialog />
-            <ImportDashboardDialog
-                open={importing}
-                onClose={() => setImporting(false)}
-                onOpenBoard={(imported) => {
-                    openDashboard(imported)
-                    // A time range picked on the last board would hide the one the import saved.
-                    setTime(setFilterValue, undefined)
-                }}
-            />
+            <AppearanceProvider themes={colorThemes}>
+                <DashboardView
+                    surface="dashboard-v2-scene"
+                    timezone={timezone}
+                    dashboard={dashboard}
+                    activeTabId={activeTabId}
+                    panels={panels}
+                    disabledReasonFor={disabledReasonFor}
+                    onEdit={applyDashboardEdit}
+                    onActiveTabChange={setActiveTab}
+                    tileActions={tileActions}
+                    history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
+                    dashboardActions={dashboardActions}
+                    refresh={{}}
+                    filters={filters}
+                    header={<DashboardHeader dashboard={dashboard} />}
+                />
+                <SaveConflictDialog />
+                <ImportDashboardDialog
+                    open={importing}
+                    filterKinds={filterKinds}
+                    panels={panels}
+                    onClose={() => setImporting(false)}
+                    onOpenBoard={(imported) => {
+                        openDashboard(imported)
+                        // Values picked on the last board would override the ranges and filters the import saved.
+                        Object.keys(filterValues).forEach((id) => setFilterValue(id, undefined))
+                    }}
+                />
+            </AppearanceProvider>
         </ChartThemeProvider>
     )
 }
@@ -271,27 +311,32 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
         useValues(dashboardSceneLogic)
     const { saveAsBoard } = useActions(dashboardSceneLogic)
     return (
-        <header className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-col gap-1 min-w-0">
-                <h1 className="text-lg font-semibold m-0">{dashboard.title}</h1>
-                {dashboard.description && <p className="text-sm text-muted-foreground m-0">{dashboard.description}</p>}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-                {isUnsavedBoard && (
-                    <Button
-                        variant="primary"
-                        size="sm"
-                        data-attr="dashboard-v2-save-as-board"
-                        loading={isCreatingBoard}
-                        disabledReason={saveAsBoardDisabledReason}
-                        onClick={saveAsBoard}
-                    >
-                        Save as board
-                    </Button>
-                )}
-                <SaveStatus />
-                <DashboardActions />
-            </div>
+        // DashboardV2 pads itself inside the padded scene, so the header pulls back out to sit where other scenes' headers do.
+        <div className="-mx-4 -mt-4">
+            <DashboardSceneMenuBar />
+            <SceneTitleSection
+                name={dashboard.title}
+                description={dashboard.description}
+                resourceType={{ type: 'dashboard' }}
+                actions={
+                    <>
+                        {isUnsavedBoard && (
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                data-attr="dashboard-v2-save-as-board"
+                                loading={isCreatingBoard}
+                                disabledReason={saveAsBoardDisabledReason}
+                                onClick={saveAsBoard}
+                            >
+                                Save as board
+                            </Button>
+                        )}
+                        <SaveStatus />
+                        <DashboardActions />
+                    </>
+                }
+            />
             {boardCreationStatus === 'failed' && (
                 <p
                     role="alert"
@@ -301,6 +346,6 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
                     Could not save this board. Your edits are still here. Try saving again.
                 </p>
             )}
-        </header>
+        </div>
     )
 }

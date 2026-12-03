@@ -11,9 +11,9 @@ import { MAX_NAV_PINS } from './navPinSlot'
 // like the pin hint, and it applies to every project.
 
 // Live is Home, so it is not a pin, and a saved Live pin is dropped when the list loads.
-export type NavPin = 'errors' | 'replay' | 'web_analytics'
+export type NavPin = 'errors' | 'replay' | 'web_analytics' | 'experiments'
 
-export const NAV_PINS: readonly NavPin[] = ['errors', 'replay', 'web_analytics']
+export const NAV_PINS: readonly NavPin[] = ['errors', 'replay', 'web_analytics', 'experiments']
 
 /** How a pinnable screen draws: as its navigation tab, or pushed above the tabs. */
 export type NavChrome = 'tab' | 'stack'

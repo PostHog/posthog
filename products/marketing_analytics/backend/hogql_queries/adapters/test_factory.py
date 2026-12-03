@@ -37,6 +37,7 @@ from products.marketing_analytics.backend.hogql_queries.adapters.self_managed im
     SelfManagedAdapter,
 )
 from products.marketing_analytics.backend.hogql_queries.constants import TABLE_PATTERNS
+from products.marketing_analytics.backend.services.native_integrations import NATIVE_SOURCE_FEATURE_FLAGS
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -596,19 +597,22 @@ class TestNativeSourceKillSwitch(SimpleTestCase):
             factory._warehouse_tables.extend(tables)
             factory._tables_by_source_id[str(source.id)] = tables
 
-        with patch(
-            "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
-            return_value=enabled,
+        with (
+            patch.dict(NATIVE_SOURCE_FEATURE_FLAGS, {"AppleSearchAds": "test-source-rollout"}, clear=True),
+            patch(
+                "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
+                return_value=enabled,
+            ),
         ):
             adapters = factory.create_adapters()
 
         assert [adapter.get_source_type() for adapter in adapters] == (
             ["GoogleAds", "AppleSearchAds", "OpenAIAds", "AmazonAds", "RoktAds", "TwitterAds"]
             if enabled
-            else ["GoogleAds"]
+            else ["GoogleAds", "OpenAIAds", "AmazonAds", "RoktAds", "TwitterAds"]
         )
         errors = factory.get_validation_errors(adapters)
-        assert set(errors) == ({adapter.config.source_id for adapter in adapters[1:]} if enabled else set())
+        assert set(errors) == {adapter.config.source_id for adapter in adapters[1:]}
         assert all(messages for messages in errors.values())
         factory.logger.exception.assert_not_called()
 
