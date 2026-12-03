@@ -9,6 +9,8 @@ export interface KpiTileProps {
     /** Null while the metrics load. */
     tile: TraceMetricTileApi | null
     to?: string
+    /** Whether the last bucket of the sparkline is still filling. */
+    lastBucketPartial: boolean
     chartOpen?: boolean
     /** Shows the chart button on a tile that is set up. */
     onToggleChart?: () => void
@@ -22,7 +24,15 @@ const TONE_TAG: Record<TraceMetricChangeToneApi, LemonTagType> = {
 
 const TILE_CLASS = 'flex min-w-0 flex-col gap-1 rounded border bg-surface-primary p-3'
 
-function TileBody({ tile, slug }: { tile: TraceMetricTileApi; slug: string }): JSX.Element {
+function TileBody({
+    tile,
+    slug,
+    lastBucketPartial,
+}: {
+    tile: TraceMetricTileApi
+    slug: string
+    lastBucketPartial: boolean
+}): JSX.Element {
     if (tile.status === TraceMetricStatusApi.NotSetUp) {
         return (
             <>
@@ -53,12 +63,16 @@ function TileBody({ tile, slug }: { tile: TraceMetricTileApi; slug: string }): J
                     </LemonTag>
                 ) : null}
             </div>
-            <div className="h-8">{tile.series.length > 0 ? <KpiTileSparkline series={tile.series} /> : null}</div>
+            <div className="h-8">
+                {tile.series.length > 0 ? (
+                    <KpiTileSparkline series={tile.series} lastBucketPartial={lastBucketPartial} />
+                ) : null}
+            </div>
         </>
     )
 }
 
-export function KpiTile({ tile, to, chartOpen = false, onToggleChart }: KpiTileProps): JSX.Element {
+export function KpiTile({ tile, to, lastBucketPartial, chartOpen = false, onToggleChart }: KpiTileProps): JSX.Element {
     if (tile === null) {
         return (
             <div className={TILE_CLASS}>
@@ -94,7 +108,7 @@ export function KpiTile({ tile, to, chartOpen = false, onToggleChart }: KpiTileP
                     />
                 ) : null}
             </div>
-            <TileBody tile={tile} slug={slug} />
+            <TileBody tile={tile} slug={slug} lastBucketPartial={lastBucketPartial} />
         </div>
     )
 }

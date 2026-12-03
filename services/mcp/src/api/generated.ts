@@ -11255,6 +11255,7 @@ export namespace Schemas {
       S3Compatible: 's3-compatible',
       Snowflake: 'snowflake',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       YoutubeAnalytics: 'youtube-analytics',
       TwitterAds: 'twitter-ads',
     } as const;
@@ -35194,6 +35195,7 @@ export namespace Schemas {
      * * `sitemap` - Sitemap
      * * `same_origin` - Same origin crawl
      * * `github_repo` - GitHub repository
+     * * `notion` - Notion workspace
      */
     export type CrawlModeEnum = typeof CrawlModeEnum[keyof typeof CrawlModeEnum];
 
@@ -35203,6 +35205,7 @@ export namespace Schemas {
       Sitemap: 'sitemap',
       SameOrigin: 'same_origin',
       GithubRepo: 'github_repo',
+      Notion: 'notion',
     } as const;
 
     export interface CreateAppInput {
@@ -46909,6 +46912,8 @@ export namespace Schemas {
       item: ErrorListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -46948,6 +46953,8 @@ export namespace Schemas {
       counts: ErrorListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -70927,6 +70934,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -70986,6 +70994,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -71045,6 +71054,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -71215,6 +71225,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -126914,6 +126925,11 @@ export namespace Schemas {
       report_id: string;
     }
 
+    export interface SignalReportErrorTrackingIssueResponse {
+      /** Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report references the issue when its signals came from the issue, when a scout cited the issue as evidence, or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list means no report references the issue. */
+      report_ids: string[];
+    }
+
     /**
      * * `positive` - positive
      * * `negative` - negative
@@ -134789,6 +134805,8 @@ export namespace Schemas {
       item: ToolListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -134826,6 +134844,8 @@ export namespace Schemas {
       counts: ToolListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -135539,6 +135559,8 @@ export namespace Schemas {
       bucketSize: TraceMetricBucketSize;
       /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** One tile for each metric. */
       tiles: TraceMetricTile[];
     }
@@ -155845,6 +155867,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -155915,6 +155938,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -159749,6 +159773,13 @@ export namespace Schemas {
       /** Member's email address. */
       email: string;
     }};
+
+    export type SignalsReportsForErrorTrackingIssueParams = {
+    /**
+     * Id of an error tracking issue in this project.
+     */
+    issue_id: string;
+    };
 
     export type SignalsReportsForMeRetrieveParams = {
     /**
