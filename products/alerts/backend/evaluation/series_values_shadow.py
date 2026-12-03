@@ -149,7 +149,9 @@ class ShadowComparisonRequest:
         """
         live = self.calculation_result.result
         try:
-            if self.outcome.mode == "served" and self.outcome.reason is None:
+            if self.outcome.mode == "served" and (
+                self.outcome.reason is None or not series_values_shadow_enabled(self.alert.team)
+            ):
                 self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
                 return None
             if self.outcome.mode == "live":

@@ -277,10 +277,11 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("threshold", None, ("event_name",), 1, 203, [("served", None, False)]),
-            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 1, 203, [("served", None, False)]),
-            ("kind_not_trusted", None, ("event_property_filters",), 1, 3, [("mismatch", "not_trusted", False)]),
-            ("day_not_settled", None, ("event_name",), 24, 3, [("mismatch", "not_settled", True)]),
+            ("threshold", None, ("event_name",), 1, True, 203, [("served", None, False)]),
+            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 1, True, 203, [("served", None, False)]),
+            ("kind_not_trusted", None, ("event_property_filters",), 1, True, 3, [("mismatch", "not_trusted", False)]),
+            ("day_not_settled", None, ("event_name",), 24, True, 3, [("mismatch", "not_settled", True)]),
+            ("day_not_settled_without_shadow", None, ("event_name",), 24, False, 3, [("served", "not_settled", True)]),
         ]
     )
     def test_stored_values_decide_the_check_only_for_a_trusted_kind_and_a_settled_day(
@@ -289,6 +290,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         detector: dict[str, Any] | None,
         serving: tuple[str, ...],
         settled_hours: int,
+        shadow: bool,
         value: int,
         recorded: list[tuple[str, str | None, bool]],
     ) -> None:
@@ -297,7 +299,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         self._add_to_stored_day(200)
 
         with (
-            self._enrolled(serving=serving, settled_hours=settled_hours),
+            self._enrolled(shadow=shadow, serving=serving, settled_hours=settled_hours),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
         ):
             checked = _platform_check(alert)
