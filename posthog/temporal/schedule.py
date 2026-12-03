@@ -19,6 +19,7 @@ from temporalio.client import (
     ScheduleRange,
     ScheduleSpec,
 )
+from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.cloud_utils import is_cloud
 from posthog.scheduling.jitter import deterministic_offset
@@ -87,6 +88,18 @@ async def _delete_retired_schedules(client: Client, schedule_ids: list[str]) -> 
             await a_delete_schedule(client, schedule_id)
 
 
+async def _terminate_running_workflows(client: Client, workflow_type: str, reason: str) -> None:
+    async for execution in client.list_workflows(
+        query=f'WorkflowType = "{workflow_type}" AND ExecutionStatus = "Running"'
+    ):
+        try:
+            await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(reason=reason)
+        except RPCError as e:
+            # The run can close between the listing and the terminate call.
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+
+
 async def cleanup_sync_vectors_schedule(client: Client):
     await _delete_retired_schedules(client, ["ai-sync-vectors-schedule"])
 
@@ -105,12 +118,9 @@ async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> N
     await _delete_retired_schedules(client, ["purge-deleted-recording-metadata-schedule"])
     # The old schedule set no execution timeout, and no worker serves the workflow any more, so a run
     # still open would retry its next task forever.
-    async for execution in client.list_workflows(
-        query='WorkflowType = "purge-deleted-recording-metadata" AND ExecutionStatus = "Running"'
-    ):
-        await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(
-            reason="the purge moved to the replay_metadata_purge Dagster job"
-        )
+    await _terminate_running_workflows(
+        client, "purge-deleted-recording-metadata", reason="the purge moved to the replay_metadata_purge Dagster job"
+    )
 
 
 async def create_run_quota_limiting_schedule(client: Client):
@@ -473,6 +483,11 @@ async def create_ducklake_compaction_schedule(client: Client):
         )
 
 
+async def cleanup_replay_count_metrics_schedule(client: Client) -> None:
+    await _delete_retired_schedules(client, ["replay-count-metrics-schedule"])
+    await _terminate_running_workflows(client, "replay-count-metrics", reason="replay count metrics are retired")
+
+
 async def cleanup_cohort_calculation_schedules(client: Client):
     """Delete the realtime cohort calculation and precalculated-data reconcile schedules.
 
@@ -711,6 +726,7 @@ schedules = [
     create_run_quota_limiting_schedule,
     create_error_tracking_recommendations_refresh_schedule,
     create_sync_events_retention_schedule,
+    cleanup_replay_count_metrics_schedule,
     create_weekly_digest_schedule,
     create_intent_clustering_coordinator_schedule,
     create_eval_reports_schedule,
