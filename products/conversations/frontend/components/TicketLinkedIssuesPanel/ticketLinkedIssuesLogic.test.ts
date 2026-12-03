@@ -13,7 +13,6 @@ function makeReference(id: string, externalId: string): TicketExternalReferenceA
     return {
         id,
         provider: 'github',
-        integration_id: 1,
         external_id: externalId,
         url: `https://github.com/acme/${externalId.replace('#', '/issues/')}`,
         title: 'Checkout fails',

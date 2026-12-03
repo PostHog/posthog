@@ -955,8 +955,9 @@ class _TicketUpdateDiff:
 class TicketViewSet(
     TaggedItemViewSetMixin,
     TeamAndOrgViewSetMixin,
-    AccessControlViewSetMixin,
+    # Before AccessControlViewSetMixin, whose required-scopes hook it extends.
     TicketExternalReferenceActionsMixin,
+    AccessControlViewSetMixin,
     viewsets.ModelViewSet,
 ):
     scope_object = "ticket"

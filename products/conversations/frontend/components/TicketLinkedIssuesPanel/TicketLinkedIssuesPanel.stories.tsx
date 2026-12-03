@@ -24,7 +24,6 @@ const references: TicketExternalReferenceApi[] = [
     {
         id: '0190a1b2-0000-7000-8000-0000000000a1',
         provider: 'github',
-        integration_id: 11,
         external_id: 'web#1234',
         url: 'https://github.com/example-org/web/issues/1234',
         title: 'Checkout button does nothing on Safari',
@@ -33,7 +32,6 @@ const references: TicketExternalReferenceApi[] = [
     {
         id: '0190a1b2-0000-7000-8000-0000000000a2',
         provider: 'linear',
-        integration_id: 12,
         external_id: 'ENG-42',
         url: 'https://linear.app/example/issue/ENG-42',
         title: 'Retry payment webhooks after a timeout with a much longer title than fits',
@@ -63,7 +61,7 @@ function PanelStory({
 
     return (
         <div className="w-[380px] p-4">
-            <TicketLinkedIssuesPanel ticketId={TICKET_ID} defaultIssueTitle="" />
+            <TicketLinkedIssuesPanel ticket={{ id: TICKET_ID }} />
         </div>
     )
 }

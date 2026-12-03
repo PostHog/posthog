@@ -1,6 +1,8 @@
 """Ticket actions that link issues in GitHub, GitLab, Linear and Jira to a support ticket."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+from django.db.models import Model
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -10,16 +12,20 @@ from rest_framework import (
     viewsets,
 )
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
+from posthog.integrations import IntegrationRecord
+from posthog.rate_limit import TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle
 
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.services.external_issues import (
     ExternalIssueError,
     create_external_issue,
+    get_issue_tracker_integration,
     link_external_issue,
     list_ticket_external_references,
     search_external_issues,
@@ -27,7 +33,18 @@ from products.conversations.backend.services.external_issues import (
 )
 
 if TYPE_CHECKING:
+    from rest_framework.throttling import BaseThrottle
+
     from posthog.models import Team
+
+    from products.access_control.backend.facade.user_access_control import UserAccessControl
+
+# Tracker data reaches well beyond support tickets, so a token also needs read access to integrations.
+_REQUIRED_SCOPES = {
+    "external_issue_search": ["ticket:read", "integration:read"],
+    "create_external_reference": ["ticket:write", "integration:read"],
+}
+_THROTTLED_ACTIONS = {"external_issue_search", "create_external_reference"}
 
 _TICKET_ID_PARAM = OpenApiParameter(
     name="id",
@@ -52,11 +69,6 @@ class TicketExternalReferenceSerializer(serializers.ModelSerializer):
     provider = serializers.ChoiceField(
         choices=TicketExternalReference.Provider.choices, read_only=True, help_text="The tracker the issue is in."
     )
-    integration_id = serializers.IntegerField(
-        read_only=True,
-        allow_null=True,
-        help_text="The integration used to link the issue. Null after the integration is disconnected.",
-    )
     external_id = serializers.CharField(
         read_only=True, help_text="The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'."
     )
@@ -66,18 +78,22 @@ class TicketExternalReferenceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TicketExternalReference
-        fields = ["id", "provider", "integration_id", "external_id", "url", "title", "created_at"]
+        fields = ["id", "provider", "external_id", "url", "title", "created_at"]
         read_only_fields = fields
 
 
 class ExternalIssueIdentifiersSerializer(serializers.Serializer):
-    repository = serializers.CharField(required=False, help_text="GitHub only: the repository name, without the owner.")
+    repository = serializers.CharField(
+        required=False, max_length=100, help_text="GitHub only: the repository name, without the owner."
+    )
     number = serializers.IntegerField(required=False, min_value=1, help_text="GitHub only: the issue number.")
     issue_id = serializers.IntegerField(
         required=False, min_value=1, help_text="GitLab only: the issue's number in the project (iid)."
     )
-    id = serializers.CharField(required=False, help_text="Linear only: the issue identifier, such as 'ENG-42'.")
-    key = serializers.CharField(required=False, help_text="Jira only: the issue key, such as 'PROJ-7'.")
+    id = serializers.CharField(
+        required=False, max_length=100, help_text="Linear only: the issue identifier, such as 'ENG-42'."
+    )
+    key = serializers.CharField(required=False, max_length=100, help_text="Jira only: the issue key, such as 'PROJ-7'.")
 
 
 class ExternalIssueCreateConfigSerializer(serializers.Serializer):
@@ -85,19 +101,25 @@ class ExternalIssueCreateConfigSerializer(serializers.Serializer):
     body = serializers.CharField(
         required=False,
         allow_blank=True,
+        max_length=20000,
         help_text="GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.",
     )
     description = serializers.CharField(
         required=False,
         allow_blank=True,
+        max_length=20000,
         help_text="Linear and Jira: the issue description. Jira gets a link back to the ticket in it; "
         "Linear gets the link as an attachment.",
     )
     repository = serializers.CharField(
-        required=False, help_text="GitHub only: the repository name to create the issue in, without the owner."
+        required=False,
+        max_length=100,
+        help_text="GitHub only: the repository name to create the issue in, without the owner.",
     )
-    team_id = serializers.CharField(required=False, help_text="Linear only: the ID of the Linear team.")
-    project_key = serializers.CharField(required=False, help_text="Jira only: the key of the Jira project.")
+    team_id = serializers.CharField(required=False, max_length=100, help_text="Linear only: the ID of the Linear team.")
+    project_key = serializers.CharField(
+        required=False, max_length=100, help_text="Jira only: the key of the Jira project."
+    )
 
 
 class TicketExternalReferenceCreateRequestSerializer(serializers.Serializer):
@@ -129,10 +151,16 @@ class TicketExternalReferenceCreateRequestSerializer(serializers.Serializer):
 class ExternalIssueSearchQuerySerializer(serializers.Serializer):
     integration_id = serializers.IntegerField(help_text="ID of the integration to search.")
     search = serializers.CharField(
-        required=False, allow_blank=True, default="", help_text="Text or issue identifier to search for."
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=200,
+        help_text="Text or issue identifier to search for.",
     )
     repository = serializers.CharField(
-        required=False, help_text="GitHub only, and required there: the repository name to search, without the owner."
+        required=False,
+        max_length=100,
+        help_text="GitHub only, and required there: the repository name to search, without the owner.",
     )
 
 
@@ -155,6 +183,29 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         @property
         def team(self) -> Team: ...
 
+        @property
+        def user_access_control(self) -> UserAccessControl: ...
+
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        scopes = _REQUIRED_SCOPES.get(self.action)
+        if scopes:
+            return scopes
+        inherited = getattr(super(), "dangerously_get_required_scopes", None)
+        return inherited(request, view) if inherited else None
+
+    def get_throttles(self) -> list["BaseThrottle"]:
+        throttles = list(super().get_throttles())
+        if self.action in _THROTTLED_ACTIONS:
+            throttles += [TicketIssueTrackerBurstThrottle(), TicketIssueTrackerSustainedThrottle()]
+        return throttles
+
+    def _usable_integration(self, integration_id: int) -> IntegrationRecord:
+        integration = get_issue_tracker_integration(self.team.id, integration_id)
+        # The ticket permission says nothing about the integration, and a member can be denied one.
+        if not self.user_access_control.check_access_level_for_object(cast(Model, integration), "viewer"):
+            raise PermissionDenied("You do not have access to this integration.")
+        return integration
+
     def _report_external_reference_action(
         self, request: Request, event: str, ticket: Ticket, reference: TicketExternalReference
     ) -> None:
@@ -174,7 +225,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         responses={200: TicketExternalReferenceSerializer(many=True)},
     )
     @action(detail=True, methods=["get"], url_path="external_references", pagination_class=None)
-    def external_references(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def external_references(self, request: Request, **kwargs: str) -> Response:
         """List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first."""
         ticket = self.get_object()
         references = list_ticket_external_references(ticket)
@@ -189,10 +240,11 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             ),
             201: TicketExternalReferenceSerializer,
             400: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+            403: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
         },
     )
     @external_references.mapping.post
-    def create_external_reference(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def create_external_reference(self, request: Request, **kwargs: str) -> Response:
         """Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
 
         A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
@@ -204,15 +256,16 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         user = request.user if request.user.is_authenticated else None
 
         try:
+            integration = self._usable_integration(data["integration_id"])
             if "new_issue" in data:
                 reference = create_external_issue(
-                    ticket=ticket, integration_id=data["integration_id"], config=data["new_issue"], user=user
+                    ticket=ticket, integration=integration, config=data["new_issue"], user=user
                 )
                 created, event = True, "support ticket issue created"
             else:
                 reference, created = link_external_issue(
                     ticket=ticket,
-                    integration_id=data["integration_id"],
+                    integration=integration,
                     external_context=data["existing_issue"],
                     title=data.get("title"),
                     user=user,
@@ -238,15 +291,13 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
     @action(
         detail=True,
         methods=["delete"],
-        url_path=r"external_references/(?P<reference_id>[0-9a-f-]{36})",
+        url_path=r"external_references/(?P<reference_id>[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
         pagination_class=None,
     )
-    def delete_external_reference(
-        self, request: Request, reference_id: str | None = None, *args: Any, **kwargs: Any
-    ) -> Response:
+    def delete_external_reference(self, request: Request, reference_id: str, **kwargs: str) -> Response:
         """Unlink an issue from the ticket. The issue in the tracker is not changed."""
         ticket = self.get_object()
-        reference = unlink_external_issue(ticket=ticket, reference_id=reference_id or "")
+        reference = unlink_external_issue(ticket=ticket, reference_id=reference_id)
         if reference is None:
             return Response({"detail": "Linked issue not found."}, status=drf_status.HTTP_404_NOT_FOUND)
         self._report_external_reference_action(request, "support ticket issue unlinked", ticket, reference)
@@ -257,18 +308,18 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         responses={
             200: ExternalIssueSearchResponseSerializer,
             400: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
+            403: OpenApiResponse(response=TicketExternalReferenceErrorSerializer),
         },
     )
     @action(detail=False, methods=["get"], url_path="external_issue_search", pagination_class=None)
-    def external_issue_search(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def external_issue_search(self, request: Request, **kwargs: str) -> Response:
         """Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket."""
         query = ExternalIssueSearchQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         params = query.validated_data
         try:
             results = search_external_issues(
-                team_id=self.team.id,
-                integration_id=params["integration_id"],
+                integration=self._usable_integration(params["integration_id"]),
                 search=params["search"],
                 repository=params.get("repository"),
             )

@@ -938,11 +938,6 @@ export interface TicketExternalReferenceApi {
      * * `linear` - Linear
      * * `jira` - Jira */
     readonly provider: TicketExternalReferenceProviderEnumApi
-    /**
-     * The integration used to link the issue. Null after the integration is disconnected.
-     * @nullable
-     */
-    readonly integration_id: number | null
     /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
     readonly external_id: string
     /** Link to the issue in the tracker. */
@@ -959,20 +954,38 @@ export interface ExternalIssueCreateConfigApi {
      * @maxLength 500
      */
     title: string
-    /** GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it. */
+    /**
+     * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+     * @maxLength 20000
+     */
     body?: string
-    /** Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment. */
+    /**
+     * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+     * @maxLength 20000
+     */
     description?: string
-    /** GitHub only: the repository name to create the issue in, without the owner. */
+    /**
+     * GitHub only: the repository name to create the issue in, without the owner.
+     * @maxLength 100
+     */
     repository?: string
-    /** Linear only: the ID of the Linear team. */
+    /**
+     * Linear only: the ID of the Linear team.
+     * @maxLength 100
+     */
     team_id?: string
-    /** Jira only: the key of the Jira project. */
+    /**
+     * Jira only: the key of the Jira project.
+     * @maxLength 100
+     */
     project_key?: string
 }
 
 export interface ExternalIssueIdentifiersApi {
-    /** GitHub only: the repository name, without the owner. */
+    /**
+     * GitHub only: the repository name, without the owner.
+     * @maxLength 100
+     */
     repository?: string
     /**
      * GitHub only: the issue number.
@@ -984,9 +997,15 @@ export interface ExternalIssueIdentifiersApi {
      * @minimum 1
      */
     issue_id?: number
-    /** Linear only: the issue identifier, such as 'ENG-42'. */
+    /**
+     * Linear only: the issue identifier, such as 'ENG-42'.
+     * @maxLength 100
+     */
     id?: string
-    /** Jira only: the issue key, such as 'PROJ-7'. */
+    /**
+     * Jira only: the issue key, such as 'PROJ-7'.
+     * @maxLength 100
+     */
     key?: string
 }
 
@@ -1706,10 +1725,12 @@ export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
     /**
      * GitHub only, and required there: the repository name to search, without the owner.
      * @minLength 1
+     * @maxLength 100
      */
     repository?: string
     /**
      * Text or issue identifier to search for.
+     * @maxLength 200
      */
     search?: string
 }

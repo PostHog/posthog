@@ -42,13 +42,7 @@ export function SupportTicketSidebarWidgets({ ticketId }: { ticketId: string }):
             unavailableReason: 'This ticket has no linked person or organization.',
         },
         linked_issues: {
-            content: ticket?.id ? (
-                <TicketLinkedIssuesPanel
-                    ticketId={ticket.id}
-                    defaultIssueTitle={ticket.email_subject ?? ''}
-                    userAccessLevel={ticket.user_access_level}
-                />
-            ) : null,
+            content: ticket ? <TicketLinkedIssuesPanel ticket={ticket} /> : null,
         },
         ...(user?.is_staff ? { staff_actions: { content: ticket ? <StaffActionsPanel /> : null } } : {}),
         ai_triage: {

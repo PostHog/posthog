@@ -7,8 +7,13 @@ from parameterized import parameterized
 
 from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.integration import Integration
+from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.team import Team
+from posthog.models.user import User
+from posthog.models.utils import generate_random_token_personal
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.models.constants import Channel, Status
 
@@ -75,25 +80,30 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.status_code == 400
         assert not TicketExternalReference.objects.for_team(self.team.id).filter(ticket=self.ticket).exists()
 
-    @patch.object(GitHubIntegrationBase, "api_request")
-    def test_create_github_issue_links_back_to_the_ticket(self, api_request: MagicMock) -> None:
-        api_request.return_value = MagicMock(status_code=201, json=lambda: {"number": 7})
+    def test_create_github_issue_links_back_to_the_ticket(self) -> None:
+        sent_to_github: list[dict[str, Any]] = []
 
-        response = self.client.post(
-            self._url(),
-            {
-                "integration_id": self.github.id,
-                "new_issue": {"repository": "web", "title": "Checkout fails", "body": "Steps in the ticket."},
-            },
-            content_type="application/json",
-        )
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            sent_to_github.append({"method": method, "path": path, "body": kwargs["json_body"]})
+            return MagicMock(status_code=201, json=lambda: {"number": 7})
+
+        with patch.object(GitHubIntegrationBase, "api_request", fake_github):
+            response = self.client.post(
+                self._url(),
+                {
+                    "integration_id": self.github.id,
+                    "new_issue": {"repository": "web", "title": "Checkout fails", "body": "Steps in the ticket."},
+                },
+                content_type="application/json",
+            )
 
         assert response.status_code == 201, response.json()
         assert response.json()["url"] == "https://github.com/acme/web/issues/7"
-        sent = api_request.call_args.kwargs["json_body"]
-        assert sent["title"] == "Checkout fails"
-        assert sent["body"].startswith("Steps in the ticket.")
-        assert f"/project/{self.team.id}/support/tickets/{self.ticket.ticket_number}" in sent["body"]
+        [request] = sent_to_github
+        assert (request["method"], request["path"]) == ("POST", "/repos/acme/web/issues")
+        assert request["body"]["title"] == "Checkout fails"
+        assert request["body"]["body"].startswith("Steps in the ticket.")
+        assert f"/project/{self.team.id}/support/tickets/{self.ticket.ticket_number}" in request["body"]["body"]
 
     def test_unlink_only_removes_links_on_that_ticket(self) -> None:
         reference_id = self._link({"repository": "web", "number": 42}).json()["id"]
@@ -111,3 +121,90 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert wrong_ticket.status_code == 404
         assert right_ticket.status_code == 204
         assert not TicketExternalReference.objects.for_team(self.team.id).filter(id=reference_id).exists()
+
+    @parameterized.expand(
+        [
+            ("owner_qualified", "other-account/web"),
+            ("other_api_path", "web/issues/1/comments?"),
+            ("path_traversal", ".."),
+        ]
+    )
+    def test_create_rejects_unsafe_github_repository_before_calling_github(self, _name: str, repository: str) -> None:
+        sent_to_github: list[str] = []
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            sent_to_github.append(path)
+            return MagicMock(status_code=201, json=lambda: {"number": 7})
+
+        with patch.object(GitHubIntegrationBase, "api_request", fake_github):
+            response = self.client.post(
+                self._url(),
+                {"integration_id": self.github.id, "new_issue": {"repository": repository, "title": "Checkout fails"}},
+                content_type="application/json",
+            )
+
+        assert response.status_code == 400
+        assert sent_to_github == []
+
+    @parameterized.expand([("search",), ("link",)])
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    def test_member_denied_the_integration_cannot_use_it(self, operation: str) -> None:
+        member = User.objects.create_and_join(
+            self.organization, "support-agent@example.com", "test", level=OrganizationMembership.Level.MEMBER
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="integration", resource_id=str(self.github.id), access_level="none"
+        )
+        self.client.force_login(member)
+
+        if operation == "search":
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/conversations/tickets/external_issue_search/",
+                {"integration_id": self.github.id, "repository": "web"},
+            )
+        else:
+            response = self._link({"repository": "web", "number": 42})
+
+        assert response.status_code == 403, response.json()
+
+    @parameterized.expand(
+        [
+            ("search_ticket_scope_only", "get", ["ticket:read"], 403),
+            ("search_with_integration_scope", "get", ["ticket:read", "integration:read"], 400),
+            ("create_ticket_scope_only", "post", ["ticket:write"], 403),
+            ("create_with_integration_scope", "post", ["ticket:write", "integration:read"], 201),
+        ]
+    )
+    def test_api_key_needs_integration_read_to_use_trackers(
+        self, _name: str, method: str, scopes: list[str], expected_status: int
+    ) -> None:
+        raw_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="tracker", user=self.user, secure_value=hash_key_value(raw_key), scopes=scopes
+        )
+        self.client.logout()
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
+
+        if method == "get":
+            # No repository, so an allowed search stops at a 400 before calling GitHub.
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/conversations/tickets/external_issue_search/",
+                {"integration_id": self.github.id},
+                **headers,
+            )
+        else:
+            response = self.client.post(
+                self._url(),
+                {"integration_id": self.github.id, "existing_issue": {"repository": "web", "number": 42}},
+                content_type="application/json",
+                **headers,
+            )
+
+        assert response.status_code == expected_status, response.json()
+
+    def test_unlink_with_a_malformed_reference_id_is_not_found(self) -> None:
+        response = self.client.delete(f"{self._url()}{'a' * 36}/")
+
+        assert response.status_code == 404

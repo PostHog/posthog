@@ -12,6 +12,7 @@ import { urls } from 'scenes/urls'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import type { TicketExternalReferenceApi } from '../../generated/api.schemas'
+import type { Ticket } from '../../types'
 import { IssueTrackerActionButton } from '../IssueTrackerActionButton/IssueTrackerActionButton'
 import { IssueTrackerIcon } from '../IssueTrackerIcon/IssueTrackerIcon'
 import { TicketSidebarPanel } from '../TicketSidebarWidgets/TicketSidebarPanel'
@@ -21,34 +22,29 @@ import { openLinkIssueDialog } from './openLinkIssueDialog'
 import { ticketLinkedIssuesLogic } from './ticketLinkedIssuesLogic'
 
 export interface TicketLinkedIssuesPanelProps {
-    ticketId: string
-    /** Prefills the title of a new issue, such as the email subject. */
-    defaultIssueTitle: string
-    userAccessLevel?: AccessControlLevel
+    ticket: Pick<Ticket, 'id' | 'user_access_level'>
 }
 
 /** Issues in GitHub, GitLab, Linear or Jira linked to the ticket, with actions to create or link one. */
-export function TicketLinkedIssuesPanel({
-    ticketId,
-    defaultIssueTitle,
-    userAccessLevel,
-}: TicketLinkedIssuesPanelProps): JSX.Element {
-    const logic = useMountedLogic(ticketLinkedIssuesLogic({ ticketId }))
+export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps): JSX.Element {
+    const logic = useMountedLogic(ticketLinkedIssuesLogic({ ticketId: ticket.id }))
     const { references, referencesLoading, saving } = useValues(logic)
     const { loadReferences, unlinkIssue } = useActions(logic)
     const { getIntegrationsByKind, integrationsLoading } = useValues(integrationsLogic)
 
     const integrations = getIntegrationsByKind([...ISSUE_TRACKER_KINDS]) as IssueTrackerIntegration[]
     const editDisabledReason =
-        getAccessControlDisabledReason(AccessControlResourceType.Ticket, AccessControlLevel.Editor, userAccessLevel) ??
-        (saving ? 'Updating the linked issues…' : undefined)
+        getAccessControlDisabledReason(
+            AccessControlResourceType.Ticket,
+            AccessControlLevel.Editor,
+            ticket.user_access_level
+        ) ?? (references === null ? 'Loading the linked issues…' : saving ? 'Updating the linked issues…' : undefined)
 
     const createIssue = (integration: IssueTrackerIntegration): void => {
         // pinned: analytics event name and properties
         posthog.capture('support ticket issue dialog opened', { action: 'create', provider: integration.kind })
         openCreateIssueDialog({
             integration,
-            defaultTitle: defaultIssueTitle,
             onSubmit: async (create) => {
                 await logic.asyncActions.createIssue({ integrationId: integration.id, create })
                 if (logic.values.saveError) {

@@ -7,6 +7,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ExternalIssueCreateConfigApi } from '../../generated/api.schemas'
 import { ISSUE_TRACKER_LABELS, type IssueTrackerIntegration } from './issueTrackers'
+import { singleFlight } from './singleFlight'
 
 interface CreateIssueFormValues {
     title: string
@@ -46,16 +47,14 @@ function createConfig(
 /** Opens a form to create an issue in the tracker. The dialog stays open when onSubmit throws. */
 export function openCreateIssueDialog({
     integration,
-    defaultTitle,
     onSubmit,
 }: {
     integration: IssueTrackerIntegration
-    defaultTitle: string
     onSubmit: (create: ExternalIssueCreateConfigApi) => Promise<void>
 }): void {
     const isJira = integration.kind === 'jira'
     const initialValues: CreateIssueFormValues = {
-        title: defaultTitle,
+        title: '',
         text: '',
         repositories: [],
         teamIds: [],
@@ -90,8 +89,8 @@ export function openCreateIssueDialog({
             projectKeys: (projectKeys) =>
                 integration.kind === 'jira' && !projectKeys?.length ? 'Choose a project' : undefined,
         },
-        onSubmit: async (values) => {
+        onSubmit: singleFlight(async (values) => {
             await onSubmit(createConfig(integration, values as CreateIssueFormValues))
-        },
+        }),
     })
 }

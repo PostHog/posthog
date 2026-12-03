@@ -1,5 +1,7 @@
 """Create, link and unlink issues in external trackers (GitHub, GitLab, Linear, Jira) on support tickets."""
 
+import re
+from collections.abc import Mapping
 from typing import Any
 
 from django.conf import settings
@@ -9,6 +11,7 @@ from django.db.models import QuerySet
 import structlog
 
 from posthog.egress.limiter.policies import Priority
+from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationKind, IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import (
@@ -38,6 +41,11 @@ _CREATE_FIELDS: dict[str, tuple[tuple[str, ...], str]] = {
     IntegrationKind.JIRA.value: (("project_key", "title"), "description"),
 }
 _MAX_TITLE_LENGTH = 500
+_MAX_LINKS_PER_TICKET = 50
+# GitHub puts the repository into the API path, so only a bare repository name of the integration's
+# account is allowed: a slash, "..", "?" or "#" would send the request to another endpoint.
+_GITHUB_REPOSITORY_RE = re.compile(r"(?!\.+$)[A-Za-z0-9._-]{1,100}")
+_RATE_LIMITED = "The tracker's rate limit for this integration is used up. Try again in a few minutes."
 
 
 class ExternalIssueError(Exception):
@@ -52,11 +60,23 @@ def list_ticket_external_references(ticket: Ticket) -> QuerySet[TicketExternalRe
     return TicketExternalReference.objects.for_team(ticket.team_id).filter(ticket=ticket).order_by("created_at")
 
 
-def _get_integration(team_id: int, integration_id: int) -> IntegrationRecord:
+def get_issue_tracker_integration(team_id: int, integration_id: int) -> IntegrationRecord:
+    """The team's GitHub, GitLab, Linear or Jira integration with this ID. The caller checks the user's access to it."""
     try:
         return _ISSUE_TRACKER_INTEGRATIONS.get(team_id, integration_id)
     except IntegrationNotFound:
         raise ExternalIssueError("This integration is not connected to the project, or it cannot track issues.")
+
+
+def _github(integration: IntegrationRecord) -> GitHubIntegration:
+    # A person waits on these calls and chooses their input, so they run on the lane the budget can shed.
+    return GitHubIntegration(integration, source="conversations", priority=Priority.NORMAL)
+
+
+def _clean_github_repository(repository: str | None) -> str:
+    if not repository or not _GITHUB_REPOSITORY_RE.fullmatch(repository):
+        raise ExternalIssueError("Choose a repository by its name, without an owner.")
+    return repository
 
 
 def _display_id(kind: str, identifiers: dict[str, Any]) -> str:
@@ -69,10 +89,10 @@ def _display_id(kind: str, identifiers: dict[str, Any]) -> str:
     return str(identifiers["key"])
 
 
-def _clean_title(title: Any) -> str:
+def _clean_title(title: str | None) -> str:
     if title is None:
         return ""
-    if not isinstance(title, str) or len(title.strip()) > _MAX_TITLE_LENGTH:
+    if len(title.strip()) > _MAX_TITLE_LENGTH:
         raise ExternalIssueError(f"The issue title must be text of at most {_MAX_TITLE_LENGTH} characters.")
     return title.strip()
 
@@ -86,38 +106,46 @@ def _save_reference(
     user: User | None,
 ) -> tuple[TicketExternalReference, bool]:
     url = external_issue_url(integration, identifiers)
-    if not url:
+    external_id = _display_id(integration.kind, identifiers)
+    if (
+        not url
+        or len(url) > TicketExternalReference.URL_MAX_LENGTH
+        or len(external_id) > TicketExternalReference.EXTERNAL_ID_MAX_LENGTH
+    ):
         raise ExternalIssueError("Could not build a link to this issue.")
+    existing = list_ticket_external_references(ticket).filter(url=url).first()
+    if existing is not None:
+        return existing, False
+    if list_ticket_external_references(ticket).count() >= _MAX_LINKS_PER_TICKET:
+        raise ExternalIssueError(f"A ticket can have at most {_MAX_LINKS_PER_TICKET} linked issues.")
     try:
         with transaction.atomic():
             reference = TicketExternalReference.objects.create(
                 team_id=ticket.team_id,
                 ticket=ticket,
-                integration_id=integration.id,
+                integration_reference=integration.reference,
                 provider=integration.kind,
                 external_context=identifiers,
-                external_id=_display_id(integration.kind, identifiers),
+                external_id=external_id,
                 url=url,
                 title=title,
                 created_by=user,
             )
         return reference, True
     except IntegrityError:
-        # The unique (ticket, url) constraint makes a retry or double-click return the existing link.
-        existing = list_ticket_external_references(ticket).get(url=url)
-        return existing, False
+        # The unique (ticket, url) constraint makes a concurrent double-click return the existing link.
+        return list_ticket_external_references(ticket).get(url=url), False
 
 
 def link_external_issue(
     *,
     ticket: Ticket,
-    integration_id: int,
-    external_context: Any,
-    title: Any,
+    integration: IntegrationRecord,
+    external_context: Mapping[str, str | int],
+    title: str | None,
     user: User | None,
 ) -> tuple[TicketExternalReference, bool]:
     """Link an issue that already exists in the tracker. Returns the link and whether it is new."""
-    integration = _get_integration(ticket.team_id, integration_id)
     try:
         identifiers = clean_external_issue_identifiers(integration.kind, external_context)
     except InvalidExternalIssueIdentifiers as e:
@@ -127,17 +155,16 @@ def link_external_issue(
     )
 
 
-def _validated_create_config(kind: str, config: dict[str, Any]) -> dict[str, str]:
+def _validated_create_config(kind: str, config: Mapping[str, str]) -> dict[str, str]:
     required, text_field = _CREATE_FIELDS[kind]
-    missing = [field for field in required if not isinstance(config.get(field), str) or not config[field].strip()]
+    missing = [field for field in required if not (config.get(field) or "").strip()]
     if missing:
         raise ExternalIssueError(f"Missing required fields for {kind}: {', '.join(missing)}.")
-    text = config.get(text_field) or ""
-    if not isinstance(text, str):
-        raise ExternalIssueError(f"The {text_field} must be text.")
     cleaned = {field: config[field].strip() for field in required}
     cleaned["title"] = _clean_title(cleaned["title"])
-    cleaned[text_field] = text
+    cleaned[text_field] = config.get(text_field) or ""
+    if kind == IntegrationKind.GITHUB:
+        cleaned["repository"] = _clean_github_repository(cleaned["repository"])
     return cleaned
 
 
@@ -149,43 +176,45 @@ def _with_ticket_link(text: str, ticket_url: str, *, markdown: bool) -> str:
     return f"{text.rstrip()}\n\n{link}" if text.strip() else link
 
 
+def _create_in_tracker(integration: IntegrationRecord, config: dict[str, str], ticket_url: str) -> dict[str, Any]:
+    if integration.kind == IntegrationKind.GITHUB:
+        config["body"] = _with_ticket_link(config["body"], ticket_url, markdown=True)
+        return _github(integration).create_issue(config)
+    if integration.kind == IntegrationKind.GITLAB:
+        config["body"] = _with_ticket_link(config["body"], ticket_url, markdown=True)
+        return GitLabIntegration(integration).create_issue(config)
+    if integration.kind == IntegrationKind.LINEAR:
+        # Linear shows the ticket as an attachment on the issue instead.
+        return LinearIntegration(integration).create_issue(ticket_url, config)
+    config["description"] = _with_ticket_link(config["description"], ticket_url, markdown=False)
+    return JiraIntegration(integration).create_issue(config)
+
+
 def create_external_issue(
     *,
     ticket: Ticket,
-    integration_id: int,
-    config: dict[str, Any],
+    integration: IntegrationRecord,
+    config: Mapping[str, str],
     user: User | None,
 ) -> TicketExternalReference:
     """Create a new issue in the tracker and link it to the ticket."""
-    integration = _get_integration(ticket.team_id, integration_id)
     provider_config = _validated_create_config(integration.kind, config)
     title = provider_config["title"]
-    ticket_url = ticket_app_url(ticket)
-
     try:
-        if integration.kind == IntegrationKind.GITHUB:
-            provider_config["body"] = _with_ticket_link(provider_config["body"], ticket_url, markdown=True)
-            created = GitHubIntegration(integration, source="conversations", priority=Priority.CRITICAL).create_issue(
-                provider_config
-            )
-        elif integration.kind == IntegrationKind.GITLAB:
-            provider_config["body"] = _with_ticket_link(provider_config["body"], ticket_url, markdown=True)
-            created = GitLabIntegration(integration).create_issue(provider_config)
-        elif integration.kind == IntegrationKind.LINEAR:
-            # Linear shows the ticket as an attachment on the issue instead.
-            created = LinearIntegration(integration).create_issue(ticket_url, provider_config)
-        else:
-            provider_config["description"] = _with_ticket_link(
-                provider_config["description"], ticket_url, markdown=False
-            )
-            created = JiraIntegration(integration).create_issue(provider_config)
+        created = _create_in_tracker(integration, provider_config, ticket_app_url(ticket))
+    except EgressBudgetExhausted:
+        raise ExternalIssueError(_RATE_LIMITED)
     except Exception as e:
         capture_exception(e, {"ticket_id": str(ticket.id), "integration_kind": integration.kind})
         raise ExternalIssueError(
             "The tracker did not create the issue. Check that the integration is still connected and has access."
         )
 
-    identifiers = clean_external_issue_identifiers(integration.kind, created)
+    try:
+        identifiers = clean_external_issue_identifiers(integration.kind, created)
+    except InvalidExternalIssueIdentifiers as e:
+        capture_exception(e, {"ticket_id": str(ticket.id), "integration_kind": integration.kind})
+        raise ExternalIssueError("The tracker created the issue, but it could not be linked. Link it from the tracker.")
     reference, _ = _save_reference(
         ticket=ticket, integration=integration, identifiers=identifiers, title=title, user=user
     )
@@ -201,20 +230,12 @@ def unlink_external_issue(*, ticket: Ticket, reference_id: str) -> TicketExterna
 
 
 def search_external_issues(
-    *, team_id: int, integration_id: int, search: str, repository: str | None
+    *, integration: IntegrationRecord, search: str, repository: str | None
 ) -> list[dict[str, Any]]:
     """Issues in the tracker that match the search, for the link-existing picker."""
-    integration = _get_integration(team_id, integration_id)
     try:
         if integration.kind == IntegrationKind.GITHUB:
-            if not repository:
-                raise ExternalIssueError("Choose a repository to search its GitHub issues.")
-            # A bare name only: an owner-qualified path could search another account's repository.
-            if "/" in repository:
-                raise ExternalIssueError("Pass the repository name without an owner.")
-            return GitHubIntegration(integration, source="conversations", priority=Priority.CRITICAL).search_issues(
-                repository, search
-            )
+            return _github(integration).search_issues(_clean_github_repository(repository), search)
         if integration.kind == IntegrationKind.GITLAB:
             return GitLabIntegration(integration).search_issues(search)
         if integration.kind == IntegrationKind.LINEAR:
@@ -222,6 +243,8 @@ def search_external_issues(
         return JiraIntegration(integration).search_issues(search)
     except ExternalIssueError:
         raise
+    except EgressBudgetExhausted:
+        raise ExternalIssueError(_RATE_LIMITED)
     except Exception as e:
         logger.warning("conversations_external_issue_search_failed", kind=integration.kind, error=str(e))
         raise ExternalIssueError(
