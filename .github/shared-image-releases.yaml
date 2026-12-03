@@ -3167,7 +3167,7 @@ images:
             alerts-platform-registrar:
                 repository: posthog-temporal-workers/alerts-platform-registrar
                 filter: alertsPlatformRegistrar
-                bootstrapPolicyDigest: d3f4f9a0e888072f9ad58b0e08371614f53a3db5fc6d8944bde4f2f92303e4ea
+                bootstrapPolicyDigest: b8c2db71bef015d9ad6e78198830976a2d81b61db7fe5585228326e079223450
             web-analytics:
                 repository: posthog-temporal-workers/web-analytics
                 filter: webAnalyticsWorker
