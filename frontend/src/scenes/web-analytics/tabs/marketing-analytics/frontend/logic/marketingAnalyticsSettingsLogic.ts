@@ -138,10 +138,10 @@ export interface marketingAnalyticsSettingsLogicActions {
         errorObject?: any
     }
     loadBrandNameSuggestionsSuccess: (
-        brandNameSuggestions: BrandNameSuggestionApi[] | null,
+        brandNameSuggestions: BrandNameSuggestionApi[],
         payload?: any
     ) => {
-        brandNameSuggestions: BrandNameSuggestionApi[] | null
+        brandNameSuggestions: BrandNameSuggestionApi[]
         payload?: any
     }
     loadIntegrationCampaigns: (integration: string) => {
