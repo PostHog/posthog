@@ -43,9 +43,13 @@ outside this repo, under postmono/oracle/ and postmono/recorded/ ($CORPUS below)
 (snapshots.py) is read from the `snapshots/` folder beside its --cases folder, or from this tool's snapshots/ when
 there is none there. The full gate:
 
-    uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
+    uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
+    uv run --no-project tools/postmono-replay/replay.py --model model.json \
         --cases tools/postmono-replay/cases \
         --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
+
+postmono.toml holds PostHog's decisions only, so the gate plans with the model built from it (`--model`). `--config`
+takes a full policy file, such as B1's hand-written one, to compare against.
 """
 
 import sys
@@ -208,14 +212,14 @@ class Case:
             return self.old_after_full_pass.get(stage)
         return None
 
-    def materialize(self, workdir: Path, config_path: Path, unit_glob: str) -> None:
-        """Writes the case as a small repo under `repo/`, the config and one directory per unit, with the evidence
+    def materialize(self, workdir: Path, policy: "Policy", unit_glob: str) -> None:
+        """Writes the case as a small repo under `repo/`, the policy and one directory per unit, with the evidence
         under `evidence/` and the diff beside them. The planner refuses evidence from inside its root."""
         repo = workdir / REPO_DIR
         evidence = workdir / EVIDENCE_DIR
         repo.mkdir()
         evidence.mkdir()
-        shutil.copy(config_path, repo / "postmono.toml")
+        shutil.copy(policy.path, workdir / policy.file_name())
         unit_parent = unit_glob.rsplit("/", 1)[0] if "/" in unit_glob else ""
         for unit in self.data["units"]:
             (repo / unit_parent / unit).mkdir(parents=True, exist_ok=True)
@@ -245,13 +249,14 @@ class Candidate:
     def __init__(self, command: list[str]) -> None:
         self.command = command
 
-    def plan(self, workdir: Path, facts: dict[str, Any]) -> CandidateAnswer:
+    def plan(self, workdir: Path, facts: dict[str, Any], policy: "Policy") -> CandidateAnswer:
         name = f"{facts['stage']}-{str(facts.get('full_pass', False)).lower()}"
         facts_file = workdir / f"facts-{name}.json"
         facts_file.write_text(json.dumps(facts))
         out = workdir / f"plan-{name}.json"
         out.unlink(missing_ok=True)
-        args = ["pick", "--root", str(workdir / REPO_DIR), "--evidence-dir", str(workdir / EVIDENCE_DIR)]
+        args = ["pick", "--root", str(workdir / REPO_DIR), policy.flag(), str(workdir / policy.file_name())]
+        args += ["--evidence-dir", str(workdir / EVIDENCE_DIR)]
         args += ["--diff-file", str(workdir / "diff.txt"), "--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         stderr = result.stderr.strip()
@@ -287,24 +292,40 @@ class FullFallback:
         return {"targets": targets, "fallback": True}
 
 
-class Policy:
-    """What the replay reads from the policy file: the stages to plan and the unit glob to lay the case out with."""
+def load_policy(path: Path) -> dict[str, Any]:
+    """A full policy file (TOML) or a model built from one (JSON), which hold the same tables."""
+    return json.loads(path.read_text()) if path.suffix == ".json" else tomllib.loads(path.read_text())
 
-    def __init__(self, config_path: Path) -> None:
-        config = tomllib.loads(config_path.read_text())
+
+class Policy:
+    """What the replay reads from the policy: the stages to plan and the unit glob to lay the case out with.
+
+    A full policy file is TOML; a model built from one is JSON with the same tables. The candidate reads each through
+    its own flag, `--config` or `--model`.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.is_model = path.suffix == ".json"
+        config = load_policy(path)
         self.stages = [stage["name"] for stage in config.get("stages", [])]
         unit_glob = config.get("units", {}).get("glob", "")
         self.unit_glob = unit_glob if isinstance(unit_glob, str) else unit_glob[0]
         # materialize() makes the unit directories under this glob's parent in a scratch directory.
         if not is_repo_path(self.unit_glob):
-            raise ValueError(f"{config_path}: [units] glob {self.unit_glob!r} is no relative path inside the repo")
+            raise ValueError(f"{path}: [units] glob {self.unit_glob!r} is no relative path inside the repo")
+
+    def flag(self) -> str:
+        return "--model" if self.is_model else "--config"
+
+    def file_name(self) -> str:
+        return "model.json" if self.is_model else "postmono.toml"
 
 
 class Replay:
     def __init__(
         self, config_path: Path, candidate: Candidate, floor: SafetyFloor | None = None, fallback: bool = False
     ) -> None:
-        self.config_path = config_path
         self.candidate = candidate
         self.policy = Policy(config_path)
         self.floor = floor or SafetyFloor()
@@ -317,7 +338,7 @@ class Replay:
         plans: dict[tuple[str, bool], dict[str, Any] | None] = {}
         with tempfile.TemporaryDirectory(prefix="postmono-replay-") as directory:
             workdir = Path(directory)
-            case.materialize(workdir, self.config_path, self.unit_glob)
+            case.materialize(workdir, self.policy, self.unit_glob)
             for stage in self.stages:
                 for full_pass in (False, True):
                     run, plans[stage, full_pass] = self._run(case, workdir, stage, full_pass)
@@ -340,7 +361,7 @@ class Replay:
         self, case: Case, workdir: Path, stage: str, full_pass: bool
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         facts = {**case.facts, "stage": stage, "full_pass": full_pass}
-        answer = self.candidate.plan(workdir, facts)
+        answer = self.candidate.plan(workdir, facts, self.policy)
         run: dict[str, Any] = {"stage": stage, "full_pass": full_pass, "compared": False, "fallback": False}
         if answer.plan is not None:
             return self._compare(case, stage, full_pass, run, answer.plan), answer.plan
@@ -472,7 +493,9 @@ def load_cases(directories: list[Path]) -> list[Case]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, required=True, help="the policy file the candidate plans with")
+    policy = parser.add_mutually_exclusive_group(required=True)
+    policy.add_argument("--config", type=Path, help="a full policy file (TOML) the candidate plans with")
+    policy.add_argument("--model", type=Path, help="a model built by tools/postmono-posthog (JSON) to plan with")
     parser.add_argument(
         "--cases",
         type=Path,
@@ -490,7 +513,7 @@ def main() -> None:
     args = parser.parse_args()
     cases = load_cases(args.cases)
     candidate = Candidate(args.candidate or DEFAULT_CANDIDATE)
-    report = Replay(args.config, candidate, fallback=args.fallback).run(cases)
+    report = Replay(args.model or args.config, candidate, fallback=args.fallback).run(cases)
     if args.out:
         args.out.write_text(json.dumps(report, indent=2) + "\n")
     sys.stdout.write("\n".join(ReportPrinter(report).lines()) + "\n")

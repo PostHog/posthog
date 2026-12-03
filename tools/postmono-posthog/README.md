@@ -1,0 +1,39 @@
+# postmono-posthog
+
+PostHog's adapter for PostMono. `tools/postmono/` is the generic planner and names no repo; everything that reads PostHog's own files lives here.
+
+```sh
+uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
+uv run --no-project tools/postmono/run.py pick --model model.json ...
+```
+
+Standard library only, so it runs before any environment sync.
+
+## The model
+
+`postmono.toml` holds only what the repo cannot tell: decisions with their reasons.
+`model` reads it, fills every list the repo states, and writes the full policy as JSON, in the tables `pick --model` reads through the core's own checks.
+A reader that cannot read its source fails the whole build: exit 2 and no file, so CI runs its full fallback.
+No reader returns a partial list.
+
+| Reader                | Source                                                               | Fills                                                                                                                                                                                                     |
+| --------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PathsFilterReader`   | `.depot/workflows/ci-backend.yml`, job `changes`, step `id: filter`  | `[admit] paths` (the `backend` group), `[admit] runtime` (the three `*_read_at_runtime` groups), `[evidence] schema` triggers, `[suites.django] empty_ok_beside` (the `!**/*.<ext>` excludes), `[shared]` |
+| `PytestConfigReader`  | root `pytest.ini`, and every tracked config that sets `python_files` | `[units] tests`; each `-p` plugin module joins `[admit]` and `[shared]`                                                                                                                                   |
+| `DjangoMatrixCheck`   | the same workflow, job `build_django_matrix`                         | nothing: refuses variants that do not match the rows the job builds                                                                                                                                       |
+| `HoglintConfigReader` | `hoglint.toml` and its local `extends`                               | `[run_all]`, with `.github/scripts/hoglint_run.py`                                                                                                                                                        |
+| `UnitTreeReader`      | the unit parent of `[units] glob`                                    | `[run_all]`: every non-Markdown file in the parent and the target of every symlink there                                                                                                                  |
+
+The readers accept a restricted grammar and refuse the rest, since the adapter has no YAML parser.
+The paths-filter reader parses only its named groups; a status prefix, an extglob, an anchor or alias, or unbalanced braces in them is refused.
+paths-filter lets any exclude veto any include, while PostMono's globs let the last match decide, so each group's excludes go after its includes.
+
+`tools/postmono-replay/model_diff.py` lists every file whose class differs between a hand-written policy and the model, which is how a change to a reader is reviewed.
+
+## Evidence envelope
+
+`StampedEvidenceWriter` (`evidence_file.py`) is how a Python producer writes its evidence file: it stamps `base` and `head` with full commit ids and writes through a temporary file, so a producer that fails leaves no file.
+
+## Tests
+
+`cd tools/postmono-posthog && uv run --group test pytest`

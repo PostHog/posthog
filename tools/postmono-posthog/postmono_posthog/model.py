@@ -1,0 +1,177 @@
+"""Builds PostMono's model: the decisions in postmono.toml plus every list the repo itself tells.
+
+The model has the tables of a full policy file, so `postmono pick --model` reads it through the core's own checks. A
+reader that cannot read its source raises DiscoveryError, and no model is written: a partial list would narrow.
+"""
+
+import copy
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from postmono_posthog.django_matrix import DjangoMatrixCheck
+from postmono_posthog.hoglint_config import HoglintConfigReader
+from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
+from postmono_posthog.pytest_config import PytestConfigReader
+from postmono_posthog.unit_tree import UnitTreeReader
+from postmono_posthog.workflow import DiscoveryError, WorkflowText
+
+POLICY = "postmono.toml"
+WORKFLOW = ".depot/workflows/ci-backend.yml"
+FILTER_JOB = "changes"
+FILTER_STEP = "filter"
+MATRIX_JOB = "build_django_matrix"
+BACKEND_FILTER = "backend"
+# Files the backend tests read at runtime, which the backend filter's Markdown excludes would veto.
+RUNTIME_FILTERS = ("product_prompts_read_at_runtime", "product_skills_read_at_runtime", "core_markdown_read_at_runtime")
+SCHEMA_FILTER = "schema"
+SCHEMA_EVIDENCE = "schema"
+DJANGO_SUITE = "django"
+# PostMono's own policy and code: a change to them never judges itself.
+SELF_PATHS = ("postmono.toml", "tools/postmono/**", "tools/postmono-posthog/**")
+# Tables the builder consumes and drops, so the core's unknown-key check never sees them.
+ADAPTER_TABLES = {"model": ("builder",), "producers": ("paths",)}
+# Lists of path globs the builder places itself, adding any `!`, so the core sees them only after they moved.
+ADAPTER_LISTS = (("producers", "paths"), ("units", "extra_tests"), ("shared", "exclude"))
+
+
+class GroupComposer:
+    """Joins paths-filter groups into one GlobSet that matches what any of them matches.
+
+    GlobSet lets the last match decide, so an exclude of a later group would cancel an earlier group's include. Groups
+    with excludes go first, and an exclude that could still cancel an earlier group's include is refused.
+    """
+
+    def __init__(self, overlaps: Any) -> None:
+        self.overlaps = overlaps
+
+    def compose(self, groups: list[FilterGroup]) -> list[str]:
+        ordered = sorted(groups, key=lambda group: not group.excludes)
+        patterns: list[str] = []
+        earlier: list[str] = []
+        for group in ordered:
+            for exclude in group.excludes:
+                for include in earlier:
+                    if self.overlaps(exclude, include):
+                        raise DiscoveryError(
+                            f"filter {group.name!r} excludes {exclude!r}, which would cancel {include!r} of another"
+                        )
+            patterns.extend(group.as_globset())
+            earlier.extend(group.includes)
+        return patterns
+
+
+def glob_overlap(left: str, right: str) -> bool:
+    """Whether one path can match both globs. A conservative copy of the core's check: it may say yes when no path
+    fits both, which only makes the composer refuse more."""
+    if left == right:
+        return True
+    left_parts, right_parts = left.split("/"), right.split("/")
+    if "**" in left_parts or "**" in right_parts:
+        return True
+    if len(left_parts) != len(right_parts):
+        return False
+    return all(a == b or "*" in a or "*" in b or "?" in a or "?" in b for a, b in zip(left_parts, right_parts))
+
+
+def is_repo_path(path: str) -> bool:
+    """A copy of the core's check: relative, with no empty, `.` or `..` segment, so the path stays inside the repo."""
+    return "\0" not in path and all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+class ModelBuilder:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def decisions(self) -> dict[str, Any]:
+        try:
+            return tomllib.loads((self.root / POLICY).read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            raise DiscoveryError(f"cannot read {POLICY}: {error}") from error
+
+    def build(self) -> dict[str, Any]:
+        decisions = self.decisions()
+        if "model" not in decisions:
+            raise DiscoveryError(f"{POLICY} has no [model] table, so it is a full policy and needs no model")
+        self._check_adapter_tables(decisions)
+        model = copy.deepcopy(decisions)
+        del model["model"]
+        workflow = WorkflowText(self.root / WORKFLOW)
+        filters = PathsFilterReader(workflow, FILTER_JOB, FILTER_STEP).groups(
+            [BACKEND_FILTER, *RUNTIME_FILTERS, SCHEMA_FILTER]
+        )
+        backend = filters[BACKEND_FILTER]
+        pytest = PytestConfigReader(self.root).read()
+        hoglint = HoglintConfigReader(self.root).files()
+        units = model.setdefault("units", {})
+        tree = UnitTreeReader(self.root).read(units.get("glob", ""))
+        django = model.get("suites", {}).get(DJANGO_SUITE)
+        if django is None:
+            raise DiscoveryError(f"{POLICY} has no [suites.{DJANGO_SUITE}]")
+        DjangoMatrixCheck(workflow, MATRIX_JOB).check(django.get("variants", []))
+
+        producers = self._pop_strings(model, "producers", "paths")
+        del model["producers"]
+        inert = [pattern.removeprefix("**/") for pattern in backend.excludes if pattern.startswith("**/*.")]
+
+        schema = model.get("evidence", {}).get(SCHEMA_EVIDENCE)
+        if schema is None:
+            raise DiscoveryError(f"{POLICY} names no [evidence] {SCHEMA_EVIDENCE}")
+        schema["triggers"] = list(filters[SCHEMA_FILTER].as_globset())
+
+        admit = model.setdefault("admit", {})
+        extra_admitted = [*SELF_PATHS, *producers, *pytest.plugin_files]
+        admit["paths"] = [*backend.includes, *extra_admitted, *(f"!{pattern}" for pattern in backend.excludes)]
+        admit["runtime"] = GroupComposer(glob_overlap).compose([filters[name] for name in RUNTIME_FILTERS])
+
+        extra_tests = self._pop_strings(model, "units", "extra_tests")
+        units["tests"] = [*pytest.test_globs(), *extra_tests]
+        django["empty_ok_beside"] = [f"**/{pattern}" for pattern in inert]
+
+        loose = [f"{tree.parent}/*", *(f"!{tree.parent}/{pattern}" for pattern in inert)]
+        run_all = model.setdefault("run_all", {})
+        derived_run_all = [*SELF_PATHS, *hoglint, *producers, *tree.link_targets]
+        run_all["paths"] = [*derived_run_all, *run_all.get("paths", []), *loose]
+
+        shared = model.setdefault("shared", {})
+        shared_excludes = self._pop_strings(model, "shared", "exclude")
+        triggers = [
+            pattern
+            for source in model.get("evidence", {}).values()
+            for pattern in source.get("triggers", [])
+            if not pattern.startswith("!")
+        ]
+        # A row without a path is left for the core's check to refuse.
+        inputs = [row["path"] for row in model.get("inputs", []) if isinstance(row.get("path"), str)]
+        # Files directly in the unit parent run everything, and unit files belong to their unit, so a backend glob under
+        # the parent never marks a shared file.
+        outside_units = [pattern for pattern in backend.includes if not pattern.startswith(f"{tree.parent}/")]
+        not_shared = [*triggers, *derived_run_all, *inputs, *shared_excludes]
+        shared["paths"] = [*outside_units, *pytest.plugin_files, *(f"!{pattern}" for pattern in not_shared)]
+        return model
+
+    def _check_adapter_tables(self, decisions: dict[str, Any]) -> None:
+        """Refuses what the builder consumes before it reads any source, as the core refuses its own tables."""
+        for table, known in ADAPTER_TABLES.items():
+            values = decisions.get(table)
+            if not isinstance(values, dict):
+                raise DiscoveryError(f"{POLICY} [{table}] must be a table")
+            unknown = sorted(set(values) - set(known))
+            if unknown:
+                raise DiscoveryError(f"{POLICY} [{table}] has unknown keys {', '.join(unknown)}")
+        builder = decisions["model"].get("builder")
+        if not isinstance(builder, str) or not builder:
+            raise DiscoveryError(f"{POLICY} [model] builder must be a non-empty string")
+        for table, key in ADAPTER_LISTS:
+            table_values = decisions.get(table, {})
+            values = table_values.get(key) if isinstance(table_values, dict) else None
+            if not isinstance(values, list) or not all(isinstance(value, str) and value for value in values):
+                raise DiscoveryError(f"{POLICY} [{table}] {key} must be a list of non-empty strings")
+            for value in values:
+                if value.startswith("!") or not is_repo_path(value):
+                    raise DiscoveryError(
+                        f"{POLICY} [{table}] {key} names {value!r}, which is no relative path inside the repo"
+                    )
+
+    def _pop_strings(self, model: dict[str, Any], table: str, key: str) -> list[str]:
+        return model[table].pop(key)
