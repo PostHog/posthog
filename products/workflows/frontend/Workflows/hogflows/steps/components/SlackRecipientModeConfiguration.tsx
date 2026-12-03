@@ -64,7 +64,8 @@ export function SlackRecipientModeConfiguration({
                     {
                         value: 'team_member',
                         label: 'Team member',
-                        'data-attr': switchable ? 'workflow-slack-recipient-mode-team-member' : undefined,
+                        'data-attr':
+                            switchable && mode === 'channel' ? 'workflow-slack-recipient-mode-team-member' : undefined,
                     },
                 ]}
                 data-attr="workflow-slack-recipient-mode"

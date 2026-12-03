@@ -331,12 +331,12 @@ const slackStepMocks = ({
     }
 }
 
-function renderSlackStep(): ReturnType<typeof render> {
+function renderSlackStep(flagEnabled = true): ReturnType<typeof render> {
     const { ToastContainer } = jest.requireActual('react-toastify')
     initKeaTests()
     featureFlagLogic.mount()
     featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION], {
-        [FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION]: true,
+        [FEATURE_FLAGS.WORKFLOW_SLACK_DM_TEAM_MEMBER_ACTION]: flagEnabled,
     })
     const props = { id: SLACK_WORKFLOW_ID }
     logic = workflowLogic(props)
@@ -472,7 +472,7 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         useMocks(slackStepMocks({ slackSteps: [savedTeamMemberStep(SLACK_NODE_ID)] }))
         renderSlackStep()
         await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
-        await waitForSwitchEnabled()
+        await waitForSwitchEnabled(null)
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Channel'))
@@ -494,11 +494,29 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         expect(saved.config.inputs).not.toHaveProperty('recipient')
     }, 20000)
 
+    it('lets a team member step switch back to a channel with the flag off', async () => {
+        useMocks(slackStepMocks({ slackSteps: [savedTeamMemberStep(SLACK_NODE_ID)] }))
+        renderSlackStep(false)
+        await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
+        await waitForSwitchEnabled(null)
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Channel'))
+
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+        expect(screen.queryByText('Send to')).not.toBeInTheDocument()
+        await jest.advanceTimersByTimeAsync(3500)
+        await waitFor(() => expect(savedWorkflows).toHaveLength(1))
+        expect(savedSlackSteps()).toMatchObject([
+            { config: { template_id: 'template-slack', inputs: { slack_workspace: { value: 7 } } } },
+        ])
+    }, 20000)
+
     it('switches a team member step with no message to a channel that sends the default message', async () => {
         useMocks(slackStepMocks({ slackSteps: [savedTeamMemberStep(SLACK_NODE_ID, '')] }))
         renderSlackStep()
         await screen.findByText(/Email address or PostHog user ID of the person to message/, {}, { timeout: 5000 })
-        await waitForSwitchEnabled()
+        await waitForSwitchEnabled(null)
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Channel'))
