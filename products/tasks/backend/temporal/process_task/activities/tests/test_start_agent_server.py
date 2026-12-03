@@ -1,5 +1,6 @@
 import json
 import threading
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -944,6 +945,14 @@ def test_launch_run_policy_carries_the_product_the_agent_splits_by_stage(mocker)
         task.origin_product, "research", internal=task.internal, profile_billing_product=sent
     )
     assert (sent, split_by_the_agent) == ("signals", pinned)
+
+
+def test_launch_run_policy_carries_the_profile_tool_only_restriction(mocker) -> None:
+    profile = get_task_profile("signals.research")
+    profile = replace(profile, agent_policy=replace(profile.agent_policy, tool_only=True))
+    task = mocker.Mock(internal=not profile.listed, stored_profile=profile, origin_product=profile.origin_product)
+
+    assert json.loads(_launch_run_policy(task, "run-id", {}))["tool_only"] is True
 
 
 @pytest.mark.parametrize(
