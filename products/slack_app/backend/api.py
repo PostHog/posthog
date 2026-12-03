@@ -64,7 +64,6 @@ from products.slack_app.backend.feature_flags import (
     ASSISTANT_REQUIRED_SCOPES,
     is_slack_app_assistant_enabled,
     is_slack_app_oauth_enabled,
-    is_slack_app_onboarding_enabled,
 )
 from products.slack_app.backend.helpers import local_dev_slack_email
 from products.slack_app.backend.logic import interview_recruitment, reply_suggestions
@@ -188,7 +187,6 @@ from products.slack_app.backend.services.slack_user_info import (
 from products.slack_app.backend.services.slack_user_oauth import (
     build_invite_url,
     find_linked_posthog_user,
-    linked_posthog_distinct_id,
     linked_posthog_user_ids,
     post_link_invite_message,
 )
@@ -3856,6 +3854,10 @@ def _route_team_join(
     account-linking flow when their email doesn't match — so eligibility
     sorts itself out on first use. The DM stays dark for installs that lack
     the assistant scopes.
+
+    The welcome never starts the onboarding thread: a new member did not ask
+    for the app yet, so the setup card waits until they open the DM or Home
+    tab, or tag the app.
     """
     joiner = event.get("user") if isinstance(event.get("user"), dict) else None
     slack_user_id = joiner.get("id") if joiner else None
@@ -3873,13 +3875,6 @@ def _route_team_join(
 
     integration = next((c for c in workspace_result.candidates if is_slack_app_assistant_enabled(c)), None)
     if integration is None:
-        return ROUTE_HANDLED_LOCALLY
-
-    if is_slack_app_onboarding_enabled(
-        integration, linked_posthog_distinct_id(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-    ):
-        # The onboarding thread opens with the same welcome, and its stored state replaces the dedupe below.
-        request_onboarding(integration, slack_user_id, may_start=True, spread_burst=True)
         return ROUTE_HANDLED_LOCALLY
 
     if not _claim_once(_team_join_onboarding_cache_key(slack_team_id, slack_user_id)):
