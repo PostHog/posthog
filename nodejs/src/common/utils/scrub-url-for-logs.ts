@@ -42,8 +42,15 @@ const KEY_PREFIXES = new RegExp(
         .join('|')})([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*)`,
     'g'
 )
+// A URL may percent-encode any letter of a parameter name, in either case, so each letter also matches its escapes.
+const percentEscape = (char: string): string => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`
+const encodableName = (name: string): string =>
+    Array.from(
+        name,
+        (char) => `(?:${escapeRegExp(char)}|${percentEscape(char.toLowerCase())}|${percentEscape(char.toUpperCase())})`
+    ).join('')
 const AMBIGUOUS_ASSIGNMENT = new RegExp(
-    `([?&#;]|%3F|%26|%23)(${CREDENTIALS.param.map(([param]) => escapeRegExp(param)).join('|')})(=|%3D)[^\\s&#"'<>\\\\,;]+`,
+    `([?&#;]|%3F|%26|%23)(${CREDENTIALS.param.map(([param]) => encodableName(param)).join('|')})(=|%3D)[^\\s&#"'<>\\\\,;]+`,
     'gi'
 )
 
