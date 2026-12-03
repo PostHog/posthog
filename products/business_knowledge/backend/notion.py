@@ -13,8 +13,8 @@ from typing import Any
 import requests
 
 from posthog.dataclasses import frozen
+from posthog.egress.notion.transport import notion_request, notion_retry_after_seconds
 
-NOTION_API_URL = "https://api.notion.com"
 NOTION_API_VERSION = "2026-03-11"
 NOTION_PAGE_SIZE = 100
 
@@ -218,14 +218,8 @@ class NotionClient:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """`deadline` is a `clock` time. The client raises `NotionDeadlineError` and does not work past it."""
+        self._token = token
         self._session = requests.Session()
-        self._session.headers.update(
-            {
-                "Authorization": f"Bearer {token}",
-                "Notion-Version": NOTION_API_VERSION,
-                "Content-Type": "application/json",
-            }
-        )
         self._deadline = deadline
         self._max_page_bytes = max_page_bytes
         self._sleep = sleep
@@ -335,12 +329,16 @@ class NotionClient:
         for attempt in range(1, max_attempts + 1):
             self._pace()
             try:
-                response = self._session.request(
+                response = notion_request(
                     method,
-                    f"{NOTION_API_URL}{path}",
-                    json=json_body,
+                    path,
+                    token=self._token,
+                    notion_version=NOTION_API_VERSION,
+                    source="business_knowledge",
                     params=params,
+                    json_body=json_body,
                     timeout=timeout,
+                    session=self._session,
                     stream=True,
                 )
             except requests.exceptions.InvalidHeader:
@@ -385,8 +383,7 @@ class NotionClient:
 
     @staticmethod
     def _retry_wait(response: requests.Response, attempt: int) -> float:
-        try:
-            retry_after = float(response.headers.get("Retry-After") or "")
-        except ValueError:
+        retry_after = notion_retry_after_seconds(response)
+        if retry_after is None:
             return min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS)
-        return max(0.0, min(retry_after, NOTION_MAX_RETRY_AFTER_SECONDS))
+        return min(float(retry_after), NOTION_MAX_RETRY_AFTER_SECONDS)

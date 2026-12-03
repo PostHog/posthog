@@ -27,10 +27,12 @@ Add a gate keyed on `scope_fingerprint(token)` if production shows 429s from Pos
 ## Lanes and callers
 
 No lanes, because nothing is gated.
-No caller on master uses this domain.
-The planned first caller is the business knowledge Notion sync proposed in [#146304](https://github.com/PostHog/posthog/pull/146304), which reads pages in the background.
-The endpoints it needs are `GET /v1/users/me`, `POST /v1/search` and `GET /v1/blocks/{id}/children`.
-The semgrep rule pair for `api.notion.com` lands with the PR that moves that caller onto this domain, because a rule that lands first would fail #146304 in the merge queue.
+The caller is the business knowledge Notion source (`products/business_knowledge/backend/notion.py`, `source="business_knowledge"`).
+It checks a token while the customer connects it and reads pages in a background sync, through `GET /v1/users/me`, `POST /v1/search` and `GET /v1/blocks/{id}/children`.
+It paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
+
+`.semgrep/rules/devex/notion-api-calls-go-through-egress.yaml` fails a raw call to `api.notion.com` outside this package.
+The data warehouse Notion source is excluded, because warehouse sources keep their own clients.
 
 ## Rate-limit headers
 
