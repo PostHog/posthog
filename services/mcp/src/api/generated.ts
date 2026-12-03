@@ -35287,6 +35287,11 @@ export namespace Schemas {
       memory_gb?: number;
     }
 
+    export interface CreateFeatureFlagReplicationLink {
+      /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+      target_project_id: number;
+    }
+
     /**
      * Typed configuration for a FileDownload batch-export destination.
      */
@@ -58999,6 +59004,24 @@ export namespace Schemas {
        * * `distinct_id` - User ID (default)
        * * `device_id` - Device ID */
       bucketing_identifier?: BucketingIdentifierEnum | null;
+    }
+
+    export interface ReplicationLinkProject {
+      /** ID of the project. */
+      id: number;
+      /** Name of the project. */
+      name: string;
+    }
+
+    export interface FeatureFlagReplicationLink {
+      /** ID of the link. */
+      readonly id: number;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
+      /** When the projects were linked. */
+      readonly created_at: string;
     }
 
     /**
