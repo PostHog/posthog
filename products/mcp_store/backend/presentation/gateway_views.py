@@ -42,7 +42,11 @@ from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.models import User
 from posthog.models.organization import OrganizationMembership
-from posthog.permissions import DenyMCPBuiltInAgentOAuth
+from posthog.permissions import DenyMCPBuiltInAgentOAuth, request_subject
+
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 from ..agents import (
     BUILT_IN_AGENTS,
@@ -173,11 +177,12 @@ class GatewayAdminMixin:
     """
 
     def _is_project_admin(self) -> bool:
-        if self.user_access_control.is_organization_admin:  # type: ignore[attr-defined]
-            return True
-        return bool(
-            self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True)  # type: ignore[attr-defined]
-        )
+        view = cast(TeamAndOrgViewSetMixin, self)
+        team = view.team
+        subject = request_subject(view.request)
+        return authorization.check(
+            resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=subject
+        ) or authorization.check(resource=Resource.project(team.pk), action=Action.MANAGE_ACCESS, subject=subject)
 
     def _require_project_admin(self) -> None:
         if not self._is_project_admin():
@@ -1763,12 +1768,19 @@ class MCPGatewayMemberViewSet(GatewayAdminMixin, TeamAndOrgViewSetMixin, viewset
         ):
             revoked.setdefault(user_id, []).append(str(server_id))
 
+        resource = Resource.organization(self.team.organization_id)
+        admin_checks = authorization.check(
+            [
+                CheckRequest(resource=resource, action=Action.EDIT, subject=Subject(user_id=user_id))
+                for user_id in user_ids
+            ]
+        )
         rows: list[dict[str, Any]] = []
-        for membership in memberships:
+        for membership, is_org_admin in zip(memberships, admin_checks, strict=True):
             rows.append(
                 {
                     "user": UserBasicSerializer(membership.user).data,
-                    "is_org_admin": membership.effective_level >= OrganizationMembership.Level.ADMIN,
+                    "is_org_admin": is_org_admin,
                     "connected_server_ids": connected.get(membership.user_id, []),
                     "revoked_server_ids": revoked.get(membership.user_id, []),
                 }

@@ -3,6 +3,9 @@ from django.db.models import Q, QuerySet
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.dashboards.backend.facade import api as dashboards_api
 from products.product_analytics.backend.facade.models import Insight
 from products.pulse.backend.config import BriefSettings
@@ -65,6 +68,8 @@ class AnchoredDashboardsSource:
             dashboard_ids, team_id=team.id, include_removed_tiles=True
         )
         on_dashboards = Q(id__in=frozenset[int]().union(*insight_ids_by_dashboard.values()))
-        return user_access_control.filter_queryset_by_access_level(
-            Insight.objects.filter(on_dashboards, team=team, deleted=False).distinct()
+        return filter_queryset(
+            Insight.objects.filter(on_dashboards, team=team, deleted=False).distinct(),
+            resource=Resource(type=ResourceType.INSIGHT, project_id=team.id),
+            subject=Subject(user_id=user_access_control.user.pk),
         )
