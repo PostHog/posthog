@@ -353,7 +353,6 @@ pub async fn run(args: GateArgs) -> Result<()> {
                         rows_per_pass: args.publish_rows_per_pass,
                         topics: None,
                     }),
-                    monitor: None,
                     relay: None,
                 })
                 .await?,
