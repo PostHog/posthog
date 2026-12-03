@@ -232,9 +232,11 @@ SUBSTITUTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use shorter v
 _VALUE_PICKING_AGGREGATIONS = frozenset(
     {"any", "anyIf", "anyLast", "anyLastIf", "argMax", "argMaxIf", "argMin", "argMinIf"}
 )
+_PICKED_ROW_MARKER = "1"
+_PICKED_ROW_ARGUMENT = "__hogql_picked_row"
 
 
-@dataclasses.dataclass(frozen=False)
+@dataclasses.dataclass
 class _CarriedDocument:
     """A native events document that a value-picking aggregation carries as a tuple of its stored columns.
 
@@ -783,8 +785,7 @@ class ClickHousePrinter(BasePrinter):
         carried = self._carried_document
         if carried is not None and carried.field_type is type and carried.columns is None:
             carried.columns = self._events_json_document_columns(type, carried.field, field_sql)
-            # The leading `true` tells a picked row from the default tuple that an empty group returns.
-            return f"tuple(true, {', '.join(carried.columns)})"
+            return f"tuple({', '.join(carried.columns)})"
         serialized = self._serialize_events_json_field(type, field_sql)
         return self._maybe_apply_json_drop_keys(type, field_sql if serialized is None else serialized)
 
@@ -851,18 +852,34 @@ class ClickHousePrinter(BasePrinter):
         previous = self._carried_document
         self._carried_document = document
         try:
-            aggregate_sql = super().visit_call(node)
+            columns_sql = super().visit_call(node)
         finally:
             self._carried_document = previous
         if document.columns is None:
             raise ImpossibleASTError(f"The argument of {node.name} was not printed as the document's columns")
-        # ClickHouse computes identical aggregate expressions once, so each tupleElement reads the same state.
+        # The same aggregation over a constant string returns that string when it picks a row. With no picked row it
+        # returns '' or NULL, as the aggregation over the document text does, and that value is the result.
+        value = node.args[0]
+        node.args[0] = ast.Constant(value=_PICKED_ROW_MARKER)
+        try:
+            marker_sql = super().visit_call(node)
+        finally:
+            node.args[0] = value
+        picked_marker = f"tupleElement({_PICKED_ROW_ARGUMENT}, 1)"
         picked_columns = [
-            f"tupleElement({aggregate_sql}, {position})" for position in range(2, len(document.columns) + 2)
+            f"tupleElement(tupleElement({_PICKED_ROW_ARGUMENT}, 2), {position})"
+            for position in range(1, len(document.columns) + 1)
         ]
-        rebuilt = self._events_json_document_sql(document.field, picked_columns)
-        picked = f"if(tupleElement({aggregate_sql}, 1), {rebuilt}, '')"
-        return self._maybe_apply_json_drop_keys(document.field_type, picked)
+        # Masking wraps the rebuilt document only, because the pool UDF fails on the '' of a group with no picked row.
+        # ClickHouse can evaluate both branches of `if`, and the default columns of such a group rebuild to '{}'.
+        rebuilt = self._maybe_apply_json_drop_keys(
+            document.field_type, self._events_json_document_sql(document.field, picked_columns)
+        )
+        # The lambda reads each picked column many times, so the two aggregations print once each.
+        return (
+            f"arrayElement(arrayMap({_PICKED_ROW_ARGUMENT} -> if(equals({picked_marker}, '{_PICKED_ROW_MARKER}'), "
+            f"{rebuilt}, {picked_marker}), [tuple({marker_sql}, {columns_sql})]), 1)"
+        )
 
     def _document_feature_flags_sql(self, type: ast.FieldType, field_sql: str) -> str | None:
         """The `$feature_flags` map without restricted flags, or None when a restricted `$feature_flags` hides them all."""

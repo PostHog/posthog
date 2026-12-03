@@ -1523,12 +1523,13 @@ class TestPrinter(BaseTest):
                 "argMaxIf(properties, timestamp, event = 'first_step')",
                 {"step": "first", "$feature/beta": True, "$active_feature_flags": ["beta"]},
             ),
-            ("anyIf(properties, event = 'missing')", None),
+            ("anyIf(properties, event = 'missing')", ""),
+            ("argMax(properties, nullIf(timestamp, timestamp))", None),
         ]
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
     def test_new_events_schema_value_picking_aggregations_rebuild_the_picked_document_once(
-        self, expression: str, expected: dict[str, object] | None
+        self, expression: str, expected: dict[str, object] | str | None
     ) -> None:
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         printed = self._expr(expression, context)
@@ -1548,7 +1549,14 @@ class TestPrinter(BaseTest):
                 "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
             },
         )
-        self.assertEqual(json.loads(document) if expected is not None else document, expected or "")
+        self.assertEqual(json.loads(document) if document else document, expected)
+
+    def test_new_events_schema_value_picking_aggregation_masks_only_the_rebuilt_document(self) -> None:
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=True)
+        context.restricted_properties = {RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)}
+        printed = self._expr("anyIf(properties, event = 'missing')", context)
+        self.assertEqual(printed.count("JSONDropKeysPool("), 1)
+        self.assertIn("JSONDropKeysPool(toString(concat('{', ", printed)
 
     @parameterized.expand(
         [
