@@ -30,28 +30,17 @@ posthog/temporal/ai_observability/trace_clustering/
 
 ## Overview
 
-### Daily generation trends pilot
+### Daily cluster trends pilot
 
-The `llma-generation-trend-pilot` schedule starts at 07:00 UTC. It uses the generation clustering workflow with a separate workflow ID. Enable the server flag `ai-observability-generation-trends` for the `generation-trend-scheduler` identity. Its JSON payload selects the deployment, project and generation job, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Local development uses the `DEV` key. The project must have clustering enabled and AI processing consent.
+The `llma-generation-trend-pilot` schedule runs at 07:00 UTC. The `ai-observability-generation-trends` flag for the `generation-trend-scheduler` identity selects the deployment, team and job IDs, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Trace and generation jobs both require clustering and AI processing consent. Local development uses the `DEV` key.
 
-1. On first enable, the coordinator processes the last 14 closed UTC days in order. A generation belongs to its event day. Each day includes up to 1,500 distinct generations with an embedding prepared for the job and its current filters by 06:00 UTC the following day. A deterministic hash orders the sample. Days with fewer than ten samples are recorded as too small to cluster.
-2. The worker runs the existing UMAP and HDBSCAN implementations. BERTrend compares the mean original-space embedding of each daily group with the stored founding vectors. A cosine similarity of at least 0.90 continues the closest trend. Several daily groups can continue one trend. Noise stays unassigned.
-3. Postgres stores the stable IDs, titles, vector pointers, daily counts and up to three example generation IDs per group per day. ClickHouse stores the founding vectors in the existing large-embedding table. A matching vector is copied forward, unchanged, after 28 days. Pointers older than 60 days are retired from matching, ahead of the table's three-month TTL. Historical counts retain their original IDs.
-4. A daily `$ai_generation_trend_day` event records the sampled membership in ClickHouse and contributes one generated AI event to project usage. Postgres retains the membership until Kafka acknowledges delivery. Retries reuse the event ID and timestamp. The generation clusters page displays the last 30 finalized daily snapshots. Each percentage uses all sampled generations that day, including noise.
+The first run processes 14 closed UTC days. A generation belongs to its event day. A trace belongs to the day of its recorded start. Each job samples up to 1,500 distinct items with a scoped embedding available by 06:00 UTC the next day. Days with fewer than ten items have no comparison.
 
-Disabling the flag or job stops new pilot days. Changing the job filters uses a separate history. Deleting the job cascades its Postgres trend records. ClickHouse vectors expire under the embedding table's retention policy.
+The worker clusters with UMAP and HDBSCAN. BERTrend compares daily group means in the original embedding space to founding vectors with a cosine similarity threshold of 0.90. Several groups may continue one identity. A two-dimensional PCA projection of that day's embeddings supplies the map.
 
-This workflow implements trace clustering for AI observability:
+Postgres holds group IDs, titles, vector pointers, daily counts and representative IDs. ClickHouse holds the founding vectors and the finalized daily event with member IDs and map coordinates. The worker clears the pending payload in Postgres after ClickHouse delivery. It refreshes matched vectors after 28 days and retires pointers older than 60 days from matching.
 
-1. **Fetch trace IDs and embeddings** - Query trace IDs and embeddings via HogQL from the document embeddings table
-2. **Dimensionality reduction** - Use UMAP to reduce embeddings to 100 dimensions for clustering
-3. **HDBSCAN clustering** - Density-based clustering that automatically determines cluster count and identifies outliers
-4. **Compute distances** - Calculate distance from each trace to cluster centroids
-5. **2D projection** - Generate UMAP 2D coordinates for visualization
-6. **Generate labels** - Use a LangGraph agent with Claude to create distinctive titles and descriptions
-7. **Emit events** - Store results as `$ai_trace_clusters` events in ClickHouse
-
-The workflow is designed to run on a schedule (daily) and is **versioned** - each run creates a fresh clustering that can be tracked over time.
+The existing cluster labeler generates a title and description for each day's final group from its members' summaries. The clusters page compares each group's share of the full daily sample, including unassigned items, to the previous clustered day for the same job. Opening a date in the group's history shows that run and its own previous comparison. The map and member drill-down use that day's assignments. Dates without daily history show the saved run when one exists.
 
 ## Architecture
 

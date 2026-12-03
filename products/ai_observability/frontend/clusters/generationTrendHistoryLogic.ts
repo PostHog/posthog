@@ -1,4 +1,4 @@
-import { MakeLogicType, afterMount, kea, key, path, props } from 'kea'
+import { MakeLogicType, afterMount, kea, key, path, props, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import { llmAnalyticsClusteringJobsTrendHistoryList } from '../generated/api'
@@ -9,7 +9,7 @@ interface HistoryProps {
 }
 
 export type generationTrendHistoryLogicType = MakeLogicType<
-    { history: GenerationTrendDayApi[]; historyLoading: boolean },
+    { history: GenerationTrendDayApi[]; historyLoading: boolean; historyFailed: boolean },
     {
         loadHistory: () => any
         loadHistorySuccess: (
@@ -31,5 +31,8 @@ export const generationTrendHistoryLogic = kea<generationTrendHistoryLogicType>(
             { loadHistory: () => llmAnalyticsClusteringJobsTrendHistoryList(props.teamId) },
         ],
     })),
+    reducers({
+        historyFailed: [false, { loadHistory: () => false, loadHistoryFailure: () => true }],
+    }),
     afterMount(({ actions }) => actions.loadHistory()),
 ])

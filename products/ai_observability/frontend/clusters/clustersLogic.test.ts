@@ -58,7 +58,7 @@ describe('cluster level navigation', () => {
             logic.actions.setClusteringLevel('generation')
 
             expect(drawer.values.openRef).toBeNull()
-            expect(router.values.searchParams).toEqual({ order: '-size' })
+            expect(router.values.searchParams).toEqual({ order: '-size', clusterLevel: 'generation' })
             await expectLogic(logic).toFinishAllListeners()
         } finally {
             drawer.unmount()

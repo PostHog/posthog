@@ -59,6 +59,7 @@ export interface ClusterItemInfo {
 
 // Cluster data structure from the $ai_clusters property
 export interface Cluster {
+    trend_id?: string | null
     cluster_id: number
     size: number
     title: string
@@ -101,6 +102,7 @@ export interface ClusteringRun {
 // Run option for the dropdown selector
 export interface ClusteringRunOption {
     runId: string
+    timestamp?: string
     windowEnd: string
     label: string // Formatted date for display
     jobId?: string | null

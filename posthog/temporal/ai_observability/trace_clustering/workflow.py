@@ -172,8 +172,9 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
                 RUN_GENERATION_TREND_DAY,
                 inputs,
                 result_type=ClusteringResult,
-                start_to_close_timeout=COMPUTE_ACTIVITY_TIMEOUT,
-                schedule_to_close_timeout=COMPUTE_SCHEDULE_TO_CLOSE_TIMEOUT,
+                start_to_close_timeout=COMPUTE_ACTIVITY_TIMEOUT + LLM_ACTIVITY_TIMEOUT,
+                schedule_to_close_timeout=COMPUTE_SCHEDULE_TO_CLOSE_TIMEOUT + LLM_SCHEDULE_TO_CLOSE_TIMEOUT,
+                heartbeat_timeout=LLM_HEARTBEAT_TIMEOUT,
                 retry_policy=COMPUTE_ACTIVITY_RETRY_POLICY,
             )
         analysis_level = inputs.analysis_level

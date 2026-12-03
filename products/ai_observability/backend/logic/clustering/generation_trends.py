@@ -13,10 +13,9 @@ class DailyGroup:
     center: np.ndarray
     members: list[str]
     examples: list[str]
-    title: str
 
 
-def describe_groups(ids: list[str], titles: list[str], normalized: np.ndarray, labels: np.ndarray) -> list[DailyGroup]:
+def describe_groups(ids: list[str], normalized: np.ndarray, labels: np.ndarray) -> list[DailyGroup]:
     groups = []
     for label in sorted(set(labels) - {-1}):
         indices = np.flatnonzero(labels == label)
@@ -27,7 +26,6 @@ def describe_groups(ids: list[str], titles: list[str], normalized: np.ndarray, l
                 center=center,
                 members=[ids[i] for i in indices],
                 examples=[ids[i] for i in nearest],
-                title=titles[nearest[0]],
             )
         )
     return groups

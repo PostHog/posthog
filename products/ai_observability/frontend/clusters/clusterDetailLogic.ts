@@ -335,7 +335,7 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                                 timestamp,
                                 properties.$ai_clustering_level as clustering_level
                             FROM events
-                            WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters')
+                            WHERE event IN ('$ai_trace_clusters', '$ai_generation_clusters', '$ai_evaluation_clusters', '$ai_trace_trend_day', '$ai_generation_trend_day')
                                 AND timestamp >= ${dayStart}
                                 AND timestamp <= ${dayEnd}
                                 AND properties.$ai_clustering_run_id = ${props.runId}

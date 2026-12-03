@@ -61343,6 +61343,8 @@ export namespace Schemas {
     export interface GenerationTrendGroup {
       id: string;
       title: string;
+      description?: string;
+      readonly first_seen: string;
       count: number;
       examples: string[];
     }
@@ -61350,6 +61352,8 @@ export namespace Schemas {
     export interface GenerationTrendDay {
       job_id: string;
       job_name: string;
+      readonly run_id: string;
+      readonly analysis_level: ClusteringAnalysisLevelEnum;
       day: string;
       sampled: number;
       clustered: boolean;

@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from django.conf import settings
@@ -30,3 +31,7 @@ def enabled_jobs() -> set[tuple[int, UUID]]:
 
 def history_scope(job_scope: str) -> str:
     return f"bertrend-0.4.28-v1:{job_scope}"
+
+
+def snapshot_run_id(team_id: int, level: str, job_id: str, scope: str, day: date) -> str:
+    return f"{team_id}_{level}_{day:%Y%m%d}_000000_{job_id}_{scope.split(':')[-1]}_daily"

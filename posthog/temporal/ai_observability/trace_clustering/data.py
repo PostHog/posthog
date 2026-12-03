@@ -1,9 +1,4 @@
-"""Data access layer for trace clustering.
-
-This module consolidates all HogQL queries used by the clustering workflow,
-providing a single source of truth for data fetching operations.
-All queries are team-scoped through HogQL's automatic team filtering.
-"""
+"""Data access for trace and generation clustering."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -179,49 +174,79 @@ def fetch_item_embeddings_for_clustering(
     return item_ids, embeddings_map, batch_run_ids_map
 
 
-def fetch_daily_generation_sample(
-    team: Team, job_id: str, job_scope: str, start: datetime, end: datetime, cutoff: datetime, limit: int
-) -> list[tuple[str, str, list[float]]]:
-    query = parse_select("""
-        SELECT splitByString('::', document_id)[1] AS generation_id,
-               argMax(tuple(content, embedding), tuple(inserted_at, timestamp)) AS prepared
-        FROM raw_document_embeddings
-        WHERE product = {product} AND document_type = {document_type} AND model_name = {model}
-          AND timestamp >= {start} AND timestamp < {cutoff} AND inserted_at < {cutoff}
-          AND JSONExtractString(metadata, 'job_id') = {job}
-          AND JSONExtractString(metadata, 'job_scope') = {scope}
-          AND length(embedding) = 3072
-          AND globalIn(splitByString('::', document_id)[1], (
-              SELECT DISTINCT toString(uuid) FROM events
-              WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
-          ))
-        GROUP BY generation_id ORDER BY cityHash64(generation_id), generation_id LIMIT {limit}
-    """)
-    values = {
-        "product": constants.LLMA_TRACE_PRODUCT,
-        "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE,
-        "model": "text-embedding-3-large-3072",
-        "start": start,
-        "end": end,
-        "cutoff": cutoff,
-        "job": job_id,
-        "scope": job_scope,
-        "limit": limit,
-    }
+def fetch_daily_trend_sample(
+    team: Team,
+    job_id: str,
+    job_scope: str,
+    start: datetime,
+    end: datetime,
+    cutoff: datetime,
+    limit: int,
+    analysis_level: AnalysisLevel,
+):
+    from posthog.clickhouse.client import sync_execute
+
+    from products.ai_observability.backend.facade.generation_trends import TrendItem
+
+    if analysis_level == "generation":
+        source = """
+            SELECT toString(uuid) AS item_id, argMin(JSONExtractString(properties, '$ai_trace_id'), timestamp) AS parent_id,
+                min(timestamp) AS started
+            FROM events WHERE team_id = %(team)s AND event = '$ai_generation'
+                AND timestamp >= %(start)s AND timestamp < %(end)s GROUP BY item_id
+        """
+    else:
+        source = """
+            SELECT JSONExtractString(properties, '$ai_trace_id') AS item_id, item_id AS parent_id,
+                min(parseDateTime64BestEffortOrNull(JSONExtractString(properties, 'trace_timestamp'), 6, 'UTC')) AS started
+            FROM events WHERE team_id = %(team)s AND event = '$ai_trace_summary'
+                AND timestamp >= %(start)s AND timestamp < %(cutoff)s
+                AND JSONExtractString(properties, '$ai_clustering_job_id') = %(job)s
+            GROUP BY item_id HAVING started >= %(start)s AND started < %(end)s
+        """
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
-        result = execute_hogql_query(
-            query_type="DailyGenerationTrendSample",
-            query=query,
-            team=team,
-            placeholders={key: ast.Constant(value=value) for key, value in values.items()},
+        rows = sync_execute(
+            f"""
+            SELECT v.item_id, v.prepared, items.parent_id, items.started
+            FROM (
+                SELECT splitByString('::', document_id)[1] AS item_id,
+                    argMax(tuple(JSONExtractString(metadata, 'batch_run_id'), embedding),
+                        tuple(inserted_at, timestamp)) AS prepared
+                FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
+                WHERE team_id = %(team)s AND product = %(product)s AND document_type = %(document_type)s
+                    AND timestamp >= %(start)s AND timestamp < %(cutoff)s
+                    AND inserted_at < %(cutoff)s AND JSONExtractString(metadata, 'job_id') = %(job)s
+                    AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND length(embedding) = 3072
+                GROUP BY item_id
+            ) AS v GLOBAL INNER JOIN ({source}) AS items USING item_id
+            ORDER BY cityHash64(v.item_id), v.item_id LIMIT %(limit)s
+            """,
+            {
+                "team": team.id,
+                "job": job_id,
+                "scope": job_scope,
+                "product": constants.LLMA_TRACE_PRODUCT,
+                "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE
+                if analysis_level == "generation"
+                else constants.LLMA_TRACE_DOCUMENT_TYPE,
+                "start": start,
+                "end": end,
+                "cutoff": cutoff,
+                "limit": limit,
+            },
+            team_id=team.id,
             workload=Workload.OFFLINE,
-            settings=HogQLGlobalSettings(max_execution_time=CLUSTERING_QUERY_MAX_EXECUTION_TIME),
+            settings={"max_execution_time": CLUSTERING_QUERY_MAX_EXECUTION_TIME},
         )
-    if result.error:
-        raise RuntimeError(result.error)
     return [
-        (gid, content.partition("\n")[0].removeprefix("Title:").strip()[:300], vector)
-        for gid, (content, vector) in result.results or []
+        TrendItem(
+            id=item,
+            embedding=vector,
+            trace_id=parent or "",
+            timestamp=_as_iso_timestamp(started),
+            batch_run_id=batch_run_id,
+        )
+        for item, (batch_run_id, vector), parent, started in rows
     ]
 
 

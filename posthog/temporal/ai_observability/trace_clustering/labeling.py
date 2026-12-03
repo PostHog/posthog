@@ -5,6 +5,7 @@ iteratively explore cluster structure and generate high-quality labels.
 """
 
 from datetime import datetime
+from typing import Any
 
 import numpy as np
 
@@ -20,6 +21,50 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
 )
 
 from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
+
+
+def label_daily_clusters(
+    team: Team,
+    clusters: list[dict[str, Any]],
+    batch_run_ids: dict[str, str],
+    start: datetime,
+    cutoff: datetime,
+    level: AnalysisLevel,
+    run_id: str,
+    job_id: str,
+) -> dict[int, dict[str, str]]:
+    items, labels, metadata, centroids = [], [], [], []
+    for cluster in sorted(clusters, key=lambda c: c["cluster_id"]):
+        cluster_id = cluster["cluster_id"]
+        if cluster_id != NOISE_CLUSTER_ID:
+            centroids.append([cluster["centroid_x"], cluster["centroid_y"]])
+        for member in cluster["traces"].values():
+            items.append(ClusterItem(trace_id=member["trace_id"], generation_id=member.get("generation_id")))
+            labels.append(cluster_id)
+            metadata.append(
+                TraceLabelingMetadata(
+                    x=member["x"],
+                    y=member["y"],
+                    rank=member["rank"],
+                    distance_to_centroid=member["distance_to_centroid"],
+                )
+            )
+    if not items:
+        return {}
+    result = generate_cluster_labels(
+        team=team,
+        items=items,
+        labels=labels,
+        item_metadata=metadata,
+        centroid_coords_2d=centroids,
+        window_start=start,
+        window_end=cutoff,
+        batch_run_ids=batch_run_ids,
+        analysis_level=level,
+        clustering_run_id=run_id,
+        clustering_job_id=job_id,
+    )
+    return {key: {"title": label.title, "description": label.description} for key, label in result.items()}
 
 
 def generate_cluster_labels(

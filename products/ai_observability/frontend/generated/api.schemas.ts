@@ -5610,6 +5610,8 @@ export interface PatchedClusteringJobApi {
 export interface GenerationTrendGroupApi {
     id: string
     title: string
+    description?: string
+    readonly first_seen: string
     count: number
     examples: string[]
 }
@@ -5617,6 +5619,8 @@ export interface GenerationTrendGroupApi {
 export interface GenerationTrendDayApi {
     job_id: string
     job_name: string
+    readonly run_id: string
+    readonly analysis_level: ClusteringAnalysisLevelEnumApi
     day: string
     sampled: number
     clustered: boolean

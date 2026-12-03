@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, patch
@@ -45,13 +45,14 @@ class TestClusteringJobViewSet(APIBaseTest):
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    @parameterized.expand([("trace",), ("generation",)])
     @patch("products.ai_observability.backend.api.clustering_job.enabled_jobs")
-    def test_trend_history_includes_only_finalized_days_in_the_current_job_scope(self, targets):
-        job = self._create_job(analysis_level="generation")
+    def test_trend_history_includes_only_finalized_days_in_the_current_job_scope(self, level, targets):
+        job = self._create_job(analysis_level=level)
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
         ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
-        scope = history_scope(scope_key("generation", []))
+        scope = history_scope(scope_key(level, []))
         for day, version, pending in [(1, scope, None), (2, scope, {}), (3, "old", None)]:
             GenerationTrendDay.objects.create(
                 job=job, scope=version, day=date(2026, 1, day), sampled=5, unassigned=5, pending_membership=pending
@@ -60,6 +61,11 @@ class TestClusteringJobViewSet(APIBaseTest):
         response = self.client.get(self._url("trend_history/"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual([(day["day"], day["clustered"]) for day in response.json()], [("2026-01-01", False)])
+        self.assertEqual(response.json()[0]["analysis_level"], level)
+        self.assertEqual(
+            response.json()[0]["run_id"],
+            f"{self.team.id}_{level}_20260101_000000_{job.id}_{scope_key(level, [])}_daily",
+        )
         targets.return_value = {(self.team.id + 1, job.id)}
         self.assertEqual(self.client.get(self._url("trend_history/")).json(), [])
 
@@ -67,6 +73,33 @@ class TestClusteringJobViewSet(APIBaseTest):
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["results"], [])
+
+    @patch("products.ai_observability.backend.api.clustering_job.enabled_jobs")
+    def test_group_first_seen_predates_the_visible_history(self, targets):
+        job = self._create_job(analysis_level="generation")
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
+        targets.return_value = {(self.team.id, job.id)}
+        start = date(2026, 1, 1)
+        group = {"id": str(uuid.uuid4()), "title": "Test group", "examples": [], "count": 2}
+        GenerationTrendDay.objects.bulk_create(
+            [
+                GenerationTrendDay(
+                    job=job,
+                    scope=history_scope(scope_key("generation", [])),
+                    day=start + timedelta(days=i),
+                    sampled=10,
+                    unassigned=8 if i in (0, 31) else 10,
+                    groups=[group] if i in (0, 31) else [],
+                )
+                for i in range(32)
+            ]
+        )
+        response = self.client.get(self._url("trend_history/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.json()), 30)
+        self.assertEqual(response.json()[0]["groups"][0]["first_seen"], start.isoformat())
 
     def test_list_returns_supported_jobs_ordered_by_created_at(self):
         self._create_job(name="First")

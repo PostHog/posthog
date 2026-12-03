@@ -26,6 +26,7 @@ describe('ClustersView', () => {
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
+                '/api/projects/:teamId/llm_analytics/clustering_jobs/trend_history/': [],
             },
             post: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/set_enabled/': async ({ request }) => {
@@ -86,6 +87,7 @@ describe('cluster setup and jobs', () => {
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
+                '/api/projects/:teamId/llm_analytics/clustering_jobs/trend_history/': [],
                 '/api/projects/:teamId/llm_analytics/clustering_jobs/': {
                     results: [
                         {
@@ -134,7 +136,8 @@ describe('cluster setup and jobs', () => {
                 : [],
         }))
         render(<ClustersView />)
-        expect(await screen.findByText(new RegExp(`${expectedName} · Jan 7, 2026`))).toBeVisible()
+        expect(await screen.findByText(String(expectedName))).toBeVisible()
+        expect(await screen.findByText('Jan 7, 2026 12:00 UTC')).toBeVisible()
     })
 
     it.each(['cluster list', 'waiting screen'])(
@@ -154,7 +157,7 @@ describe('cluster setup and jobs', () => {
                 )
             )
             fireEvent.click(await screen.findByText(page === 'waiting screen' ? 'Manage jobs' : 'Jobs (1)'))
-            expect(await screen.findByText('All traces')).toBeVisible()
+            expect(await within(screen.getByRole('dialog')).findByText('All traces')).toBeVisible()
             fireEvent.click(screen.getByText('Add job'))
             expect(await screen.findByText('Create')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))
