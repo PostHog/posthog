@@ -43,13 +43,7 @@ from posthog.models import Team, User
 from ..facade.contracts import MetricListFilters
 from ..models import Metric
 from .analytics import AnalyticsProps, capture_metric_search_event
-from .metric_embeddings import (
-    METRIC_EMBEDDING_MODEL,
-    can_embed,
-    embed_search_query,
-    embedding_is_current,
-    semantic_search_enabled,
-)
+from .metric_embeddings import METRIC_EMBEDDING_MODEL, can_embed, embed_search_query, embedding_is_current
 from .metrics import metrics_visible_to_user
 from .stop_words import ENGLISH_STOP_WORDS, NEGATION_WORDS
 
@@ -111,7 +105,6 @@ class SemanticSkipReason(StrEnum):
     """Why a search ran without the semantic lane."""
 
     AI_DATA_PROCESSING_NOT_APPROVED = "ai_data_processing_not_approved"
-    FLAG_OFF = "flag_off"
     ONLY_STOP_WORDS = "only_stop_words"
     NO_EMBEDDED_METRICS = "no_embedded_metrics"
     LARGE_CATALOG = "large_catalog"
@@ -503,14 +496,6 @@ def search_metrics(
     )
 
 
-def _team_semantic_skip_reason(team: Team) -> SemanticSkipReason | None:
-    if not can_embed(team):
-        return SemanticSkipReason.AI_DATA_PROCESSING_NOT_APPROVED
-    if not semantic_search_enabled(team):
-        return SemanticSkipReason.FLAG_OFF
-    return None
-
-
 def search_catalog(
     *,
     team: Team,
@@ -522,13 +507,13 @@ def search_catalog(
     offset: int = 0,
     analytics_props: AnalyticsProps | None = None,
 ) -> MetricSearchResult:
-    """Search the metrics the list would show the user, with the semantic lane when the team has it on.
+    """Search the metrics the list would show the user, by meaning too when AI data processing is approved.
 
     The search is recorded without its text.
     """
     candidates = metrics_visible_to_user(team, user, user_access_control, filters)
     phrasings = split_search(search)
-    team_skip_reason = _team_semantic_skip_reason(team)
+    team_skip_reason = None if can_embed(team) else SemanticSkipReason.AI_DATA_PROCESSING_NOT_APPROVED
     result = search_metrics(
         candidates,
         phrasings,

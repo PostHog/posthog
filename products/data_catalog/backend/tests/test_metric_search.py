@@ -32,7 +32,6 @@ from products.data_catalog.evals.metric_search_cases import LEXICAL_CASE_TYPES, 
 from products.data_catalog.evals.metric_search_runner import LEXICAL, run_case, score_case, seed_metric_search_catalog
 
 _GENERATE_EMBEDDING = "products.data_catalog.backend.logic.metric_embeddings.generate_embedding"
-_FLAG = "products.data_catalog.backend.logic.metric_embeddings.posthoganalytics.feature_enabled"
 _MAX_CANDIDATES = "products.data_catalog.backend.logic.metric_search.SEMANTIC_MAX_CANDIDATES"
 _CAPTURE = "posthog.event_usage.posthoganalytics.capture"
 
@@ -365,13 +364,12 @@ class TestMetricEmbeddingRefresh(BaseTest):
         assert self._stored("mrr").embedding is None
 
 
-@patch(_FLAG, return_value=False)
 class TestMetricListSearch(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/data_catalog/metrics/"
 
-    def test_search_ranks_metrics_and_says_why_each_one_matched(self, _flag: MagicMock) -> None:
+    def test_search_ranks_metrics_and_says_why_each_one_matched(self) -> None:
         for name, description in [
             ("mrr", "Monthly recurring revenue from paid subscriptions."),
             ("arr", "Annual recurring revenue."),
@@ -392,8 +390,7 @@ class TestMetricListSearch(APIBaseTest):
         assert results[0]["is_drifted"] is False
         assert {row["match_reason"] for row in plain.json()["results"]} == {None}
 
-    def test_flag_on_adds_meaning_hits_and_falls_back_to_words_when_embedding_fails(self, flag: MagicMock) -> None:
-        flag.return_value = True
+    def test_search_adds_meaning_hits_and_falls_back_to_words_when_embedding_fails(self) -> None:
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
         with team_scope(self.team.id):
@@ -416,15 +413,11 @@ class TestMetricListSearch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("ai_data_processing_not_approved", False, True, "ai_data_processing_not_approved"),
-            ("flag_off", True, False, "flag_off"),
-            ("no_embedded_metrics", True, True, "no_embedded_metrics"),
+            ("ai_data_processing_not_approved", False),
+            ("no_embedded_metrics", True),
         ]
     )
-    def test_search_event_says_why_the_semantic_lane_did_not_run(
-        self, flag: MagicMock, _name: str, ai_approved: bool, flag_on: bool, reason: str
-    ) -> None:
-        flag.return_value = flag_on
+    def test_search_event_says_why_the_semantic_lane_did_not_run(self, reason: str, ai_approved: bool) -> None:
         self.organization.is_ai_data_processing_approved = ai_approved
         self.organization.save()
         with team_scope(self.team.id):
@@ -460,9 +453,7 @@ class TestMetricListSearch(APIBaseTest):
             ("one_right_word_is_not_a_typo", "active users", "weekly_active_organizations", "some words in the name"),
         ]
     )
-    def test_match_reason_says_where_the_words_matched(
-        self, _flag: MagicMock, _name: str, search: str, metric: str, reason: str
-    ) -> None:
+    def test_match_reason_says_where_the_words_matched(self, _name: str, search: str, metric: str, reason: str) -> None:
         with team_scope(self.team.id):
             for name, description in [
                 ("mrr", "Monthly recurring revenue from paid subscriptions."),
@@ -481,9 +472,7 @@ class TestMetricListSearch(APIBaseTest):
             ("hogql_only", {"definition_kind": "HogQLQuery"}, ["revenue_approved"]),
         ]
     )
-    def test_search_keeps_the_list_filters(
-        self, _flag: MagicMock, _name: str, filters: dict[str, str], expected: list[str]
-    ) -> None:
+    def test_search_keeps_the_list_filters(self, _name: str, filters: dict[str, str], expected: list[str]) -> None:
         with team_scope(self.team.id):
             Metric.objects.for_team(self.team.id).create(
                 team=self.team,
@@ -500,7 +489,7 @@ class TestMetricListSearch(APIBaseTest):
 
         assert [row["name"] for row in response.json()["results"]] == expected
 
-    def test_search_returns_a_short_page_unless_a_limit_is_sent(self, _flag: MagicMock) -> None:
+    def test_search_returns_a_short_page_unless_a_limit_is_sent(self) -> None:
         with team_scope(self.team.id):
             for index in range(22):
                 Metric.objects.for_team(self.team.id).create(
