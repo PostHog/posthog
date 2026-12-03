@@ -18,6 +18,7 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder
+from hogli_commands.tasks import funnel
 from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
@@ -266,6 +267,8 @@ def tasks_setup(
             remaining.setdefault(check.topic, check.step)
     restart = _restart_command(plan, root) if writes else None
     _render(plan, Outcome(remaining, checks, writes, dry_run=False, restart=restart), as_json=as_json)
+    if plan.funnel_dns and not unattended and _terminal() and not os.environ.get("CODER_WORKSPACE_NAME"):
+        _offer_funnel()
     if non_interactive and remaining:
         raise SystemExit(1)
 
@@ -290,6 +293,21 @@ def _stack_detached(root: Path) -> bool:
     finally:
         os.close(lock)
     return False
+
+
+def _offer_funnel() -> None:
+    try:
+        if funnel.is_up():
+            return
+    except click.ClickException:
+        return
+    echo()
+    if click.confirm("Start the funnel now?", default=True):
+        _start_funnel()
+
+
+def _start_funnel() -> None:
+    click.get_current_context().invoke(funnel.up, devbox_target=None, dry_run=False, non_interactive=False)
 
 
 def _terminal() -> bool:
