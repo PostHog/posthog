@@ -15,10 +15,27 @@ import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../gen
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
 import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
 
-const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOptionApi, 'key'>> = {
+const FAKE_IMPORT_STEPS: Record<
+    'suppressions' | 'opt_outs' | 'topic_opt_outs' | 'contacts',
+    Omit<ImportStepOptionApi, 'key'>
+> = {
     suppressions: {
         label: 'Suppressed addresses',
         description: 'Adds the addresses the provider bounced or got a spam report for to the suppression list.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    opt_outs: {
+        label: 'Unsubscribed contacts',
+        description: 'Opts out each contact who unsubscribed.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    topic_opt_outs: {
+        label: 'Topic preferences',
+        description: 'Opts contacts out of each topic they left.',
         opt_in: false,
         needs: [],
         counts_as_events: false,
@@ -27,7 +44,7 @@ const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOpti
         label: 'Contacts',
         description: 'Imports each contact list as a static cohort.',
         opt_in: false,
-        needs: ['suppressions'],
+        needs: ['suppressions', 'opt_outs', 'topic_opt_outs'],
         counts_as_events: true,
     },
 }
@@ -35,7 +52,7 @@ const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOpti
 export const fakeImportProvider = (
     key: ImportProviderOptionApi['key'],
     label: string,
-    steps: (keyof typeof FAKE_IMPORT_STEPS)[] = ['suppressions', 'contacts']
+    steps: (keyof typeof FAKE_IMPORT_STEPS)[] = ['suppressions', 'opt_outs', 'topic_opt_outs', 'contacts']
 ): ImportProviderOptionApi => ({
     key,
     label,

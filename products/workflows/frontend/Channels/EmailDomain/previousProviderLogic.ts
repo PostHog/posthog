@@ -198,13 +198,12 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
             },
             [providerImportLogic.actionTypes.loadImportProvidersSuccess]: recordPicksMadeWhileLoading,
             [providerImportLogic.actionTypes.loadImportProvidersFailure]: () => {
-                // One retry covers a request that fails while the card is open, without a retry control.
+                // The waiting picks saw no offer, so they are recorded before the retry, which only brings the offer back.
+                recordPicksMadeWhileLoading()
                 if (props.offersImport && !cache.retriedImportList) {
                     cache.retriedImportList = true
                     providerImportLogic.actions.loadImportProviders()
-                    return
                 }
-                recordPicksMadeWhileLoading()
             },
         }
     }),

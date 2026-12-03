@@ -130,7 +130,7 @@ describe('previous provider pick on the ready step', () => {
     it('records each pick, and offers what the picked provider can import', async () => {
         const { fakeImportProvider } = app.backendModule
         backend.importProviders = [
-            fakeImportProvider('resend', 'Resend', ['suppressions', 'contacts']),
+            fakeImportProvider('resend', 'Resend'),
             fakeImportProvider('postmark', 'Postmark', ['suppressions']),
         ]
         await openReadyStep()
@@ -226,10 +226,11 @@ describe('previous provider pick on the ready step', () => {
 
         await pick('Resend')
         releaseProviders()
-        await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
         await app.rtl.waitFor(() =>
-            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
         )
+        await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
+        expect(picksSent()).toHaveLength(1)
     })
 
     it('offers Customer.io only to organization admins, as the import window does', async () => {
