@@ -19,9 +19,11 @@ Bucketing is the exception: the facts cannot decide it, so ask before you create
 ## Flag or experiment?
 
 An experiment answers which version works better. A feature flag on its own controls who gets a change.
-Create an experiment when the person is unsure which version works better, or wants to see a change move a metric.
-When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, offer a feature flag instead and say why in one line.
+Create an experiment when the user is unsure which version works better, or wants to see a change move a metric.
+When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, offer a feature flag instead, before you create anything, and say why in one line.
 Create the experiment anyway if they still want one.
+If they take the flag, leave this skill and create it with `create-feature-flag`. Don't ask about an experiment again.
+If they are away or asked for a draft without questions, create the experiment and list the flag as an open point in the report, with why.
 
 ## Step 0: Read the project
 
