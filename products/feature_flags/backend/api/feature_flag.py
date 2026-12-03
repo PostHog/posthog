@@ -106,7 +106,7 @@ from products.access_control.backend.facade.api import (
     redact_restricted_properties,
     split_restricted_property_names,
 )
-from products.access_control.backend.facade.contracts import RestrictedPropertyNames
+from products.access_control.backend.facade.contracts import RestrictedPropertyNames, UserNotOrganizationMemberError
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -134,6 +134,7 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
+    PropertyKeyField,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import DependencyConfigFormatError, validate_dependency_formats
@@ -152,6 +153,7 @@ from products.feature_flags.backend.exposure_change import (
 )
 from products.feature_flags.backend.facade import (
     config_writes,
+    edits as flag_edits,
     filters as flag_filters,
 )
 from products.feature_flags.backend.facade.config import (
@@ -162,7 +164,11 @@ from products.feature_flags.backend.facade.config import (
     detect_config_format,
     require_v1_config,
 )
-from products.feature_flags.backend.facade.config_validation import ConfigValidationError, ValidationLimits
+from products.feature_flags.backend.facade.config_validation import (
+    ConfigValidationError,
+    ValidationLimits,
+    canonical_value,
+)
 from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
 from products.feature_flags.backend.facade.references import InvalidIds, references
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
@@ -677,8 +683,12 @@ def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
             where=[
                 """
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(filters->'groups') AS grp
-                        CROSS JOIN jsonb_array_elements(grp->'properties') AS prop
+                        SELECT 1 FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
+                        ) AS grp
+                        CROSS JOIN jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
+                        ) AS prop
                         WHERE prop->>'type' = 'flag'
                         AND prop->>'key' = %s
                     )
@@ -688,6 +698,18 @@ def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
         )
         .order_by("key")
     )
+
+
+def _transitive_dependent_flags(flag: FeatureFlag) -> list[FeatureFlag]:
+    """The active flags that depend on ``flag`` directly or through other active flags."""
+    found: dict[int, FeatureFlag] = {}
+    pending = [flag]
+    while pending:
+        for dependent in find_dependent_flags(pending.pop()):
+            if dependent.id != flag.id and dependent.id not in found:
+                found[dependent.id] = dependent
+                pending.append(dependent)
+    return list(found.values())
 
 
 def raise_if_flag_has_dependents(flag: FeatureFlag, action: str = "disable") -> None:
@@ -735,8 +757,12 @@ def find_dependent_flags_batch(
             where=[
                 f"""
                     EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(filters->'groups') AS grp
-                        CROSS JOIN jsonb_array_elements(grp->'properties') AS prop
+                        SELECT 1 FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(filters->'groups') = 'array' THEN filters->'groups' ELSE '[]'::jsonb END
+                        ) AS grp
+                        CROSS JOIN jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(grp->'properties') = 'array' THEN grp->'properties' ELSE '[]'::jsonb END
+                        ) AS prop
                         WHERE prop->>'type' = 'flag'
                         AND ({or_conditions})
                     )
@@ -752,9 +778,9 @@ def find_dependent_flags_batch(
     flag_id_strs = {str(fid) for fid in flag_ids}
 
     for dep_flag in dependent_flags:
-        groups = dep_flag.filters.get("groups", [])
+        groups = dep_flag.filters.get("groups") or []
         for group in groups:
-            properties = group.get("properties", [])
+            properties = group.get("properties") or []
             for prop in properties:
                 if prop.get("type") == "flag" and prop.get("key") in flag_id_strs:
                     dep_flag_id = int(prop["key"])
@@ -834,18 +860,29 @@ def _filter_person_properties_for_flag(
     return {key: value for key, value in person_properties.items() if key in referenced_keys}
 
 
+def _group_filter_type_index(
+    prop: Mapping[str, Any], condition: Mapping[str, Any], flag_aggregation: int | None
+) -> int | None:
+    # Mirrors the flags service: a group filter's own group_type_index, else the condition's
+    # aggregation, else the flag's.
+    group_type_index = prop.get("group_type_index")
+    if group_type_index is None:
+        group_type_index = flag_filters.condition_aggregation(condition, flag_aggregation)
+    # A malformed index reaches here before structural validation rejects it. None stands for any group type.
+    return flag_edits.group_type_index(group_type_index)
+
+
 def _group_type_indexes_for_condition_property(
     filters: dict[str, Any], condition_index: Any, key: str
 ) -> set[int | None]:
-    # Mirrors the flags service: a group filter's own group_type_index, else the condition's
-    # aggregation, else the flag's. {None} (any group type) when the filter cannot be located.
+    # An index outside the conditions gives {None}, which stands for any group type.
     groups = filters.get("groups") or []
     if not isinstance(condition_index, int) or not 0 <= condition_index < len(groups):
         return {None}
     condition = groups[condition_index] or {}
-    aggregation = flag_filters.condition_aggregation(condition, filters.get("aggregation_group_type_index"))
+    flag_aggregation = filters.get("aggregation_group_type_index")
     indexes: set[int | None] = {
-        aggregation if prop.get("group_type_index") is None else prop["group_type_index"]
+        _group_filter_type_index(prop, condition, flag_aggregation)
         for prop in condition.get("properties") or []
         if isinstance(prop, dict) and prop.get("type") == "group" and prop.get("key") == key
     }
@@ -859,13 +896,15 @@ def _redact_restricted_actual_values(
         return conditions
 
     def is_restricted(condition_index: Any, prop: dict[str, Any]) -> bool:
-        key = prop.get("key")
-        if not isinstance(key, str):
+        key = _targeting_property_key(prop.get("key"))
+        if key is None:
             return False
         if prop.get("type") != "group":
-            return property_key_overlaps_restriction(key, restricted.person)
-        indexes = _group_type_indexes_for_condition_property(filters, condition_index, key)
-        return any(property_key_overlaps_restriction(key, restricted.group_property_names(index)) for index in indexes)
+            return _TargetingPropertyFilter(key=key, is_group=False, group_type_index=None).is_restricted(restricted)
+        return any(
+            _TargetingPropertyFilter(key=key, is_group=True, group_type_index=index).is_restricted(restricted)
+            for index in _group_type_indexes_for_condition_property(filters, condition_index, key)
+        )
 
     redacted: list[Any] = []
     for condition in conditions:
@@ -880,6 +919,182 @@ def _redact_restricted_actual_values(
                 properties.append(prop)
         redacted.append({**condition, "properties": properties})
     return redacted
+
+
+# Serializer context key that marks an approved flag change request after its submission. Property access
+# is checked when someone creates or edits a change, not when the system revalidates or applies it.
+# Other callers set `approval_apply` only to keep the approval gate from firing. That key does not mean
+# the property access checks already ran.
+APPROVED_FLAG_CHANGE_REPLAY = "approved_flag_change_replay"
+
+_TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
+
+# Each field the flags service reads when it buckets users, with how it reads the stored value.
+_BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
+    "key": lambda value: value,
+    "bucketing_identifier": flag_edits.normalized_bucketing_identifier,
+    "ensure_experience_continuity": flag_edits.normalized_experience_continuity,
+}
+
+
+def _restricted_flag_change_error(keys: set[str], what: str) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        f"This flag's release conditions use properties you don't have access to ({', '.join(sorted(keys))}). "
+        f"Ask someone with access to change {what}.",
+        code="restricted_property",
+    )
+
+
+def _targeting_conditions(filters: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """Each condition in ``filters`` that holds property filters, for v1 filters and v2 documents."""
+    if detect_config_format(filters).kind == "v2":
+        rules = filters.get("rules")
+        candidates = (
+            [rule.get("targeting") for rule in rules if isinstance(rule, Mapping)] if isinstance(rules, list) else []
+        )
+    else:
+        candidates = [
+            condition
+            for key in _TARGETING_CONDITION_KEYS
+            if isinstance(filters.get(key), list)
+            for condition in filters[key]
+        ]
+    for condition in candidates:
+        if isinstance(condition, Mapping) and isinstance(condition.get("properties"), list):
+            yield condition
+
+
+@frozen
+class _TargetingPropertyFilter:
+    key: str
+    is_group: bool
+    group_type_index: int | None
+
+    def is_restricted(self, restricted: RestrictedPropertyNames) -> bool:
+        names = restricted.group_property_names(self.group_type_index) if self.is_group else restricted.person
+        return property_key_overlaps_restriction(self.key, names)
+
+
+_PROPERTY_KEY_FIELD = PropertyKeyField()
+
+# Matches PERSON_METADATA_KEY_PREFIX in rust/feature-flags/src/properties/property_matching.rs.
+_PERSON_METADATA_KEY_PREFIX = "__posthog_person_metadata__"
+
+
+def _targeting_property_key(value: Any) -> str | None:
+    """The key as the key field stores it, or None when the field rejects it."""
+    try:
+        return _PROPERTY_KEY_FIELD.to_internal_value(value)
+    except serializers.ValidationError:
+        return None
+
+
+def _targeting_property_filters(filters: Mapping[str, Any], flag_key: str | None) -> Iterator[_TargetingPropertyFilter]:
+    """Each person or group property filter in the targeting of ``filters``.
+
+    With ``flag_key``, a flag that gates on early access enrollment also yields the person
+    property the flags service reads for it.
+    """
+    if flag_key is not None and filters.get("feature_enrollment") is True:
+        yield _TargetingPropertyFilter(key=f"$feature_enrollment/{flag_key}", is_group=False, group_type_index=None)
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    for condition in _targeting_conditions(filters):
+        for prop in condition["properties"]:
+            if not isinstance(prop, Mapping):
+                continue
+            key = _targeting_property_key(prop.get("key"))
+            if key is None:
+                continue
+            prop_type = prop.get("type")
+            if prop_type == "group":
+                yield _TargetingPropertyFilter(
+                    key=key,
+                    is_group=True,
+                    group_type_index=_group_filter_type_index(prop, condition, flag_aggregation),
+                )
+            elif prop_type in (None, "person"):
+                yield _TargetingPropertyFilter(key=key, is_group=False, group_type_index=None)
+            elif prop_type == "person_metadata":
+                # The flags service looks this filter up in the person properties under the prefixed name.
+                yield _TargetingPropertyFilter(
+                    key=f"{_PERSON_METADATA_KEY_PREFIX}{key}", is_group=False, group_type_index=None
+                )
+            # Cohort, flag, event, and behavioral filters don't name a person or group property in `key`.
+
+
+# The read path adds these keys to cohort conditions. Clients send them back. The flags service ignores them.
+_COHORT_MARKER_KEYS = frozenset({"cohort_deleted", "cohort_missing"})
+
+_NON_TARGETING_FILTER_KEYS = (
+    frozenset({"payloads", "description", "metadata", "sort_key", "label", "name", "cohort_name", "group_key_names"})
+    | _COHORT_MARKER_KEYS
+)
+
+
+# The flags service reads the JSON under these keys as text, so `2` and `2.0` differ.
+_EXACT_TEXT_KEYS = frozenset({"key", "value", "default_value"})
+
+
+def _targeting_part(value: Any) -> Any:
+    """``value`` without the keys in ``_NON_TARGETING_FILTER_KEYS`` and without null values, at every depth.
+
+    Every other key counts, so a field the flags service starts reading later counts as targeting too.
+    """
+    if isinstance(value, Mapping):
+        return {
+            key: json.dumps(item, sort_keys=True) if key in _EXACT_TEXT_KEYS else _targeting_part(item)
+            for key, item in value.items()
+            if key not in _NON_TARGETING_FILTER_KEYS and item is not None
+        }
+    if isinstance(value, list):
+        return [_targeting_part(item) for item in value]
+    return value
+
+
+def _with_condition_aggregation(filters: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``filters`` with each condition's effective aggregation written out.
+
+    An absent aggregation inherits the flag's group type and an explicit null means persons, so
+    the two must not compare equal once ``_targeting_part`` drops nulls.
+    """
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    resolved = dict(filters)
+    for key in _TARGETING_CONDITION_KEYS:
+        conditions = filters.get(key)
+        if isinstance(conditions, list):
+            resolved[key] = [
+                {
+                    **condition,
+                    "aggregation_group_type_index": flag_filters.condition_aggregation(condition, flag_aggregation),
+                }
+                if isinstance(condition, Mapping)
+                else condition
+                for condition in conditions
+            ]
+    return resolved
+
+
+def _key_after_save(instance: FeatureFlag, sent_key: str | None, restoring: bool) -> str:
+    # A restore puts the key back without its tombstone, so the enrollment property follows that key.
+    return sent_key or (instance.key_without_tombstone() if restoring else instance.key)
+
+
+def _filters_after_write(filters: Mapping[str, Any], stored: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The filters a write of ``filters`` leaves on a flag that stores ``stored``."""
+    if detect_config_format(filters).kind == "v2" or detect_config_format(stored).kind == "v2":
+        candidate = filters or stored
+        try:
+            return config_writes.resolve_identity(candidate, stored=stored)
+        except ConfigValidationError:
+            return candidate
+    return {**stored, **filters}
+
+
+def _same_targeting(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    # Python equality treats true as 1. canonical_value keeps them apart, as the flags service does.
+    return canonical_value(_targeting_part(_with_condition_aggregation(left))) == canonical_value(
+        _targeting_part(_with_condition_aggregation(right))
+    )
 
 
 def check_flag_limits_for_team(
@@ -1897,6 +2112,12 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
+        self._requested_bucketing = {
+            field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
+        }
+        # update() runs this check again on the row it locks, which another writer may have changed since.
+        self._reject_unreadable_bucketing_change(attrs, cast(FeatureFlag | None, self.instance))
+        self._reject_answer_change_under_restricted_dependents(attrs, cast(FeatureFlag | None, self.instance))
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2386,7 +2607,7 @@ class FeatureFlagSerializer(
             except ConfigValidationError as exc:
                 raise self._v2_validation_error(exc) from exc
 
-    def _validate_filters_inner(self, filters, operation: str):
+    def _validate_filters_inner(self, filters: Any, operation: str) -> Any:
         stored_filters = (self.instance.filters or {}) if self.instance is not None else {}
         if filters and detect_config_format(stored_filters).kind == "v2" and detect_config_format(filters).kind == "v1":
             # Writing version 1 filters would silently convert the flag, which nothing may do.
@@ -2400,6 +2621,14 @@ class FeatureFlagSerializer(
                 f"cannot be written to it. {hint} to change other fields.",
                 code="v1_filters_on_v2_flag",
             )
+        instance = cast(FeatureFlag | None, self.instance)
+        stored_key = instance.key if instance is not None else None
+        candidate_key = self._saved_flag_key()
+        if instance is not None:
+            restoring = instance.deleted and self._sent_deleted() is False
+            candidate_key = _key_after_save(instance, candidate_key, restoring)
+        self._targeting_checked_key = candidate_key
+        self._reject_unreadable_targeting(filters, stored_filters, stored_key=stored_key, candidate_key=candidate_key)
         if self._v2_limits is not None:
             # An admitted v2 document passes through untouched (no v1 merge or normalization): a
             # create resolves and validates it in validate(), an update in update() under the lock.
@@ -2703,6 +2932,227 @@ class FeatureFlagSerializer(
         self._reject_oversized_filters(merged)
 
         return merged
+
+    def _reject_unreadable_targeting(
+        self,
+        filters: Mapping[str, Any],
+        stored: Mapping[str, Any],
+        *,
+        stored_key: str | None,
+        candidate_key: str | None,
+    ) -> None:
+        """Refuse targeting that uses a person or group property the requesting member cannot read.
+
+        A member who can't read a property could otherwise learn its values from whether the flag
+        matches a person. That member can still save a flag that already targets such a property
+        when its targeting is unchanged, so edits to its name or payloads keep working. The member
+        can also save a change that removes every such property. Any other targeting change fails,
+        because new conditions around a stored restricted condition can make the flag's answer for
+        one person depend on that property alone.
+        """
+        if not self._property_restrictions_apply():
+            return
+        candidate = _filters_after_write(filters, stored)
+        if not any(_targeting_property_filters(candidate, candidate_key)) or _same_targeting(candidate, stored):
+            return
+
+        candidate_keys = self._unreadable_keys(candidate, candidate_key)
+        if not candidate_keys:
+            return
+        if self._unreadable_keys(stored, stored_key):
+            raise _restricted_flag_change_error(candidate_keys, "its targeting")
+        raise serializers.ValidationError(
+            f"You don't have access to these properties, so release conditions can't use them: "
+            f"{', '.join(sorted(candidate_keys))}. Remove them, or ask someone with access to add them.",
+            code="restricted_property",
+        )
+
+    def _reject_unreadable_bucketing_change(self, data: Mapping[str, Any], instance: FeatureFlag | None) -> None:
+        """Refuse turning on or rebucketing a flag while its conditions use a property the member cannot read.
+
+        A disabled or deleted flag answers nothing, so turning it on makes its targeting queryable. The flag key
+        and the bucketing settings decide which users a rollout percentage includes, so a member could change
+        them to make the flag's answer for one person depend on that property.
+        """
+        if instance is None:
+            return
+        filters = data.get("get_filters", data.get("filters", instance.filters)) or {}
+        turned_on = data.get("active") is True and not instance.active
+        restored_on = data.get("deleted") is False and instance.deleted and data.get("active", instance.active) is True
+        if turned_on or restored_on:
+            keys = self._unreadable_keys(filters, _key_after_save(instance, data.get("key"), restored_on))
+            if keys:
+                raise _restricted_flag_change_error(keys, "whether it is on")
+        # A deleted flag bucketed under its key without the tombstone, so restoring that key changes nothing.
+        before = {field: getattr(instance, field) for field in _BUCKETING_FIELDS} | {
+            "key": instance.key_without_tombstone()
+        }
+        if any(
+            field in data and normalize(data[field]) != normalize(before[field])
+            for field, normalize in _BUCKETING_FIELDS.items()
+        ):
+            self._reject_unreadable_key_change(filters, before["key"], data.get("key", before["key"]))
+
+    def _reject_answer_change_under_restricted_dependents(
+        self, data: Mapping[str, Any], instance: FeatureFlag | None
+    ) -> None:
+        """Refuse a change to a flag's answers while an active flag that depends on it uses an unreadable property.
+
+        A dependent flag matches on this flag's answer. A change to this flag's targeting, bucketing, evaluation
+        runtime, or evaluation contexts, or turning it on, can make the dependent flag's answer for one person depend
+        on that property alone. The flags service answers false for a dependency that the request's runtime or
+        contexts exclude.
+        """
+        if instance is None or data.get("deleted") is True or not self._property_restrictions_apply():
+            return
+        stored = instance.filters or {}
+        sent_filters = data.get("get_filters", data.get("filters"))
+        sent_contexts = data.get("evaluation_contexts")
+        answers_change = (
+            (data.get("active") is True and not instance.active)
+            or (data.get("deleted") is False and instance.deleted)
+            or (sent_filters is not None and not _same_targeting(_filters_after_write(sent_filters, stored), stored))
+            or ("evaluation_runtime" in data and (data["evaluation_runtime"] or "all") != instance.evaluation_runtime)
+            or any(
+                field in data and normalize(data[field]) != normalize(getattr(instance, field))
+                for field, normalize in _BUCKETING_FIELDS.items()
+            )
+        )
+        if not answers_change and sent_contexts is None:
+            return
+        if self._can_read_every_targeting_property():
+            return
+        dependents = _transitive_dependent_flags(instance)
+        if not dependents:
+            return
+        if not answers_change and (
+            not self._is_evaluation_contexts_feature_enabled()
+            or set(normalize_context_names(sent_contexts or []))
+            == set(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
+        ):
+            return
+        keys = set().union(*(self._unreadable_keys(dependent.filters or {}, dependent.key) for dependent in dependents))
+        if keys:
+            raise serializers.ValidationError(
+                "Flags that depend on this flag use properties you don't have access to. "
+                "Ask someone with access to make this change.",
+                code="restricted_property",
+            )
+
+    def _recheck_property_access_under_lock(
+        self,
+        instance: FeatureFlag,
+        locked_instance: FeatureFlag,
+        validated_data: Mapping[str, Any],
+        evaluation_contexts: list[str] | None,
+    ) -> None:
+        """Run the property access checks again against the locked row, which another write may have changed."""
+        deleting = validated_data.get("deleted") is True
+        # validate() sets _requested_bucketing. Only the bucketing values the client sent count. The conflict
+        # check in update() drops a stale echo.
+        bucketing_change = {
+            field: value
+            for field, value in getattr(self, "_requested_bucketing", {}).items()
+            if field in validated_data and validated_data[field] == value
+        }
+        # A restore sets the key itself. A soft delete sets it too. A deleted flag evaluates nothing.
+        if "key" in validated_data and not deleting:
+            bucketing_change["key"] = validated_data["key"]
+        if "filters" in validated_data:
+            bucketing_change["filters"] = validated_data["filters"]
+        self._reject_unreadable_bucketing_change(bucketing_change, locked_instance)
+        answer_change = dict(bucketing_change)
+        if "evaluation_runtime" in validated_data:
+            answer_change["evaluation_runtime"] = validated_data["evaluation_runtime"]
+        if evaluation_contexts is not None:
+            answer_change["evaluation_contexts"] = evaluation_contexts
+        self._reject_answer_change_under_restricted_dependents(answer_change, locked_instance)
+
+        if "filters" not in validated_data or deleting or not self._property_restrictions_apply():
+            return
+        # Validation checked the targeting against the row that update() read before it took the lock. When a
+        # concurrent write changed the stored targeting or the key, check the filters this save writes against
+        # the locked row.
+        # _validate_filters_inner sets _targeting_checked_key only when the request sends filters.
+        final_key = validated_data.get("key", locked_instance.key)
+        if final_key != getattr(self, "_targeting_checked_key", final_key) or not _same_targeting(
+            locked_instance.filters or {}, instance.filters or {}
+        ):
+            self._reject_unreadable_targeting(
+                validated_data["filters"],
+                locked_instance.filters or {},
+                stored_key=locked_instance.key,
+                candidate_key=final_key,
+            )
+
+    def _reject_unreadable_key_change(self, filters: Mapping[str, Any], *flag_keys: str) -> None:
+        """Refuse a bucketing change to a flag whose targeting, read under any of ``flag_keys``, uses an unreadable property."""
+        keys = set().union(*(self._unreadable_keys(filters, flag_key) for flag_key in set(flag_keys)))
+        if keys:
+            raise _restricted_flag_change_error(keys, "its key or bucketing settings")
+
+    def _saved_flag_key(self) -> str | None:
+        """The key in the request body as the key field would save it, or None when it sends none or an invalid one."""
+        raw = self.initial_data.get("key") if isinstance(self.initial_data, Mapping) else None
+        if raw is None:
+            return None
+        try:
+            return self.fields["key"].to_internal_value(raw)
+        except serializers.ValidationError:
+            return None
+
+    def _unreadable_keys(self, filters: Mapping[str, Any], flag_key: str | None) -> set[str]:
+        """Property keys in the targeting of ``filters`` that the requesting member cannot read."""
+        if not self._property_restrictions_apply():
+            return set()
+        props = list(_targeting_property_filters(filters, flag_key))
+        if not props or (restricted := self._restricted_property_names) is None:
+            return set()
+        return {prop.key for prop in props if prop.is_restricted(restricted)}
+
+    def _sent_deleted(self) -> bool | None:
+        """The request's deleted value parsed as the deleted field parses it. A field validator can't read the validated value."""
+        if not isinstance(self.initial_data, Mapping) or "deleted" not in self.initial_data:
+            return None
+        try:
+            return self.fields["deleted"].to_internal_value(self.initial_data["deleted"])
+        except serializers.ValidationError:
+            return None
+
+    def _can_read_every_targeting_property(self) -> bool:
+        try:
+            restricted = self._restricted_property_names
+        except serializers.ValidationError:
+            # A member who left the organization has unknown restrictions. _unreadable_keys raises the refusal.
+            return False
+        return restricted is None or not (restricted.person or any(restricted.group.values()))
+
+    def _property_restrictions_apply(self) -> bool:
+        if self.context.get(APPROVED_FLAG_CHANGE_REPLAY):
+            # The requester's write ran these checks before the gate turned it into a change request.
+            return False
+        return not getattr(self.context.get("request"), "is_system", False)
+
+    @functools.cached_property
+    def _restricted_property_names(self) -> RestrictedPropertyNames | None:
+        """The property names the requesting member cannot read, or None when the serializer has no team."""
+        team_id = self.instance.team_id if self.instance is not None else self.context.get("team_id")
+        if team_id is None:
+            # Only a serializer built for validation alone lacks a team. That serializer can't save a flag.
+            return None
+        request_user = getattr(self.context.get("request"), "user", None)
+        user = cast(User, request_user) if request_user is not None and request_user.is_authenticated else None
+        try:
+            restrictions = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+        except UserNotOrganizationMemberError:
+            # A scheduled change fires as its creator, who may have left the organization since. Their member
+            # and role rules no longer resolve, and the default rules alone would grant more than they had.
+            raise serializers.ValidationError(
+                "The member who made this change is no longer in the organization, so it can't change targeting "
+                "that uses person or group properties.",
+                code="restricted_property",
+            )
+        return split_restricted_property_names(restrictions)
 
     def _reject_oversized_filters(self, filters: Any) -> None:
         filter_size = calculate_filter_size_bytes(filters)
@@ -3092,6 +3542,7 @@ class FeatureFlagSerializer(
                     validated_data["key"] = locked_instance.tombstoned_key()
                 elif deleted is False and (restored_key := self._restored_key(locked_instance)) is not None:
                     validated_data["key"] = restored_key
+                self._recheck_property_access_under_lock(instance, locked_instance, validated_data, evaluation_contexts)
                 # Every read and the save below use the locked row, not the instance loaded
                 # before the lock. `save()` writes every field, so applying this request to the
                 # stale copy would restore whatever another writer changed in the meantime for
@@ -3444,8 +3895,8 @@ class FeatureFlagSerializer(
             # cohort fails the flag. A client that echoes these keys back can store them. Removing a
             # key here hides that stale value on a live cohort.
             markers = {"cohort_deleted": cohort is None or cohort.deleted, "cohort_missing": cohort is None}
-            for key, marked in markers.items():
-                if marked:
+            for key in _COHORT_MARKER_KEYS:
+                if markers[key]:
                     cohort_prop[key] = True
                 else:
                     cohort_prop.pop(key, None)
