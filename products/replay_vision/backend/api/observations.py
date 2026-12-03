@@ -17,7 +17,6 @@ import requests
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -715,10 +714,6 @@ class _TeamAwareFilterBackend(DjangoFilterBackend):
         return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
 
 
-# Old filter names, each mapped to the name that replaced it. When a request sends both, the new name wins.
-_DEPRECATED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
-
-
 class ReplayObservationFilter(django_filters.FilterSet):
     status = MultiChoiceFilter(
         field_name="status",
@@ -789,14 +784,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
             "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
             "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
-    )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_highlight_group",
-        help_text="Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.",
-    )
-    watch_category = django_filters.CharFilter(
-        method="_filter_highlight_category",
-        help_text="Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.",
     )
     theme = django_filters.UUIDFilter(
         method="_filter_theme",
@@ -877,15 +864,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
-                deprecated=name in _DEPRECATED_FILTER_NAMES,
             )
             for name, field in cls.declared_filters.items()
             if name != "order_by"
         ]
-
-    def _superseded(self, name: str) -> bool:
-        replacement = _DEPRECATED_FILTER_NAMES.get(name)
-        return replacement is not None and bool(self.data.get(replacement))
 
     def _filter_labeled(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: bool
@@ -963,10 +945,8 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset
 
     def _filter_highlight_group(
-        self, queryset: QuerySet[ReplayObservation], name: str, value: uuid.UUID
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
-        if self._superseded(name):
-            return queryset
         if self._team is None:
             return queryset.none()
         ranks = current_ranks(self._team.id)
@@ -982,11 +962,9 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset.filter(id__in=members.values("observation_id"))
 
     def _filter_highlight_category(
-        self, queryset: QuerySet[ReplayObservation], name: str, value: str
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        if self._superseded(name):
-            return queryset
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
         if not categories:
             return queryset
         if self._team is None:
@@ -1011,20 +989,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
 
 # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
 # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
-# The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
-_DEPRECATED_LIST_PARAMETERS = [
-    OpenApiParameter(
-        name,
-        OpenApiTypes.UUID if isinstance(field, django_filters.UUIDFilter) else str,
-        OpenApiParameter.QUERY,
-        required=False,
-        description=str(field.extra.get("help_text", "")),
-        deprecated=True,
-    )
-    for name, field in ReplayObservationFilter.declared_filters.items()
-    if name in _DEPRECATED_FILTER_NAMES
-]
-
 _ORDER_BY_PARAMETER = OpenApiParameter(
     "order_by",
     str,
@@ -1095,7 +1059,7 @@ def _observation_task_content(observation: ReplayObservation, scanner: ReplaySca
 
 
 @extend_schema_view(
-    list=extend_schema(parameters=[_ORDER_BY_PARAMETER, *_DEPRECATED_LIST_PARAMETERS]),
+    list=extend_schema(parameters=[_ORDER_BY_PARAMETER]),
     retrieve=extend_schema(
         parameters=[*ReplayObservationFilter.schema_parameters(), _ORDER_BY_PARAMETER],
         description=(
@@ -1695,9 +1659,7 @@ def _csv_values(raw: str | None) -> list[str] | None:
                 OpenApiParameter.QUERY,
                 required=True,
                 description="Session recording id to return observations for.",
-            ),
-            # This list runs no filterset, so it drops the deprecated filters the base list declares.
-            *[OpenApiParameter(name, exclude=True) for name in _DEPRECATED_FILTER_NAMES],
+            )
         ]
     ),
 )

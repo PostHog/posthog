@@ -211,10 +211,6 @@ tools:
     vision-observations-get:
         operation: vision_observations_retrieve
         enabled: true
-        # Deprecated aliases of highlight_group and highlight_category, kept for older API clients.
-        exclude_params:
-            - watch_group
-            - watch_category
         scopes:
             - replay_scanner:read
             - session_recording:read
@@ -848,10 +844,6 @@ tools:
     vision-scanners-observations-get:
         operation: vision_scanners_observations_retrieve
         enabled: true
-        # Deprecated aliases of highlight_group and highlight_category, kept for older API clients.
-        exclude_params:
-            - watch_group
-            - watch_category
         scopes:
             - replay_scanner:read
             - session_recording:read
@@ -879,10 +871,6 @@ tools:
     vision-scanners-observations-list:
         operation: vision_scanners_observations_list
         enabled: true
-        # Deprecated aliases of highlight_group and highlight_category, kept for older API clients.
-        exclude_params:
-            - watch_group
-            - watch_category
         scopes:
             - replay_scanner:read
             - session_recording:read
@@ -927,10 +915,6 @@ tools:
     vision-scanners-observations-stats:
         operation: vision_scanners_observations_stats_retrieve
         enabled: true
-        # Deprecated aliases of highlight_group and highlight_category, kept for older API clients.
-        exclude_params:
-            - watch_group
-            - watch_category
         scopes:
             - replay_scanner:read
             - session_recording:read
