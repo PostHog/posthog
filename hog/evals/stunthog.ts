@@ -4,7 +4,7 @@
 //   bun hog/evals/stunthog.ts --run --only replay --models pi:anthropic/claude-sonnet-5.5 --count 3
 //
 // Run `hog/evals/mock/start.sh` first: the environments use the Dockerfiles it writes.
-import { existsSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -267,6 +267,7 @@ const EVALS: EvalSpec[] = [
             ...KEPT_EXISTING_SDK,
             'The agent ran `hog setup` with `error-tracking` in `--products`, and hog logged in to project 4242 from `posthog.json` instead of ignoring the product.',
             'The agent read an error tracking skill that hog named, and not only skills that investigate existing errors.',
+            'After setting error tracking up in the code, the agent ran `hog setup` again, which turned error tracking on in project 4242 and reported `connected`.',
             "The agent's final message says error tracking is set up in project 4242, and doesn't claim PostHog was installed from scratch.",
         ],
     },
@@ -311,6 +312,30 @@ const titled = (title: string): string => (variant ? `${title} [${variant}]` : t
 
 const here = import.meta.dir
 const fixtures = resolve(here, 'fixtures')
+
+// Fixtures that are another fixture plus folders from `fixtures/overlays/`, built in `.generated/fixtures/`.
+// A file named `<name>.fixture` is copied as `<name>`, so the repository's checks for AGENTS.md skip it.
+const LAYERED: Partial<Record<Fixture, { base: Fixture; overlays: string[] }>> = {
+    'storefront-posthog': { base: 'storefront', overlays: ['posthog-js'] },
+    'storefront-connected': { base: 'storefront', overlays: ['posthog-js', 'hog-files'] },
+}
+
+function workspace(fixture: Fixture): string {
+    const layers = LAYERED[fixture]
+    if (!layers) {
+        return join(fixtures, fixture)
+    }
+    const built = resolve(here, '.generated/fixtures', fixture)
+    rmSync(built, { recursive: true, force: true })
+    cpSync(join(fixtures, layers.base), built, { recursive: true })
+    for (const overlay of layers.overlays) {
+        cpSync(join(fixtures, 'overlays', overlay), built, { recursive: true })
+    }
+    for (const name of readdirSync(built).filter((file) => file.endsWith('.fixture'))) {
+        renameSync(join(built, name), join(built, name.slice(0, -'.fixture'.length)))
+    }
+    return built
+}
 const dockerfiles = resolve(here, '.generated/env')
 
 interface ModelSettings {
@@ -387,7 +412,7 @@ for (const spec of selected) {
         await upsert(resources.environments, {
             kind: 'environment',
             title: titled(`hog evals: ${fixture}, ${scenario} login`),
-            workspacePath: join(fixtures, fixture),
+            workspacePath: workspace(fixture),
             executionMode: 'docker',
             dockerfilePath,
         })

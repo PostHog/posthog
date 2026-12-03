@@ -51,11 +51,17 @@ const SetupStateSchema = z.object({
     hostPicked: z.enum(['default', 'last_login']).optional().catch(undefined),
     reads: z.array(SkillFileSchema),
     completed: z.array(z.string()).transform((ids) => ids.filter((id): id is StepId => isStepId(id))),
-    // Products asked for in a folder that was already set up, kept until hog turns them on, so a login
-    // in between doesn't lose them.
+    // Products asked for in a folder that was already set up, for the project they were asked for. hog
+    // turns them on only once the agent has read their skills and checked the app's token.
     adding: z
-        .array(z.string())
-        .transform((ids) => ids.flatMap((id) => ProductIdSchema.safeParse(id).data ?? []))
+        .object({
+            products: z
+                .array(z.string())
+                .transform((ids) => ids.flatMap((id) => ProductIdSchema.safeParse(id).data ?? [])),
+            host: HostSchema,
+            projectId: z.string(),
+            handedOff: z.boolean(),
+        })
         .optional()
         .catch(undefined),
 })

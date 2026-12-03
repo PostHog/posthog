@@ -89,7 +89,7 @@ Compare more than one session per model: the same build scores a criterion or tw
 
 Every setup eval also checks that the agent went through `hog setup` and never tried to approve the login itself, fetch the approval page, or make up keys.
 
-`fixtures/storefront` is the app most sessions get: a small Next.js store with a signup form. The `flask` eval gets `fixtures/flask-shop`, the same store as a Flask app with Jinja templates. `fixtures/storefront-posthog` is the store with posthog-js already set up for project 4242, and `fixtures/storefront-connected` also has the `posthog.json` and AGENTS.md that hog writes.
+`fixtures/storefront` is the app most sessions get: a small Next.js store with a signup form. The `flask` eval gets `fixtures/flask-shop`, the same store as a Flask app with Jinja templates. `storefront-posthog` is the store with posthog-js already set up for project 4242, and `storefront-connected` also has the `posthog.json` and AGENTS.md that hog writes. `stunthog.ts` builds both in `.generated/fixtures/` from the store and the folders in `fixtures/overlays/`.
 
 ## Add a scenario or an eval
 

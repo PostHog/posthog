@@ -25,7 +25,7 @@ export function readCommand({ skill, path }: SkillFile): string {
     return path === 'SKILL.md' ? SKILL_COMMANDS.read(name) : SKILL_COMMANDS.read(name, path)
 }
 
-async function fillInstallContext(run: SetupRun): Promise<void> {
+export async function fillInstallContext(run: SetupRun): Promise<void> {
     const [{ host }, api] = await Promise.all([run.requireLogin(), run.api()])
     const project = await api.get('', ProjectSchema)
     const region = regionOf(host)

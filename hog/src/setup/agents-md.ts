@@ -1,4 +1,4 @@
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 
 import { HogError } from '@/core/errors'
 import { escapeControls } from '@/core/output'
@@ -140,6 +140,13 @@ function withBlock(path: string, text: string, body: string): string {
 // missing file, is neither read nor written through.
 async function destination(runtime: Runtime, root: string, path: string): Promise<string> {
     const target = await runtime.realPath(path).catch(() => undefined)
+    if (target !== undefined && isInside(root, target) && extname(target).toLowerCase() !== '.md') {
+        throw new HogError(
+            'setup_file_not_markdown',
+            `${escapeControls(path)} links to ${escapeControls(target)}, which isn't a Markdown file. hog only writes its section to Markdown files.`,
+            `Replace ${basename(path)} with a regular file, or link it to AGENTS.md. Then run \`hog setup\` again.`
+        )
+    }
     if (target === undefined || !isInside(root, target)) {
         const where = target === undefined ? 'a missing file' : escapeControls(target)
         throw new HogError(
@@ -186,6 +193,27 @@ export async function writeBlock(runtime: Runtime, folder: string, body: string)
     }
 
     return written
+}
+
+// The products a PostHog section already lists beyond the lines every section has, so rewriting the
+// section keeps them.
+export async function listedProducts(
+    runtime: Runtime,
+    folder: string,
+    products: readonly Product[]
+): Promise<ProductId[]> {
+    const text = await readText(runtime, join(folder, AGENTS_FILE))
+    const found = text ? findBlock(text) : undefined
+    if (!text || !found) {
+        return []
+    }
+
+    const block = text.slice(found.start, found.end)
+    return products.flatMap(({ id, label }) => {
+        const useCase = USE_CASES.find((candidate) => candidate.products.includes(id))
+        const line = useCase === undefined ? `- ${label}:` : useCase.onlyWhenChosen ? `- ${useCase.text}:` : undefined
+        return line !== undefined && block.includes(line) ? [id] : []
+    })
 }
 
 export async function blockStage(runtime: Runtime, folder: string): Promise<'early' | 'final' | undefined> {

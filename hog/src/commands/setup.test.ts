@@ -94,6 +94,7 @@ interface World {
     // When PostHog received each event, as epoch milliseconds.
     events: number[]
     intentStatus: number
+    enablementStatus: number
     token: string
     login: 'approved' | 'pending' | 'rejected'
     catalog: CatalogSkill[]
@@ -107,6 +108,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
         files,
         events: [],
         intentStatus: 201,
+        enablementStatus: 200,
         token: TOKEN,
         login: 'approved',
         catalog: CATALOG,
@@ -148,7 +150,7 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 if (url.endsWith('/api/projects/42/product_enablement/')) {
-                    return { status: 200, body: { results: { session_replay: 'enabled' } } }
+                    return { status: state.enablementStatus, body: { results: { session_replay: 'enabled' } } }
                 }
                 if (url.endsWith('/api/environments/42/add_product_intent/')) {
                     return { status: state.intentStatus, body: { detail: 'Intent refused.' } }
@@ -560,7 +562,7 @@ describe('hog setup', () => {
         const machine = world({
             '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
             '/work/AGENTS.md':
-                '# My app\n\n<!-- posthog:setup:start -->\nThis folder sends data to PostHog project 42.\n<!-- posthog:setup:end -->\n',
+                '# My app\n\n<!-- posthog:setup:start -->\nThis folder sends data to PostHog project 42.\n\n- Session replay: `hog skills read integration-session-replay`\n<!-- posthog:setup:end -->\n',
         })
 
         const asked = await machine.run(['setup', '--products', 'error-tracking'])
@@ -570,37 +572,43 @@ describe('hog setup', () => {
             next: { kind: 'wait', message: expect.stringContaining('Pick project 42 on that page.') },
         })
 
-        // The resumed call has no --products, and still adds the product once the login is approved.
-        const added = await machine.run(['setup'])
-        expect(added.json()).toMatchObject({
+        // The resumed call has no --products, and still hands over the product once the login is approved.
+        const handedOff = await machine.run(['setup'])
+        expect(handedOff.json()).toMatchObject({
             step: 'products',
             status: 'in_progress',
-            code: 'setup_products_added',
+            code: 'setup_products_read',
             next: {
                 kind: 'read',
                 read: [expect.stringContaining('error')],
-                instructions: expect.stringContaining("so hog didn't install it again"),
+                instructions: expect.stringContaining("If the app's PostHog project token isn't `context.token`"),
             },
-            context: { loggedIn: true, projectId: '42', host: EU },
+            context: { loggedIn: true, projectId: '42', host: EU, token: TOKEN },
         })
-        expect(added.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+        expect(handedOff.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
             { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
         ])
-        expect(added.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
-            { products: ['error_tracking'] },
-        ])
+        // Nothing turns on until the agent has checked that the app sends to this project.
+        expect(handedOff.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
         const agentsMd = machine.files['/work/AGENTS.md'] ?? ''
         expect(agentsMd).toStartWith('# My app\n\n<!-- posthog:setup:start -->')
         expect(agentsMd).toContain(`project 42 on ${EU}`)
-        expect(agentsMd.split('\n').find((line) => line.startsWith('- '))).toContain('Debugging errors')
+        expect(agentsMd).toContain('- Session replay:')
+        expect(agentsMd.split('\n').find((line) => line.startsWith('- '))).toContain('Session replay')
         expect(readJson(machine.files['/work/posthog.json'] ?? '')).toEqual({ host: EU, projectId: 42 })
 
-        const after = await machine.run(['setup'])
-        expect(after.json()).toMatchObject({ status: 'connected', context: { loggedIn: true } })
-        expect(after.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
+        const turnedOn = await machine.run(['setup'])
+        expect(turnedOn.json()).toMatchObject({ status: 'connected', context: { loggedIn: true } })
+        expect(turnedOn.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
+            { products: ['error_tracking'] },
+        ])
+
+        const after = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(after.json()).toMatchObject({ status: 'connected' })
+        expect(after.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
     })
 
-    test('a finished folder adds a new product without logging in or installing again', async () => {
+    test('a finished folder adds a new product without logging in again, and retries one hog could not turn on', async () => {
         const machine = world()
         await machine.run(['setup', ...ANSWERS])
         await machine.run(['setup'])
@@ -611,21 +619,64 @@ describe('hog setup', () => {
         })
         expect((await machine.run(['setup', 'status'])).json()).toMatchObject({ status: 'connected' })
 
-        const added = await machine.run(['setup', '--products', 'error-tracking,session-replay'])
-        expect(added.json()).toMatchObject({
+        const handedOff = await machine.run(['setup', '--products', 'error-tracking,session-replay'])
+        expect(handedOff.json()).toMatchObject({
             step: 'products',
-            code: 'setup_products_added',
+            code: 'setup_products_read',
             next: { kind: 'read', read: [expect.stringContaining('error')] },
         })
-        expect(added.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
-        expect(added.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+        expect(handedOff.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
+        expect(handedOff.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
             { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
         ])
 
-        // A product the folder already has changes nothing.
-        const again = await machine.run(['setup', '--products', 'session-replay'])
+        machine.enablementStatus = 500
+        const failed = await machine.run(['setup'])
+        expect(failed.json()).toMatchObject({
+            status: 'connected',
+            context: { warnings: [expect.stringContaining("hog couldn't turn on Error tracking")] },
+        })
+
+        machine.enablementStatus = 200
+        const retried = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(retried.json()).toMatchObject({ code: 'setup_products_read' })
+        const turnedOn = await machine.run(['setup'])
+        expect(turnedOn.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
+            { products: ['error_tracking'] },
+        ])
+
+        const again = await machine.run(['setup', '--products', 'session-replay,error-tracking'])
         expect(again.json()).toMatchObject({ status: 'connected' })
         expect(again.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+    })
+
+    test('products asked for one project are not turned on in another', async () => {
+        const machine = world({
+            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
+            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
+        })
+        await machine.run(['setup', '--products', 'error-tracking'])
+        await machine.run(['setup'])
+        machine.files['/work/posthog.json'] = JSON.stringify({ host: EU, projectId: 7 })
+
+        const other = await machine.run(['setup'])
+        expect(other.json()).toMatchObject({ status: 'connected', context: { projectId: '7' } })
+        expect(other.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
+    })
+
+    test('a folder set up for a self-hosted PostHog needs --host to add products', async () => {
+        const machine = world({
+            '/work/posthog.json': JSON.stringify({ host: 'https://posthog.example.com', projectId: 42 }),
+            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
+        })
+
+        const result = await machine.run(['setup', '--products', 'error-tracking'])
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.stderr).toContain('setup_host_needed')
+        expect(result.stderr).toContain('--host https://posthog.example.com')
+        expect(result.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
+        expect(readJson(machine.files['/work/posthog.json'] ?? '')).toMatchObject({ projectId: 42 })
     })
 
     test('hog setup status names the products a resumed setup will add, and changes nothing', async () => {
@@ -887,6 +938,18 @@ describe('the AGENTS.md block', () => {
         expect(written.map((file) => file.status)).toEqual(['updated', 'unchanged'])
         expect(lstatSync(join(folder, 'CLAUDE.md')).isSymbolicLink()).toBe(true)
         expect(readFileSync(join(folder, AGENTS_FILE), 'utf8')).toBe(`# App\n\n${block('new')}\n`)
+    })
+
+    test('a CLAUDE.md linked to a file inside the folder that is not Markdown is not written', async () => {
+        const { folder } = linkedFolder()
+        mkdirSync(join(folder, '.git'))
+        writeFileSync(join(folder, '.git', 'config'), '[core]\n')
+        symlinkSync('.git/config', join(folder, 'CLAUDE.md'))
+
+        await expect(writeBlock(processRuntime(), folder, 'new')).rejects.toMatchObject({
+            code: 'setup_file_not_markdown',
+        })
+        expect(readFileSync(join(folder, '.git', 'config'), 'utf8')).toBe('[core]\n')
     })
 
     test('a group-writable AGENTS.md stays group-writable whatever the umask', async () => {
