@@ -212,8 +212,8 @@ class HobbyTester:
     def _get_node_image_fallback_script(self):
         """Return bash script to resolve the posthog-node image tag.
 
-        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only when the
-        PR changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
+        ci-nodejs-container.yml tags images as pr-<number> for PRs, and builds one only for a non-draft PR that
+        changes the Node code. Checks GHCR for that tag; if found, exports POSTHOG_NODE_TAG
         so the hobby-installer writes it to .env and docker-compose uses the branch image.
         Otherwise falls back to 'latest', the newest master build. check_node_image_age fails
         the smoke test when that fallback is an old image.
