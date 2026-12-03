@@ -148,6 +148,10 @@ class Case:
         self.tier = self.data.get("tier", "")
         if self.tier not in TIERS:
             raise ValueError(f"{path.name}: tier {self.tier!r} is not one of {', '.join(TIERS)}")
+        # materialize() writes these names under a scratch directory, so a `..` or a nested path would write outside it.
+        for name in [*self.data["units"], *self.data.get("evidence", {})]:
+            if name in ("", ".", "..") or "/" in name or "\\" in name:
+                raise ValueError(f"{path.name}: {name!r} is not a plain file or directory name")
         self.facts: dict[str, Any] = self.data["facts"]
         self.old: dict[str, Any] = self.data.get("old", {})
         self.old_after_full_pass: dict[str, Any] = self.data.get("old_after_full_pass", {})

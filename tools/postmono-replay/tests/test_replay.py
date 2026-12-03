@@ -202,3 +202,16 @@ def test_the_gate_fails_when_a_gate_tier_has_no_case(
     with pytest.raises(SystemExit) as exit_:
         replay.main()
     assert exit_.value.code == 1
+
+
+@pytest.mark.parametrize("field,name", [("evidence", "../escaped.json"), ("units", "../escaped")])
+def test_a_case_naming_a_path_outside_its_scratch_directory_is_refused(tmp_path: Path, field: str, name: str) -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    if field == "evidence":
+        case["evidence"][name] = {"format": 1}
+    else:
+        case["units"].append(name)
+    path = tmp_path / "model_file.json"
+    path.write_text(json.dumps(case))
+    with pytest.raises(ValueError, match="not a plain file or directory name"):
+        Case(path)
