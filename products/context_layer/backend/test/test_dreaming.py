@@ -183,6 +183,11 @@ class TestDreamingLane(BaseTest):
 
         assert dreaming._prepare_dispatch(str(config.organization_id)) is None
 
+    def test_prepare_dispatch_skips_an_organization_that_dreamt_today(self) -> None:
+        config = self._config(last_dream_started_at=timezone.now())
+
+        assert dreaming._prepare_dispatch(str(config.organization_id)) is None
+
     def test_dispatch_prompt_carries_the_activity_window(self) -> None:
         config = self._config()
         target = dreaming._DreamDispatchTarget(config=config, team_id=self.team.id, user_id=self.user.id)

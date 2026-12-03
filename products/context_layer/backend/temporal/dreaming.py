@@ -99,8 +99,11 @@ class DispatchDreamRunOutput:
     dispatched: bool
 
 
+def _dreamt_today(config: ContextLayerConfig) -> bool:
+    return config.last_dream_started_at is not None and config.last_dream_started_at.date() >= timezone.now().date()
+
+
 def _fetch_dream_candidates() -> list[str]:
-    today = timezone.now().date()
     candidates: list[str] = []
     # Least-recently-dreamt first (never-dreamt before that): when more orgs are
     # due than the cap, the cap rotates through the fleet instead of permanently
@@ -108,7 +111,7 @@ def _fetch_dream_candidates() -> list[str]:
     for config in ContextLayerConfig.objects.filter(dreaming_paused=False).order_by(
         F("last_dream_started_at").asc(nulls_first=True), "created_at"
     ):
-        if config.last_dream_started_at is not None and config.last_dream_started_at.date() >= today:
+        if _dreamt_today(config):
             continue
         organization_id = str(config.organization_id)
         if not context_layer_facade.is_context_layer_enabled(
@@ -143,7 +146,8 @@ class _DreamDispatchTarget:
 
 def _prepare_dispatch(organization_id: str) -> _DreamDispatchTarget | None:
     config = ContextLayerConfig.objects.filter(organization_id=organization_id).first()
-    if config is None or config.dreaming_paused:
+    # Every path, the bootstrap one included, gets at most one dream a day.
+    if config is None or config.dreaming_paused or _dreamt_today(config):
         return None
     # A second dream would discard the running one's draft and take over its draft tools.
     if is_dreaming(organization_id):
