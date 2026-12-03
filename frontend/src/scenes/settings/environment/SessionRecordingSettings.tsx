@@ -449,15 +449,20 @@ export function ReplayMaskingSettings(): JSX.Element {
     if (todayRailNav) {
         return (
             <div className="flex flex-col gap-4">
-                <QuillOptionSelect
-                    value={maskingLevel}
-                    options={MASKING_LEVEL_OPTIONS}
-                    onChange={handleMaskingChange}
-                    disabled={currentTeamLoading}
-                    disabledReason={restrictedReason}
-                    ariaLabel="Masking level"
-                    className="w-fit max-w-full"
-                />
+                <div className="flex flex-col gap-2">
+                    <Text size="xs" weight="semibold" render={<h4 className="m-0" />}>
+                        Web
+                    </Text>
+                    <QuillOptionSelect
+                        value={maskingLevel}
+                        options={MASKING_LEVEL_OPTIONS}
+                        onChange={handleMaskingChange}
+                        disabled={currentTeamLoading}
+                        disabledReason={restrictedReason}
+                        ariaLabel="Masking level"
+                        className="w-fit max-w-full"
+                    />
+                </div>
                 <div className="flex flex-col gap-2">
                     <Text size="xs" weight="semibold" render={<h4 className="m-0" />}>
                         Mobile apps
@@ -483,7 +488,8 @@ export function ReplayMaskingSettings(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            <div>
+            <div className="flex flex-col gap-2 items-start">
+                <LemonLabel>Web</LemonLabel>
                 <LemonSelect
                     value={maskingLevel}
                     onChange={(val) => val && handleMaskingChange(val)}
