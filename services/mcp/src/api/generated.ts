@@ -8180,6 +8180,15 @@ export namespace Schemas {
       Organization: 'organization',
     } as const;
 
+    export type AnnotationsStyle = typeof AnnotationsStyle[keyof typeof AnnotationsStyle];
+
+
+    export const AnnotationsStyle = {
+      Markers: 'markers',
+      Lines: 'lines',
+      Hover: 'hover',
+    } as const;
+
     export type Curve = typeof Curve[keyof typeof Curve];
 
 
@@ -8387,6 +8396,8 @@ export namespace Schemas {
       aggregationAxisPrefix?: string | null;
       /** Render only annotations with this scope. Unset renders every scope. */
       annotationsScope?: AnnotationScope | null;
+      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+      annotationsStyle?: AnnotationsStyle | null;
       breakdown_histogram_bin_count?: number | null;
       /** Chart rendering style overrides (line shape). */
       chartStyle?: ChartStyle | null;
@@ -30887,7 +30898,6 @@ export namespace Schemas {
     /**
      * * `trace` - trace
      * * `generation` - generation
-     * * `evaluation` - evaluation
      */
     export type ClusteringAnalysisLevelEnum = typeof ClusteringAnalysisLevelEnum[keyof typeof ClusteringAnalysisLevelEnum];
 
@@ -30895,7 +30905,6 @@ export namespace Schemas {
     export const ClusteringAnalysisLevelEnum = {
       Trace: 'trace',
       Generation: 'generation',
-      Evaluation: 'evaluation',
     } as const;
 
     export type ClusteringConfigEventFiltersItem = { [key: string]: unknown };
@@ -62808,15 +62817,6 @@ export namespace Schemas {
        * * `struggle` - Struggle
        * * `revenue` - Revenue */
       highlight_category?: HighlightFeedCategoryEnum;
-      /**
-         * Deprecated: use `highlight_category`, which carries the same value.
-       *
-       * * `failure` - Failure
-       * * `struggle` - Struggle
-       * * `revenue` - Revenue
-         * @deprecated
-         */
-      watch_category?: HighlightFeedCategoryEnum;
       /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
          * @nullable
@@ -129458,6 +129458,8 @@ export namespace Schemas {
       auth_method: AuthMethodEnum;
       /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
       connect_url: string;
+      /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+      index_url: string;
       /** Next steps for the agent to relay to the user. */
       instructions: string;
     }
@@ -153934,10 +153936,21 @@ export namespace Schemas {
      */
     migration_item_id?: string;
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo;
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string;
     };
+
+    export type ExternalDataSourcesConnectLinkRetrieveReturnTo = typeof ExternalDataSourcesConnectLinkRetrieveReturnTo[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo];
+
+
+    export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+      Index: 'index',
+    } as const;
 
     export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**
@@ -162535,14 +162548,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionObservationsThumbnailRetrieveParams = {
@@ -162827,14 +162832,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsRetrieveParams = {
@@ -162914,14 +162911,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsSignalReportsListParams = {
@@ -163001,14 +162990,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsThumbnailRetrieveParams = {
@@ -163112,14 +163093,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersHighlightFeedRetrieveParams = {
