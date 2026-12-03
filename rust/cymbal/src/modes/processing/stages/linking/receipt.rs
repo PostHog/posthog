@@ -9,31 +9,25 @@ use uuid::Uuid;
 use crate::{error::UnhandledError, types::operator::TeamId};
 
 // The sweep's inactivity cutoff must allow for the full interval between writes.
-pub(crate) const RECEIPT_INTERVAL: Duration = Duration::from_secs(3600);
+pub(crate) const RECEIPT_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 type ReceiptKey = (TeamId, Uuid);
 
-#[derive(Clone)]
-pub(crate) struct EntryWithDeadline<T> {
-    pub value: T,
-    pub expires_at: Instant,
-}
+struct EntryDeadline;
 
-pub(crate) struct EntryDeadline;
-
-impl<K, T> Expiry<K, EntryWithDeadline<T>> for EntryDeadline {
+impl Expiry<ReceiptKey, Instant> for EntryDeadline {
     fn expire_after_create(
         &self,
-        _: &K,
-        entry: &EntryWithDeadline<T>,
+        _: &ReceiptKey,
+        deadline: &Instant,
         inserted_at: Instant,
     ) -> Option<Duration> {
-        Some(entry.expires_at.saturating_duration_since(inserted_at))
+        Some(deadline.saturating_duration_since(inserted_at))
     }
 }
 
 pub(crate) struct IssueReceiptCache {
-    entries: Cache<ReceiptKey, EntryWithDeadline<()>>,
+    entries: Cache<ReceiptKey, Instant>,
     ttl: Duration,
 }
 
@@ -67,16 +61,7 @@ impl IssueReceiptCache {
         if expires_at <= Instant::now() {
             return false;
         }
-        self.entries
-            .get_with(key, async {
-                EntryWithDeadline {
-                    value: (),
-                    expires_at,
-                }
-            })
-            .await
-            .expires_at
-            > Instant::now()
+        self.entries.get_with(key, async { expires_at }).await > Instant::now()
     }
 
     pub(super) async fn record_if_due<T>(
@@ -91,10 +76,7 @@ impl IssueReceiptCache {
             .try_get_with(key, async {
                 let (result, expires_at) = commit.await?;
                 committed = Some(result);
-                Ok(EntryWithDeadline {
-                    value: (),
-                    expires_at,
-                })
+                Ok(expires_at)
             })
             .await?;
         Ok(committed)
@@ -128,7 +110,7 @@ mod tests {
         assert_eq!(writer.await.unwrap(), Some(42));
         assert_eq!(waiter.await.unwrap(), None);
         assert!(cache.contains(key).await);
-        assert_eq!(cache.ttl, Duration::from_secs(3600));
+        assert_eq!(cache.ttl, Duration::from_secs(12 * 60 * 60));
         assert_eq!(cache.entries.policy().time_to_idle(), None);
     }
 
@@ -153,14 +135,15 @@ mod tests {
         let cache = IssueReceiptCache::new(10);
         let key = (1, Uuid::nil());
         let checked_since = Instant::now() - Duration::from_secs(60);
+        let interval_ms = RECEIPT_INTERVAL.as_millis() as i64;
         assert!(
             !cache
-                .remember(key, cache.deadline(checked_since, 3_550_000))
+                .remember(key, cache.deadline(checked_since, interval_ms - 50_000))
                 .await
         );
         assert!(
             cache
-                .remember(key, cache.deadline(checked_since, 3_500_000))
+                .remember(key, cache.deadline(checked_since, interval_ms - 100_000))
                 .await
         );
     }

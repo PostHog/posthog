@@ -1540,6 +1540,11 @@
     "task_queues": "DATA_MODELING_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "web-analytics-cache-warming",
+    "product": "web_analytics",
+    "task_queues": "WEB_ANALYTICS_WARMING_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "weekly-digest",
     "product": "temporal/weekly_digest",
     "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
