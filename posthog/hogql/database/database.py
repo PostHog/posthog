@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.db.models import Q, prefetch_related_objects
+from django.utils.crypto import salted_hmac
 
 import structlog
 import posthoganalytics
@@ -816,7 +817,7 @@ PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
 NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
 # A result a shared link computed names that share, so only the same share can read it back.
 SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
-# A stored async result names each property hidden from its submitter, because it can show every other one.
+# A stored async result marks each property hidden from its submitter, because it can show every other one.
 # A reader with a hidden property the submitter could see can't read it back.
 RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX = "restricted-property:"
 # Set once the submitter's hidden properties are recorded, so a result with none differs from an unlabelled one.
@@ -824,8 +825,10 @@ RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL = "restricted-properties-recor
 
 
 def restricted_property_query_status_label(restriction: RestrictedProperty) -> str:
+    # Every reader of a query status sees its labels, so the label must not show which property it stands for.
     group_type_index = "" if restriction.group_type_index is None else restriction.group_type_index
-    return f"{RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX}{restriction.property_type}:{group_type_index}:{restriction.name}"
+    marked = f"{restriction.property_type}:{group_type_index}:{restriction.name}"
+    return f"{RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX}{salted_hmac('query-status-restricted-property', marked).hexdigest()}"
 
 
 def readable_product_resources(

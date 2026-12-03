@@ -1750,5 +1750,6 @@ class TestProductTableAccessLevels(BaseTest):
         runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
         labels = runner.async_query_status_labels(self.user) or []
 
-        assert "restricted-property:1::private_note" in labels
+        hidden = [label for label in labels if label.startswith("restricted-property:")]
+        assert len(hidden) == 1 and "private_note" not in hidden[0]
         assert "restricted-properties-recorded" in labels
