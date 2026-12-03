@@ -5,8 +5,14 @@ import type { GuidanceRule } from '../rule-schema'
 export const MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG = 'mcp-guidance-error-tracking-empty-setup'
 export const MCP_GUIDANCE_ERROR_TRACKING_EMPTY_FILTERS_FLAG = 'mcp-guidance-error-tracking-empty-filters'
 export const MCP_GUIDANCE_ERROR_TRACKING_EMPTY_RANGE_FLAG = 'mcp-guidance-error-tracking-empty-range'
+export const MCP_GUIDANCE_ERROR_TRACKING_SQL_ISSUES_FLAG = 'mcp-guidance-error-tracking-sql-issues'
 
 const ERROR_TRACKING_ISSUES_LIST_TOOL = 'query-error-tracking-issues-list'
+
+const GROUPED_EXCEPTION_CONTENT = new RegExp(
+    String.raw`^(?=[\s\S]*\$exception_(issue_id|fingerprint|types?|values|message|list|sources|functions)\b)(?=[\s\S]*\bGROUP\s+BY\b)`,
+    'i'
+)
 
 // `status` and `dateRange` are absent because the default query also sets them, and the range rule covers them.
 const ERROR_TRACKING_NARROWING_FILTERS = [
@@ -28,6 +34,31 @@ function errorTrackingFiltersIn(call: GuidanceCall): string[] {
 }
 
 const rules: GuidanceRule[] = [
+    {
+        id: 'error-tracking-sql-to-issues',
+        flag: MCP_GUIDANCE_ERROR_TRACKING_SQL_ISSUES_FLAG,
+        trigger: {
+            tool: 'execute-sql',
+            argPath: 'query',
+            argPattern: GROUPED_EXCEPTION_CONTENT,
+            argMaxLength: 4000,
+            excludeArgs: ['connectionId'],
+            outcome: 'success',
+            presets: ['user'],
+        },
+        threshold: 1,
+        maxPerSession: 1,
+        suppressIfCalled: ['query-error-tracking-*'],
+        requiresTool: [ERROR_TRACKING_ISSUES_LIST_TOOL],
+        condition: async ({ productState }) => (await productState.hasErrorTrackingIssues()) === true,
+        text: [
+            'This result counts raw `$exception` events.',
+            'It can include errors whose issue is marked resolved or suppressed.',
+            'A merged issue can appear as several rows, because each event keeps the issue ID and fingerprint set at ingestion, before any merge.',
+            "It does not apply the project's test account filter.",
+            `\`${ERROR_TRACKING_ISSUES_LIST_TOOL}\` returns the same errors per issue, with status, merges and that filter applied.`,
+        ].join(' '),
+    },
     emptyResultRule({
         id: 'error-tracking-empty-to-setup',
         flag: MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG,
