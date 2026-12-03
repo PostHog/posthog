@@ -8396,7 +8396,7 @@ export namespace Schemas {
       aggregationAxisPrefix?: string | null;
       /** Render only annotations with this scope. Unset renders every scope. */
       annotationsScope?: AnnotationScope | null;
-      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. Unset draws badges on the x-axis only. */
       annotationsStyle?: AnnotationsStyle | null;
       breakdown_histogram_bin_count?: number | null;
       /** Chart rendering style overrides (line shape). */
