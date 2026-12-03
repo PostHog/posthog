@@ -104,7 +104,9 @@ export const normalizeProviderKey = (provider: string): string =>
 export const resolveProviderAliases = (provider: string): string => {
     const normalizedProvider = normalizeProviderKey(provider)
 
-    return PROVIDER_ALIASES[normalizedProvider] ?? normalizedProvider
+    return Object.hasOwn(PROVIDER_ALIASES, normalizedProvider)
+        ? PROVIDER_ALIASES[normalizedProvider]
+        : normalizedProvider
 }
 
 /**
