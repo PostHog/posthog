@@ -2274,6 +2274,11 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def _deep_duplicate_tiles(
         self, dashboard: Dashboard, existing_tile: DashboardTile, user_access_control: UserAccessControl
     ) -> None:
+        DashboardSerializer._check_delivered_dashboard_filters_access(
+            cast(User, self.context["request"].user),
+            dashboard,
+            {"tiles": [{"filters_overrides": existing_tile.filters_overrides}]},
+        )
         if existing_tile.insight:
             # Deep duplication serializes and recreates the source insight, so the caller must have viewer
             # access to that specific insight — an insight can be restricted independently of its dashboard.
@@ -3277,6 +3282,11 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
         dashboard.last_accessed_at = last_accessed_at
 
 
+def _can_view_insight(access: UserAccessControl, insight: Insight) -> bool:
+    # Source and destination can sit in sibling environments, so resolve against the insight's own team.
+    return access.for_team_ids([insight.team_id])[insight.team_id].check_access_level_for_object(insight, "viewer")
+
+
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -3860,30 +3870,33 @@ class DashboardsViewSet(
         to_dashboard = move_serializer.validated_data["to_dashboard"]
         tile_id = move_serializer.validated_data["tile"]["id"]
 
-        tile = get_object_or_404(
-            DashboardTile.objects.select_related("widget"),
-            dashboard_id=from_dashboard.pk,
-            id=tile_id,
-            dashboard__team__project_id=self.team.project_id,
-        )
         to_dashboard_obj = get_object_or_404(Dashboard, id=to_dashboard, team__project_id=self.team.project_id)
         self.check_object_permissions(request, to_dashboard_obj)
-        DashboardSerializer._check_delivered_dashboard_filters_access(
-            cast(User, request.user), to_dashboard_obj, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
-        )
-        if tile.widget_id is not None:
-            request_user = cast(User, request.user)
-            user_access_control = UserAccessControl(user=request_user, team=self.team)
-            if tile.widget is None:
-                raise exceptions.ValidationError("Widget tile is missing its widget.")
-            DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
-        if tile.insight is not None:
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(
-                cast(User, request.user), to_dashboard_obj, tile.insight.query, self.user_access_control
-            )
+        request_user = cast(User, request.user)
+        user_access_control = UserAccessControl(user=request_user, team=self.team)
         try:
             with transaction.atomic():
+                # Locked so a concurrent PATCH can't change the overrides between the check and the move.
+                tile = get_object_or_404(
+                    DashboardTile.objects.select_for_update(of=("self",)).select_related("widget", "insight"),
+                    dashboard_id=from_dashboard.pk,
+                    id=tile_id,
+                    dashboard__team__project_id=self.team.project_id,
+                )
+                DashboardSerializer._check_delivered_dashboard_filters_access(
+                    request_user, to_dashboard_obj, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
+                )
+                if tile.widget_id is not None:
+                    if tile.widget is None:
+                        raise exceptions.ValidationError("Widget tile is missing its widget.")
+                    DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
+                if tile.insight is not None:
+                    if not _can_view_insight(user_access_control, tile.insight):
+                        raise exceptions.PermissionDenied("You don't have permission to view this insight.")
+                    # The destination's public link must not expose a query the editor can't run.
+                    check_can_add_insight_to_dashboard(
+                        request_user, to_dashboard_obj, tile.insight.query, user_access_control
+                    )
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -3956,7 +3969,7 @@ class DashboardsViewSet(
             raise exceptions.ValidationError("Only insight, text, and widget tiles can be copied between dashboards.")
 
         if tile.insight is not None:
-            if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
+            if not _can_view_insight(user_access_control, tile.insight):
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
 
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
@@ -4020,7 +4033,7 @@ class DashboardsViewSet(
                 insight = tile.insight
                 if insight is None:
                     raise exceptions.ValidationError("Insight tile is missing its insight.")
-                if not access.check_access_level_for_object(insight, "viewer"):
+                if not _can_view_insight(access, insight):
                     raise exceptions.PermissionDenied("You don't have permission to view an insight in this group.")
                 if DashboardTile.objects.filter(dashboard=destination, insight_id=tile.insight_id).exists():
                     raise exceptions.ValidationError(

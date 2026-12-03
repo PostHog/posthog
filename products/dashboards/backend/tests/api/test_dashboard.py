@@ -3417,8 +3417,8 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.assertEqual(tile_text.team_id, destination_team.id)
         self.assertEqual(tile_text.body, "edited from destination team")
 
-    @parameterized.expand([("source",), ("target",)])
-    def test_move_tile_respects_access_control(self, blocked_dashboard: str) -> None:
+    @parameterized.expand([("source",), ("target",), ("insight",)])
+    def test_move_tile_respects_access_control(self, blocked: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -3429,12 +3429,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         dashboard_one_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard one"})
         dashboard_two_id, _ = self.dashboard_api.create_dashboard({"name": "dashboard two"})
-        self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
+        insight_id, _ = self.dashboard_api.create_insight({"dashboards": [dashboard_one_id]})
         dashboard_one = self.dashboard_api.get_dashboard(dashboard_one_id)
         tile = dashboard_one["tiles"][0]
 
-        blocked_id = dashboard_one_id if blocked_dashboard == "source" else dashboard_two_id
-        AccessControl.objects.create(resource="dashboard", resource_id=blocked_id, team=self.team, access_level="none")
+        blocked_resource, blocked_id = {
+            "source": ("dashboard", dashboard_one_id),
+            "target": ("dashboard", dashboard_two_id),
+            "insight": ("insight", insight_id),
+        }[blocked]
+        AccessControl.objects.create(
+            resource=blocked_resource, resource_id=blocked_id, team=self.team, access_level="none"
+        )
 
         self.client.force_login(user2)
 
