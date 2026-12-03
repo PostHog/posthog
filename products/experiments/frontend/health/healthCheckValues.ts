@@ -34,6 +34,7 @@ export const HANDLING_LABELS: Record<string, string> = {
 
 const TEST_LABELS: Record<NonNullable<HealthCheckRule['test']>, string> = {
     chi_squared: 'Chi-squared, exposed users against the planned split',
+    welch: "Welch's test, each variant's mean before exposure against the control's",
 }
 
 function numberValue(values: HealthCheckValues | undefined, key: string): number | null {
@@ -271,6 +272,12 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
         billingLimitReading('Feature flags billing limit', values, 'feature_flags_billing_limit_reached'),
         timeReading('Limited until', values, 'feature_flags_billing_limit_ends_at', true),
         reading('Metric', typeof values?.metric_name === 'string' ? values.metric_name : null),
+        numberReading(
+            'Compared before first exposure',
+            values,
+            'pre_exposure_days',
+            (days) => `${formatCount(days)} days`
+        ),
         sampleReading(values, units),
         timeReading('Significant since', values, 'significant_since_at', true),
         numberReading('Release conditions that force a variant', values, 'forced_condition_count', formatCount),
@@ -299,6 +306,7 @@ function warnsWhen(rule: HealthCheckRule, units: string): string {
     const threshold = rule.threshold
     switch (rule.value) {
         case 'p_value':
+        case 'pre_exposure_p_value':
             return `p is ${rule.warns} ${threshold}`
         case 'multiple_variant_percentage':
             return `${comparative(rule, 'More', 'Less')} than ${formatHealthPercentage(threshold)} of exposed ${units} are in more than one variant`
