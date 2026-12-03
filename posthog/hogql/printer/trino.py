@@ -462,6 +462,17 @@ def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
     return (type(constant_type),)
 
 
+def _truncated_decimal_cast(value: str, source_type: ast.ConstantType | None, scale: int, trino_type: str) -> str:
+    if isinstance(source_type, ast.FloatType):
+        scaled = (
+            f"IF(typeof({value}) = 'real', CAST({value} AS REAL) * REAL '1e{scale}', "
+            f"CAST({value} AS DOUBLE) * DOUBLE '1e{scale}')"
+        )
+        return f"TRY_CAST(TRY_CAST(truncate({scaled}) AS BIGINT) * DECIMAL '{Decimal(1).scaleb(-scale):f}' AS {trino_type})"
+    exact = f"TRY_CAST({value} AS DECIMAL({TRINO_DECIMAL_MAX_PRECISION}, {CLICKHOUSE_DECIMAL_MAX_SCALE[64]}))"
+    return f"TRY_CAST(truncate({exact}, {scale}) AS {trino_type})"
+
+
 def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
     out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
     if not literal_index:
@@ -2394,7 +2405,7 @@ class TrinoPrinter(PostgresPrinter):
                 valid = f"{value} = trim({value}) AND {valid}"
             converted = f"CAST({decimal_value} AS {trino_type})"
         elif decimal_match is not None and decimal_bits in CLICKHOUSE_DECIMAL_INT_BACKED_BITS:
-            converted = f"TRY_CAST({value} AS {trino_type})"
+            converted = _truncated_decimal_cast(value, source_type, scale, trino_type)
             decimal_minimum, decimal_maximum = (
                 Decimal(bound).scaleb(-scale) for bound in integer_bounds[f"int{decimal_bits}"]
             )

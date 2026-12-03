@@ -295,11 +295,16 @@ describe('hog setup', () => {
         expect(halfRead.json()).toMatchObject({ step: 'install', code: 'setup_skill_not_read' })
 
         await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
-        const installed = await machine.run(['setup'])
+        const installed = await machine.run(['setup', '--reviewed'])
         expect(installed.json()).toMatchObject({
             step: 'review',
             code: 'setup_not_reviewed',
-            next: { kind: 'read', command: 'hog setup --reviewed' },
+            done: expect.arrayContaining([expect.objectContaining({ step: 'install' })]),
+            next: {
+                kind: 'read',
+                command: 'hog setup --reviewed',
+                instructions: expect.stringContaining('`--reviewed` counts only after this step asks for it.'),
+            },
         })
 
         // An event PostHog received before the setup started doesn't count, and setup finishes
