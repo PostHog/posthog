@@ -24,6 +24,11 @@ from posthog.models.team import Team
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
 
 from products.cohorts.backend.models.cohort import Cohort
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    restrict_properties,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -194,12 +199,16 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         [
             ("deleted_cohort", "unrecoverable", "has been deleted"),
             ("disabled_dependency", "recoverable", "depends on disabled flags"),
+            ("restricted_property", "unrecoverable", "don't have access to (salary)"),
         ]
     )
     def test_scheduled_enable_rejected_by_the_flag_api(
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
-        if rejection == "deleted_cohort":
+        if rejection == "restricted_property":
+            restrict_properties(self, [SALARY])
+            prop = SALARY_CONDITION
+        elif rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
         else:
