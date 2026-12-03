@@ -677,9 +677,10 @@ function hexColor(value: unknown, fallback: string): string {
 
 /**
  * The old editor's menu as this editor's own, with the same links, separator and text style. A menu this block would
- * send differently, such as a link it would complete or item padding it can't hold, keeps the old editor's html.
+ * send differently, such as a link it would complete or item padding it can't hold, keeps the old editor's html when
+ * there is some to keep.
  */
-function menuBlocks(values: Record<string, any>, unsupported: Set<string>): JSONContent[] {
+function menuBlocks(values: Record<string, any>, unsupported: Set<string>, hasExport: boolean): JSONContent[] {
     const padding = containerPadding(values)
     const oldItems: { text?: string; link?: unknown }[] = Array.isArray(values.menu?.items) ? values.menu.items : []
     if (oldItems.length) {
@@ -688,11 +689,12 @@ function menuBlocks(values: Record<string, any>, unsupported: Set<string>): JSON
         const separator = vertical ? '' : String(values.separator ?? '')
         const urls = oldItems.map((item) => linkUrl(item.link))
         if (
-            urls.some((url) => url.trim() !== safeEmailLink(url)) ||
-            separator.length > MENU_SEPARATOR_MAX_LENGTH ||
-            (itemPadding && (itemPadding.left !== itemPadding.right || itemPadding.top !== itemPadding.bottom))
+            hasExport &&
+            (urls.some((url) => url.trim() !== safeEmailLink(url)) ||
+                separator.length > MENU_SEPARATOR_MAX_LENGTH ||
+                (itemPadding && (itemPadding.left !== itemPadding.right || itemPadding.top !== itemPadding.bottom)))
         ) {
-            unsupported.add('menus this editor would send differently')
+            unsupported.add('menus with a link missing https:// or uneven spacing')
             return []
         }
         return [
@@ -1218,7 +1220,7 @@ function convertContentBlocksWithoutPhone(
                 },
             ]
         case 'menu':
-            return menuBlocks(values, unsupported)
+            return menuBlocks(values, unsupported, !!exportedCell)
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.

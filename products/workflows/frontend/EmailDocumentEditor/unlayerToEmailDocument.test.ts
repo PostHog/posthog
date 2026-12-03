@@ -252,14 +252,18 @@ describe('unlayerToEmailDocument', () => {
             },
         },
     ])("keeps a menu with $name as the old editor's html, so only that row isn't rebuilt", ({ values }) => {
-        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><a href="${values.menu.items[0].link.values.href}">Shop</a></div></div></body>`
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="${values.menu.items[0].link.values.href}">Shop</a></td></tr></tbody></table></div></div></body>`
 
         const conversion = unlayerToEmailDocument(design([content('menu', values)]), exported)
 
-        expect(conversion.keptAsHtml).toEqual(['menus this editor would send differently'])
+        expect(conversion.keptAsHtml).toEqual(['menus with a link missing https:// or uneven spacing'])
         expect(conversion.document?.doc.content?.[0]).toMatchObject({ type: 'emailHtml' })
         expect(conversion.document?.doc.content?.[0].attrs?.html).toContain(
             `href="${values.menu.items[0].link.values.href}"`
+        )
+        // With no html to keep, nothing sent could differ, so the menu is rebuilt.
+        expect(unlayerToEmailDocument(design([content('menu', values)])).document?.doc.content?.[0].type).toBe(
+            'emailMenu'
         )
     })
 
