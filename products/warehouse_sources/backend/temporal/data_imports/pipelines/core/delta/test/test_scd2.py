@@ -1,12 +1,14 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 import pyarrow as pa
 import deltalake
 import pyarrow.compute as pc
+from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.scd2 import Scd2DeltaWriter
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.test.helpers import (
@@ -85,6 +87,32 @@ class TestScd2Write:
         assert table.metadata().partition_columns == []
         assert [(r["_ph_valid_from"], r["_ph_valid_to"]) for r in rows] == [(jan, mar), (mar, None)]
         assert "_ph_history_partition" not in rows[0]
+
+    @parameterized.expand([("partitioned", "_ph_history_partition"), ("created_before_partitioning", None)])
+    @pytest.mark.asyncio
+    async def test_a_history_table_takes_each_change_position_once_capture_writes_it(
+        self, _name: str, partition_column: str | None
+    ) -> None:
+        # Tables written before capture recorded the column keep their rows, which read it as null.
+        with TemporaryDirectory() as root:
+            delta_path = f"{root}/scd2_table"
+            jan, mar = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 15, tzinfo=UTC)
+            await _history_writer(delta_path, partition_column).write(
+                data=_history_batch([(1, jan, None)]), primary_keys=["id"]
+            )
+            with_change_position = _history_batch([(1, mar, None)]).append_column(
+                pa.field("_ph_cdc_change_seq", pa.int64()), pa.array([7])
+            )
+
+            await _history_writer(delta_path, partition_column).write(data=with_change_position, primary_keys=["id"])
+
+            rows = (
+                deltalake.DeltaTable(delta_path)
+                .to_pyarrow_table()
+                .sort_by([("_ph_valid_from", "ascending")])
+                .to_pylist()
+            )
+        assert [(r["_ph_valid_to"], r["_ph_cdc_change_seq"]) for r in rows] == [(mar, None), (None, 7)]
 
     @pytest.mark.asyncio
     async def test_first_write_creates_the_table_with_a_short_checkpoint_interval(self, tmp_path: Path) -> None:

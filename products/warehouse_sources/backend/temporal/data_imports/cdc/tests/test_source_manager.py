@@ -10,6 +10,8 @@ from botocore.exceptions import ClientError
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
+    CDC_CHANGE_SEQ_PROVENANCE,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_SEQ_PROVENANCE,
@@ -884,6 +886,18 @@ class TestBuildOutputLanes:
         lanes, _ = await self._build(_schema(cdc_table_mode=table_mode), [_NO_POSITION])
 
         assert [(lane.name, lane.billable) for lane in lanes] == [(expected, True)]
+
+    async def test_only_the_history_lane_keeps_each_change_position(self):
+        # The history table needs it to tell a redelivered change from a new one; the table keeps one row per key.
+        lanes, _ = await self._build(_schema(cdc_table_mode="both"), [_NO_POSITION, _NO_POSITION])
+        batch = _ops([1, 1], [20, 20], ["I", "U"]).append_column(
+            pa.field(CDC_CHANGE_SEQ_COLUMN, pa.int64(), metadata=CDC_CHANGE_SEQ_PROVENANCE), pa.array([21, 22])
+        )
+
+        consolidated, history = (lane.transform(batch) for lane in lanes)
+
+        assert CDC_CHANGE_SEQ_COLUMN not in consolidated.column_names
+        assert history.column(CDC_CHANGE_SEQ_COLUMN).to_pylist() == [21, 22]
 
     async def test_both_bills_the_consolidated_lane_only(self):
         lanes, _ = await self._build(_schema(cdc_table_mode="both"), [_NO_POSITION, _NO_POSITION])

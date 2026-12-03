@@ -32,6 +32,7 @@ from posthog.sync import database_sync_to_async_pool
 
 from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
     CDC_FLUSH_MAX_FILLED_EVENTS,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
@@ -381,6 +382,19 @@ def _history_transform(
     return _apply
 
 
+def _consolidated_transform(replay: ReplayFilter) -> Callable[[pa.Table], pa.Table]:
+    """The consolidated lane keeps one row per key, so a change's own position means nothing there.
+
+    The history table keeps it, to tell a redelivered change from a new one.
+    """
+
+    def _apply(table: pa.Table) -> pa.Table:
+        table = replay.apply(table)
+        return table.drop_columns([CDC_CHANGE_SEQ_COLUMN]) if CDC_CHANGE_SEQ_COLUMN in table.column_names else table
+
+    return _apply
+
+
 def _seed_position(schema: ExternalDataSchema) -> LanePosition:
     """Where a history table that holds only its snapshot seed stops.
 
@@ -435,7 +449,9 @@ async def build_output_lanes(
                 name=lane.resource_name,
                 cdc_write_mode=lane.write_mode,
                 billable=index == 0,
-                transform=_history_transform(replay, keys, lane.history) if lane.history else replay.apply,
+                transform=_history_transform(replay, keys, lane.history)
+                if lane.history
+                else _consolidated_transform(replay),
             )
         )
     floor = None if any(p is None for p in positions) else min(p for p in positions if p is not None)

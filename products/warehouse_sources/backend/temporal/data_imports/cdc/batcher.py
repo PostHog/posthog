@@ -25,6 +25,11 @@ CDC_SEQ_COLUMN = "_ph_cdc_seq"
 # Marks CDC_SEQ_COLUMN as engine-produced, so readers can tell it from a source column of the same
 # name.
 CDC_SEQ_PROVENANCE = {b"posthog_cdc": b"engine_position"}
+# Each change's own position (Postgres: the LSN of its WAL record), unlike CDC_SEQ_COLUMN, which every change of
+# a commit shares. Written to the change buffer only: the extractor drops it before staging until the history
+# table is written from the load loop.
+CDC_CHANGE_SEQ_COLUMN = "_ph_cdc_change_seq"
+CDC_CHANGE_SEQ_PROVENANCE = {b"posthog_cdc": b"change_position"}
 
 
 @frozen
@@ -636,7 +641,7 @@ def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str],
         for col_name in event.omitted_columns:
             all_columns[col_name] = None
     column_names = list(all_columns.keys())
-    taken = reserved_column_collisions(column_names, CAPTURE_COLUMNS)
+    taken = reserved_column_collisions(column_names, CAPTURE_COLUMNS | {CDC_CHANGE_SEQ_COLUMN})
     if taken:
         raise CDCReservedColumnError(
             f"Table {events[0].table_name} has source column(s) {taken} that collide with the columns change data "
@@ -713,6 +718,10 @@ def _events_to_table(events: list[ChangeEvent], position_to_seq: Callable[[str],
         seq_values = [position_to_seq(event.position_serialized) for event in events]
         arrays.append(pa.array(seq_values, type=pa.int64()))
         fields.append(pa.field(CDC_SEQ_COLUMN, pa.int64(), metadata=CDC_SEQ_PROVENANCE))
+        change_positions = [event.change_position_serialized for event in events]
+        if all(position is not None for position in change_positions):
+            arrays.append(pa.array([position_to_seq(p) for p in change_positions if p is not None], type=pa.int64()))
+            fields.append(pa.field(CDC_CHANGE_SEQ_COLUMN, pa.int64(), metadata=CDC_CHANGE_SEQ_PROVENANCE))
 
     schema = pa.schema(fields)
     return pa.table(arrays, schema=schema)

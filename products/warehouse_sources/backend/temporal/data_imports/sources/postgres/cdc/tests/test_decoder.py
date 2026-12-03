@@ -624,6 +624,8 @@ class TestTransactionBufferGuard:
 
         assert spilled == in_memory
         assert {e.position_serialized for e in spilled} == {"0/500"}
+        # The commit stamps its position on every change; each change keeps its own through the spill file.
+        assert {e.change_position_serialized for e in spilled} == {"0/1"}
         assert spilled[4].omitted_columns == frozenset({"name"})
         assert spilled[4].previous_values == {"id": 1}
         assert spilled[0].column_types != spilled[-1].column_types

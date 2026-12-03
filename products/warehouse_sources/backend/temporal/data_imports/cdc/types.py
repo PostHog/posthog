@@ -123,6 +123,10 @@ class ChangeEvent:
     # value of every key column the reader was given (Postgres: the old key tuple, or the whole old
     # row under REPLICA IDENTITY FULL). Capture uses them to remove the old key.
     previous_values: Mapping[str, object] | None = None
+    # This change's own place in the change stream, unlike `position_serialized`, which every change of a
+    # commit shares. Stable across capture retries, so a history table can tell a redelivered change from a
+    # new one. None when the engine has no such position.
+    change_position_serialized: str | None = None
 
 
 class CDCStreamReader(Protocol):
