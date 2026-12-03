@@ -714,6 +714,7 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 ("/project/{team}/transactional/suppression",),
                 "https://posthog.com/docs/workflows/email/suppression",
+                (),
             ),
             (
                 "unreachable",
@@ -722,22 +723,25 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 (),
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                (),
             ),
             (
                 "workflow_refused_in_the_pipeline",
                 400,
                 "transactional_email_paused",
                 None,
-                ("/project/{team}/workflows/{flow}/workflow",),
+                ("/project/{team}/workflows/{flow}/workflow", "/project/{team}/workflows?status=archived"),
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                ("History tab", "template transactional again"),
             ),
             (
                 "workflow_archived",
                 400,
                 "transactional_email_paused",
                 None,
-                ("/project/{team}/workflows/{flow}/workflow",),
+                ("/project/{team}/workflows/{flow}/workflow", "/project/{team}/workflows?status=archived"),
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
+                (),
             ),
             (
                 "workflow_deleted",
@@ -746,6 +750,7 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 (),
                 "https://posthog.com/docs/workflows/transactional/templates#use-an-existing-template",
+                (),
             ),
             (
                 "no_verified_sender",
@@ -754,6 +759,7 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 ("/project/{team}/workflows/channels/email/new",),
                 "https://posthog.com/docs/workflows/domain",
+                (),
             ),
             (
                 "from_an_unverified_domain",
@@ -762,6 +768,7 @@ class TestTransactionalEmail(APIBaseTest):
                 "from",
                 ("/project/{team}/workflows/channels/email/new",),
                 "https://posthog.com/docs/workflows/domain",
+                (),
             ),
             (
                 "sandbox_recipient_not_member",
@@ -770,11 +777,12 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 ("/project/{team}/workflows/channels/email/new", "/project/{team}/settings/organization-members"),
                 "https://posthog.com/docs/workflows/email/test-sender",
+                (),
             ),
         ]
     )
     def test_a_refusal_says_why_and_where_to_fix_it(
-        self, mock_post, flag, _capture, case, expected_status, expected_code, expected_attr, pages, docs_url
+        self, mock_post, flag, _capture, case, expected_status, expected_code, expected_attr, pages, docs_url, steps
     ):
         pipeline_refusals = {
             "suppressed": (422, "recipient_suppressed"),
@@ -811,6 +819,8 @@ class TestTransactionalEmail(APIBaseTest):
         assert body["why"]
         for page in pages:
             assert f"{settings.SITE_URL}{page.format(team=self.team.id, flow=self.hog_flow_id)}" in body["fix"]
+        for step in steps:
+            assert step in body["fix"]
         assert body["docs_url"] == docs_url
 
     @parameterized.expand(
