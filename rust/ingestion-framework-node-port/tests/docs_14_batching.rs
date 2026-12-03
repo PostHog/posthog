@@ -1,7 +1,7 @@
 mod common;
 
 use common::{items, shared};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     new_batching_pipeline, ok, step, AfterBatchInput, BatchingPipelineOptions, BeforeBatchInput,
     BeforeBatchOutput, FeedRejectionKind, FeedResult,
 };
@@ -15,9 +15,11 @@ fn unbounded() -> BatchingPipelineOptions {
 fn passthrough_before<CB: Send + 'static>(
     name: &str,
     make: impl Fn(u64) -> CB + Send + Sync + 'static,
-) -> ingestion_framework::ProcessingStep<BeforeBatchInput<i64, ()>, BeforeBatchOutput<i64, (), CB>>
-{
-    ingestion_framework::before_batch_step(name, make)
+) -> ingestion_framework_node_port::ProcessingStep<
+    BeforeBatchInput<i64, ()>,
+    BeforeBatchOutput<i64, (), CB>,
+> {
+    ingestion_framework_node_port::before_batch_step(name, make)
 }
 
 #[tokio::test]
@@ -96,9 +98,9 @@ async fn batch_context_flows_from_before_batch_to_after_batch() {
 fn simple_pipeline(
     concurrent_batches: usize,
     before_ran: Option<std::sync::Arc<std::sync::Mutex<bool>>>,
-) -> ingestion_framework::BatchingPipeline<
+) -> ingestion_framework_node_port::BatchingPipeline<
     i64,
-    ingestion_framework::WithBatch<i64, ()>,
+    ingestion_framework_node_port::WithBatch<i64, ()>,
     (),
     (),
     (),
@@ -124,7 +126,7 @@ fn simple_pipeline(
         },
         |builder| builder,
         |builder| {
-            builder.pipe(ingestion_framework::passthrough_after_batch_step(
+            builder.pipe(ingestion_framework_node_port::passthrough_after_batch_step(
                 "passThroughAfter",
             ))
         },
@@ -187,7 +189,7 @@ async fn a_before_batch_that_changes_the_element_count_throws() {
         },
         |builder| builder,
         |builder| {
-            builder.pipe(ingestion_framework::passthrough_after_batch_step(
+            builder.pipe(ingestion_framework_node_port::passthrough_after_batch_step(
                 "passThroughAfter",
             ))
         },

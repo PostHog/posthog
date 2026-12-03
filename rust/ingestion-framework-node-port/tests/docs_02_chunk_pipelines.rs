@@ -1,7 +1,7 @@
 mod common;
 
 use common::{collect_chunks, items, shared};
-use ingestion_framework::{chunk_step, dlq, new_chunk_pipeline, ok, step};
+use ingestion_framework_node_port::{chunk_step, dlq, new_chunk_pipeline, ok, step};
 
 #[tokio::test]
 async fn chunk_pipelines_process_multiple_items_at_once() {

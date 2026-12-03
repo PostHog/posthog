@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::items;
-use ingestion_framework::{drop, new_chunk_pipeline, ok, step, PipelineError, RetryOptions};
+use ingestion_framework_node_port::{
+    drop, new_chunk_pipeline, ok, step, PipelineError, RetryOptions,
+};
 
 #[tokio::test]
 async fn uploads_attachments_concurrently_and_folds_the_results_back_in() {
