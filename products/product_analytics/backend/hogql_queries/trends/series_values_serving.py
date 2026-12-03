@@ -7,10 +7,12 @@ from django.core.cache import cache
 
 import structlog
 import posthoganalytics
+from dateutil.parser import isoparse
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
 
+from posthog.caching.utils import last_refresh_from_cached_result
 from posthog.dataclasses import frozen
 from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
@@ -117,14 +119,19 @@ def _outcome_key(cache_key: str) -> str:
 
 
 def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutcome) -> None:
-    if not result.cache_key:
+    calculated_at = last_refresh_from_cached_result(result)
+    if not result.cache_key or calculated_at is None:
         return
     reason = outcome.reason.value if outcome.reason else ""
     remembered = reason
     if outcome.mode == "served":
         remembered = f"served:{reason}" if reason else "served"
     try:
-        cache.set(_outcome_key(result.cache_key), remembered, settings.CACHED_RESULTS_TTL)
+        cache.set(
+            _outcome_key(result.cache_key),
+            {"outcome": remembered, "calculated_at": calculated_at.isoformat()},
+            settings.CACHED_RESULTS_TTL,
+        )
     except Exception as err:
         if _stops_the_caller(err):
             raise
@@ -134,9 +141,11 @@ def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutco
 def _remembered_outcome(team: Team, result: _Cacheable, unserved: SeriesValuesMode) -> SeriesValuesOutcome:
     try:
         remembered = cache.get(_outcome_key(result.cache_key)) if result.cache_key else None
-        if remembered is not None:
-            served = remembered == "served" or remembered.startswith("served:")
-            reason = remembered.removeprefix("served").removeprefix(":")
+        calculated_at = last_refresh_from_cached_result(result)
+        if isinstance(remembered, dict) and isoparse(remembered["calculated_at"]) == calculated_at:
+            outcome = remembered["outcome"]
+            served = outcome == "served" or outcome.startswith("served:")
+            reason = outcome.removeprefix("served").removeprefix(":")
             return SeriesValuesOutcome(
                 mode="served" if served else unserved, reason=Blocker(reason) if reason else None
             )

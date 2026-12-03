@@ -238,7 +238,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == (mode, reason, True)
-        assert cache.get(f"series_values_outcome:{first.cache_key}") == remembered
+        assert cache.get(f"series_values_outcome:{first.cache_key}")["outcome"] == remembered
         assert on_events.is_cached is False
 
     @parameterized.expand(
@@ -320,6 +320,23 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert (first_outcome.mode, first.is_cached) == ("served", False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
         assert json.dumps(second.results, default=str) == json.dumps(first.results, default=str)
+
+    def test_a_cached_result_never_takes_the_outcome_of_an_earlier_calculation(self) -> None:
+        query = _query()
+        cached = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+
+        with self._flags(_EVENT_NAME):
+            _, on_events = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+            self._store(query)
+            with time_machine.travel("2024-01-15T12:05:00Z", tick=False):
+                with patch(f"{_SERVING}.cache") as outcomes:
+                    outcomes.set.side_effect = ConnectionError("store down")
+                    _, refreshed = calculate_with_series_values(self.team, query, lambda: self._run(query))
+                hit, hit_outcome = calculate_with_series_values(self.team, query, lambda: self._run(query, cached))
+
+        assert (on_events.mode, on_events.reason) == ("shadow", Blocker.NOT_READY)
+        assert refreshed.mode == "served"
+        assert (hit_outcome.mode, hit_outcome.reason, hit.is_cached) == ("live", Blocker.UNKNOWN_OUTCOME, True)
 
     def test_a_follower_whose_leader_left_nothing_to_share_does_not_run_again(self) -> None:
         runs: list[int] = []
