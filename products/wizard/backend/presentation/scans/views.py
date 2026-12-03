@@ -10,6 +10,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import RecordWizardScanInput, WizardScanSignal, WizardScanTool
+from products.wizard.backend.presentation.discovery import discovery_to_contract
 from products.wizard.backend.presentation.scans.serializers import (
     ListDetectedWarehouseSourcesQuerySerializer,
     RecordWizardScanRequestSerializer,
@@ -32,7 +33,7 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 response=WizardScanResultSerializer, description="This session already reported its scan."
             ),
         },
-        summary="Record the tools a wizard scan found in a codebase",
+        summary="Record the tools and apps a wizard scan found in a codebase",
     )
     def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         data = request.validated_data
@@ -54,9 +55,11 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                             WizardScanSignal(source=signal["source"], name=signal["name"], file=signal["file"])
                             for signal in tool["signals"]
                         ),
+                        app=tool["app"],
                     )
                     for tool in data["tools"]
                 ),
+                discovery=discovery_to_contract(data["discovery"]) if data["discovery"] is not None else None,
             )
         )
         return Response(
@@ -80,3 +83,11 @@ class WizardScanViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             self.team_id, seen_since=request.validated_query_data.get("seen_since")
         )
         return Response(WizardDetectedWarehouseSourceSerializer(sources, many=True).data)
+
+
+class LegacyWizardScanViewSet(WizardScanViewSet):
+    """
+    Serves `wizard/scans`, the path released wizards post their report to. `wizard/discovery` is the documented path.
+    """
+
+    hide_api_docs = True

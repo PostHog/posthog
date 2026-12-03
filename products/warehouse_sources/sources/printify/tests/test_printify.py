@@ -25,7 +25,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 _fetch_page_unwrapped = printify._fetch_page.__wrapped__  # type: ignore[attr-defined]
 
 # (path, page) -> (body, has_more), the shape the vendor answers per request. Unpaginated bodies are
-# returned as-is; a body of None answers 404.
+# returned as-is; a body of None answers 404, and an int body answers that HTTP status.
 _Pages = dict[tuple[str, int | None], tuple[Any, bool]]
 
 
@@ -40,6 +40,8 @@ def _script(pages: _Pages) -> Callable[[RecordedRequest], ScriptedResponse]:
         items, has_more = pages[key]
         if items is None:
             return ScriptedResponse(status=404, json={"error": "Not found"})
+        if isinstance(items, int):
+            return ScriptedResponse(status=items, json={"errors": {"reason": "Unprocessable"}})
         if key[1] is None:
             return ScriptedResponse(json=items)
         current = key[1]
@@ -350,18 +352,161 @@ class TestFanOut:
             (111, 2, "p3"),
         ]
 
+    _CHILD_PATHS = {
+        "product_gpsr": ("/shops/111/products.json", "product_id", "/shops/111/products/{id}/gpsr.json"),
+        "order_support_requests": ("/shops/111/orders.json", "order_id", "/shops/111/orders/{id}/support-requests"),
+    }
+
     @parameterized.expand(
-        [("checkpoint_product_present", ["p3", "p1", "p2"]), ("checkpoint_product_deleted", ["p3", "p1"])]
+        [
+            (
+                "product_checkpoint_present",
+                "product_gpsr",
+                ["p3", "p1", "p2"],
+                PrintifyResumeConfig(shop_id=111, page=1, product_id="p2"),
+                ["p3"],
+            ),
+            (
+                "product_checkpoint_deleted",
+                "product_gpsr",
+                ["p3", "p1"],
+                PrintifyResumeConfig(shop_id=111, page=1, product_id="p2"),
+                ["p3"],
+            ),
+            (
+                "order_checkpoint_present",
+                "order_support_requests",
+                ["p3", "p1", "p2"],
+                PrintifyResumeConfig(shop_id=111, page=1, order_id="p2"),
+                ["p3"],
+            ),
+            (
+                "order_checkpoint_deleted",
+                "order_support_requests",
+                ["p3", "p1"],
+                PrintifyResumeConfig(shop_id=111, page=1, order_id="p2"),
+                ["p3"],
+            ),
+            # Each fan-out reads only its own parent's checkpoint, so a product id must not skip orders.
+            (
+                "order_ignores_product_checkpoint",
+                "order_support_requests",
+                ["p3", "p1"],
+                PrintifyResumeConfig(shop_id=111, page=1, product_id="p2"),
+                ["p1", "p3"],
+            ),
+        ]
     )
-    def test_product_gpsr_resumes_after_saved_product_on_saved_page(self, _name: str, page_ids: list[str]) -> None:
-        # p1's and p2's GPSR pages are absent, so fetching either again would fail the run.
+    def test_shop_child_fan_out_resumes_after_saved_parent_on_saved_page(
+        self, _name: str, endpoint: str, page_ids: list[str], resume: PrintifyResumeConfig, expected: list[str]
+    ) -> None:
+        parent_path, parent_key, child_path = self._CHILD_PATHS[endpoint]
+        # Only the expected parents' child pages exist, so fetching a finished parent again fails the run.
+        child_body: dict[str, Any] = {
+            "product_gpsr": [{"title": "Warnings"}],
+            "order_support_requests": {"data": [{"id": "sr"}]},
+        }
         pages: _Pages = {
             ("/shops.json", None): ([{"id": 111}], False),
-            ("/shops/111/products.json", 1): ([{"id": product_id} for product_id in page_ids], False),
-            ("/shops/111/products/p3/gpsr.json", None): ([{"title": "Warnings", "text": "None"}], False),
+            (parent_path, 1): ([{"id": parent_id} for parent_id in page_ids], False),
+            **{(child_path.format(id=parent_id), None): (child_body[endpoint], False) for parent_id in expected},
         }
-        result = self._run(pages, "product_gpsr", PrintifyResumeConfig(shop_id=111, page=1, product_id="p2"))
-        assert [r["product_id"] for r in result.rows] == ["p3"]
+        result = self._run(pages, endpoint, resume)
+        assert [r[parent_key] for r in result.rows] == expected
+
+    def test_order_support_requests_unwrap_data_per_order_and_skip_missing_orders(self) -> None:
+        pages: _Pages = {
+            ("/shops.json", None): ([{"id": 111}], False),
+            ("/shops/111/orders.json", 1): ([{"id": "o2"}, {"id": "o1"}], True),
+            ("/shops/111/orders.json", 2): ([{"id": "o3"}], False),
+            ("/shops/111/orders/o1/support-requests", None): (
+                {
+                    "data": [
+                        {"id": "sr-a", "order_id": "o1", "type": "order_refund", "status": "in_progress"},
+                        {"id": "sr-b", "order_id": "o1", "type": "order_reprint", "status": "resolved"},
+                    ]
+                },
+                False,
+            ),
+            ("/shops/111/orders/o2/support-requests", None): ({"data": []}, False),
+            ("/shops/111/orders/o3/support-requests", None): (None, False),
+        }
+        result = self._run(pages, "order_support_requests")
+        assert [(r["shop_id"], r["order_id"], r["id"], r["type"]) for r in result.rows] == [
+            (111, "o1", "sr-a", "order_refund"),
+            (111, "o1", "sr-b", "order_reprint"),
+        ]
+        assert [(s.shop_id, s.page, s.order_id, s.product_id) for s in result.saved_states] == [
+            (111, 1, "o1", None),
+            (111, 1, "o2", None),
+            (111, 2, "o3", None),
+        ]
+
+    @parameterized.expand(
+        [
+            (
+                "guide",
+                {"sizes": ["S", "M"], "types": [{"name": "Width", "units": "in", "ranges": [{"from": "18"}]}]},
+                [
+                    {
+                        "blueprint_id": 3,
+                        "sizes": ["S", "M"],
+                        "types": [{"name": "Width", "units": "in", "ranges": [{"from": "18"}]}],
+                    }
+                ],
+            ),
+            (
+                "sizes_without_types",
+                {"sizes": ["One size"], "types": []},
+                [{"blueprint_id": 3, "sizes": ["One size"], "types": []}],
+            ),
+            ("no_guide_defined", {"sizes": [], "types": []}, []),
+            ("missing_blueprint", None, []),
+        ]
+    )
+    def test_blueprint_size_guide_rows(self, _name: str, body: Any, expected: list[dict[str, Any]]) -> None:
+        pages: _Pages = {
+            ("/catalog/blueprints.json", None): ([{"id": 3}], False),
+            ("/catalog/blueprints/3/size_guide.json", None): (body, False),
+        }
+        result = self._run(pages, "blueprint_size_guides")
+        assert result.rows == expected
+
+    @parameterized.expand(
+        [
+            ("personalization_unresolvable_product_is_skipped", "product_personalization_options", 422, False),
+            ("personalization_missing_product_is_skipped", "product_personalization_options", 404, False),
+            ("gpsr_422_still_fails_the_sync", "product_gpsr", 422, True),
+        ]
+    )
+    def test_product_fan_out_skip_statuses(self, _name: str, endpoint: str, status: int, raises: bool) -> None:
+        child = "personalization_options.json" if endpoint == "product_personalization_options" else "gpsr.json"
+        pages: _Pages = {
+            ("/shops.json", None): ([{"id": 111}], False),
+            ("/shops/111/products.json", 1): ([{"id": "p1"}, {"id": "p2"}], False),
+            (f"/shops/111/products/p1/{child}", None): (
+                [
+                    {
+                        "field_id": "front_text",
+                        "label": "Front text",
+                        "type": "textbox",
+                        "text_options": {"character_limit": 40},
+                    },
+                    {"field_id": "back_image", "label": "Back image", "type": "image"},
+                ],
+                False,
+            ),
+            (f"/shops/111/products/p2/{child}", None): (status, False),
+        }
+        result = _driver().run(endpoint, _script(pages))
+        if raises:
+            assert isinstance(result.raised, requests.HTTPError)
+            return
+        assert result.raised is None
+        assert [(r["shop_id"], r["product_id"], r["field_id"], r["type"]) for r in result.rows] == [
+            (111, "p1", "front_text", "textbox"),
+            (111, "p1", "back_image", "image"),
+        ]
 
 
 class TestPrintifySourceResponse:

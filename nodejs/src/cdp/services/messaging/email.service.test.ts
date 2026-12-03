@@ -2372,6 +2372,25 @@ describe('EmailService', () => {
             expect(result.capturedPostHogEvents[0].properties.$email_template_id).toEqual('template-1')
         })
 
+        it('tags a code send with the tags its caller set, on SES and on its sent event', async () => {
+            await captureEngagementEvents()
+            invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+            invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                tags: { plan: 'pro', flow: 'order-shipped' },
+            })
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            expect(ses.sent[0].tags).toMatchObject({ ph_tag_plan: 'pro', ph_tag_flow: 'order-shipped' })
+            expect(result.capturedPostHogEvents[0].properties.$email_tags).toEqual({
+                plan: 'pro',
+                flow: 'order-shipped',
+            })
+        })
+
         it('sends a transactional email without template tags for a team outside the template tags allowlist', async () => {
             await captureEngagementEvents()
             invocation.hogFunction.metadata = {

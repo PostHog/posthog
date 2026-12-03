@@ -457,7 +457,6 @@ impl Publishable for WrappedEvent {
             dlq_step,
             dlq_timestamp,
             content_encoding: None,
-            legacy_property_splice: None,
         }
     }
 
@@ -1409,7 +1408,6 @@ mod tests {
         assert!(h.force_disable_person_processing.is_none());
         assert!(h.session_id.is_none());
         assert!(h.dlq_reason.is_none());
-        assert!(h.legacy_property_splice.is_none());
     }
 
     #[test]

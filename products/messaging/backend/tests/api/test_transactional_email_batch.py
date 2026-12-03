@@ -27,11 +27,7 @@ from posthog.token_bucket import Budget
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.presentation.views import message_templates
-from products.messaging.backend.presentation.views.message_templates import (
-    EMAIL_BATCH_FLAG,
-    EMAIL_FROM_CODE_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
-)
+from products.messaging.backend.presentation.views.message_templates import EMAIL_BATCH_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.transactional_email import (
     BATCH_SANDBOX_SENDER_WARNING,
@@ -39,7 +35,7 @@ from products.messaging.backend.services.transactional_email import (
     make_transactional,
 )
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
-from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, _response
+from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, FakeCdpApi, _response
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
@@ -374,11 +370,12 @@ class TestTransactionalEmailBatch(APIBaseTest):
         ]
     )
     def test_refuses_a_batch_it_cannot_send_as_a_whole(self, mock_post, _flag, _capture, _name, form, fields, attr):
-        response = self._batch(form, **fields)
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._batch(form, **fields)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
-        mock_post.assert_not_called()
+        assert cdp.received == []
 
     def test_refuses_a_body_over_5_mib_before_parsing_it(self, mock_post, _flag, capture):
         analytics = FakeAnalytics()
@@ -552,7 +549,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         }
         if public_code == "delivery_unavailable":
             assert "same `idempotency_key`" in refused["error"]["detail"]
-            assert "24 hours" in refused["error"]["detail"]
+            assert "7 days" in refused["error"]["detail"]
 
     @parameterized.expand(
         [
@@ -686,22 +683,15 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("batch_flag_off", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("batch_flag_off_any_type", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "*/*"),
-            (
-                "batch_flag_off_any_application_type",
-                "template",
-                {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG},
-                "application/*",
-            ),
-            ("template_flag_off", "template", {EMAIL_BATCH_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("code_flag_off", "code", {EMAIL_BATCH_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}, "application/json"),
+            ("template", "application/json"),
+            ("template_any_type", "*/*"),
+            ("template_any_application_type", "application/*"),
+            ("code", "application/json"),
         ]
     )
-    def test_is_hidden_while_a_flag_it_needs_is_off(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, content_type
-    ):
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
+    def test_is_hidden_while_the_batch_flag_is_off(self, mock_post, flag, _capture, name, content_type):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_BATCH_FLAG
+        form = "code" if name == "code" else "template"
         body = json.dumps({**self._email(form), "recipients": self._recipients(2)})
 
         with self._enforce_rate_limits(), _send_floor(1):

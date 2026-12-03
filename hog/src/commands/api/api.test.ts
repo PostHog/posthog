@@ -155,12 +155,21 @@ describe('hog api', () => {
     test.each([
         [
             '--dry-run checks the input without calling',
+            'flag-list',
+            ['--dry-run'],
+            { input: { limit: 2 }, tool: 'flag-list', valid: true },
+            [],
+        ],
+        [
+            'a tool named as skills write it, with the posthog: prefix, is the tool',
+            'posthog:flag-list',
             ['--dry-run'],
             { input: { limit: 2 }, tool: 'flag-list', valid: true },
             [],
         ],
         [
             'an organization override drops the saved project',
+            'flag-list',
             ['--organization-id', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'],
             { ok: 1 },
             [
@@ -180,6 +189,7 @@ describe('hog api', () => {
         ],
         [
             'a call runs as hog in the chosen project',
+            'flag-list',
             ['--project-id', '9'],
             { ok: 1 },
             [
@@ -197,9 +207,9 @@ describe('hog api', () => {
                 },
             ],
         ],
-    ])('call: %s', async (_name, flags, output, calls) => {
+    ])('call: %s', async (_name, toolName, flags, output, calls) => {
         const library = fakeLibrary(['*'])
-        const result = await runHog(['api', 'call', 'flag-list', '{"limit":2}', ...flags], {
+        const result = await runHog(['api', 'call', toolName, '{"limit":2}', ...flags], {
             env: TEST_CREDENTIALS,
             apiTools: library,
         })

@@ -140,6 +140,7 @@ class MeanQueryBuilder:
                 source=self._b.metric.source,
                 entity_id_sql=self._b.context.precomputed_entity_id_sql(),
                 job_ids_placeholder="metric_events_job_ids",
+                aggregate_in_order=self._b.context.precomputed_metric_events_aggregate_in_order(),
             )
         else:
             metric_events_cte = """
