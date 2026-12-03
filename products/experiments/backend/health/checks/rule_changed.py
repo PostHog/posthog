@@ -54,10 +54,12 @@ def rule_changed_since_launch(ctx: HealthContext) -> CheckOutcome:
             title="The experiment's feature flag rule was removed after launch",
             detail=(
                 f'The feature flag "{rule.flag_key}" no longer has the experiment rule that this experiment runs on, '
-                "so no user gets its variants and the experiment counts no new exposures. Add the rule back to the "
-                "flag, or end the experiment."
+                "so no user gets its variants and the experiment counts no new exposures. A rule added to the flag "
+                "now is a new rule that this experiment isn't linked to. End the experiment to keep the results from "
+                "before the removal."
             ),
             evidence={"flag_key": rule.flag_key},
+            actions=(ExperimentHealthFindingActionKind.END_EXPERIMENT,),
         )
     if rule.flag_key != key_at_launch:
         return _finding(
@@ -89,7 +91,14 @@ def _split_changed(rule: RuleSinceLaunch, variants_now: list[dict]) -> Experimen
     )
 
 
-def _finding(*, subcode: str, title: str, detail: str, evidence: dict[str, str]) -> ExperimentHealthFinding:
+def _finding(
+    *,
+    subcode: str,
+    title: str,
+    detail: str,
+    evidence: dict[str, str],
+    actions: tuple[ExperimentHealthFindingActionKind, ...] = (ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,),
+) -> ExperimentHealthFinding:
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.RULE_CHANGED_SINCE_LAUNCH,
         subcode=subcode,
@@ -97,6 +106,6 @@ def _finding(*, subcode: str, title: str, detail: str, evidence: dict[str, str])
         title=title,
         detail=detail,
         evidence=evidence,
-        actions=(ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,),
+        actions=actions,
         diagnostic_ref=None,
     )
