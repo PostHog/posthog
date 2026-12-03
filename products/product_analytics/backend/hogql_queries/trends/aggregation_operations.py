@@ -602,18 +602,17 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
         A plain `count()` per bucket is then a count of distinct actors, and ClickHouse holds no set of
         actors per bucket in memory.
         """
-        lookback_days = self._active_users_lookback_days()
         timestamp = parse_expr(
-            f"""
-                {{date_to_start_of_interval}} - toIntervalDay(
+            """
+                {date_to_start_of_interval} - toIntervalDay(
                     arrayJoin(
                         arrayFlatten(
                             arrayMap(
                                 (day_offset, previous_day_offset) -> range(
-                                    greatest(day_offset - {lookback_days - 1}, previous_day_offset + 1),
+                                    greatest(day_offset - {lookback_days} + 1, previous_day_offset + 1),
                                     least(
                                         day_offset,
-                                        dateDiff('day', {{date_from_start_of_interval}}, {{date_to_start_of_interval}})
+                                        dateDiff('day', {date_from_start_of_interval}, {date_to_start_of_interval})
                                     ) + 1
                                 ),
                                 day_offsets,
@@ -623,7 +622,10 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                     )
                 )
             """,
-            placeholders=self.query_date_range.to_placeholders(),
+            placeholders={
+                **self.query_date_range.to_placeholders(),
+                "lookback_days": ast.Constant(value=self._active_users_lookback_days()),
+            },
         )
 
         query = parse_select(
