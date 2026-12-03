@@ -216,13 +216,11 @@ class TestABTestSteps(APIBaseTest):
         assert experiment.start_date is not None and experiment.feature_flag.active
         assert [(v["key"], v["rollout_percentage"]) for v in variants] == [("control", 50), ("test", 50)]
         assert experiment.feature_flag.ensure_experience_continuity and experiment.only_count_matured_users
-        assert experiment.exposure_criteria["exposure_config"]["event"] == "$workflows_ab_test_assigned"
+        assert (experiment.exposure_criteria or {})["exposure_config"]["event"] == "$workflows_ab_test_assigned"
+        primary = (experiment.metrics or [{}])[0]
         # The longer arm waits 3 days, and a click counts for a day after the email.
-        assert (experiment.metrics[0]["conversion_window"], experiment.metrics[0]["conversion_window_unit"]) == (
-            4,
-            "day",
-        )
-        assert len(experiment.metrics_secondary) == 3
+        assert (primary["conversion_window"], primary["conversion_window_unit"]) == (4, "day")
+        assert len(experiment.metrics_secondary or []) == 3
 
     def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):
         with patch("products.experiments.backend.facade.api.create_experiment", side_effect=RuntimeError("flag clash")):
