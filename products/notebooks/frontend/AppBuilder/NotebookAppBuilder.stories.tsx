@@ -127,6 +127,8 @@ const meta: Meta = {
                 '/api/projects/:team_id/notebooks/app-builder-demo': () => [200, currentNotebook()],
                 '/api/projects/:team_id/notebooks/app-builder-demo/widgets/:node_id/status': {
                     lifecycle_status: 'awaiting_generation',
+                    input_contract: [],
+                    input_bindings: {},
                 },
                 '/api/projects/:team_id/notebooks/app-builder-demo/app_release': () => [
                     200,
