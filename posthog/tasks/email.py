@@ -1040,13 +1040,11 @@ def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[Workfl
         id__in={workflow.created_by_id for workflow in workflows if workflow.created_by_id}, is_active=True
     ).in_bulk()
     workflows_by_reader: dict[User, list[WorkflowWithUnusableSenders]] = {}
-    # One session, so the checks for each workflow reuse the users, project and rules the first one loaded.
-    with authorization.authorization_session():
-        for workflow in workflows:
-            creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
-            audience = (admins | {creator}) if creator else admins
-            for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
-                workflows_by_reader.setdefault(user, []).append(workflow)
+    for workflow in workflows:
+        creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
+        audience = (admins | {creator}) if creator else admins
+        for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
+            workflows_by_reader.setdefault(user, []).append(workflow)
     readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
     for user, readable in workflows_by_reader.items():
         readers_by_workflows.setdefault(tuple(workflow.id for workflow in readable), []).append(user)
