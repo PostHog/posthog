@@ -17,9 +17,8 @@ export function TabScene({ children, tab }: { children: ReactNode; tab: TabKey }
     const focused = routeFocused && selectedTab === tab
     if (Platform.OS !== 'ios') return <>{children}</>
     return (
-        // The native tab can already exclude the rail. Read the safe area inside its stack to avoid applying it twice.
         <SafeAreaProvider>
-            <MobileScene animateWidth>
+            <MobileScene nativeTab>
                 <ScreenBlur chrome={focused ? <TabsChrome /> : null}>{children}</ScreenBlur>
                 {focused && !nativeRail ? (
                     <OverlayPortal>
