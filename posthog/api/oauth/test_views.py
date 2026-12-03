@@ -54,6 +54,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.models.utils import BASE57
 from posthog.scopes.ceilings import MIN_SCOPES_BEFORE_TRUNCATION
 from posthog.scopes.exposure import ALL_SCOPES, UNPRIVILEGED_SCOPES
 from posthog.scopes.oauth import ALWAYS_ALLOWED_SCOPES, EMA_ISSUER_MANAGE_SCOPE
@@ -5662,6 +5663,15 @@ class TestOAuthAPI(APIBaseTest):
         data = response.json()
         self.assertNotIn("posthog_region", data)
         self.assertNotIn("posthog_base_url", data)
+
+    @override_settings(CLOUD_DEPLOYMENT="EU")
+    def test_eu_cloud_issues_region_tagged_code_and_refresh_token(self) -> None:
+        code = self._authorize_and_get_code()
+        response = self._exchange_code(code)
+
+        self.assertRegex(code, rf"^eu[{BASE57}]{{44}}$")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertRegex(response.json()["refresh_token"], r"^phr_eu")
 
     def _create_first_party_app(self, *, slug: str, is_first_party: bool = True) -> OAuthApplication:
         return OAuthApplication.objects.create(

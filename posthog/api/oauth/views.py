@@ -110,6 +110,7 @@ from posthog.models.oauth import (
     revoke_oauth_session,
     revoke_oauth_token_family,
 )
+from posthog.models.utils import generate_random_token, oauth_region_tag
 from posthog.permissions import TimeSensitiveActionPermission, request_allows_sensitive_action
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.scopes.ceilings import (
@@ -1324,6 +1325,14 @@ class OAuthValidator(OAuth2Validator):
             scoped_organizations=scoped_organizations,
             impersonated_by_id=self._get_impersonator_id(request, refresh_token=source_refresh_token),
         )
+
+    def save_authorization_code(
+        self, client_id: str, code: dict[str, str], request: OauthlibRequest, *args: object, **kwargs: object
+    ) -> None:
+        if region_tag := oauth_region_tag():
+            # oauthlib builds the client's redirect from this dict after this call, so the client receives this code.
+            code["code"] = region_tag + generate_random_token()
+        super().save_authorization_code(client_id, code, request, *args, **kwargs)
 
     def _create_authorization_code(self, request, code, expires=None):
         scoped_teams, scoped_organizations = self._get_scoped_teams_and_organizations(

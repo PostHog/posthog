@@ -211,12 +211,16 @@ def generate_random_token_heatmap_screenshot() -> str:
     return HEATMAP_SCREENSHOT_SECRET_PREFIX + generate_random_token(16)
 
 
+def oauth_region_tag() -> str:
+    return {"US": "us", "EU": "eu"}.get(settings.CLOUD_DEPLOYMENT or "", "")
+
+
 def generate_random_oauth_access_token(_request) -> str:
     return OAUTH_ACCESS_TOKEN_PREFIX + generate_random_token()
 
 
-def generate_random_oauth_refresh_token(_request) -> str:
-    return OAUTH_REFRESH_TOKEN_PREFIX + generate_random_token()
+def generate_random_oauth_refresh_token(_request: object) -> str:
+    return OAUTH_REFRESH_TOKEN_PREFIX + oauth_region_tag() + generate_random_token()
 
 
 def mask_key_value(value: str) -> str:
