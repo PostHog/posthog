@@ -10542,7 +10542,7 @@
         }
     },
     "llma-clustering-config-set-event-filters": {
-        "description": "Replace the team's clustering event filters. Pass event_filters as a PostHog property-filter array, or an empty array to clear the filters. Prefer clustering jobs for new trace, generation, or evaluation clustering automation.",
+        "description": "Replace the team's clustering event filters. Pass event_filters as a PostHog property-filter array, or an empty array to clear the filters. Use clustering jobs to automate trace or generation clustering.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Set clustering config filters",
@@ -10557,7 +10557,7 @@
         }
     },
     "llma-clustering-job-create": {
-        "description": "Create a scheduled AI observability clustering job for the current team. Jobs define the analysis level (trace, generation, or evaluation), event filters that scope included items, and whether the job is enabled. Creating a custom job disables the migration-created default job for the same analysis level.",
+        "description": "Create a scheduled AI observability clustering job for the current team. Jobs define the analysis level (trace or generation), event filters that scope included items, and whether the job is enabled. Creating a custom job disables the default job for the same analysis level.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Create clustering job",
@@ -10572,7 +10572,7 @@
         }
     },
     "llma-clustering-job-delete": {
-        "description": "Delete a scheduled AI observability clustering job by ID. This removes future scheduled clustering for that job but does not delete historical $ai_trace_clusters, $ai_generation_clusters, or $ai_evaluation_clusters events already emitted by previous runs.",
+        "description": "Delete a scheduled AI observability clustering job by ID. This removes future scheduled clustering for that job and preserves cluster events already emitted by previous runs.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Delete clustering job",
@@ -10587,7 +10587,7 @@
         }
     },
     "llma-clustering-job-get": {
-        "description": "Retrieve a specific clustering job configuration by ID. Returns the job name, analysis level (trace, generation, or evaluation), event filters, enabled status, and timestamps.",
+        "description": "Retrieve a specific clustering job configuration by ID. Returns the job name, analysis level (trace or generation), event filters, enabled status, and timestamps.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Get clustering job",
@@ -10602,7 +10602,7 @@
         }
     },
     "llma-clustering-job-list": {
-        "description": "List all clustering job configurations for the current team (max 10 per team). Each job defines an analysis level (trace, generation, or evaluation) and event filters that scope which items are included in clustering runs. To inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events with execute-sql.",
+        "description": "List all clustering job configurations for the current team (max 10 per team). Each job defines an analysis level (trace or generation) and event filters that scope which items are included in clustering runs. To inspect emitted cluster results, use the exploring LLM clusters skill and query the cluster events with execute-sql.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "List clustering jobs",
@@ -10617,7 +10617,7 @@
         }
     },
     "llma-clustering-job-update": {
-        "description": "Partially update a scheduled AI observability clustering job. Use this to rename a job, switch enabled status, adjust event_filters, or change the analysis level (trace, generation, or evaluation).",
+        "description": "Partially update a scheduled AI observability clustering job. Use this to rename a job, switch enabled status, adjust event_filters, or change the analysis level (trace or generation).",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Update clustering job",

@@ -191,8 +191,6 @@ core-internals	conftest.evaluate_flags	posthog.api.test.rust_integration.test_fl
 core-internals	ee.billing.dags.job_switchers.isinstance	ee.billing.dags.test_job_switchers	dotted-path	1
 core-internals	posthog.temporal.ai_observability.ACTIVITIES	posthog.temporal.tests.ai.test_module_integrity	import	1
 core-internals	posthog.temporal.ai_observability.WORKFLOWS	posthog.temporal.tests.ai.test_module_integrity	import	1
-core-internals	posthog.temporal.ai_observability.evaluation_clustering.constants.SAMPLER_WINDOW_MINUTES	posthog.temporal.tests.test_schedule	import	1
-core-internals	posthog.temporal.ai_observability.evaluation_clustering.schedule.create_evaluation_sampler_schedule	posthog.temporal.tests.test_schedule	import	1
 core-internals	posthog.temporal.ai_observability.team_capture.TeamNotFound	posthog.temporal.common.internal_logs	import	1
 core-internals	posthog.temporal.ai_observability.team_capture.get_team_api_token	posthog.temporal.common.internal_logs	import	1
 core-internals	posthog.temporal.ai_observability.trace_clustering.constants	posthog.temporal.tests.test_schedule	import	1
@@ -5987,7 +5985,6 @@ no-product-lists-in-core	posthog.temporal.health_checks.registry	products.web_an
 no-product-lists-in-core	posthog.temporal.health_checks.registry	products.web_analytics.backend.temporal.health_checks.scroll_depth	1
 no-product-lists-in-core	posthog.temporal.health_checks.registry	products.web_analytics.backend.temporal.health_checks.web_vitals	1
 no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observability.eval_reports.schedule	1
-no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observability.evaluation_clustering.schedule	1
 no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observability.trace_clustering.constants	1
 no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observability.trace_clustering.schedule	1
 no-product-lists-in-core	posthog.temporal.schedule	posthog.temporal.ai_observability.trace_summarization.constants	1
@@ -6228,7 +6225,6 @@ product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluati
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.labeling_agent.tools	1
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.models	1
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.sampling	1
-product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.schedule	1
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.tests	1
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.tests.test_aggregates	1
 product-code-at-home	ai_observability	posthog.temporal.ai_observability.evaluation_clustering.tests.test_data	1
