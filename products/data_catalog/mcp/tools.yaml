@@ -79,6 +79,7 @@ tools:
         scopes:
             - data_catalog:write
             - external_data_source:read
+            - query:read
         annotations:
             readOnly: false
             destructive: false

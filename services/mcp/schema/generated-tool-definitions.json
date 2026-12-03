@@ -5226,7 +5226,7 @@
         "feature": "data_catalog",
         "summary": "Send joins taken from code",
         "title": "Send joins taken from code",
-        "required_scopes": ["data_catalog:write", "external_data_source:read"],
+        "required_scopes": ["data_catalog:write", "external_data_source:read", "query:read"],
         "api_operations": ["POST /api/projects/{project_id}/data_catalog/join_candidates/"],
         "annotations": {
             "destructiveHint": false,
