@@ -48,7 +48,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     DestinationDeliveryError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
@@ -1163,7 +1163,7 @@ class DeltaBatchConsumerAdapter:
           the table, so draining into the one this run gave up on is wasted either way.
 
         ``incremental`` is left because its next run continues from a staged cursor that
-        only promotes on a Completed job (``load/processor.py``). The job stays Failed here,
+        only promotes on a Completed job (``load/run_completion.py``). The job stays Failed here,
         so the cursor does not advance, the next run re-extracts the same window, and its
         primary key makes that merge idempotent. Loading is therefore strictly progress.
 
