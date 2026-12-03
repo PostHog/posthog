@@ -70311,6 +70311,11 @@ export namespace Schemas {
       recommendations: InboxOnboardingJobStatusEnum;
     }
 
+    export interface InboxOnboardingSlackPrompt {
+      /** Whether to show the post-onboarding Slack connection prompt for this project. */
+      show_prompt: boolean;
+    }
+
     export interface InboxOnboardingState {
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
@@ -70325,6 +70330,10 @@ export namespace Schemas {
       first_report_notification_email?: string | null;
       /** First investigation outcome. */
       first_report?: FirstReportState | null;
+      /** Post-onboarding Slack connection prompt state and member match counts for the test arm. */
+      slack_prompt?: InboxOnboardingSlackPrompt | null;
+      /** Whether this project is eligible for the per-person Slack connection banner experiment for existing organizations. */
+      existing_org_slack_prompt_eligible?: boolean;
       /** Background work started by quick activation. */
       jobs?: InboxOnboardingJobs;
       /** Saved setup choices, without activating them. */

@@ -820,6 +820,84 @@ class TestInboxOnboarding(APIBaseTest):
             assert slack_dm_calls == []
             assert captured_exposures == []
 
+    @parameterized.expand(
+        [
+            ("unenrolled", None, False, None),
+            ("control_arm", "control", False, None),
+            ("test_arm_without_slack", "test", False, {"show_prompt": True}),
+            ("test_arm_with_slack", "test", True, {"show_prompt": False}),
+        ]
+    )
+    def test_slack_prompt_state(
+        self,
+        _name: str,
+        variant: str | None,
+        has_slack: bool,
+        expected: dict[str, object] | None,
+    ) -> None:
+        from posthog.models.integration import Integration
+
+        onboarding: dict[str, object] = {"completed_at": timezone.now().isoformat()}
+        if variant is not None:
+            onboarding[SLACK_DM_VARIANT_KEY] = variant
+        SignalTeamConfig.objects.update_or_create(team=self.team, defaults={"onboarding": onboarding})
+        if has_slack:
+            Integration.objects.create(
+                team=self.team,
+                kind="slack",
+                integration_id="T12345",
+                config={"team": {"id": "T12345", "name": "Acme"}},
+                sensitive_config={"access_token": "xoxb-test"},
+            )
+
+        response = self.client.get(self.url)
+        assert response.status_code == 200, response.json()
+        assert response.json()["slack_prompt"] == expected
+
+    @parameterized.expand(
+        [
+            ("completed_without_slack", True, False, None, False, True),
+            ("has_report_without_completed_at", False, True, None, False, True),
+            ("not_completed_and_no_reports", False, False, None, False, False),
+            ("already_has_slack", True, False, None, True, False),
+            ("enrolled_in_onboarding_experiment_test", True, False, "test", False, False),
+            ("enrolled_in_onboarding_experiment_control", True, False, "control", False, False),
+        ]
+    )
+    def test_existing_org_slack_prompt_eligible(
+        self,
+        _name: str,
+        completed: bool,
+        has_report: bool,
+        onboarding_variant: str | None,
+        has_slack: bool,
+        expected: bool,
+    ) -> None:
+        from posthog.models.integration import Integration
+
+        from products.signals.backend.models import SignalReport
+
+        onboarding: dict[str, object] = {}
+        if completed:
+            onboarding["completed_at"] = timezone.now().isoformat()
+        if onboarding_variant is not None:
+            onboarding[SLACK_DM_VARIANT_KEY] = onboarding_variant
+        SignalTeamConfig.objects.update_or_create(team=self.team, defaults={"onboarding": onboarding})
+        if has_report:
+            SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
+        if has_slack:
+            Integration.objects.create(
+                team=self.team,
+                kind="slack",
+                integration_id="T12345",
+                config={"team": {"id": "T12345", "name": "Acme"}},
+                sensitive_config={"access_token": "xoxb-test"},
+            )
+
+        response = self.client.get(self.url)
+        assert response.status_code == 200, response.json()
+        assert response.json()["existing_org_slack_prompt_eligible"] is expected
+
 
 class TestInboxOnboardingActivation(BaseTest):
     @parameterized.expand([(False, True), (True, True), (False, False), (False, True, False)])

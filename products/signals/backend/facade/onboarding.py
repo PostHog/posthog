@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from posthog.cloud_utils import is_cloud
 from posthog.event_usage import report_user_action
+from posthog.integrations import IntegrationManager
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -33,6 +34,7 @@ from products.signals.backend.models import (
     AutonomyPriority,
     InboxOnboardingSetupMode,
     SignalFirstReportNotification,
+    SignalReport,
     SignalScoutConfig,
     SignalScoutSuggestionSet,
     SignalSourceConfig,
@@ -47,13 +49,17 @@ from products.signals.backend.report_content_gates import team_first_report_emai
 from products.signals.backend.scout_harness.create_access import can_create_scout
 from products.signals.backend.scout_harness.team_limits import setup_default_skills_for_team, withheld_skills_for_team
 from products.signals.backend.slack_dm_experiment import (
+    SLACK_DM_TEST_VARIANT,
     SLACK_DM_VARIANT_KEY,
     capture_slack_dm_exposure,
+    organization_slack_dm_variant,
     resolve_slack_dm_experiment_variant,
 )
 
 if TYPE_CHECKING:
     from django.utils.functional import Promise
+
+    from posthog.integrations import IntegrationRecord
 
 
 class InboxOnboardingValidationError(ValueError):
@@ -143,7 +149,30 @@ class InboxOnboarding:
                 .exists()
                 else None
             ),
+            "slack_prompt": self._slack_prompt_state(config),
+            "existing_org_slack_prompt_eligible": self._existing_org_slack_prompt_eligible(config),
         }
+
+    def _slack_integration(self, config: SignalTeamConfig) -> IntegrationRecord | None:
+        slack_rows = IntegrationManager.slack.any
+        bound_id = config.default_slack_notification_integration_id
+        return (
+            slack_rows.get_many(self.team_id, [bound_id]).get(bound_id) if bound_id is not None else None
+        ) or slack_rows.find(self.team_id)
+
+    def _existing_org_slack_prompt_eligible(self, config: SignalTeamConfig) -> bool:
+        if organization_slack_dm_variant(self.team.organization_id) is not None:
+            return False
+        state = config.onboarding or {}
+        if not state.get("completed_at") and not SignalReport.objects.filter(team_id=self.team_id).exists():
+            return False
+        return self._slack_integration(config) is None
+
+    def _slack_prompt_state(self, config: SignalTeamConfig) -> dict[str, bool] | None:
+        state = config.onboarding or {}
+        if state.get(SLACK_DM_VARIANT_KEY) != SLACK_DM_TEST_VARIANT:
+            return None
+        return {"show_prompt": self._slack_integration(config) is None}
 
     def state(self) -> dict[str, Any]:
         return self._state(get_or_create_team_extension(self.team, SignalTeamConfig))

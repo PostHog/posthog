@@ -12,6 +12,7 @@ import { inboxActivationLogic } from '../../logics/inboxActivationLogic'
 import { getMobileInboxReturn } from '../../utils/mobileInboxReturn'
 import { ScoutSuggestionCard } from '../config/scouts/ScoutSuggestionCard'
 import { ScoutSuggestionCreateHost } from '../config/scouts/ScoutSuggestionCreateHost'
+import { InboxActivationSlackPrompt } from './InboxActivationSlackPrompt'
 import { MobileInboxReturn } from './MobileInboxReturn'
 
 interface InboxActivationPanelProps {
@@ -109,6 +110,7 @@ export function InboxActivationPanel({ hasReports = false }: InboxActivationPane
                     </LemonButton>
                 </div>
             )}
+            <InboxActivationSlackPrompt />
             {suggestions.length > 0 ? (
                 <section className="flex flex-col gap-2 border-t border-primary pt-3">
                     <h4 className="m-0">Recommended for your product</h4>

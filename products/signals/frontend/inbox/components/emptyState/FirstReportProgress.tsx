@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+
 import { IconCheckCircle, IconClock, IconHourglass, IconInfo, IconLetter, IconWarning } from '@posthog/icons'
 import { LemonButton, Spinner } from '@posthog/lemon-ui'
 
@@ -6,6 +8,7 @@ import { urls } from 'scenes/urls'
 
 import { ReadonlyRunSurface } from 'products/posthog_ai/frontend/api/readableRun'
 
+import { captureInboxFirstReportCardViewed } from '../../inboxAnalytics'
 import type { FirstReportProgressState } from '../../logics/inboxSetupLogic'
 import { RunStatusIndicator } from '../cards/runStatusVariant'
 import { InboxReportPreview } from '../onboarding/InboxReportPreview'
@@ -33,6 +36,14 @@ function FirstReportStatusGlyph({ status }: { status: FirstReportProgressState['
 }
 
 export function FirstReportProgress({ result, notificationEmail }: FirstReportProgressProps): JSX.Element {
+    const viewedRef = useRef(false)
+    useEffect(() => {
+        if (!viewedRef.current) {
+            viewedRef.current = true
+            captureInboxFirstReportCardViewed({ status: result.status })
+        }
+    }, [result.status])
+
     const messages = {
         pending: ['Checking your project', 'We’re checking which data is available for your first investigation.'],
         running: ['Looking for your first report', 'We’re checking your project for an issue you can act on.'],

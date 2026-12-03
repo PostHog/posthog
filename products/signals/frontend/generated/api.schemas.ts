@@ -1329,6 +1329,11 @@ export interface FirstReportStateApi {
     missing_data?: string[]
 }
 
+export interface InboxOnboardingSlackPromptApi {
+    /** Whether to show the post-onboarding Slack connection prompt for this project. */
+    show_prompt: boolean
+}
+
 /**
  * * `pending` - Pending
  * * `started` - Started
@@ -2105,6 +2110,10 @@ export interface InboxOnboardingStateApi {
     first_report_notification_email?: string | null
     /** First investigation outcome. */
     first_report?: FirstReportStateApi | null
+    /** Post-onboarding Slack connection prompt state and member match counts for the test arm. */
+    slack_prompt?: InboxOnboardingSlackPromptApi | null
+    /** Whether this project is eligible for the per-person Slack connection banner experiment for existing organizations. */
+    existing_org_slack_prompt_eligible?: boolean
     /** Background work started by quick activation. */
     jobs?: InboxOnboardingJobsApi
     /** Saved setup choices, without activating them. */
