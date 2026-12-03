@@ -81,12 +81,12 @@ UPSTREAM_PROVIDER_FAILURE_MESSAGE = (
 )
 UPSTREAM_PROVIDER_ERROR_STATUS_PATTERN = re.compile(r"\bapi error:\s*(?:429|5\d\d)\b", re.IGNORECASE)
 SANDBOX_TASK_SPEND_LIMIT_MARKER = "this agent run reached its spend limit"
-# The agent server stores a failure as "<error_type>: <message>". The error type is for logs and
-# metrics, so the card shows only the message.
+# The agent server stores a failure as "<error_type>: <message>", and the card shows only the message.
 _ERROR_TYPE_PREFIX_PATTERN = re.compile(r"^[a-z]+(?:_[a-z]+)+:\s+")
-# A message that ends with "start the task again" carries its own fix steps. A reply in the thread
-# starts the next run, so the card removes that last step and the recovery hint asks for the reply.
-_START_TASK_AGAIN_PATTERN = re.compile(r"(?:,\s*then|\.\s*then|\.)\s*start the task again\.?$", re.IGNORECASE)
+# A thread reply starts the next run, so the card drops "start the task again" and keeps any settings link after it.
+_START_TASK_AGAIN_PATTERN = re.compile(
+    r"(?:,\s*then|\.\s*then|\.)\s*start the task again\.?(?:\s+(?P<url>https?://\S+))?$", re.IGNORECASE
+)
 _SENTENCE_BREAK_PATTERN = re.compile(r"(?<=\.)\s+")
 _ERROR_TEXT_LIMIT = 200
 DEFAULT_FAILURE_RECOVERY_HINT = (
@@ -207,14 +207,15 @@ def _format_task_error(error: str) -> str:
 
 
 def _split_fix_steps(error: str) -> tuple[str, str | None]:
-    without_start_again = _START_TASK_AGAIN_PATTERN.sub("", error)
-    if without_start_again == error:
+    start_again = _START_TASK_AGAIN_PATTERN.search(error)
+    if start_again is None:
         return error, None
-    sentences = _SENTENCE_BREAK_PATTERN.split(without_start_again, maxsplit=1)
+    sentences = _SENTENCE_BREAK_PATTERN.split(error[: start_again.start()], maxsplit=1)
     summary = sentences[0].rstrip(".") + "."
-    if len(sentences) == 1:
-        return summary, None
-    return summary, sentences[1].rstrip(".") + "."
+    fix_steps = [sentences[1].rstrip(".") + "."] if len(sentences) > 1 else []
+    if start_again["url"]:
+        fix_steps.append(start_again["url"])
+    return summary, " ".join(fix_steps) or None
 
 
 @dataclass(frozen=False)

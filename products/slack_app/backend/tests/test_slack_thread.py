@@ -83,6 +83,12 @@ class TestSlackThreadHandler(SimpleTestCase):
                 "Open Desktop and check your token in Settings > Harness.",
             ),
             (
+                "settings_link_after_start_again",
+                "Your ChatGPT login stopped working. Log in to ChatGPT again in your subscription settings, then start the task again. https://app.example.com/project/1/settings/environment-ai-subscriptions#ai-subscription-codex",
+                "Your ChatGPT login stopped working.",
+                "Log in to ChatGPT again in your subscription settings. https://app.example.com/project/1/settings/environment-ai-subscriptions#ai-subscription-codex",
+            ),
+            (
                 "start_again_is_the_only_step",
                 "This run could not get a new ChatGPT token. Start the task again.",
                 "This run could not get a new ChatGPT token.",
