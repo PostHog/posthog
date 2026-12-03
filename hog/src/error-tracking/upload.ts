@@ -371,7 +371,7 @@ export class SymbolSetClient {
                 })
             )
         } catch (error) {
-            throw uploadFailure(
+            throw failureWithStatus(
                 'upload_not_finished',
                 "PostHog didn't confirm the upload, so the symbol sets aren't attached",
                 error,
@@ -429,7 +429,7 @@ export class SymbolSetClient {
                 this.onFallback()
             }
         }).catch((error) => {
-            throw uploadFailure(
+            throw failureWithStatus(
                 error instanceof StorageFailure ? 'storage_upload_failed' : 'storage_unreachable',
                 "hog couldn't upload a symbol set",
                 error,
@@ -491,7 +491,7 @@ function storageErrorSummary(body: string): string | undefined {
 }
 
 // Telemetry drops messages, which can hold paths and URLs, so the status in `details` tells failures apart.
-function uploadFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
+export function failureWithStatus(code: string, context: string, cause: unknown, hint?: string): HogError {
     const status = cause instanceof ApiFailure || cause instanceof StorageFailure ? cause.status : undefined
     return wrapFailure(code, context, cause, hint, status === undefined ? undefined : { http_status: status })
 }
@@ -507,7 +507,7 @@ function startFailure(error: unknown): Error {
             'Pass --force to replace it, or --skip-on-conflict to keep the existing one.'
         )
     }
-    return uploadFailure('upload_start_failed', "PostHog didn't start the upload", error)
+    return failureWithStatus('upload_start_failed', "PostHog didn't start the upload", error)
 }
 
 // Like posthog-cli's thread pool: after the first failure no new item starts, and the call returns

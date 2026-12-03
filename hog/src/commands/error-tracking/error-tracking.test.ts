@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, mock, test } from 'bun:test'
 import {
     chmodSync,
     cpSync,
@@ -14,13 +14,14 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 
-import { EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
+import * as providers from '@/ci/providers/registry'
+import { EXIT_FAILURE, EXIT_NEEDS_PERSON, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { TelemetryBatch } from '@/core/telemetry'
 import { contentHash, SymbolDataType } from '@/error-tracking/container'
 import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
 import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
-import { type HogRun, runHog, TEST_CREDENTIALS } from '@/testing'
+import { FAKE_WORKLOAD_PROVIDER, type HogRun, runHog, TEST_CREDENTIALS } from '@/testing'
 
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
@@ -33,6 +34,19 @@ function project(files: Record<string, string>): string {
         writeFileSync(join(folder, path), contents)
     }
     return folder
+}
+
+mock.module('@/ci/providers/registry', () => ({ ...providers, WORKLOAD_PROVIDERS: [FAKE_WORKLOAD_PROVIDER] }))
+afterAll(() => {
+    mock.module('@/ci/providers/registry', () => providers)
+})
+
+const IN_FAKE_CI = { FAKE_CI: 'true', FAKE_CI_TOKEN: 'eyJoZWFkZXIi.eyJwYXlsb2FkIi.c2lnbmF0dXJl', HOG_PROJECT_ID: '7' }
+const WORKLOAD_EXCHANGE = {
+    access_token: 'eyJ3b3JrbG9hZCI.eyJ0b2tlbiI.c2lnbmVk',
+    token_type: 'Bearer',
+    expires_in: 600,
+    scope: 'error_tracking:write',
 }
 
 const TELEMETRY = 'https://us.i.posthog.com/batch/'
@@ -816,6 +830,48 @@ describe('hog error-tracking upload', () => {
         })
         expect(JSON.stringify(event)).not.toContain('BODY_SECRET')
     })
+
+    test.each([
+        ['a refused lookup', TEST_CREDENTIALS, 403, 404, 'access_denied', 403, 'Settings > Personal API keys'],
+        ['a lookup refused to a CI job', IN_FAKE_CI, 403, 404, 'access_denied', 403, 'trusted workload policy'],
+        ['a refused creation', TEST_CREDENTIALS, 404, 401, 'access_denied', 401, 'hog auth status'],
+        ['a failed lookup', TEST_CREDENTIALS, 500, 404, 'release_lookup_failed', 500, undefined],
+        ['a failed creation', TEST_CREDENTIALS, 404, 502, 'release_create_failed', 502, undefined],
+    ])(
+        'release: %s fails as %s with its HTTP status',
+        async (_name, credentials, lookupStatus, createStatus, code, status, hint) => {
+            const result = await runHog(['et', 'release', '--release-name', 'app', '--release-version', '1.0.0'], {
+                env: { ...credentials, CLAUDECODE: '1' },
+                cwd: project({}),
+                useDisk: true,
+                telemetryToken: 'phc_test',
+                respond: (url) => {
+                    if (url === TELEMETRY) {
+                        return { status: 200, body: {} }
+                    }
+                    if (url.endsWith('/oauth/token/')) {
+                        return { status: 200, body: WORKLOAD_EXCHANGE }
+                    }
+                    if (url.includes('/error_tracking/releases/hash/')) {
+                        return { status: lookupStatus, body: { detail: 'Refused.' } }
+                    }
+                    return { status: createStatus, body: { detail: 'Refused.' } }
+                },
+            })
+
+            expect(result.exitCode).toBe(code === 'access_denied' ? EXIT_NEEDS_PERSON : EXIT_FAILURE)
+            expect(result.error()).toMatchObject({
+                code,
+                http_status: status,
+                ...(hint && { hint: expect.stringContaining(hint) }),
+            })
+            expect(exception(result)).toMatchObject({
+                $exception_fingerprint: `hog:error-tracking release:${code}:${status}`,
+                error_code: code,
+                http_status: status,
+            })
+        }
+    )
 
     function dsymWithBadChecksum(): Buffer {
         const archive = writeZip({ dwarf: 'not really dwarf, but bytes all the same' })
