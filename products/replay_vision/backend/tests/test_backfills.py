@@ -7,17 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from posthog.models import Team
-from posthog.redis import get_client
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    STUCK_SESSION_THRESHOLD,
-    _stuck_key,
-)
 
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.backfills import (
@@ -82,6 +78,8 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
     update_experiment,
 )
+from products.session_replay.backend.facade.api import bump_stuck_counter
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
 _WINDOW_END = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
 _WINDOW_START = _WINDOW_END - dt.timedelta(days=30)
@@ -625,9 +623,9 @@ class TestBackfillTickActivities:
             CandidateSession(session_id="keep", session_end=timezone.now() - dt.timedelta(hours=2)),
             CandidateSession(session_id="wedged", session_end=timezone.now() - dt.timedelta(hours=1)),
         ]
-        redis_client = get_client()
-        for _ in range(STUCK_SESSION_THRESHOLD):
-            redis_client.incr(_stuck_key(backfill.team_id, "wedged"))
+        async_to_sync(bump_stuck_counter)(
+            BumpStuckCounterInput(team_id=backfill.team_id, session_id="wedged", killed_worker=True)
+        )
         with (
             patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls,
             patch.object(excluded_sessions, "excluded_session_ids", return_value=set()),

@@ -2,6 +2,13 @@ import { z } from 'zod'
 
 import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR } from './accentColors'
 
+/**
+ * A saved theme's number or a built-in theme's name. Any name is accepted, so a board that picked a theme this client
+ * does not know still opens, and its charts keep the theme from above.
+ */
+export const colorThemeIdSchema = z.union([z.int().positive(), z.string().min(1)])
+export type ColorThemeId = z.infer<typeof colorThemeIdSchema>
+
 /** Which parts of a content tile show. A part that is missing shows. */
 export const contentPanelPartsSchema = z.object({
     header: z.boolean().optional(),
@@ -27,6 +34,8 @@ export const tileAppearanceSchema = z.object({
             z.literal('transparent'),
         ])
         .optional(),
+    /** The saved color theme the tile's charts draw with, over the dashboard's. */
+    colorTheme: colorThemeIdSchema.optional(),
 })
 
 /**

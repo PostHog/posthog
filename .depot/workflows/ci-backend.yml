@@ -111,9 +111,16 @@ on:
         # Eligible source PRs run the snob-selected Django subset (one shard per active segment),
         # draft or ready; turbo-tests still skip drafts. When selection can't be
         # trusted, a ready source PR runs the full matrices and a draft skips them.
-        # Once a full run passed on the PR, a selector full-run request or a product cascade
-        # with a selection runs the subset instead, until a failed merge queue attempt
-        # re-arms full runs (.github/scripts/backend-full-run-state.js).
+        # A ready PR whose Django suite runs only because of a product cascade runs the
+        # selected subset and the products the diff reached in place of the full matrices,
+        # because the merge queue gates that cascade. A missing or failed selection, a
+        # selector full-run request, and a model or migration change still run full. Once a
+        # full run passed on the PR, a selector full-run request runs the subset too. The
+        # DISABLE_QUEUE_GATED_PRODUCT_CASCADES variable turns off only the cascade deferral.
+        # A failed merge queue attempt re-arms full runs for both while Trunk still reports
+        # the failure (.github/scripts/backend-full-run-state.js). Enqueueing again clears
+        # that state, so a re-enqueue, or a push that skips turbo-discover, can miss the
+        # re-arm and leave the failure to the queue.
         # Add the `run-ci-backend` label to force the full matrices on a PR's next run;
         # that run removes it right after `changes`, so later pushes select again. The
         # `no-ci` label silences the workflow on a draft entirely. No
@@ -263,6 +270,7 @@ jobs:
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
             hoglint: ${{ steps.filter.outputs.hoglint || 'false' }}
+            posthog_cli: ${{ steps.filter.outputs.posthog_cli || 'false' }}
             sdk_manifests: ${{ steps.filter.outputs.sdk_manifests || 'true' }}
             product_yamls_files: ${{ steps.filter.outputs.product_yamls_files }}
             reused: ${{ steps.filter.outputs.reused }}
@@ -341,6 +349,7 @@ jobs:
                         - 'rust/hogql/parser/**'
                         - 'common/hogvm/**'
                         - 'common/ingestion/**'
+                        - 'common/log-scrubbing/**'
                         - 'common/migration_utils/**'
                         - 'common/plugin_transpiler/**'
                         # The personhog gRPC stubs that posthog/personhog_client imports
@@ -494,6 +503,7 @@ jobs:
                         - 'rust/hogql/parser/**'
                         - 'common/hogvm/**'
                         - 'common/ingestion/**'
+                        - 'common/log-scrubbing/**'
                         - 'common/migration_utils/**'
                         - 'common/plugin_transpiler/**'
                         # The personhog gRPC stubs that posthog/personhog_client imports
@@ -649,6 +659,10 @@ jobs:
                         # That check and the other hogli commands in repo-checks import modules from
                         # this tree, and the backend filter matches only the ones the test setup imports.
                         - 'tools/hogli-commands/**'
+                      # repo-checks fails a change to posthog-cli, which is frozen. This filter stays out of
+                      # reuse-filters: a reuse clears those, and would skip the check after the label comes off.
+                      posthog_cli:
+                        - 'cli/**'
                       hoglint:
                         # Hoglint reads every Python file under the repo root (hoglint.toml
                         # `source_roots`), and the backend filter leaves some of them out, such as
@@ -995,9 +1009,10 @@ jobs:
             - name: Look up an earlier full backend pass on this PR
               id: full-run-state
               # A ready PR runs the full matrices at most once: after a full run passes, a selector
-              # full-run request or an untrusted product cascade runs the selected subset. The
-              # selector runs on legacy diffs only, so a product-only cascade stays full for now.
-              # A failed read leaves `passed` empty, so the run stays full.
+              # full-run request runs the selected subset. A failed merge queue attempt re-arms the
+              # full run, for a product cascade too. A failed read leaves `passed` empty, so a
+              # full-run request stays full, and leaves the re-arm unknown, so a product cascade
+              # stays full too.
               if: env.SELECTION_APPLIES == 'true' && github.event.pull_request.draft != true && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
               continue-on-error: true
               timeout-minutes: 2
@@ -1092,9 +1107,10 @@ jobs:
             # see which products a posthog/ or ee/ edit reaches, and the selector can, because
             # it follows the import graph into products/. Both matrices read one verdict, so
             # they can never disagree about whether the selection is trustworthy.
-            # On a legacy diff, and on a ready PR's product-only diff: turbo-discover.js trusts a
-            # product cascade's selection by phase, and reports what an untrusted one would have
-            # run. A product-only draft skips the matrices whatever the selector picks. The
+            # On a legacy diff, and on a ready PR's product-only diff: turbo-discover.js uses a
+            # product cascade's selection while the merge queue gates it, and after a failed
+            # queue attempt trusts it by phase. A product-only draft skips the matrices whatever
+            # the selector picks. The
             # DISABLE_BACKEND_TEST_SELECTION kill switch skips the run too; the script still
             # reports the `disabled` reason from its own env.
             - name: Install uv
@@ -1162,6 +1178,10 @@ jobs:
                   PR_DRAFT: ${{ github.event.pull_request.draft }}
                   FULL_RUN_ALREADY_PASSED: ${{ steps.full-run-state.outputs.passed == 'true' }}
                   QUEUE_KICK_REARMED: ${{ steps.full-run-state.outputs.rearmed_by_queue_kick == 'true' }}
+                  QUEUE_KICK_STATE_READ: ${{ steps.full-run-state.outcome == 'success' && steps.full-run-state.outputs.rearmed_by_queue_kick != '' }}
+                  # Kill switch for the merge queue deferral only: ready product cascades go back
+                  # to the full fallback, and the rest of selection keeps running.
+                  QUEUE_GATED_CASCADES_DISABLED: ${{ vars.DISABLE_QUEUE_GATED_PRODUCT_CASCADES || 'false' }}
                   RUN_NEW_EVENTS_SCHEMA: ${{ contains(github.event.pull_request.labels.*.name, 'test-new-events-schema') }}
                   SCHEMA_CHANGED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.schema }}
                   TURBO_SCM_HEAD: ${{ github.sha }}
@@ -1178,6 +1198,9 @@ jobs:
                   echo "run_legacy_reason=$(echo "$RESULT" | jq -r '.run_legacy_reason // empty')" >> "$GITHUB_OUTPUT"
                   echo "django_shards=$(echo "$RESULT" | jq -c '.django_shards // empty')" >> $GITHUB_OUTPUT
                   echo "$RESULT" | jq -r '"mode=\(.selection.mode)", "selection=\(.selection | tojson)", "telemetry=\(.telemetry | tojson)"' >> "$GITHUB_OUTPUT"
+                  if [[ "$(echo "$RESULT" | jq -r '.telemetry.waived_full_run_reason // empty')" == "product_cascade" ]]; then
+                      echo "::notice title=Full Django run left to the merge queue::This product change runs only the selected Django tests here. The merge queue runs the full Django matrices before it lands."
+                  fi
 
             - name: Upload selection artifact
               # test-selection-verdict reads it instead of running the selector again. An
@@ -1352,6 +1375,12 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJson(needs.build-product-test-matrix.outputs.include) }}
+        env:
+            # The full scheduled run records which functions and files each test file uses, for the
+            # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
+            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
             # Start Docker early (before dependency installs) so containers can pull
@@ -1908,6 +1937,16 @@ jobs:
                   if-no-files-found: ignore
                   overwrite: true # artifacts are immutable per run; re-run shards would 409 otherwise
 
+            - name: Upload runtime test map records
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              with:
+                  name: runtime-test-map-product-${{ strategy.job-index }}
+                  path: runtime-test-map/
+                  if-no-files-found: ignore
+                  overwrite: true
+
             - name: Upload timing data
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               # Only the legacy-schema variant uploads durations — both schema variants run the
@@ -2009,7 +2048,8 @@ jobs:
         needs: [changes]
         # product_yamls: ownership-only PRs still need the owners.yaml lint below.
         # hoglint: Python the backend filter leaves out still needs `hoglint compare`.
-        if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
+        # posthog_cli: a change under cli/ needs the freeze check.
+        if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true' || needs.changes.outputs.posthog_cli == 'true') && github.event_name != 'schedule'
         # Room for the Hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
         timeout-minutes: 15
         outputs:
@@ -2206,6 +2246,18 @@ jobs:
             - name: Check for new files under ee/
               if: github.event_name == 'pull_request'
               run: python .github/scripts/check-no-new-ee-files.py --against HEAD^1 --committed
+            # posthog-cli takes no new work. The label lets through the changes Team Growth agrees to.
+            # The merge queue's PR carries no labels, and the PR's own run already checked its diff.
+            # Only the Trunk app's PR skips it, since any author can name a branch trunk-merge/.
+            - name: Check posthog-cli stays frozen
+              id: posthog-cli-frozen
+              if: >
+                  github.event_name == 'pull_request' &&
+                  !(github.event.pull_request.head.repo.full_name == github.repository &&
+                  github.event.pull_request.user.login == 'trunk-io[bot]' &&
+                  startsWith(github.head_ref, 'trunk-merge/')) &&
+                  !contains(github.event.pull_request.labels.*.name, 'posthog-cli-maintenance')
+              run: python .github/scripts/check-posthog-cli-frozen.py --against HEAD^1 --committed
             - name: Check for test files left with no team owner
               if: github.event_name == 'pull_request'
               run: ./bin/hogli lint:test-owners --against HEAD^1 --committed
@@ -3454,7 +3506,7 @@ jobs:
                   # ready_for_review superseding it mid-flight). Skip here and defer to the
                   # ready run. The run-ci-backend label intentionally forces full on a draft.
                   if [[ -z "$MODE" && "$IS_DRAFT" == "true" && "$FORCE_FULL" != "true" ]]; then
-                      echo "::notice::Draft PR with no trusted Django selection — skipping heavy matrices; the ready-for-review run is the full gate"
+                      echo "::notice::Draft PR with no trusted Django selection — skipping heavy matrices until the PR is ready for review"
                       MODE="skip"
                   fi
 
@@ -3832,6 +3884,12 @@ jobs:
             fail-fast: false
             matrix:
                 include: ${{ fromJson(needs.build_django_matrix.outputs.include) }}
+        env:
+            # The full scheduled run records which functions and files each test file uses, for the
+            # runtime test selector (tools/runtime_test_map_plugin.py). Empty values leave pytest and Python untouched.
+            PYTEST_PLUGINS: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && 'tools.runtime_test_map_plugin' || '' }}
+            RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
+            PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
         steps:
             # The default ref, which is the PR merge commit. turbo-discover selects the test files
             # from this tree, so a checkout of any other ref can lack a file that the selection lists.
@@ -4544,6 +4602,16 @@ jobs:
                       junit-*.xml
                       !junit-*-retry-failures.xml
 
+            - name: Upload runtime test map records
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ always() && (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') }}
+              with:
+                  name: runtime-test-map-django-${{ matrix.artifact_key }}
+                  path: runtime-test-map/
+                  if-no-files-found: ignore
+                  overwrite: true
+
             - name: Upload events schema recording
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               if: ${{ always() && matrix.json-targets && github.event_name == 'schedule' }}
@@ -5209,6 +5277,66 @@ jobs:
                   gh api "repos/$REPO/check-runs" --method POST -f name="$GATE_CHECK" \
                       -f head_sha="$SHA" -f status=completed -f conclusion="$CONCLUSION" -f details_url="$DEPOT_JOB_URL" \
                       -f external_id="backend-matrix=$MATRIX_SCOPE" --silent
+    runtime-test-map:
+        name: Merge runtime test map
+        needs: [django, turbo-tests]
+        # Joins the records the full scheduled run wrote into one map, which the test selection
+        # verdict reads to score the runtime selector beside snob. A map that misses more than 5%
+        # of the timed test files gets another artifact name, so the verdict keeps reading the previous one.
+        # The verdict reads the map from this run's artifacts, not Depot Cache: Depot Cache has no
+        # branch isolation, so any pull request could plant an archive that the verdict job extracts.
+        if: >-
+            !cancelled() &&
+            (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *')
+        runs-on: depot-ubuntu-24.04
+        continue-on-error: true
+        timeout-minutes: 10
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  sparse-checkout: tools/runtime_test_map.py
+                  sparse-checkout-cone-mode: false
+
+            - name: Download runtime test map records
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  pattern: runtime-test-map-*
+                  path: /tmp/runtime-test-map-records/
+
+            - name: Download the run's sharding plan snapshot
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: test-durations-plan
+                  path: /tmp/test-durations/
+
+            - name: Merge records
+              id: merge
+              run: |
+                  python3 tools/runtime_test_map.py merge \
+                      --input /tmp/runtime-test-map-records/ \
+                      --durations /tmp/test-durations/.test_durations \
+                      --output /tmp/runtime-test-map/map.json.gz
+
+            - name: Upload runtime test map
+              if: steps.merge.outcome == 'success'
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: runtime-test-map
+                  path: /tmp/runtime-test-map/map.json.gz
+                  retention-days: 14
+
+            - name: Upload runtime test map below the coverage threshold
+              # Kept for offline replays. The verdict never reads it.
+              if: always() && steps.merge.outcome == 'failure'
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: runtime-test-map-below-coverage
+                  path: /tmp/runtime-test-map/map.json.gz
+                  if-no-files-found: ignore
+                  retention-days: 14
+
     test-selection-verdict:
         needs: [django, turbo-tests, changes, turbo-discover]
         name: Test selection verdict
@@ -5242,7 +5370,7 @@ jobs:
             - name: Download JUnit artifacts
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
-                  pattern: junit-results-backend-*
+                  pattern: '{junit-results-backend,product-junit-results}-*'
                   path: /tmp/junit-results/
               continue-on-error: true
 
@@ -5314,6 +5442,78 @@ jobs:
                       --pretty \
                       > /tmp/verdict/verdict.json
 
+            # Shadow only: the runtime selector reads the newest map a full scheduled run uploaded and
+            # never changes what this run tests. It is scored against the same JUnit as snob.
+            # Only a scheduled run on master can upload that artifact, so a pull request cannot plant it.
+            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              continue-on-error: true
+
+            - name: Fetch runtime test map
+              id: runtime-map
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  DEPOT_TOKEN: ${{ secrets.DEPOT_CI_CANCEL_TOKEN }}
+                  REPO: ${{ github.repository }}
+                  WORKFLOW_NAME: ${{ github.workflow }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p /tmp/runtime-test-map
+                  depot ci workflow list --repo "$REPO" --name "$WORKFLOW_NAME" --trigger schedule -n 50 -o json \
+                      | jq -r '.[] | select(.workflow_path == "ci-backend.yml" and .trigger == "schedule") | "\(.run_id) \(.workflow_id)"' \
+                      > /tmp/runtime-test-map/runs.txt
+                  while read -r run workflow; do
+                      artifact=$(depot ci artifacts list "$run" --workflow "$workflow" -o json \
+                          | jq -r '[.artifacts[] | select(.name == "runtime-test-map" and .job_key == "ci-backend.yml:runtime-test-map")] | first | .artifact_id // empty')
+                      if [[ -n "$artifact" ]]; then
+                          depot ci artifacts download "$artifact" --output-file /tmp/runtime-test-map/map.zip
+                          python3 -I - <<'PY'
+                  import zipfile
+                  from pathlib import Path
+
+                  MAX_BYTES = 200 * 1024 * 1024
+                  with zipfile.ZipFile("/tmp/runtime-test-map/map.zip") as archive:
+                      members = archive.infolist()
+                      if [member.filename for member in members] != ["map.json.gz"] or members[0].file_size > MAX_BYTES:
+                          raise SystemExit(f"unexpected runtime test map artifact: {[member.filename for member in members]}")
+                      Path("/tmp/runtime-test-map/map.json.gz").write_bytes(archive.read(members[0]))
+                  PY
+                          echo "map-key=runtime-test-map-$run" >> "$GITHUB_OUTPUT"
+                          exit 0
+                      fi
+                  done < /tmp/runtime-test-map/runs.txt
+                  echo "No scheduled run in the last 50 has a runtime test map."
+
+            - name: Run runtime test selection and verdict
+              id: runtime-verdict
+              if: steps.verdict.outcome == 'success' && steps.runtime-map.outputs.map-key != ''
+              continue-on-error: true
+              timeout-minutes: 5
+              env:
+                  DIFF_BASE: ${{ format('{0}^1', github.sha) }}
+                  MAP_KEY: ${{ steps.runtime-map.outputs.map-key }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  PR_SHA: ${{ github.event.pull_request.head.sha }}
+                  PR_DRAFT: ${{ toJSON(github.event.pull_request.draft) }}
+                  MERGE_QUEUE: ${{ startsWith(github.head_ref, 'trunk-merge/') }}
+                  BRANCH: ${{ github.head_ref || github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p /tmp/verdict/runtime
+                  uv run --no-project --with numpy python -m tools.runtime_test_selection \
+                      --map /tmp/runtime-test-map/map.json.gz \
+                      --base-ref "$DIFF_BASE" \
+                      --snob-selection /tmp/verdict/selection.json \
+                      > /tmp/verdict/runtime/selection.json
+                  uv run tools/test_selection_verdict.py \
+                      /tmp/verdict/runtime/selection.json \
+                      /tmp/junit-results/ \
+                      --event-path /tmp/verdict/runtime/event.json \
+                      > /tmp/verdict/runtime/verdict.json
+                  jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
+                      '. + {map_key: $map_key, used_snob: $selection[0].runtime.used_snob, unread_files: $selection[0].runtime.unread_files[:20]}' \
+                      /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
+
             - name: Upload verdict
               if: always()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -5339,6 +5539,24 @@ jobs:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection-verdict'
                   properties: ${{ steps.verdict-event.outputs.properties }}
+
+            - name: Build runtime verdict event properties
+              id: runtime-verdict-event
+              if: >-
+                  !cancelled() && steps.runtime-verdict.outcome == 'success' && github.run_attempt == '1'
+                  && github.actor != 'dependabot[bot]'
+                  && github.event.pull_request.head.repo.full_name == 'PostHog/posthog'
+              continue-on-error: true
+              run: echo "properties=$(jq -c . /tmp/verdict/runtime/event-with-map.json)" >> "$GITHUB_OUTPUT"
+
+            - name: Capture runtime test selection verdict to DevEx PostHog
+              if: ${{ !cancelled() && steps.runtime-verdict-event.outputs.properties != '' }}
+              continue-on-error: true
+              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              with:
+                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
+                  event: 'posthog-ci-runtime-test-selection-verdict'
+                  properties: ${{ steps.runtime-verdict-event.outputs.properties }}
 
     capture-test-selection:
         name: Capture test selection
@@ -5441,6 +5659,61 @@ jobs:
                   uv run --script .github/scripts/report_test_timings.py \
                       --min-duration-seconds=0.5 \
                       ./junit-artifacts
+            # Ready PRs only: a draft run skips the product test jobs, so most new tests have no time.
+            # The checker and poster come from the base checkout, and the PR's code is only parsed.
+            - name: Check for test time section
+              id: test-time
+              if: >-
+                  steps.timing-reporter.outputs.available == 'true' &&
+                  github.event_name == 'pull_request' &&
+                  github.event.pull_request.draft == false &&
+                  !startsWith(github.head_ref, 'trunk-merge/')
+              shell: bash
+              run: |
+                  if [[ -f .github/scripts/check_test_time.py && -f .github/scripts/post-test-time-section.mjs ]]; then
+                    echo "available=true" >> "$GITHUB_OUTPUT"
+                  fi
+            - name: Restore test durations from cache
+              if: steps.test-time.outputs.available == 'true'
+              timeout-minutes: 2
+              continue-on-error: true
+              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: .test_durations
+                  key: posthog-test-durations-${{ github.run_id }}
+                  restore-keys: |
+                      posthog-test-durations-
+            - name: Time new tests
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              run: |
+                  git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+                  uv run --script .github/scripts/check_test_time.py \
+                      --base "$GITHUB_SHA^1" --head "$GITHUB_SHA" \
+                      --junit-dir ./junit-artifacts --durations .test_durations \
+                      --out "$RUNNER_TEMP/test-time-section.json"
+            - name: Get app token for CI report
+              if: steps.test-time.outputs.available == 'true'
+              id: test-time-app-token
+              continue-on-error: true
+              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
+                  permission-pull-requests: write
+            - name: Set up Node.js
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              with:
+                  node-version-file: .nvmrc
+                  token: ${{ steps.test-time-app-token.outputs.token }}
+            - name: Post test time section
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              env:
+                  GITHUB_TOKEN: ${{ steps.test-time-app-token.outputs.token }}
+              run: node .github/scripts/post-test-time-section.mjs "$RUNNER_TEMP/test-time-section.json"
 
     # Lists the tests Trunk quarantined that still failed, which the green shards hide. Warn-only:
     # nothing needs this job, so it cannot change the gate, and each step swallows its own failure.
@@ -5682,10 +5955,10 @@ jobs:
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.coverage-cleanup-token.outputs.token }}
-            - name: Clear stale backend coverage warning
+            - name: Clear stale backend coverage and test time warnings
               if: steps.coverage-cleanup-node.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
               continue-on-error: true
               env:
                   GITHUB_TOKEN: ${{ steps.coverage-cleanup-token.outputs.token }}
               run: |
-                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' })"
+                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' }); await clearSectionIfPresent({ id: 'test-time', summary: 'no backend files changed', body: 'No backend tests ran for this change.' })"

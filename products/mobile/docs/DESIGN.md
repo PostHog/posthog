@@ -138,6 +138,7 @@ The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo d
   The iOS navigator stays mounted across these transitions. Android retains its existing custom navigation.
   Page titles, the logomark, and header backgrounds keep the app's original styling in every pose.
   Regenerate native glyph images from their SVG components with `node scripts/make-navigation-icons.mjs` (`rsvg-convert` required).
+  The generator centers the narrow Back chevron on the square toolbar image at its original scale.
 - Active division regions determine the inbox and report boundary, including a horizontal fold. If the panes are too small for a pair, the report stays inside the detail pane. Each pane must have enough
   reading space; a narrow window keeps one report instance. A flat display uses the normal width-based split.
   Measure regions above navigator transitions and translate them into the scene's safe content coordinates; a provider inside an animating screen can retain a translated fold frame.
@@ -260,7 +261,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
   shows Chats selected. Loading, error, empty and "No matches" are separate screens.
-- **Nav menu** (More in the tabs header): project name (opens the Project card), then on Home a section with
+- **Nav menu** (More in the tabs header): project and organization names (opens Switch project), then on Home a section with
   Open on web and on Views a section with Edit pins, then Settings and Sign out.
 - **Report**: top chrome, headline, the byline with the Owner and Priority chips (`ReportMeta`), lede,
   "Read the full report" (only when there is a summary or a signal), evidence (trace, quotes, replay), facts,
@@ -294,17 +295,18 @@ In Live filters, dragging down from an editor returns to the filter list with th
   clears when a turn is idle or terminal and stays on one truncated line while active.
 - **Assignee card**: loads the latest complete reviewer assignment, including when it is older than the first page of activity. On the report screen, opening it shows loading until that assignment is known, or an error with a retry action if the read fails. Search and unsaved selections stay in place while the report refreshes. Closing and reopening starts from the current assignment.
 - **Overlays**: hand-off sheet, Resolve and Dismiss sheets (`VerdictSheet`), Assignee card, Priority sheet (P0 to P4),
-  Project card (search field, projects grouped by organization, check on the current one),
+  Switch project card (recent projects, search by project or organization, and an organization browser),
   chat sheet with @-mention popover, the Model and Mode chips, and the session thread. The chat sheet shares the sheets' grabber
   and drag-down dismissal (`useSheetDrag`), on its header only, so a drag never competes with the thread's scroll.
-- **Sign-in**: the logo, form and account link are vertically centered above the legal footer. Privacy policy and Terms sit at the bottom safe area. The page scrolls when the form needs more room, including with the keyboard open.
+- **Sign-in**: the logo, form and account link are vertically centered in the safe area when there is room.
+  On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
+  The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
-  Start page, Project and Appearance use the same radio rows (`SettingsRadioRow`).
-  The project list puts the current project and its organization first, with the other projects alphabetical
-  within each organization. It initially shows five projects in total. See more expands the full list,
-  and See less collapses it again. Organization labels stay visible for accounts with multiple organizations.
+  Start page and Appearance use the same radio rows (`SettingsRadioRow`).
+  The Project row shows the active project and organization and opens the same picker as More.
+  The picker lists up to four recently opened projects, with a check on the active one.
   Appearance is Match system, Light or Dark, saved on the device; screens wait for it to load so they never paint in the wrong scheme.
   Start page picks the tab the app opens on (Home, Inbox, Chats or Views) and is saved on the device (`defaultPageStore`).
   Sign in also lands there, and so do Back on Settings or a view and closing the chat when there is no screen to go back to.

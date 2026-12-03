@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -94,6 +95,7 @@ from products.customer_analytics.backend.facade.testing import (
     create_feature_request_product_area_link,
     create_meeting,
 )
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
@@ -151,6 +153,7 @@ from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.surveys.backend.models import Survey, SurveyResponseArchive
 from products.tasks.backend.facade import testing as tasks_testing
 from products.tasks.backend.models import Channel, SandboxEnvironment, Task, TaskRun
+from products.warehouse_sources.backend.facade.api import effective_source_status
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable as DataWarehouseTableModel,
     ExternalDataJob,
@@ -551,6 +554,17 @@ def _create_cohort_calculation_history(team: Team, label: str) -> CohortCalculat
 
 def _create_dashboard(team: Team, label: str) -> Dashboard:
     return Dashboard.objects.create(team=team, name=f"dashboard_{label}")
+
+
+def _create_dashboard_v2_board(team: Team, label: str) -> str:
+    user = User.objects.create(email=f"board_{label}@example.com")
+    spec: dict[str, Any] = {
+        "version": 2,
+        "title": f"board_{label}",
+        "tabs": [{"id": "main", "title": "Main", "tiles": []}],
+    }
+    with team_scope(team.pk):
+        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
@@ -1367,6 +1381,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("survey_response_archives", _create_survey_response_archive),
     ("surveys", _create_survey),
     ("_task_public_channels", _create_public_task_channel),
+    ("_dashboard_v2_boards", _create_dashboard_v2_board),
     ("_task_public_slack_tasks", _create_public_slack_task),
     ("tags", _create_tag),
     ("task_artifacts", _create_task_artifact),
@@ -1430,6 +1445,52 @@ class TestSystemTablesTeamIsolation(NonAtomicBaseTest):
         )
 
         assert response.results == [("high",)]
+
+    @parameterized.expand(
+        [
+            ("no_schemas", []),
+            ("never_ran", [(None, True)]),
+            ("all_completed", [("Completed", True)]),
+            ("one_failed", [("Completed", True), ("Failed", True)]),
+            ("failed_but_disabled", [("Completed", True), ("Failed", False)]),
+            ("running_but_disabled", [("Completed", True), ("Running", False)]),
+            ("billing_limit", [("Completed", True), ("BillingLimitReached", True)]),
+            ("all_disabled", [("Completed", False)]),
+            ("failed_but_deleted", [("Completed", True), ("Failed", True, True)]),
+        ]
+    )
+    def test_data_warehouse_sources_status_matches_the_source_api(self, _name, schema_states):
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="status", connection_id="status", status="Running", source_type="Stripe"
+        )
+        schemas = [
+            ExternalDataSchema.objects.create(
+                team=self.team,
+                source=source,
+                name=f"schema_{index}",
+                should_sync=state[1],
+                status=state[0],
+                deleted=state[2] if len(state) > 2 else False,
+            )
+            for index, state in enumerate(schema_states)
+        ]
+        # A second source keeps its own rollup: the join must not mix schemas across sources.
+        other = ExternalDataSource.objects.create(
+            team=self.team, source_id="other", connection_id="other", status="Running", source_type="Stripe"
+        )
+        ExternalDataSchema.objects.create(team=self.team, source=other, name="other", should_sync=True, status="Failed")
+        live = [schema for schema in schemas if not schema.deleted]
+
+        response = execute_hogql_query(
+            "SELECT id, status FROM system.data_warehouse_sources", team=self.team, user=self.user
+        )
+
+        assert {str(source_id): status for source_id, status in response.results} == {
+            str(source.id): effective_source_status(
+                [schema for schema in live if schema.should_sync], has_schemas=bool(live), fallback=source.status
+            ),
+            str(other.id): "Failed",
+        }
 
     @parameterized.expand(
         [

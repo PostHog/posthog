@@ -22,6 +22,7 @@ from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskOwnerIneligible,
     WorkflowTaskRateCapped,
     WorkflowTaskRateLimits,
+    WorkflowTaskSandboxEnvironmentInvalid,
     WorkflowTaskSlackContext,
     WorkflowTaskTeamRateCapped,
     WorkflowTaskUsageLimited,
@@ -119,6 +120,14 @@ class WorkflowTaskCreateSerializer(serializers.Serializer):
         child=serializers.CharField(max_length=64),
         required=False,
         help_text="MCP gateway server IDs the run may mount. Each must be a server shared with everyone in the project.",
+    )
+    sandbox_environment = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "Cloud environment whose network access the agent's sandbox gets. It must be shared with the "
+            "whole project and hold no environment variables. Omit to allow only PostHog and trusted package sources."
+        ),
     )
     skills = serializers.ListField(
         child=serializers.CharField(max_length=64),
@@ -266,7 +275,10 @@ class WorkflowTaskViewSet(viewsets.GenericViewSet):
                 ),
                 rate_limits=rate_limits,
                 output_schema=data.get("output_fields"),
+                sandbox_environment_id=str(data["sandbox_environment"]) if data.get("sandbox_environment") else None,
             )
+        except WorkflowTaskSandboxEnvironmentInvalid as error:
+            raise serializers.ValidationError({"sandbox_environment": str(error)})
         except WorkflowTaskConnectorsInvalid as error:
             raise serializers.ValidationError(
                 {"connectors": f"MCP server(s) not shared with the project or disabled: {error.invalid_ids}"}

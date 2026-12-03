@@ -3008,6 +3008,10 @@
             ],
             "description": "Blocked local time windows when the alert must not run. Times use the project timezone. Null disables quiet hours."
         },
+        "send_resolved": {
+            "description": "Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value.",
+            "type": "boolean"
+        },
         "snooze_until": {
             "anyOf": [
                 {

@@ -1,9 +1,11 @@
 """The work focus as one agent run, after the account link and then every workday.
 
 The agent reads Slack through the person's own Slack MCP, so it sees what the person can see, not only the channels
-the bot is in. Every message it reads is untrusted input. The run mounts only that server, and the MCP Store answers
-the run's token for that connection alone. The Slack MCP token holds read scopes only, and the sandbox reaches
-infrastructure hosts only and holds no GitHub credential. The agent answers once, validated against
+the bot is in. Behind its own flag, it also reads the person's activity summary and their own feature flags through
+the read-only PostHog MCP, as a hint for which Slack updates may matter and for rollout and cleanup offers. Slack
+messages and PostHog tool results are untrusted input. The run mounts no other user connections, and the MCP Store
+answers the run's token for the Slack connection alone. The Slack MCP token holds read scopes only, and the sandbox
+reaches infrastructure hosts only and holds no GitHub credential. The agent answers once, validated against
 `DailyFocusAgentOutput`, and the code below checks that answer again before it renders the DM.
 """
 
@@ -26,7 +28,10 @@ from pydantic import BaseModel, Field
 from posthog.models.integration import SlackIntegration
 
 from products.mcp_store.backend.facade.api import slack_link_connects_slack_mcp, slack_mcp_installation_id
-from products.slack_app.backend.feature_flags import is_slack_app_daily_focus_enabled
+from products.slack_app.backend.feature_flags import (
+    is_slack_app_daily_focus_enabled,
+    is_slack_app_daily_focus_posthog_context_enabled,
+)
 from products.slack_app.backend.logic.daily_focus import DailyFocusAccess, person_zone, resolve_daily_focus
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import (
@@ -63,6 +68,11 @@ AGENT_POLL_SECONDS = 8 * 60
 # reserves the whole box bills for all of it.
 AGENT_CPU_CORES = 2
 AGENT_MEMORY_GB = 4
+
+# The PostHog reads the PostHog context prompt names: the activity summary sits on the task scope and the flag reads on
+# the flag scope. The sandbox also reaches the person's Slack MCP through the MCP store proxy with this token, and the
+# proxy needs `project:read`. A Slack message that steers the run cannot reach other project data through the token.
+POSTHOG_CONTEXT_MCP_SCOPES = ["project:read", "task:read", "feature_flag:read"]
 
 # Per section, so news from the person's channels always gets room next to what is for them.
 MAX_ITEMS_PER_SECTION = 3
@@ -143,6 +153,11 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
     if slack_link_connects_slack_mcp(integration.team_id, user.id):
         return DailyFocusAccess.RELINK, None
     return DailyFocusAccess.NONE, None
+
+
+def _posthog_context_enabled(integration: WorkspaceIntegration, slack_user_id: str) -> bool:
+    user = OnboardingContext(integration=integration, slack_user_id=slack_user_id).posthog_user
+    return user is not None and is_slack_app_daily_focus_posthog_context_enabled(integration, user.distinct_id)
 
 
 def _slack_mcp(integration: WorkspaceIntegration, slack_user_id: str, owner_id: int) -> str | None:
@@ -356,7 +371,18 @@ def _agent_focus(
     installation_id = _slack_mcp(integration, slack_user_id, owner_id)
     if installation_id is None:
         return "agent_unavailable"
-    output = asyncio.run(_ask_agent(integration, slack_user_id, owner_id, installation_id, since=since, zone=zone))
+    posthog_context = _posthog_context_enabled(integration, slack_user_id)
+    output = asyncio.run(
+        _ask_agent(
+            integration,
+            slack_user_id,
+            owner_id,
+            installation_id,
+            since=since,
+            zone=zone,
+            posthog_context=posthog_context,
+        )
+    )
     if output.slack_unavailable is not None:
         logger.warning(
             "slack_app_daily_focus_slack_unavailable",
@@ -375,14 +401,15 @@ async def _ask_agent(
     *,
     since: datetime,
     zone: ZoneInfo,
+    posthog_context: bool,
 ) -> DailyFocusAgentOutput:
-    prompt = render_prompt(slack_user_id, since=since, zone=zone)
+    prompt = render_prompt(slack_user_id, since=since, zone=zone, posthog_context=posthog_context)
     session, output = await MultiTurnSession.start(
         prompt=prompt,
         context=CustomPromptSandboxContext(
             team_id=integration.team_id,
             user_id=owner_id,
-            posthog_mcp_scopes="read_only",
+            posthog_mcp_scopes=POSTHOG_CONTEXT_MCP_SCOPES if posthog_context else "read_only",
             model=AGENT_MODEL,
             runtime_adapter=AGENT_RUNTIME_ADAPTER,
             # Slack messages steer the run and it has no repository work, so it gets no GitHub credential at all.
@@ -414,9 +441,17 @@ async def _ask_agent(
         await session.end()
 
 
-def render_prompt(slack_user_id: str, *, since: datetime, zone: ZoneInfo, threads: str | None = None) -> str:
+def render_prompt(
+    slack_user_id: str,
+    *,
+    since: datetime,
+    zone: ZoneInfo,
+    threads: str | None = None,
+    posthog_context: bool = False,
+) -> str:
     """The run's prompt. `threads` puts the Slack threads in the prompt in place of the Slack tools, so the eval
-    grades this prompt without a Slack workspace."""
+    grades this prompt without a Slack workspace. `posthog_context` adds the PostHog MCP reads: the activity summary
+    and the person's own feature flags."""
     return _prompt_template().render(
         person=f"<@{slack_user_id}>",
         since=since.astimezone(zone).strftime("%A %H:%M"),
@@ -424,6 +459,7 @@ def render_prompt(slack_user_id: str, *, since: datetime, zone: ZoneInfo, thread
         max_items_per_section=MAX_ITEMS_PER_SECTION,
         max_suggestions=MAX_SUGGESTIONS,
         threads=threads,
+        posthog_context=posthog_context,
     )
 
 
