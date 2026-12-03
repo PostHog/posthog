@@ -12,14 +12,11 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 FULL_PERSON_FLAG = FlagDescription(
     active=True,
     holdout=False,
-    holdout_exclusion=None,
     enrollment=False,
     multivariate=False,
     early_exit=False,
-    remote_configuration=False,
-    device_bucketing=False,
     evaluation_runtime="all",
-    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None, pin=None),),
+    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None),),
     variants=(),
 )
 
@@ -70,17 +67,14 @@ class TestDescribeFlag(SimpleTestCase):
         assert description == FlagDescription(
             active=True,
             holdout=True,
-            holdout_exclusion=10.0,
             enrollment=True,
             multivariate=True,
             early_exit=True,
-            remote_configuration=False,
-            device_bucketing=False,
             evaluation_runtime="all",
             conditions=(
-                ConditionShape(rollout=30.0, has_properties=True, aggregation=1, pin=1),
-                ConditionShape(rollout=100.0, has_properties=True, aggregation=None, pin=None),
-                ConditionShape(rollout=0.0, has_properties=False, aggregation=1, pin=None),
+                ConditionShape(rollout=30.0, has_properties=True, aggregation=1),
+                ConditionShape(rollout=100.0, has_properties=True, aggregation=None),
+                ConditionShape(rollout=0.0, has_properties=False, aggregation=1),
             ),
             variants=(60.0, 40.0),
         )
@@ -107,11 +101,6 @@ class TestDescribeFlag(SimpleTestCase):
             ),
             ("absent_rollout_reads_full", {"groups": [{"properties": []}]}, {"rollout": 100.0}),
             (
-                "pin_to_no_variant_of_the_flag_is_null",
-                {"groups": [{"properties": [], "rollout_percentage": 100, "variant": "gone"}]},
-                {"pin": None},
-            ),
-            (
                 "group_index_that_is_no_int_is_null",
                 {"aggregation_group_type_index": "1", "groups": [{"properties": [], "rollout_percentage": 100}]},
                 {"aggregation": None},
@@ -129,8 +118,6 @@ class TestDescribeFlag(SimpleTestCase):
             ("disabled", {"active": False}, {"active": False}),
             ("blank_runtime", {"evaluation_runtime": ""}, {"evaluation_runtime": None}),
             ("server_runtime", {"evaluation_runtime": "server"}, {"evaluation_runtime": "server"}),
-            ("remote_configuration", {"is_remote_configuration": True}, {"remote_configuration": True}),
-            ("device_bucketing", {"bucketing_identifier": "device_id"}, {"device_bucketing": True}),
         ]
     )
     def test_flag_state(self, _name: str, fields: dict[str, Any], expected: dict[str, Any]):

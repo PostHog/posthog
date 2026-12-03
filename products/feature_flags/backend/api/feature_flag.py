@@ -330,11 +330,8 @@ def _describe_for_launch_check(flag: FeatureFlag) -> FlagDescription | None:
 
 
 def _send_launch_check(team: Team, properties: dict[str, Any]) -> None:
-    try:
-        with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
-            report_team_action(team, "feature flag launch checked", properties)
-    except Exception as error:
-        capture_exception(error)
+    with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+        report_team_action(team, "feature flag launch checked", properties)
 
 
 _NO_STORED_VALUE = object()
