@@ -711,11 +711,13 @@
     },
     // An image gets a digest only where its Dockerfile already pins one
     {
+      matchManagers: ['custom.regex'],
       matchDatasources: ['docker'],
       pinDigests: false,
     },
-    // Every Go and uv copy moves in one PR. Renovate gets no release dates for the images, so the release age rule
-    // does not cover them, and the PR waits for approval
+    // The workflow, image and uv install copies of Go and uv move in one PR.
+    // Renovate gets no release dates for the images, so the release age rule does not cover them, and the PR waits for approval.
+    // Approve it once the workflow pins are in it, which happens after their 7-day release age
     {
       matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go', 'astral-sh/uv'],
