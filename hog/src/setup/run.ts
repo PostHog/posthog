@@ -6,7 +6,7 @@ import { joinList } from '@/core/text'
 import { addProducts } from './add-products'
 import { AGENTS_FILE, blockStage } from './agents-md'
 import { productLabel, type ProductId } from './products'
-import type { DoneStep, EventsContext, SetupInput, SetupResult } from './result'
+import type { DoneStep, EventsContext, SetupInput, SetupResult, SourceInfo } from './result'
 import { completed, SetupRun, type Step } from './setup-run'
 import { readState, SETUP_COMMAND, setupScope, STEP_IDS, type StepId } from './state'
 import { purpose } from './steps/01-purpose'
@@ -16,9 +16,10 @@ import { agentsMd } from './steps/04-agents-md'
 import { install } from './steps/05-install'
 import { review } from './steps/06-review'
 import { countedEvents, countEvents, countFailed, eventsContext, failedEvents, verify } from './steps/07-verify'
-import { products } from './steps/08-products'
-import { mcp } from './steps/09-mcp'
-import { connected } from './steps/10-connected'
+import { sources } from './steps/08-sources'
+import { products } from './steps/09-products'
+import { mcp } from './steps/10-mcp'
+import { connected } from './steps/11-connected'
 
 // README.md in this folder draws how the steps run, stop and resume.
 const STEPS: Record<StepId, Step> = {
@@ -29,6 +30,7 @@ const STEPS: Record<StepId, Step> = {
     install,
     review,
     verify,
+    sources,
     products,
     mcp,
     connected,
@@ -75,6 +77,8 @@ const eventsCheckFailed = (error: string): string =>
     `hog couldn't check whether PostHog has received events: ${error} This doesn't mean no events arrived. Run \`${SETUP_COMMAND}\` to check again.`
 const SUGGEST_PROXY = `If the app uses posthog-js and its \`api_host\` is still a PostHog host, also tell the user, without commands, that a reverse proxy sends PostHog's browser requests through the app's own domain, so events, feature flags, and surveys keep loading where requests to PostHog's domains are blocked, and that you can set one up. Don't set one up unless they ask: it can need a DNS change and an organization admin. If they ask, run \`${READ_PROXY}\` and follow it.`
 const FOLLOW_UPS = `When the user asks for something the message offers, use \`context\`: a product's \`command\` in \`context.products\`, \`hog skills add <name...>\` with names from \`context.skills\`, \`context.mcp.command\` for the MCP server, and \`${SETUP_COMMAND}\` to check for events again.`
+
+const CONNECT_SOURCES = `\`context.sources\` lists tools the app uses whose data PostHog can import, and the message links each one to PostHog's page for connecting it. You may connect an \`in-cli\` source yourself: run \`hog skills read instrument-data-warehouse\` and follow it, and create the source with \`hog api call external-data-sources-create -\`, passing the input on stdin, only when you already have its credentials: the user gave them to you, or they are in the project's env files and the user agreed that you use them. Never print a credential in a message, a command or its output. Otherwise leave the links for the user, and say in your summary which sources you connected.`
 
 const SKILL_WORDS: Partial<Record<ProductId, string>> = {
     'session-replay': 'replay',
@@ -138,7 +142,29 @@ function doneMessage(run: SetupRun, events: EventsContext | undefined): string {
         .filter(Boolean)
         .join('\n')
 
-    return `${status}\n\nIf you want, I can also:\n${offers.map((offer) => `- ${offer}`).join('\n')}`
+    return [
+        status,
+        sourceLinks(context.sources),
+        `If you want, I can also:\n${offers.map((offer) => `- ${offer}`).join('\n')}`,
+    ]
+        .filter(Boolean)
+        .join('\n\n')
+}
+
+// A monorepo can use dozens of tools, and a wrap-up that long buries the rest of the message.
+const MAX_SOURCE_LINKS = 6
+
+function sourceLinks(sources: SourceInfo[] | undefined): string {
+    if (!sources?.length) {
+        return ''
+    }
+    const shown = sources.slice(0, MAX_SOURCE_LINKS)
+    const rest = sources.length - shown.length
+    const links = [
+        ...shown.map((source) => `- ${source.label}: ${source.url}`),
+        ...(rest > 0 ? [`- ${rest} more, such as ${sources[MAX_SOURCE_LINKS]?.label}. Ask me for their links.`] : []),
+    ].join('\n')
+    return `PostHog can import data from ${sources.length === 1 ? 'a tool' : 'tools'} this app uses, so you can analyze it next to your events. Open a link to connect ${sources.length === 1 ? 'it' : 'one'}:\n${links}`
 }
 
 function eventsMessage(events: EventsContext | undefined): string {
@@ -184,7 +210,14 @@ async function connectedResult(run: SetupRun): Promise<SetupResult> {
             ? finishedForAgent(run)
                 ? {
                       kind: 'done',
-                      instructions: `PostHog is set up. End your turn with a short summary of what you changed in the app, then send the user \`next.message\` as it is. ${FOLLOW_UPS} ${SUGGEST_PROXY}`,
+                      instructions: [
+                          'PostHog is set up. End your turn with a short summary of what you changed in the app, then send the user `next.message` as it is.',
+                          FOLLOW_UPS,
+                          SUGGEST_PROXY,
+                          context.sources?.length ? CONNECT_SOURCES : '',
+                      ]
+                          .filter(Boolean)
+                          .join(' '),
                       message: doneMessage(run, events),
                   }
                 : { kind: 'done', instructions: doneInstructions(events) }
