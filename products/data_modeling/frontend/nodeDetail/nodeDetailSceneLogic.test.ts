@@ -21,8 +21,8 @@ import { suiteRunResultsLogic } from 'products/data_quality/frontend/suiteRunRes
 
 import { NodeDetailOverview } from './NodeDetailOverview'
 import { NodeDetailSceneTab, nodeDetailQueryEditorTabId, nodeDetailSceneLogic } from './nodeDetailSceneLogic'
-import { NodeDetailTests } from './NodeDetailTests'
 import { QuillNodeDetailQuery } from './QuillNodeDetailQuery'
+import { QuillNodeDetailTests } from './QuillNodeDetailTests'
 
 const NODE_ID = 'node-1'
 const SAVED_QUERY_ID = 'saved-query-1'
@@ -338,7 +338,7 @@ describe('nodeDetailSceneLogic', () => {
         expect(router.values.location.pathname).toEqual(`/project/997${urls.nodeDetail(NODE_ID, 'data-quality')}`)
         expect(logic.values.dataQualitySubject).toBeNull()
 
-        render(createElement(NodeDetailTests, { id: NODE_ID }))
+        render(createElement(QuillNodeDetailTests, { id: NODE_ID }))
 
         expect(screen.getByText('Data quality is not available for this table.')).toBeTruthy()
     })
@@ -359,7 +359,7 @@ describe('nodeDetailSceneLogic', () => {
         expect(logic.values.lineageGraph).toEqual({ currentNodeId: NODE_ID, nodes: [], edges: [] })
         expect(logic.values.postHogSubjectError).toBe(true)
 
-        render(createElement(NodeDetailTests, { id: NODE_ID }))
+        render(createElement(QuillNodeDetailTests, { id: NODE_ID }))
 
         expect(screen.getByText("Couldn't load data quality for this table. Try again.")).toBeTruthy()
     })
@@ -379,7 +379,7 @@ describe('nodeDetailSceneLogic', () => {
         expect(logic.values.postHogSubjectAccessDenied).toBe(true)
         expect(logic.values.postHogSubjectError).toBe(true)
 
-        render(createElement(NodeDetailTests, { id: NODE_ID }))
+        render(createElement(QuillNodeDetailTests, { id: NODE_ID }))
 
         expect(
             screen.getByText("You don't have access to data quality for this table. Ask a project admin for access.")

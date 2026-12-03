@@ -8,7 +8,7 @@ import { WarehouseExplainerLink } from './WarehouseExplainerLink'
 const LINKS = [
     { target: 'sql-editor', label: 'SQL editor', to: urls.sqlEditor() },
     { target: 'sources', label: 'Sources', to: urls.sources() },
-    { target: 'models', label: 'Models', to: urls.models() },
+    { target: 'models', label: 'Models', to: urls.dataCatalog('tables') },
     { target: 'data-catalog', label: 'Data catalog', to: urls.dataCatalog() },
 ]
 

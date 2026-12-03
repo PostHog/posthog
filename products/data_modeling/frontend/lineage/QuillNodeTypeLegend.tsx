@@ -1,8 +1,21 @@
 import { IconDatabase, IconInfo, IconX } from '@posthog/icons'
 import { Button, Card, CardContent, CardHeader, CardTitle, Text } from '@posthog/quill'
 
+import { DataModelingNodeType } from '~/types'
+
 import { NODE_TYPE_TAG_SETTINGS, QUILL_NODE_TYPE_COLORS } from './nodeStyles'
-import { LEGEND_ENTRIES, NodeTypeLegendProps } from './NodeTypeLegend'
+
+export const LEGEND_ENTRIES: { type: DataModelingNodeType; description: string }[] = [
+    { type: 'view', description: 'A virtual table based on a SQL query' },
+    { type: 'matview', description: 'A persisted view with improved query performance' },
+    { type: 'endpoint', description: 'A materialized endpoint for API access' },
+    { type: 'metric', description: 'A governed metric from the data catalog' },
+]
+
+export interface NodeTypeLegendProps {
+    collapsed: boolean
+    onToggleCollapse: () => void
+}
 
 export function QuillNodeTypeLegend({ collapsed, onToggleCollapse }: NodeTypeLegendProps): JSX.Element {
     if (collapsed) {

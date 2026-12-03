@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
 import type { DataCatalogMetricApi } from '../generated/api.schemas'
-import { MetricDefinition } from './MetricDefinition'
+import { QuillMetricDefinition } from './QuillMetricDefinition'
 
 interface StoryProps {
     narrow?: boolean
@@ -30,7 +30,7 @@ const meta: Meta<StoryProps> = {
     parameters: { viewMode: 'story', testOptions: { waitForSelector: '.react-json-view' } },
     render: ({ narrow }) => (
         <div className={narrow ? 'w-130' : undefined}>
-            <MetricDefinition
+            <QuillMetricDefinition
                 metric={metric}
                 editingDefinition={false}
                 draftMarkdown=""

@@ -7,7 +7,8 @@ import { QuillMetricChecksPanel } from 'products/data_quality/frontend/QuillMetr
 
 import { QuillMetricCallout } from '../components/QuillMetricCallout'
 import { dataCatalogMetricSceneLogic } from '../dataCatalogMetricSceneLogic'
-import { NEW_CHECK_NEEDS_SQL_REASON } from './MetricTestsTab'
+
+export const NEW_CHECK_NEEDS_SQL_REASON = 'Tests are available for SQL metrics only'
 
 function QuillUnsupportedDefinitionTests({
     metricId,

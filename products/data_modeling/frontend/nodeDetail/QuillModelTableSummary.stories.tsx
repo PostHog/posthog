@@ -4,11 +4,11 @@ import { dayjs } from 'lib/dayjs'
 
 import { ExternalDataSchemaStatus } from '~/types'
 
-import { ModelTableSummary } from './ModelTableSummary'
+import { QuillModelTableSummary } from './QuillModelTableSummary'
 
-const meta: Meta<typeof ModelTableSummary> = {
+const meta: Meta<typeof QuillModelTableSummary> = {
     title: 'Products/Data modeling/Model table summary',
-    component: ModelTableSummary,
+    component: QuillModelTableSummary,
     decorators: [
         (Story) => (
             <div className="w-[56rem]">
@@ -36,7 +36,7 @@ const meta: Meta<typeof ModelTableSummary> = {
 }
 export default meta
 
-type Story = StoryObj<typeof ModelTableSummary>
+type Story = StoryObj<typeof QuillModelTableSummary>
 
 export const PostHog: Story = {}
 

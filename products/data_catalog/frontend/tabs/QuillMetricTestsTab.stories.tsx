@@ -4,7 +4,7 @@ import { BindLogic } from 'kea'
 import { useStorybookMocks } from '~/mocks/browser'
 
 import { dataCatalogMetricSceneLogic } from '../dataCatalogMetricSceneLogic'
-import { MetricTestsTab } from './MetricTestsTab'
+import { QuillMetricTestsTab } from './QuillMetricTestsTab'
 
 interface StoryProps {
     definitionKind: string | null
@@ -73,7 +73,7 @@ const meta: Meta<StoryProps> = {
         return (
             <BindLogic logic={dataCatalogMetricSceneLogic} props={{ name: 'signups' }}>
                 <div className="max-w-2xl">
-                    <MetricTestsTab />
+                    <QuillMetricTestsTab />
                 </div>
             </BindLogic>
         )

@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { ModelViewSummary } from './ModelViewSummary'
+import { QuillModelViewSummary } from './QuillModelViewSummary'
 
-const meta: Meta<typeof ModelViewSummary> = {
+const meta: Meta<typeof QuillModelViewSummary> = {
     title: 'Products/Data modeling/Model view summary',
-    component: ModelViewSummary,
+    component: QuillModelViewSummary,
     decorators: [
         (Story) => (
             // The card is width-filling by design, so a story needs a definite column to sit in:
@@ -19,7 +19,7 @@ const meta: Meta<typeof ModelViewSummary> = {
 }
 export default meta
 
-type Story = StoryObj<typeof ModelViewSummary>
+type Story = StoryObj<typeof QuillModelViewSummary>
 export const Default: Story = {}
 export const OneDependentModel: Story = { args: { downstreamCount: 1 } }
 export const NoDependentModels: Story = { args: { downstreamCount: 0 } }

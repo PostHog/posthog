@@ -110,7 +110,7 @@ describe('modelsOverviewLogic', () => {
     }
 
     async function mountLoaded(): Promise<void> {
-        router.actions.push(urls.models())
+        router.actions.push(urls.dataCatalog())
         logic = modelsOverviewLogic()
         logic.mount()
         await expectLogic(lineageDataLogic).toDispatchActions(['loadNodesSuccess', 'loadEdgesSuccess'])
@@ -368,7 +368,7 @@ describe('modelsOverviewLogic', () => {
 
     it('never reports a healthy overview when checks fail to load', async () => {
         useMocks({ get: { [CHECKS_URL]: () => [500, {}] } })
-        router.actions.push(urls.models())
+        router.actions.push(urls.dataCatalog())
         logic = modelsOverviewLogic()
         logic.mount()
         await expectLogic(dataQualityOverviewLogic).toDispatchActions(['loadOverviewFailure'])

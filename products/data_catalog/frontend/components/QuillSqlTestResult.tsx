@@ -18,8 +18,16 @@ import {
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
+import type { SqlPreview } from '../dataCatalogNewMetricSceneLogic'
 import { QuillResultCell } from './QuillResultCell'
-import type { SqlTestResultProps } from './SqlTestResult'
+
+export interface SqlTestResultProps {
+    preview: SqlPreview
+    unit: string
+    stale: boolean
+    loading: boolean
+    onAddUnit: () => void
+}
 
 const SINGLE_VALUE_MAX_FRACTION_DIGITS = 6
 

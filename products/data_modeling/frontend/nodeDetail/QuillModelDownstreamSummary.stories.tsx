@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { ModelDownstreamSummary } from './ModelDownstreamSummary'
+import { QuillModelDownstreamSummary } from './QuillModelDownstreamSummary'
 
-const meta: Meta<typeof ModelDownstreamSummary> = {
+const meta: Meta<typeof QuillModelDownstreamSummary> = {
     title: 'Products/Data modeling/Model downstream summary',
-    component: ModelDownstreamSummary,
+    component: QuillModelDownstreamSummary,
     decorators: [
         (Story) => (
             <dl className="text-sm">
@@ -17,7 +17,7 @@ const meta: Meta<typeof ModelDownstreamSummary> = {
 }
 export default meta
 
-type Story = StoryObj<typeof ModelDownstreamSummary>
+type Story = StoryObj<typeof QuillModelDownstreamSummary>
 export const Default: Story = {}
 export const OneDependentModel: Story = { args: { downstreamCount: 1 } }
 export const NoDependentModels: Story = { args: { downstreamCount: 0 } }

@@ -20,7 +20,7 @@ function runUrl(run: PipelineActivityRowApi): string | null {
     if (run.source_id) {
         return urls.dataWarehouseSource(`managed-${run.source_id}`, 'schemas')
     }
-    return run.type === 'Materialized view' ? urls.models() : null
+    return run.type === 'Materialized view' ? urls.dataCatalog('tables') : null
 }
 
 function runDuration(run: PipelineActivityRowApi): string {

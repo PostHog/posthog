@@ -3360,9 +3360,9 @@ describe('sqlEditorLogic', () => {
             await expectLogic(logic).toDispatchActions(['setEditorSource', 'createTab', 'updateTab'])
 
             expect(editorRootLogic.values.titleSectionProps.forceBackTo).toEqual({
-                key: 'models',
-                name: 'Models',
-                path: urls.models(),
+                key: 'DataCatalogTables',
+                name: 'Tables & views',
+                path: urls.dataCatalog('tables'),
                 iconType: 'sql_editor',
             })
         })

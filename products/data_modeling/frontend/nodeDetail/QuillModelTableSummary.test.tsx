@@ -4,7 +4,7 @@ import { dayjs } from 'lib/dayjs'
 
 import { ExternalDataSchemaStatus } from '~/types'
 
-import { ModelTableSummary } from './ModelTableSummary'
+import { QuillModelTableSummary } from './QuillModelTableSummary'
 
 const baseProps = {
     id: 'node-1',
@@ -17,9 +17,9 @@ const baseProps = {
     onRetry: jest.fn(),
 }
 
-describe('ModelTableSummary', () => {
+describe('QuillModelTableSummary', () => {
     it('shows PostHog ownership and downstream models for a PostHog table', () => {
-        render(<ModelTableSummary {...baseProps} node={{ origin: 'posthog', downstream_count: 1 }} />)
+        render(<QuillModelTableSummary {...baseProps} node={{ origin: 'posthog', downstream_count: 1 }} />)
 
         expect(screen.getByText('Managed by PostHog')).toBeTruthy()
         expect(screen.getByText('PostHog')).toBeTruthy()
@@ -28,7 +28,7 @@ describe('ModelTableSummary', () => {
 
     it('shows source sync metadata for a warehouse table', () => {
         render(
-            <ModelTableSummary
+            <QuillModelTableSummary
                 {...baseProps}
                 node={{ origin: 'warehouse', downstream_count: 2 }}
                 table={{ format: 'Parquet' }}

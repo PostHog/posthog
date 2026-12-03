@@ -8,13 +8,9 @@ import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
 
 import { dataCatalogMetricSceneLogic } from '../dataCatalogMetricSceneLogic'
-import { MetricTestsTab } from './MetricTestsTab'
 import { QuillMetricTestsTab } from './QuillMetricTestsTab'
 
-const TABS = [
-    ['Lemon', MetricTestsTab, /queries \{metric\}/],
-    ['quill', QuillMetricTestsTab, /No checks on Daily signups yet/],
-] as const
+const TABS = [['quill', QuillMetricTestsTab, /No checks on Daily signups yet/]] as const
 
 describe('MetricTestsTab', () => {
     afterEach(cleanup)
