@@ -8,7 +8,6 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonRes
 from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 
-import structlog
 from loginas.utils import is_impersonated_session
 
 from posthog.models import User
@@ -25,8 +24,6 @@ from posthog.session.dbsc.owner import binding_mode
 from posthog.session.dbsc.paths import ENDPOINT_PATHS
 from posthog.session.dbsc.rollout import is_available
 
-logger = structlog.get_logger(__name__)
-
 # The same answers as a session-risk sign-out and DRF's own 401, so a refusal does not tell a cookie copy why it failed.
 REFUSED_REDIRECT = "/login?reason=session_risk"
 _NOT_AUTHENTICATED_BODY = {
@@ -40,14 +37,24 @@ BOUNCE_COOKIE_MAX_AGE_SECONDS = 30
 # A meta refresh needs no script under the Content Security Policy, and our own origin starts the reload.
 _BOUNCE_PAGE = '<!doctype html><meta http-equiv="refresh" content="0"><title>PostHog</title>'
 _CROSS_SITE_FETCH_SITES = ("cross-site", "same-site")
-_SESSION_KEEPING_ACTIONS = (Action.BOUNCE, Action.REJECT, Action.RETRY_LATER)
+# Rejections and retry-later answers carry no data, and honest clients send them in bursts. Chrome marks every
+# request as skipped after one failed refresh, and an extension origin never refreshes.
+# Counting them would sign those users out.
+_ESCALATING_ACTIONS = (Action.BOUNCE,)
+_UNREFRESHABLE_CHECKS = (CookieCheck.EXPIRED, CookieCheck.BAD_SIGNATURE, CookieCheck.WRONG_SESSION)
 
 
 def _unauthenticated_response(request: HttpRequest) -> HttpResponse:
-    """The app fetches /api/ paths, and a fetch that follows a redirect to the login page gets HTML it cannot read."""
-    if request.path.startswith("/api/"):
-        return JsonResponse(_NOT_AUTHENTICATED_BODY, status=401)
-    return HttpResponseRedirect(REFUSED_REDIRECT)
+    """Only a page load follows the redirect to the login page.
+
+    A fetch that follows it gets HTML it cannot read, and the login page refuses the fetch again until the
+    redirect limit. Without Sec-Fetch-Mode, which every browser that binds sends, the path tells them apart.
+    """
+    fetch_mode = request.headers.get("Sec-Fetch-Mode")
+    navigation = fetch_mode == "navigate" if fetch_mode is not None else not request.path.startswith("/api/")
+    if navigation:
+        return HttpResponseRedirect(REFUSED_REDIRECT)
+    return JsonResponse(_NOT_AUTHENTICATED_BODY, status=401)
 
 
 def _bounce_response() -> HttpResponse:
@@ -65,9 +72,13 @@ def _bounce_response() -> HttpResponse:
     return response
 
 
-def _retry_later_response() -> HttpResponse:
+def _retry_later_response(check: CookieCheck) -> HttpResponse:
     response = HttpResponse("PostHog could not check this session. Try again in a moment.", status=503)
     response["Retry-After"] = "10"
+    if check in _UNREFRESHABLE_CHECKS:
+        # Chrome refreshes only when the bound cookie is missing. A cookie signed by a key this server
+        # does not hold, such as one from a server that rotated keys first, would otherwise stay.
+        response.delete_cookie(cookie_name(), path="/", samesite="Lax")
     return response
 
 
@@ -104,9 +115,11 @@ def _refusal(request: HttpRequest, user: User, binding: bindings.Binding) -> Htt
     action = decide(facts)
     if action == Action.ALLOW:
         return None
-    escalated = action in _SESSION_KEEPING_ACTIONS and escalation.is_repeated(binding.id)
+    escalated = action in _ESCALATING_ACTIONS and escalation.is_repeated(binding.id)
     if escalated:
         action = Action.END_SESSION
+    elif action == Action.END_SESSION and escalation.within_first_strike(binding.id):
+        action = Action.RETRY_LATER
     record_refusal(
         request,
         user,
@@ -124,7 +137,7 @@ def _refusal(request: HttpRequest, user: User, binding: bindings.Binding) -> Htt
     if action == Action.BOUNCE:
         return _bounce_response()
     if action == Action.RETRY_LATER:
-        return _retry_later_response()
+        return _retry_later_response(facts.check)
     if action == Action.END_SESSION:
         # logout() rather than a bare flush, so the logout receivers revoke what an impersonation minted.
         logout(request)
@@ -135,15 +148,10 @@ def _offer_registration(request: HttpRequest, response: HttpResponse) -> None:
     offer_id = bindings.offer_id(request.session)
     if offer_id is None or bindings.is_bound_or_carried(request.session):
         return
-    # After the login response, only page loads carry the offer, to spare API calls a cache round trip.
+    # After the login response, only page loads carry the offer, because Chrome registers once for each offer it sees.
     if not (bindings.is_login_response(request) or request.headers.get("Sec-Fetch-Dest") == "document"):
         return
-    try:
-        challenge = challenges.issue_challenge(challenges.registration_subject(offer_id))
-    except Exception:
-        # The offer comes back on the next page load, and a login must not fail because the cache is down.
-        logger.warning("dbsc_offer_failed", exc_info=True)
-        return
+    challenge = challenges.issue_challenge(challenges.registration_subject(offer_id))
     response[protocol.REGISTRATION_HEADER] = protocol.registration_header_value(challenge)
 
 

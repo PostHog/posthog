@@ -8,7 +8,6 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-import structlog
 from loginas.utils import is_impersonated_session
 
 from posthog.models import User
@@ -23,8 +22,6 @@ from posthog.session.dbsc.decisions import Action
 from posthog.session.dbsc.events import record_refresh, record_refusal, record_registration
 from posthog.session.dbsc.owner import binding_mode, client_platform
 from posthog.session.dbsc.rollout import Mode, is_available, mode_for
-
-logger = structlog.get_logger(__name__)
 
 
 def _end_dbsc_session() -> HttpResponse:
@@ -44,12 +41,7 @@ def _send_next_challenge(response: HttpResponse, binding_id: str) -> None:
 
     It lives as long as the bound cookie, because the browser refreshes shortly before that cookie expires.
     """
-    try:
-        challenge = challenges.issue_challenge(challenges.refresh_subject(binding_id), COOKIE_MAX_AGE_SECONDS)
-    except Exception:
-        # The next refresh then asks for a challenge with a 403, as it would without this header.
-        logger.warning("dbsc_next_challenge_failed", exc_info=True)
-        return
+    challenge = challenges.issue_challenge(challenges.refresh_subject(binding_id), COOKIE_MAX_AGE_SECONDS)
     response[protocol.CHALLENGE_HEADER] = protocol.challenge_header_value(challenge, binding_id)
 
 
@@ -151,5 +143,5 @@ def refresh_session(request: HttpRequest) -> HttpResponse:
     set_bound_cookie(response, binding.id)
     _send_next_challenge(response, binding.id)
     record_refresh("refreshed", user_id=user.id)
-    escalation.mark_refresh_healthy()
+    escalation.mark_refreshed(binding.id)
     return response
