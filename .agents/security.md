@@ -53,13 +53,14 @@ When you cannot decide, write `needed`: an extra review costs minutes, and a mis
 - **New attack surface:** a new API, viewset, route, or action for a product, a public or unauthenticated endpoint, a webhook or ingress, or a new MCP or agent tool. A read-only endpoint, an endpoint behind a feature flag, and an endpoint that wraps an existing query all count.
 - **Untrusted input in a dangerous call:** raw SQL or HogQL built from strings, HTML rendering, redirects, file paths or archives, subprocesses, or deserialization.
 - **Outbound requests:** a request to a URL or host that a user controls or configures, such as an integration, a warehouse source, a webhook, an MCP server, or a proxy, a new client for a third-party API, or a change to egress or URL validation.
-- **Agents and sandboxes:** what an agent or sandbox can run, read, or reach, which credentials it gets, a new source of untrusted text in its prompt, or logic that approves an action automatically. A change to prompt wording alone does not count.
+- **Agents and sandboxes:** what an agent or sandbox can run, read, or reach, which credentials it gets, untrusted text in its prompt (a new source, or a change to its role, delimiters, escaping, or fields), or logic that approves an action automatically, including a confirmation step that only the prompt enforces. A wording change that touches none of these does not count.
 - **Browser boundary:** the Content Security Policy, CORS, CSRF, cookies, framing, `postMessage`, or trusted proxy headers.
-- **CI and supply chain:** `pull_request_target` or `workflow_run` triggers, a new secret or a wider token scope in a workflow, write tokens, publish or deploy jobs, CODEOWNERS, or the dev sandbox profile.
+- **CI and supply chain:** `pull_request_target` or `workflow_run` triggers, a new secret, a secret passed to a new job, step, action, or reusable workflow (including `secrets: inherit`), a wider token scope, write tokens, publish or deploy jobs, CODEOWNERS, this list, or the dev sandbox profile.
 - **Tenant data paths:** a query, background task, management command, or backfill that takes a team or project ID from its input, reads across teams or projects, or reads a system table.
 - **A security fix** of any severity.
 
 Do not add the label to a PR that only changes tests, docs, copy, or styling, to a dependency bump with no security advisory, or to a file move with no other change.
+A change to this list is not a docs-only change.
 
 Do not add the label to a draft yourself, because the review reads the code at the moment the label lands.
 A later push does not start another review.
