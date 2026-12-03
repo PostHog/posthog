@@ -141,19 +141,22 @@ export interface errorTrackingAlertDestinationsLogicActions {
 export interface errorTrackingAlertDestinationsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        slackIntegration: (integrations: any, slackIntegrationId: any) => IntegrationType | null
-        urlError: (destinationType: any, destinationUrl: any) => string | undefined
+        slackIntegration: (
+            integrations: IntegrationType[] | null,
+            slackIntegrationId: number | null
+        ) => IntegrationType | null
+        urlError: (destinationType: PlatformAlertDestinationTypeEnumApi, destinationUrl: string) => string | undefined
         addDisabledReason: (
-            destinations: any,
-            pendingDestinations: any,
-            savingDestinations: any,
-            deletingDestinationIds: any,
-            destinationsLoading: any,
-            loadFailed: any,
-            destinationType: any,
-            slackIntegration: any,
-            slackChannel: any,
-            urlError: any
+            destinations: PlatformAlertDestinationApi[] | null,
+            pendingDestinations: PlatformAlertCreateDestinationApi[],
+            savingDestinations: boolean,
+            deletingDestinationIds: Set<string>,
+            destinationsLoading: boolean,
+            loadFailed: boolean,
+            destinationType: PlatformAlertDestinationTypeEnumApi,
+            slackIntegration: IntegrationType | null,
+            slackChannel: string | null,
+            urlError: string | undefined
         ) => string | undefined
     }
 }

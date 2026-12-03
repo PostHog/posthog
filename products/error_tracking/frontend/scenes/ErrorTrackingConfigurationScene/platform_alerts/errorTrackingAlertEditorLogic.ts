@@ -111,7 +111,7 @@ export interface errorTrackingAlertEditorLogicActions {
 export interface errorTrackingAlertEditorLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        createdAlertId: (destinationAlertId: any) => string | null
+        createdAlertId: (destinationAlertId: string | null) => string | null
     }
 }
 

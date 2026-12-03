@@ -1,9 +1,12 @@
 import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
+const ALERT_METADATA = { alert_kind: 'threshold' as const, send_resolved: false }
+
 export const ISSUE_ALERT: PlatformAlertConfigurationApi = {
     id: '0192a5b0-0000-7000-8000-000000000001',
     name: 'Checkout issue changes',
     enabled: true,
+    ...ALERT_METADATA,
     source_kind: 'error_tracking',
     source_config: {
         condition: { triggers: ['issue_created', 'issue_reopened'] },
