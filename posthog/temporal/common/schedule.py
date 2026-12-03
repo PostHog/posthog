@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import structlog
 from asgiref.sync import async_to_sync
 from temporalio.client import (
     Client,
@@ -15,6 +16,8 @@ from temporalio.service import RPCError, RPCStatusCode
 
 if TYPE_CHECKING:
     from temporalio.common import TypedSearchAttributes
+
+logger = structlog.get_logger(__name__)
 
 
 @async_to_sync
@@ -171,6 +174,37 @@ async def a_unpause_schedule(temporal: Client, schedule_id: str, note: str | Non
     """Unpause a Temporal Schedule."""
     handle = temporal.get_schedule_handle(schedule_id)
     await handle.unpause(note=note)
+
+
+async def a_set_schedule_paused(temporal: Client, schedule_id: str, paused: bool, note: str | None = None) -> None:
+    """Pause or unpause a schedule, and return only after the scheduler applied the patch.
+
+    The scheduler workflow keeps one pending patch. When two patch signals arrive before it runs, it applies
+    only the second one. A trigger sent right after an unpause can therefore drop the unpause, and the schedule
+    stays paused although the trigger starts a run. Temporal answers a describe only after the scheduler
+    applies the patches it has received, so the next patch from this caller cannot replace this one.
+
+    The patch is not sent again when the describe shows the old state. That state can come from another
+    client's newer opposite patch, and a second send would override it. A describe that fails does not fail
+    the call either, because Temporal already accepted the patch.
+    """
+    handle = temporal.get_schedule_handle(schedule_id)
+    if paused:
+        await handle.pause(note=note)
+    else:
+        await handle.unpause(note=note)
+    try:
+        description = await handle.describe()
+    except RPCError:
+        logger.warning("schedule_pause_not_confirmed", schedule_id=schedule_id, paused=paused, exc_info=True)
+        return
+    if description.schedule.state.paused != paused:
+        logger.warning("schedule_pause_not_applied", schedule_id=schedule_id, paused=paused)
+
+
+@async_to_sync
+async def set_schedule_paused(temporal: Client, schedule_id: str, paused: bool, note: str | None = None) -> None:
+    await a_set_schedule_paused(temporal, schedule_id, paused, note)
 
 
 @async_to_sync
