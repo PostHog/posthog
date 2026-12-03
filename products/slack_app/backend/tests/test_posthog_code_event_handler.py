@@ -82,7 +82,9 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
         self.signing_secret = "posthog-code-test-secret"
 
     def _post_event(self, payload: dict, **extra_headers) -> Any:
-        body = json.dumps(payload).encode()
+        return self._post_body(json.dumps(payload).encode(), **extra_headers)
+
+    def _post_body(self, body: bytes, **extra_headers) -> Any:
         signed = sign_slack_request(body, self.signing_secret)
         return self.client.post(
             "/slack/event-callback/",
@@ -225,6 +227,40 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             expected_first_status,
             expected_later_retry_status,
         )
+
+    @parameterized.expand(
+        [
+            ("unreadable_retry_state_drops_a_retry_that_has_a_failed_marker", True, "1", True, 200),
+            ("invalid_json_retry_is_dropped", False, "1", False, 200),
+            ("invalid_json_first_delivery_is_rejected", False, None, False, 400),
+        ]
+    )
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region", return_value="handled_locally")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_retry_falls_back_to_dropping_when_its_state_cannot_be_read(
+        self,
+        _name,
+        valid_body: bool,
+        retry_num: str | None,
+        cache_fails: bool,
+        expected_status: int,
+        mock_config,
+        _mock_route,
+    ):
+        from products.slack_app.backend import api
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        api.cache.set(api._event_marker_key("event_route_failed", "Ev_STATE"), True)
+        body = json.dumps(self._mention_payload("Ev_STATE")).encode() if valid_body else b"not json"
+        retry_headers = (
+            {"HTTP_X_SLACK_RETRY_NUM": retry_num, "HTTP_X_SLACK_RETRY_REASON": "http_error"} if retry_num else {}
+        )
+        unreadable_cache = MagicMock(**{"get.side_effect": ConnectionError, "delete.side_effect": ConnectionError})
+
+        with patch("products.slack_app.backend.api.cache", unreadable_cache if cache_fails else api.cache):
+            response = self._post_body(body, **retry_headers)
+
+        assert response.status_code == expected_status
 
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
