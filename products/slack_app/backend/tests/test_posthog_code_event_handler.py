@@ -141,17 +141,33 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
                     ("2", "handled_locally", 202),
                 ],
             ),
+            (
+                "replayed_retry_that_raises_is_replayed_again",
+                [
+                    (None, "proxy_failed", 502),
+                    ("1", RuntimeError("integration lookup failed"), 500),
+                    ("2", "handled_locally", 202),
+                ],
+            ),
         ]
     )
     @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch("posthoganalytics.capture_exception")
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
     def test_retry_is_dropped_unless_this_region_failed_to_route_the_event(
-        self, _name, deliveries: list[tuple[str | None, str, int]], mock_config, mock_route
+        self,
+        _name,
+        deliveries: list[tuple[str | None, str | Exception, int]],
+        mock_config,
+        mock_route,
+        _mock_capture_exception,
     ):
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        self.client.raise_request_exception = False
         payload = self._mention_payload("Ev_RETRY")
         for retry_num, route_result, expected_status in deliveries:
+            mock_route.side_effect = route_result if isinstance(route_result, Exception) else None
             mock_route.return_value = route_result
             response = self._post_retry(payload, retry_num) if retry_num else self._post_event(payload)
             assert response.status_code == expected_status, f"retry {retry_num}"
@@ -209,6 +225,43 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             expected_first_status,
             expected_later_retry_status,
         )
+
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_retry_is_not_dropped_when_the_first_attempt_fails_between_the_marker_reads(self, mock_config, mock_route):
+        from products.slack_app.backend import api
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        mock_route.return_value = "handled_locally"
+        payload = self._mention_payload("Ev_RACE")
+        real_cache = api.cache
+        real_cache.set(api._event_marker_key("event_in_flight", "Ev_RACE"), True)
+        marker_reads: list[str] = []
+
+        def finish_first_attempt_with_a_failed_route() -> None:
+            real_cache.set(api._event_marker_key("event_route_failed", "Ev_RACE"), True)
+            real_cache.delete(api._event_marker_key("event_in_flight", "Ev_RACE"))
+
+        class FirstAttemptFailsAfterTheFirstMarkerRead:
+            def __getattr__(self, name: str) -> Any:
+                operation = getattr(real_cache, name)
+                if name not in ("get", "delete"):
+                    return operation
+
+                def read_then_maybe_finish(key: str, *args: Any, **kwargs: Any) -> Any:
+                    result = operation(key, *args, **kwargs)
+                    if "Ev_RACE" in key and not marker_reads:
+                        marker_reads.append(key)
+                        finish_first_attempt_with_a_failed_route()
+                    return result
+
+                return read_then_maybe_finish
+
+        with patch("products.slack_app.backend.api.cache", FirstAttemptFailsAfterTheFirstMarkerRead()):
+            racing_retry = self._post_retry(payload, "1", reason="http_timeout")
+        later_retry = self._post_retry(payload, "2")
+
+        assert (racing_retry.status_code, later_retry.status_code) == (503, 202)
 
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     @patch("products.slack_app.backend.api.requests.request")

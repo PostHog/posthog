@@ -5526,13 +5526,13 @@ def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDispo
     if not retry_num:
         return "first_delivery"
     # Only an event we answered with 502 replays, because a slow first attempt can succeed after Slack gave up on it.
-    # A retry during the first attempt gets 503, so Slack retries after that attempt has an outcome.
+    # In-flight is read first: an attempt writes its failed marker before clearing in-flight, so no retry misses both.
     disposition: RetryDisposition = "drop"
     if event_id:
-        if _claim_event_route_failed_marker(event_id):
-            disposition = "replay"
-        elif _event_attempt_in_flight(event_id):
+        if _event_attempt_in_flight(event_id):
             disposition = "in_flight"
+        elif _claim_event_route_failed_marker(event_id):
+            disposition = "replay"
     logger.info(
         _RETRY_DISPOSITION_LOG_EVENT[disposition],
         retry_num=retry_num,
@@ -5566,13 +5566,23 @@ def _route_and_mark_failure(
     # The marker covers the whole attempt, because integration lookups before any forward can also outlast Slack's
     # 3s deadline.
     in_flight_key = _event_marker_key("event_in_flight", event_id)
+    mark_failed = functools.partial(
+        safe_cache_set,
+        _event_marker_key("event_route_failed", event_id),
+        True,
+        timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS,
+    )
     safe_cache_set(in_flight_key, True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
     try:
         result = route()
+    except Exception:
+        # The replay consumed the failed marker, so it is restored to keep Slack's next retry replayable.
+        if replayed:
+            mark_failed()
+        raise
+    else:
         if result == ROUTE_PROXY_FAILED:
-            safe_cache_set(
-                _event_marker_key("event_route_failed", event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS
-            )
+            mark_failed()
         return result
     finally:
         # Deleted after the failed marker is written, so a retry always finds one of the two markers.
