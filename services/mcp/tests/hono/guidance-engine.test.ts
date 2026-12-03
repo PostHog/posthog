@@ -294,6 +294,35 @@ describe('GuidanceEngine', () => {
         await expect(engine.evaluate(state, replayQuery)).resolves.toBeUndefined()
     })
 
+    it('ends the evaluation within the budget when a per-user write fails late', async () => {
+        vi.useFakeTimers()
+        try {
+            const capped: GuidanceRule = { ...rule, id: 'capped-rule', threshold: 1, oncePerUserDays: 30 }
+            const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second', threshold: 1 }
+            const redis = makeGuidanceRedis()
+            const evaluateScript = redis.eval.bind(redis)
+            vi.spyOn(redis, 'eval')
+                .mockImplementation(() => new Promise(() => {}))
+                .mockImplementationOnce((script, keys, ...args) => evaluateScript(script, keys, ...args))
+            vi.spyOn(redis, 'set').mockImplementationOnce(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 290))
+                throw new Error('redis down')
+            })
+            const engine = new GuidanceEngine(redis, [capped, second])
+            const state = makeState({
+                toolFeatureFlags: { [rule.flag]: true, [second.flag]: true },
+                carriedContextHandle: true,
+                requestContext: { ...makeState().requestContext, mcpConversationId: 'conv-1' },
+            })
+
+            const pending = engine.evaluate(state, replayQuery)
+            await vi.advanceTimersByTimeAsync(310)
+            await expect(pending).resolves.toBeUndefined()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it.each([
         ['impersonated session', { isImpersonated: true }],
         ['analytics suppressed', { suppressAnalytics: true }],
