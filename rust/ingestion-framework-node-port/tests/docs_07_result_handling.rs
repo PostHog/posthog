@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{test_message, MockOutputs, MsgCtx};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, dlq, drop, new_chunk_pipeline, ok, redirect, redirect_with,
     PipelineConfig, PipelineResultType, PromiseScheduler, SideEffectHandlingConfig, DLQ_OUTPUT,
 };

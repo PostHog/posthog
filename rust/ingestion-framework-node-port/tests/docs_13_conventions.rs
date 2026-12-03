@@ -3,8 +3,8 @@ mod common;
 use std::sync::Arc;
 
 use common::{shared, test_message, MockOutputs};
-use ingestion_framework::warning_handling::OutputsWarningEmitter;
-use ingestion_framework::{
+use ingestion_framework_node_port::warning_handling::OutputsWarningEmitter;
+use ingestion_framework_node_port::{
     create_ok_context, dlq, new_chunk_pipeline, new_pipeline, ok, step, HasMessage, HasTeamId,
     KafkaMessage, OkResultWithContext, PipelineBuilder, PipelineConfig, ProcessingStep,
     PromiseScheduler, SideEffect, SideEffectHandlingConfig, StartPipelineBuilder,
@@ -29,7 +29,7 @@ async fn steps_are_created_via_factory_functions() {
 
 #[tokio::test]
 async fn pipelines_are_created_via_factory_functions_to_ensure_single_caller() {
-    fn create_my_pipeline() -> ingestion_framework::DynPipeline<i64, (i64, bool), ()> {
+    fn create_my_pipeline() -> ingestion_framework_node_port::DynPipeline<i64, (i64, bool), ()> {
         new_pipeline::<i64, ()>()
             .pipe(step(
                 "processStep",
