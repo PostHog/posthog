@@ -24319,34 +24319,40 @@ export namespace Schemas {
       target: string;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface UsageStatusItem {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface ProductUsageStatus {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
       addons: UsageStatusItem[];
     }
 
@@ -32286,6 +32292,7 @@ export namespace Schemas {
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
      * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum = typeof CohortRealtimeUnavailableReasonEnum[keyof typeof CohortRealtimeUnavailableReasonEnum];
 
@@ -32299,6 +32306,7 @@ export namespace Schemas {
       MembersOverLimit: 'members_over_limit',
       TestAccountFilter: 'test_account_filter',
       UnsupportedTimeRange: 'unsupported_time_range',
+      NegatedCriteria: 'negated_criteria',
     } as const;
 
     export interface CohortRealtimeReadiness {
@@ -32320,7 +32328,7 @@ export namespace Schemas {
       ready_at: string | null;
       /** The build preparing the cohort. Null unless the state is `building` or `rebuilding`. */
       build: CohortHistoryBuild | null;
-      /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+      /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
        *
        * * `history_over_limit` - History over limit
        * * `too_large_to_build` - Too large to build
@@ -32329,7 +32337,8 @@ export namespace Schemas {
        * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
        * * `members_over_limit` - Members over limit
        * * `test_account_filter` - Test account filter
-       * * `unsupported_time_range` - Unsupported time range */
+       * * `unsupported_time_range` - Unsupported time range
+       * * `negated_criteria` - Negated criteria */
       reason: CohortRealtimeUnavailableReasonEnum | null;
       /**
          * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
@@ -109036,6 +109045,46 @@ export namespace Schemas {
     }
 
     /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectUsageStatusItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectProductUsageStatus {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+      addons: ProjectUsageStatusItem[];
+    }
+
+    export interface ProjectBillingUsageStatus {
+      billing_period: BillingPeriod | null;
+      /** @nullable */
+      usage_reported_through: string | null;
+      products: ProjectProductUsageStatus[];
+    }
+
+    /**
      * `inventory.project_context` — free-form orientation about the project's product.
      */
     export interface ProjectContext {
@@ -110514,7 +110563,7 @@ export namespace Schemas {
     }
 
     export interface ProjectUsageSummary {
-      /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+      /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
       billing_period: BillingPeriod | null;
       /** One entry per usage counter the project reported. */
       results: ProjectUsageItem[];
