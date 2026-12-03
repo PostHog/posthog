@@ -79,6 +79,8 @@ def upgrade(spec: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
+# TODO(2026-12-02): Check a document against the dashboard schema here, as the client's `validateDashboard` does.
+# Only the client checks the shape of a document, so a save through the API can store one the client would refuse.
 def check_size(spec: dict[str, Any]) -> None:
     size = len(json.dumps(spec, separators=(",", ":")).encode())
     if size > MAX_BOARD_SPEC_BYTES:

@@ -7,7 +7,7 @@ import { BUILT_IN_VIZ_SPECS, chartSpec } from '../../panels/chart/chartSpec'
 import { definePanelSpec } from '../../panels/core/panelSpec'
 import { customSpec } from '../../panels/custom/customSpec'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
-import { dashboardSchema } from './dashboardSchema'
+import { dashboardSchema, MAX_TILE_ROWS } from './dashboardSchema'
 import type { DashboardProblem } from './validateDashboard'
 import { MAX_SECTION_DEPTH, problemLocation, validateDashboard } from './validateDashboard'
 
@@ -110,6 +110,22 @@ describe('validateDashboard', () => {
                     message: 'This markdown tile is at least 4 columns wide and 5 rows tall',
                 },
             ],
+        },
+        {
+            name: 'a tile taller than the limit',
+            document: withTiles([{ id: 'a', place: { x: 0, y: 0, w: 6, h: MAX_TILE_ROWS + 1 }, panel: note }]),
+            expected: [{ path: 'tabs[0].tiles[0].place', message: `A tile is at most ${MAX_TILE_ROWS} rows tall` }],
+        },
+        {
+            name: 'a section resized taller than the limit',
+            document: withTiles([
+                {
+                    id: 's',
+                    place: { x: 0, y: 0, w: 6, h: 4 },
+                    panel: { type: 'section', title: 'S', minRows: MAX_TILE_ROWS + 1, tiles: [] },
+                },
+            ]),
+            expected: [{ path: 'tabs[0].tiles[0].panel.minRows', message: expect.any(String) }],
         },
         {
             name: 'an unknown panel type',
