@@ -227,6 +227,10 @@ export type CommonConfig = BaseServerConfig & {
     // Shared services
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
+    // The credentials service and the path of the mounted Ed25519 private key that signs its integrations tokens.
+    // Both are empty unless the deployment has a key. The integration sources then read Postgres only.
+    CREDENTIALS_SERVICE_URL: string
+    CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: string
     CAPTURE_INTERNAL_URL: string
     CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
@@ -510,6 +514,8 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared services
         SITE_URL: isDevEnv() ? 'http://localhost:8000' : '',
         ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? '00beef0000beef0000beef0000beef00' : '',
+        CREDENTIALS_SERVICE_URL: '',
+        CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: '',
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
