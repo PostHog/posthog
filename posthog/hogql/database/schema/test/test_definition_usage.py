@@ -27,8 +27,9 @@ from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
-from products.event_definitions.backend.models import PropertyDefinition
+from products.access_control.backend.facade.testing import create_property_access_control
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
+from products.event_definitions.backend.facade.testing import create_property_definition
 
 QUERIED_AT = datetime(2026, 1, 2, 3, 45, tzinfo=UTC)
 QUERIED_HOUR = datetime(2026, 1, 2, 3, 0, tzinfo=UTC)
@@ -115,21 +116,23 @@ class TestDefinitionUsageTables(BaseTest):
         ]
         self.organization.save(update_fields=["available_product_features"])
         for name, prop_type, group_type_index, restricted in [
-            ("plan", PropertyDefinition.Type.EVENT, None, True),
-            ("plan", PropertyDefinition.Type.PERSON, None, False),
-            ("tier", PropertyDefinition.Type.GROUP, 1, True),
-            ("tier", PropertyDefinition.Type.GROUP, 0, False),
+            ("plan", PropertyDefinitionType.EVENT, None, True),
+            ("plan", PropertyDefinitionType.PERSON, None, False),
+            ("tier", PropertyDefinitionType.GROUP, 1, True),
+            ("tier", PropertyDefinitionType.GROUP, 0, False),
         ]:
-            definition = PropertyDefinition.objects.create(
-                team=self.team,
+            definition = create_property_definition(
+                team_id=self.team.pk,
                 project_id=self.team.project_id,
                 name=name,
                 type=prop_type,
                 group_type_index=group_type_index,
             )
             if restricted:
-                PropertyAccessControl.objects.create(
-                    team=self.team, property_definition=definition, access_level=PropertyAccessLevel.NONE.value
+                create_property_access_control(
+                    team_id=self.team.pk,
+                    property_definition_id=definition.id,
+                    access_level=PropertyAccessLevel.NONE.value,
                 )
             _log_usage(
                 self.team.pk,
@@ -209,13 +212,13 @@ class TestDefinitionUsageJoinsToDefinitions(NonAtomicBaseTest):
 
     def test_property_usage_joins_to_property_definitions_with_and_without_a_group_index(self) -> None:
         for name, prop_type, group_type_index, queries in [
-            ("plan", PropertyDefinition.Type.EVENT, None, 5),
-            ("tier", PropertyDefinition.Type.GROUP, 1, 2),
-            ("tier", PropertyDefinition.Type.GROUP, 0, 0),
-            ("email", PropertyDefinition.Type.PERSON, None, 0),
+            ("plan", PropertyDefinitionType.EVENT, None, 5),
+            ("tier", PropertyDefinitionType.GROUP, 1, 2),
+            ("tier", PropertyDefinitionType.GROUP, 0, 0),
+            ("email", PropertyDefinitionType.PERSON, None, 0),
         ]:
-            PropertyDefinition.objects.create(
-                team=self.team,
+            create_property_definition(
+                team_id=self.team.pk,
                 project_id=self.team.project_id,
                 name=name,
                 type=prop_type,
