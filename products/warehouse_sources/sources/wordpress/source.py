@@ -18,16 +18,28 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.wordpress._config import WordpressSourceConfig
-from products.warehouse_sources.sources.wordpress.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.wordpress.settings import ENDPOINTS, INCREMENTAL_FIELDS, WORDPRESS_ENDPOINTS
 from products.warehouse_sources.sources.wordpress.wordpress import (
     CREDENTIALS_REQUIRED_ERROR,
     HOST_NOT_ALLOWED_ERROR,
     HTTP_NOT_ALLOWED_ERROR,
     TLS_CERTIFICATE_ERROR,
     WordpressResumeConfig,
+    _has_credentials,
+    edit_access_error,
     validate_credentials as validate_wordpress_credentials,
     wordpress_source,
 )
+
+
+def _lacks_required_credentials(config: WordpressSourceConfig, endpoint: str) -> bool:
+    # Without credentials these tables always fail, so they start switched off.
+    endpoint_config = WORDPRESS_ENDPOINTS.get(endpoint)
+    return (
+        endpoint_config is not None
+        and endpoint_config.requires_credentials
+        and not _has_credentials(config.username, config.application_password)
+    )
 
 
 @SourceRegistry.register
@@ -72,9 +84,9 @@ class WordpressSource(ResumableSource[WordpressSourceConfig, WordpressResumeConf
             category=DataWarehouseSourceCategory.PRODUCTIVITY,
             label="WordPress",
             releaseStatus=ReleaseStatus.GA,
-            caption="""Sync posts, pages, comments, media, categories, tags, users, post types, taxonomies, and post and page revisions from a self-hosted WordPress site via the core REST API (`/wp-json/wp/v2`).
+            caption="""Sync posts, pages, comments, media, categories, tags, users, post types, taxonomies, post statuses, patterns (blocks), and post, page and pattern revisions from a self-hosted WordPress site via the core REST API (`/wp-json/wp/v2`).
 
-Enter your site URL (for example `https://example.com`). Public, published content syncs without credentials. Revisions need a username and application password for a user who can edit the content.
+Enter your site URL (for example `https://example.com`). Public, published content syncs without credentials. Patterns and revisions need a username and application password for a user who can edit the content.
 
 To sync private content or authenticate, create an [Application Password](https://wordpress.org/documentation/article/application-passwords/) under **Users > Profile > Application Passwords** and enter your username and that password. Application passwords require WordPress 5.6+ and an HTTPS site.""",
             iconPath="/static/services/wordpress.png",
@@ -116,7 +128,7 @@ To sync private content or authenticate, create an [Application Password](https:
             "403 Client Error": "Your WordPress credentials lack permission to read this data. Check the user's role and try again.",
             "404 Client Error": "WordPress returned 404 (Not Found) for this collection. The REST API or this specific endpoint (for example /users, which security plugins often block to prevent user enumeration) may be disabled or restricted on your site. Enable REST API access for it, or remove this table from the sync.",
             HOST_NOT_ALLOWED_ERROR: "The WordPress site URL is not allowed. Please use a publicly reachable site URL.",
-            CREDENTIALS_REQUIRED_ERROR: "WordPress only shares revisions with signed-in users. Add a username and application password for a user who can edit posts and pages, or remove the revisions tables from the sync.",
+            CREDENTIALS_REQUIRED_ERROR: "WordPress only shares revisions and patterns with signed-in users. Add a username and application password for a user who can edit posts and pages, or remove the revisions and blocks tables from the sync.",
             HTTP_NOT_ALLOWED_ERROR: "The WordPress site URL must use HTTPS when credentials are provided. Please update the site URL to use https://.",
             # A 2xx response whose body isn't JSON (an HTML error/login/maintenance page, often from
             # a security or caching plugin) can't be turned into rows by retrying. Matches the stable
@@ -162,6 +174,8 @@ To sync private content or authenticate, create an [Application Password](https:
                 supports_incremental=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 supports_append=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
+                # Auto-enabling new tables reads only this flag, not get_endpoint_permissions.
+                should_sync_default=not _lacks_required_credentials(config, endpoint),
             )
             for endpoint in ENDPOINTS
         ]
@@ -169,6 +183,27 @@ To sync private content or authenticate, create an [Application Password](https:
             names_set = set(names)
             schemas = [s for s in schemas if s.name in names_set]
         return schemas
+
+    def get_endpoint_permissions(
+        self, config: WordpressSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        permissions: dict[str, str | None] = {}
+        probed: dict[str, str | None] = {}
+        for endpoint in endpoints:
+            endpoint_config = WORDPRESS_ENDPOINTS.get(endpoint)
+            if _lacks_required_credentials(config, endpoint):
+                permissions[endpoint] = CREDENTIALS_REQUIRED_ERROR
+            elif endpoint_config is not None and endpoint_config.edit_context:
+                # A fan-out child probes its parent listing, so blocks and block_revisions share one request.
+                path = endpoint_config.parent_path or endpoint_config.path
+                if path not in probed:
+                    probed[path] = edit_access_error(
+                        config.site_url, config.username, config.application_password, path, team_id
+                    )
+                permissions[endpoint] = probed[path]
+            else:
+                permissions[endpoint] = None
+        return permissions
 
     def validate_credentials(
         self,

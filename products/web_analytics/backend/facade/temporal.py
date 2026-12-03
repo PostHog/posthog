@@ -8,6 +8,11 @@ from products.web_analytics.backend.temporal import (
     ACTIVITIES as WA_DIGEST_ACTIVITIES,
     WORKFLOWS as WA_DIGEST_WORKFLOWS,
 )
+from products.web_analytics.backend.temporal.cache_warming.registry import (
+    ACTIVITIES as CACHE_WARMING_ACTIVITIES,
+    WORKFLOWS as CACHE_WARMING_WORKFLOWS,
+)
+from products.web_analytics.backend.temporal.cache_warming.schedule import create_cache_warming_schedule
 from products.web_analytics.backend.temporal.page_history.registry import (
     ACTIVITIES as HEATMAP_PAGE_HISTORY_ACTIVITIES,
     WORKFLOWS as HEATMAP_PAGE_HISTORY_WORKFLOWS,
@@ -29,6 +34,11 @@ TEMPORAL = TemporalRegistration(
             workflows=tuple(HEATMAP_PAGE_HISTORY_WORKFLOWS),
             activities=tuple(HEATMAP_PAGE_HISTORY_ACTIVITIES),
         ),
+        QueueBinding(
+            queue_setting="WEB_ANALYTICS_WARMING_TASK_QUEUE",
+            workflows=tuple(CACHE_WARMING_WORKFLOWS),
+            activities=tuple(CACHE_WARMING_ACTIVITIES),
+        ),
     ),
-    schedules=(create_heatmap_page_history_schedule,),
+    schedules=(create_heatmap_page_history_schedule, create_cache_warming_schedule),
 )

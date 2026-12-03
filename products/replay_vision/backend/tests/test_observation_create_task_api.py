@@ -14,7 +14,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase
 
 _CREATE = "products.replay_vision.backend.api.observations.tasks_facade.create_task_without_run"
 

@@ -18,6 +18,12 @@ import { NegatedEventFilterNote } from 'products/experiments/frontend/components
 import { SelectableCard } from 'products/experiments/frontend/components/SelectableCard'
 import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    EXPOSURE_DEFAULT_EVENT,
+    getActivationConfig,
+    resolveFilterTestAccounts,
+} from 'products/experiments/frontend/exposureContract'
+import { exposureConfigToSeries, seriesToExposureConfig } from 'products/experiments/frontend/utils'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -30,8 +36,6 @@ import {
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import { experimentLogic } from '../experimentLogic'
-import { EXPOSURE_DEFAULT_EVENT, getActivationConfig, resolveFilterTestAccounts } from '../exposureContract'
-import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 
 type ExposureCriteriaModalProps = {

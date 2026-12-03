@@ -153,7 +153,7 @@ knowledge_base:
               applyTo: 'services/mcp/**,products/**/mcp/**'
 
             # Django migrations.
-            - files: 'docs/published/handbook/engineering/safe-django-migrations.md,docs/published/handbook/engineering/databases/async-migrations.md,docs/published/handbook/engineering/databases/schema-changes.md,.agents/skills/django-migrations/SKILL.md'
+            - files: 'docs/published/handbook/engineering/safe-django-migrations.md,docs/published/handbook/engineering/databases/schema-changes.md,.agents/skills/django-migrations/SKILL.md'
               applyTo: '**/migrations/**/*.py'
 
             # ClickHouse migrations.

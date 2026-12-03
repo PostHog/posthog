@@ -65,6 +65,8 @@ class _RecordingBackend:
         self.commands.append(command)
         if "sed -n" in command:
             return _ExecResult(self.stored_key)
+        if "grep -c" in command:
+            return _ExecResult("0\n")
         return _ExecResult(_PEM if self.mints else "")
 
 

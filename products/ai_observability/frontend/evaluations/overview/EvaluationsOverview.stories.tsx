@@ -36,7 +36,8 @@ function uuid(index: number): string {
     return `0b1e0000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`
 }
 
-type ResultOverrides = Partial<EvaluationResultApi> & Pick<EvaluationResultApi, 'id' | 'name' | 'summary'>
+type ResultOverrides = Partial<EvaluationResultApi> &
+    Pick<EvaluationResultApi, 'id' | 'name' | 'summary' | 'urgencyRank'>
 
 function result(overrides: ResultOverrides): EvaluationResultApi {
     return {
@@ -67,6 +68,7 @@ function passRateResult(
     rate: number,
     previous: number | null,
     perDay: number,
+    urgencyRank: number,
     swing = 2
 ): EvaluationResultApi {
     const values = wave(rate, swing, id.length)
@@ -77,6 +79,7 @@ function passRateResult(
     return result({
         id,
         name,
+        urgencyRank,
         gradedCount: graded,
         previousGradedCount: previous === null ? null : Math.round(graded * 0.94),
         summary: {
@@ -100,21 +103,31 @@ function passRateResult(
     })
 }
 
-const HELPFULNESS = passRateResult(uuid(1), 'Helpfulness', 91.4, 92.0, 140)
-const GROUNDEDNESS = passRateResult(uuid(2), 'Answer is grounded in context', 78.2, 86.5, 90, 4)
-const TONE = passRateResult(uuid(3), 'Polite tone', 97.1, 96.4, 60, 1)
-const NEW_CHECK = passRateResult(uuid(4), 'Refuses off-topic requests', 70, null, 1)
+// Each fixture carries its rank in the backend's urgency order over every fixture here, which orders any subset too.
+const HELPFULNESS = passRateResult(uuid(1), 'Helpfulness', 91.4, 92.0, 140, 4)
+const GROUNDEDNESS = passRateResult(uuid(2), 'Answer is grounded in context', 78.2, 86.5, 90, 1, 4)
+const TONE = passRateResult(uuid(3), 'Polite tone', 97.1, 96.4, 60, 9, 1)
+const NEW_CHECK = passRateResult(uuid(4), 'Refuses off-topic requests', 70, null, 1, 11)
 // Names that only differ at the end, which a plain truncation hides.
 const SIMILAR_NAMES = [
-    passRateResult(uuid(21), 'Answer is grounded in the retrieved tool results', 61.5, 63.0, 80, 3),
-    passRateResult(uuid(22), 'Answer is grounded in the retrieved tool results (fast model)', 82.4, 81.0, 70, 2),
-    passRateResult(uuid(23), 'Answer is grounded in the retrieved tool results (decision model)', 90.2, 89.5, 60, 2),
+    passRateResult(uuid(21), 'Answer is grounded in the retrieved tool results', 61.5, 63.0, 80, 6, 3),
+    passRateResult(uuid(22), 'Answer is grounded in the retrieved tool results (fast model)', 82.4, 81.0, 70, 7, 2),
+    passRateResult(
+        uuid(23),
+        'Answer is grounded in the retrieved tool results (decision model)',
+        90.2,
+        89.5,
+        60,
+        10,
+        2
+    ),
 ]
 
 const SENTIMENT_VALUES = wave(14, 3, 1)
 const SENTIMENT = result({
     id: uuid(5),
     name: 'User sentiment',
+    urgencyRank: 3,
     evaluationType: 'sentiment',
     outputType: 'sentiment',
     gradedCount: 3640,
@@ -128,6 +141,7 @@ const SENTIMENT = result({
 const INTENT = result({
     id: uuid(6),
     name: 'Request intent',
+    urgencyRank: 5,
     outputType: 'categorical',
     gradedCount: 1960,
     previousGradedCount: 1880,
@@ -150,6 +164,7 @@ const INTENT = result({
 const SCORE = result({
     id: uuid(7),
     name: 'Answer completeness',
+    urgencyRank: 8,
     outputType: 'numeric',
     gradedCount: 1120,
     previousGradedCount: 1050,
@@ -162,6 +177,7 @@ const SCORE = result({
 const ERRORED = result({
     id: uuid(8),
     name: 'Cites a source',
+    urgencyRank: 0,
     enabled: false,
     statusReason: 'provider_key_quota_exceeded',
     lastRunAt: '2026-10-12T14:00:00Z',
@@ -172,6 +188,7 @@ const ERRORED = result({
 const SILENT = result({
     id: uuid(9),
     name: 'Mentions pricing correctly',
+    urgencyRank: 2,
     lastRunAt: '2026-10-03T08:00:00Z',
     summary: { kind: 'pass_rate', passed: 0, failed: 0, previous: null, score: null },
     attentionReasons: ['silent'],
@@ -180,6 +197,7 @@ const SILENT = result({
 const PAUSED = result({
     id: uuid(10),
     name: 'Hallucination check',
+    urgencyRank: 12,
     enabled: false,
     lastRunAt: '2026-09-28T08:00:00Z',
     summary: { kind: 'pass_rate', passed: 0, failed: 0, previous: null, score: null },

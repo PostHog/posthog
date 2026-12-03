@@ -13,12 +13,20 @@ import {
 import type { RequestProperties } from '@/lib/request-properties'
 import { SessionManager } from '@/lib/SessionManager'
 import { StateManager } from '@/lib/StateManager'
-import type { Context, Env, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
+import type {
+    Context,
+    CredentialDefaultsState,
+    Env,
+    PinnedActiveContext,
+    SessionScopedState,
+    State,
+} from '@/tools/types'
 
 import { RedisCache, type RedisLike } from './cache/RedisCache'
 import { getClientIpSigningKeys, getCustomApiBaseUrl, getPublicBaseUrl } from './constants'
 import {
     buildMCPRequestContext,
+    clientConversationKey,
     buildMCPSessionAnalyticsProperties,
     getEffectiveMCPClientContext,
     getEffectiveMCPClientIdentity,
@@ -30,6 +38,9 @@ import {
 // Matches McpSessionRedisStore's idle TTL: every session-scoped store describes
 // the same MCP protocol session, so their lifetimes should agree.
 const SESSION_CACHE_TTL_SECONDS = 24 * 60 * 60
+// Longer than the token cache TTL, so that a token cache entry expires and reads the frozen
+// default again before the frozen default expires. Each read renews this TTL.
+const CREDENTIAL_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
 
 export class RequestContext {
     private tokenCacheInstance: RedisCache<State> | undefined
@@ -79,13 +90,18 @@ export class RequestContext {
      * Include the credential because callers choose their session and conversation IDs.
      */
     get sessionScopedCache(): RedisCache<SessionScopedState> | undefined {
-        const mcpSessionId = this.requestContext.mcpSessionId
-        const conversationId = this.requestContext.mcpConversationId
-        if (!mcpSessionId && !conversationId) {
+        const { mcpSessionId, mcpConversationId, clientConversation } = this.requestContext
+        if (!mcpSessionId && !mcpConversationId && !clientConversation) {
             return undefined
         }
         if (!this.sessionScopedCacheInstance) {
-            const scopeId = mcpSessionId ?? `conversation\0${conversationId}`
+            // The client's own id comes before the echoed handle, as in the SDK, because an agent
+            // can echo the handle on only some calls of one conversation.
+            const scopeId =
+                mcpSessionId ??
+                (clientConversation
+                    ? `client-conversation\0${clientConversation.key}\0${clientConversation.id}`
+                    : `conversation\0${mcpConversationId}`)
             this.sessionScopedCacheInstance = this.sessionCacheFor(`${this.props.userHash ?? ''}\0${scopeId}`)
         }
         return this.sessionScopedCacheInstance
@@ -114,6 +130,16 @@ export class RequestContext {
             this.redis,
             'session',
             SESSION_CACHE_TTL_SECONDS
+        )
+    }
+
+    private credentialCacheFor(ownerKey: string): RedisCache<CredentialDefaultsState> {
+        const digest = createHash('sha256').update(ownerKey).digest()
+        return new RedisCache<CredentialDefaultsState>(
+            digest.subarray(0, 16).toString('base64url'),
+            this.redis,
+            'credential',
+            CREDENTIAL_CACHE_TTL_SECONDS
         )
     }
 
@@ -203,8 +229,7 @@ export class RequestContext {
      */
     async getEffectiveSessionUuid(requestContext: MCPRequestContext): Promise<string | undefined> {
         if (requestContext.clientConversation) {
-            const { key, id } = requestContext.clientConversation
-            return this.getSessionUuid(`client-conversation:${key}:${id}`)
+            return this.getSessionUuid(clientConversationKey(requestContext.clientConversation))
         }
         return this.getSessionUuid(resolveSessionKey(requestContext))
     }
@@ -220,7 +245,8 @@ export class RequestContext {
             api,
             this.pinnedContext,
             this.sessionScopedCache,
-            this.lookups
+            this.lookups,
+            (ownerKey) => this.credentialCacheFor(ownerKey)
         ))
         const partialContext: Omit<Context, 'trackEvent'> = {
             api,

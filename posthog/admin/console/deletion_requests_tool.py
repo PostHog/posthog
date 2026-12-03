@@ -5,7 +5,6 @@ from typing import Any
 
 from django import forms
 from django.contrib import messages
-from django.core.paginator import Paginator
 from django.db.models import Count, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
@@ -29,13 +28,13 @@ from posthog.admin.console.tools import (
     Filters,
     Notice,
     Page,
-    Paging,
     Row,
     Stat,
     Stats,
     Table,
     TableSelect,
     ToolOperation,
+    paginate,
 )
 from posthog.models.data_deletion_request import DataDeletionRequest, ExecutionMode, RequestStatus, RequestType
 from posthog.models.team.team import Team
@@ -81,7 +80,7 @@ class DeletionRequestFilterForm(forms.Form):
         label="Type",
         choices=[("", "Any type"), *((value, _sentence_case(label)) for value, label in RequestType.choices)],
     )
-    team_id = forms.IntegerField(required=False, min_value=1, label="Team ID")
+    team_id = forms.IntegerField(required=False, min_value=1, label="Project ID")
     created_by = forms.ChoiceField(
         required=False,
         label="Created by",
@@ -116,9 +115,9 @@ def _status_counts() -> Stats:
 def _team_cell(team_id: int, team_names: dict[int, str]) -> Cell:
     name = team_names.get(team_id)
     if name is None:
-        return Cell(text=f"Team {team_id}", detail="No longer exists", muted=True)
+        return Cell(text=f"Project {team_id}", detail="No longer exists", muted=True)
     return Cell(
-        text=name, detail=f"Team {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
+        text=name, detail=f"Project {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
     )
 
 
@@ -232,7 +231,7 @@ class BulkApproveForm(ApprovalReasonForm):
         field.choices = [
             (
                 pk,
-                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted team')} ({obj.team_id}), "
+                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted project')} ({obj.team_id}), "
                 f"{_matching_events(obj)}, by {_creator(obj)}",
             )
             for pk, obj in self.pending.items()
@@ -271,7 +270,7 @@ def _criteria_summary(obj: DataDeletionRequest) -> str:
     summary = "; ".join(
         f"{criterion.label}: {criterion.value}"
         for criterion in criteria_values(obj)
-        if criterion.label not in ("Type", "Team")
+        if criterion.label not in ("Type", "Project")
     )
     return summary if len(summary) <= CRITERIA_PREVIEW_CHARS else f"{summary[:CRITERIA_PREVIEW_CHARS].rstrip()}…"
 
@@ -283,7 +282,7 @@ def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
     blocks: list[Notice | Table] = [
         Notice(text=f"Approves {pluralize(len(selected), 'request')}. {mode.label}: {EXECUTION_MODE_EFFECTS[mode]}"),
         Table(
-            columns=("Request", "Team", "Matching events", "Created by", "Criteria"),
+            columns=("Request", "Project", "Matching events", "Created by", "Criteria"),
             rows=tuple(
                 Row(
                     cells=(
@@ -341,21 +340,16 @@ class DeletionRequestsTool(ConsoleTool):
     owner = CLICKHOUSE
     group = "Data deletion"
     description = (
-        "Every request to delete data of a team, with its status, and the ClickHouse Team members who approve them."
+        "Every request to delete data of a project, with its status, and the ClickHouse Team members who approve them."
     )
 
     def page(self, request: HttpRequest) -> Page:
         form = DeletionRequestFilterForm(request.GET or None)
-        page = Paginator(_filtered_requests(form), REQUESTS_PER_PAGE).get_page(request.GET.get("page"))
-        requests = list(page.object_list)
+        paged = paginate(request, _filtered_requests(form), noun="request", per_page=REQUESTS_PER_PAGE)
+        requests = paged.rows
         team_names = dict(Team.objects.filter(pk__in={obj.team_id for obj in requests}).values_list("id", "name"))
         can_approve = Gate.owner().resolve(self.owner).allows(request)
-        query = request.GET.copy()
         rows = tuple(_request_row(obj, team_names, can_approve) for obj in requests)
-
-        def page_url(number: int) -> str:
-            query["page"] = str(number)
-            return f"?{query.urlencode()}"
 
         return Page(
             blocks=(
@@ -378,7 +372,7 @@ class DeletionRequestsTool(ConsoleTool):
                     submit_label="Filter",
                 ),
                 Table(
-                    columns=("Request", "Team", "Status", "Matching events", "Created", "Action"),
+                    columns=("Request", "Project", "Status", "Matching events", "Created", "Action"),
                     rows=rows,
                     empty_text="No deletion requests match.",
                     numeric_columns=(3,),
@@ -393,19 +387,7 @@ class DeletionRequestsTool(ConsoleTool):
                         else None
                     ),
                 ),
-                *(
-                    (
-                        Paging(
-                            number=page.number,
-                            num_pages=page.paginator.num_pages,
-                            summary=f"{page.paginator.count:,} requests",
-                            previous_url=page_url(page.previous_page_number()) if page.has_previous() else None,
-                            next_url=page_url(page.next_page_number()) if page.has_next() else None,
-                        ),
-                    )
-                    if page.paginator.count
-                    else ()
-                ),
+                *((paged.paging,) if paged.paging else ()),
                 _clickhouse_team_members(),
             )
         )
