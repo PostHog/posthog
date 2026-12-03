@@ -47,4 +47,45 @@ describe('gitlab template', () => {
             '```\nInvalid \'Date\' @admin https://example.com\n```\n\n\n```\n  File "checkout.ts", line: 42, in: parseDate\n```\n\n[View in PostHog](https://us.posthog.com/projects/1/error-tracking/issue-uuid)'
         )
     })
+
+    it('surfaces non-2xx GitLab API errors instead of stack underflow', async () => {
+        const response = await tester.invoke(
+            {
+                gitlab_project: { access_token: 'token', hostname: 'https://gitlab.example.com', project_id: 1 },
+                posthog_issue_id: 'issue-uuid',
+            },
+            {
+                event: {
+                    properties: {
+                        $exception_list: [
+                            {
+                                stacktrace: {
+                                    frames: [
+                                        {
+                                            source: 'src/checkout.ts',
+                                            line: 42,
+                                            resolved_name: 'parseDate',
+                                            resolved: true,
+                                            in_app: true,
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                },
+            }
+        )
+        expect(response.error).toBeUndefined()
+        expect(response.finished).toBe(false)
+
+        const fetchResponse = await tester.invokeFetchResponse(response.invocation, {
+            status: 403,
+            body: { message: '403 Forbidden' },
+        })
+        expect(fetchResponse).toMatchObject({
+            finished: true,
+            error: "Failed to create GitLab issue: 403: {'message': '403 Forbidden'}",
+        })
+    })
 })

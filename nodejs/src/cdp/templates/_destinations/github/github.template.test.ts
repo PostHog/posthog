@@ -186,4 +186,21 @@ describe('github template', () => {
             `${expectedDescription}\n\n[View in PostHog](https://us.posthog.com/projects/1/error-tracking/issue-uuid)`
         )
     })
+
+    it('surfaces non-2xx GitHub API errors instead of stack underflow', async () => {
+        const response = await tester.invoke(baseInputs, {
+            event: { properties: { $exception_list: [{ stacktrace: { frames: [appFrame('checkout')] } }] } },
+        })
+        expect(response.error).toBeUndefined()
+        expect(response.finished).toBe(false)
+
+        const fetchResponse = await tester.invokeFetchResponse(response.invocation, {
+            status: 403,
+            body: { message: 'Resource not accessible by integration' },
+        })
+        expect(fetchResponse).toMatchObject({
+            finished: true,
+            error: "Failed to create GitHub issue: 403: {'message': 'Resource not accessible by integration'}",
+        })
+    })
 })

@@ -2244,6 +2244,109 @@ describe('hogvm execute', () => {
         )
     })
 
+    const asyncTryReturnBytecode = JSON.parse(
+        '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]'
+    )
+
+    test.each<[string, string]>([
+        [
+            'single try block',
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
+        ],
+        [
+            'nested try blocks',
+            '["_H", 1, 52, "helper", 0, 0, 49, 50, 29, 50, 7, 32, "ok", 38, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "inner", 38, 35, 39, 2, 35, 49, 35, 35, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "outer", 38, 35, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
+        ],
+    ])('returning from inside %s unwinds stale try frames on saved bytecode', (_name, rawBytecode) => {
+        expect(() => execSync(JSON.parse(rawBytecode))).toThrow(new UncaughtHogVMException('Error', 'real error', null))
+    })
+
+    test.each<[string, string, string]>([
+        [
+            'callee returning inside try',
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "helper-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
+            'caller error',
+        ],
+        [
+            'callee without try',
+            '["_H", 1, 52, "helper", 0, 0, 3, 32, "ok", 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
+            'caller error',
+        ],
+        [
+            'nested callee returning inside try',
+            '["_H", 1, 52, "inner", 0, 0, 24, 50, 7, 32, "inner", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "inner-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "outer", 0, 1, 35, 50, 15, 55, 0, 54, 0, 35, 32, "outer error", 2, "Error", 1, 49, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 1, true, 0, 36, 1, 54, 0, 38, 35, 57]',
+            'outer error',
+        ],
+    ])('preserves enclosing caller try block after %s', (_name, rawBytecode, expectedMessage) => {
+        expect(execSync(JSON.parse(rawBytecode))).toEqual(expectedMessage)
+    })
+
+    test('top-level return inside try leaves throwStack empty', () => {
+        const bytecode = JSON.parse(
+            '["_H", 1, 50, 7, 32, "done", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35]'
+        )
+        const result = exec(bytecode)
+        expect(result.finished).toBe(true)
+        expect(result.result).toBe('done')
+        expect(result.state?.throwStack).toEqual([])
+    })
+
+    test('async suspend and resume after returning inside try leaves throwStack empty and surfaces thrown errors', () => {
+        const options = { asyncFunctions: { asyncFetch: async () => null } }
+        const suspended = exec(asyncTryReturnBytecode, options)
+        expect(suspended.finished).toBe(false)
+        expect(suspended.asyncFunctionName).toBe('asyncFetch')
+        expect(suspended.state?.throwStack).toEqual([])
+
+        suspended.state!.stack.push({ status: 403 })
+        const resumed = exec(suspended.state!, options)
+        expect(resumed.finished).toBe(false)
+        expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
+    })
+
+    test('resuming a pre-fix VM state discards stale throwStack entries from returned frames', () => {
+        const options = { asyncFunctions: { asyncFetch: async () => null } }
+        const suspended = exec(asyncTryReturnBytecode, options)
+        const preFixThrowStack = [{ callStackLen: 2, stackLen: 99, catchIp: 16 }]
+        const preFixState = {
+            ...suspended.state!,
+            throwStack: preFixThrowStack,
+            stack: [...suspended.state!.stack, { status: 403 }],
+        }
+
+        const resumed = exec(preFixState, options)
+        expect(resumed.finished).toBe(false)
+        expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
+        expect(preFixThrowStack).toHaveLength(1)
+    })
+
+    test('implicit return at end of imported chunk unwinds stale try frames', () => {
+        const bytecodes: Record<string, BytecodeEntry> = {
+            root: {
+                bytecode: [
+                    '_H',
+                    1,
+                    op.STRING,
+                    'helper',
+                    op.CALL_GLOBAL,
+                    'import',
+                    1,
+                    op.POP,
+                    op.STRING,
+                    'real error',
+                    op.CALL_GLOBAL,
+                    'Error',
+                    1,
+                    op.THROW,
+                ],
+            },
+            helper: {
+                bytecode: ['_H', 1, op.TRY, 2, op.STRING, 'ok'],
+            },
+        }
+        expect(() => execSync({ bytecodes })).toThrow(new UncaughtHogVMException('Error', 'real error', null))
+    })
+
     test('returns serialized state', () => {
         const bytecode = [
             '_h',

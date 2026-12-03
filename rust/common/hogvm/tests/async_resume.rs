@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use hogvm::{
-    execute_resumable, resume, ExecutionContext, HogVM, OrderedJson, Program, Resumable, VmSnapshot,
+    execute_resumable, resume, ExecutionContext, HogVM, OrderedJson, Program, Resumable, VmError,
+    VmSnapshot,
 };
 use serde_json::{json, Value};
 
@@ -375,5 +376,69 @@ fn a_restored_vm_counts_what_a_closure_that_captures_itself_holds() {
         restored.memory_bytes() >= 1024 * 1024,
         "{}",
         restored.memory_bytes()
+    );
+}
+
+#[test]
+fn return_inside_try_leaves_empty_throw_stack_across_async_resume() {
+    let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]"#;
+    let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let Resumable::Suspended {
+        function, state, ..
+    } = execute_resumable(&context).unwrap()
+    else {
+        panic!("expected suspension");
+    };
+    assert_eq!(function, "asyncFetch");
+    assert!(
+        state.throw_stack.is_empty(),
+        "expected empty throw_stack, got {:?}",
+        state.throw_stack
+    );
+
+    let text = serde_json::to_string(&state).unwrap();
+    let restored: VmSnapshot = serde_json::from_str(&text).unwrap();
+    let failure = resume(&context, &restored, json!({ "status": 403 })).unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            VmError::UncaughtException(ref t, ref m) if t == "Error" && m == "Request failed: 403"
+        ),
+        "unexpected error: {:?}",
+        failure.error
+    );
+}
+
+#[test]
+fn restore_drops_stale_throw_frames_from_pre_fix_snapshot() {
+    let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]"#;
+    let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let Resumable::Suspended { state, .. } = execute_resumable(&context).unwrap() else {
+        panic!("expected suspension");
+    };
+    let mut snapshot_json = serde_json::to_value(&state).unwrap();
+    snapshot_json["throwStack"] = json!([{
+        "callStackLen": 2,
+        "stackLen": 99,
+        "catchIp": 16,
+    }]);
+
+    let restored: VmSnapshot = serde_json::from_value(snapshot_json).unwrap();
+    let failure = resume(&context, &restored, json!({ "status": 403 })).unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            VmError::UncaughtException(ref t, ref m) if t == "Error" && m == "Request failed: 403"
+        ),
+        "unexpected error: {:?}",
+        failure.error
     );
 }
