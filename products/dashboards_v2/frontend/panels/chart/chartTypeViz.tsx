@@ -2,7 +2,7 @@ import type { ComponentType } from 'react'
 
 import { lazyWithRetry } from 'lib/utils/retryImport'
 
-import { type ChartSkeleton, type ChartType, shapeOf, vizSpecOf } from './chartType'
+import { type ChartSkeleton, type ChartType, shapeOf, vizSpecOf } from './chartTypeDefinition'
 import { AreaLoading } from './skeletons/AreaLoading'
 import { BarListLoading } from './skeletons/BarListLoading'
 import { BarLoading } from './skeletons/BarLoading'

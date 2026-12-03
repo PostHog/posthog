@@ -1,6 +1,6 @@
 import type { Series } from '@posthog/quill-charts'
 
-import type { ChartProps } from '../../chartType'
+import type { ChartProps } from '../../chartTypeDefinition'
 import type { TimeSeriesShape } from '../../shapes/timeSeriesShape'
 import { TimeSeriesView, type TimeSeriesOptions } from '../timeSeries/TimeSeriesView'
 import { HorizontalBars } from './HorizontalBars'

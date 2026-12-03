@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 
 import { TimeSeriesBarChart, TimeSeriesComboChart, TimeSeriesLineChart } from '@posthog/quill-charts'
 
-import type { ChartProps } from '../../chartType'
+import type { ChartProps } from '../../chartTypeDefinition'
 import { useTimeSeriesView } from '../../data/useTimeSeriesChart'
 import type { TimeSeriesShape } from '../../shapes/timeSeriesShape'
 

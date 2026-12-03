@@ -1,5 +1,5 @@
 import { hideLegend, orientation, stack } from '../../chartOptions'
-import { defineChartType } from '../../chartType'
+import { defineChartType } from '../../chartTypeDefinition'
 import { categoriesShape } from '../../shapes/categoriesShape'
 import { timeSeriesShape } from '../../shapes/timeSeriesShape'
 import { TIME_SERIES_SIZE } from '../timeSeries/timeSeriesSize'

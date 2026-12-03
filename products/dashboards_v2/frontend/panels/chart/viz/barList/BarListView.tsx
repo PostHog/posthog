@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import { BarList, type Series } from '@posthog/quill-charts'
 
 import { clickFromSeries } from '../../chartClick'
-import type { ChartProps } from '../../chartType'
+import type { ChartProps } from '../../chartTypeDefinition'
 import { largestFirst } from '../../data/frameShapes'
 
 export function BarListView({ data, onItemClick }: ChartProps<Series[], unknown>): JSX.Element {

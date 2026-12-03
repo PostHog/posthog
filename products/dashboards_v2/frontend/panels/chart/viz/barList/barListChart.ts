@@ -1,4 +1,4 @@
-import { defineChartType } from '../../chartType'
+import { defineChartType } from '../../chartTypeDefinition'
 import { categoriesShape } from '../../shapes/categoriesShape'
 
 export const barListChart = defineChartType({

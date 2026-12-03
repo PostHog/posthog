@@ -1,5 +1,5 @@
 import { chartSpec } from '../../panels/chart/chartSpec'
-import { vizSpecOf } from '../../panels/chart/chartType'
+import { vizSpecOf } from '../../panels/chart/chartTypeDefinition'
 import { lineChart } from '../../panels/chart/viz/line/lineChart'
 import { definePanelSpec } from '../../panels/core/panelSpec'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'

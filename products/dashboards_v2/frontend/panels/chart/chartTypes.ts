@@ -1,4 +1,4 @@
-import type { ChartType } from './chartType'
+import type { ChartType } from './chartTypeDefinition'
 import { areaChart } from './viz/area/areaChart'
 import { barChart } from './viz/bar/barChart'
 import { barListChart } from './viz/barList/barListChart'

@@ -1,4 +1,4 @@
-import { defineShape } from '../chartType'
+import { defineShape } from '../chartTypeDefinition'
 import { hasNoTimes, type TimeSeriesData, timeSeriesFromFrames } from '../data/timeSeriesFrames'
 
 export type TimeSeriesShape = TimeSeriesData & {

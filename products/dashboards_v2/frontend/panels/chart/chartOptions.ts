@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { defineOption } from './chartType'
+import { defineOption } from './chartTypeDefinition'
 
 export const hideLegend = defineOption('hideLegend', 'Hide legend', z.boolean())
 

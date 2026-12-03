@@ -1,7 +1,7 @@
 import { PieChart, type Series } from '@posthog/quill-charts'
 
 import { clickFromSeries } from '../../chartClick'
-import type { ChartProps } from '../../chartType'
+import type { ChartProps } from '../../chartTypeDefinition'
 
 export function PieView({ data, onItemClick }: ChartProps<Series[], unknown>): JSX.Element {
     return (
