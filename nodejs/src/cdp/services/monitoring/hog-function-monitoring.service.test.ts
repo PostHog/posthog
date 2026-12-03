@@ -206,7 +206,7 @@ describe('HogFunctionMonitoringService', () => {
         expect(messages).toEqual([hidden ? HIDDEN_OUTPUT_MESSAGE : 'Request failed: echoed report payload'])
     })
 
-    it('scrubs credentials from urls in log messages before they reach log_entries or the logs product', async () => {
+    it('scrubs credentials from the copy sent to the logs product and keeps the team log_entries whole', async () => {
         const fetchMock = jest.mocked(internalFetch).mockResolvedValue({ status: 200, dump: jest.fn() } as any)
         const logEntries = jest.fn().mockResolvedValue(undefined)
         const output = (produce: jest.Mock): any => ({
@@ -228,11 +228,12 @@ describe('HogFunctionMonitoringService', () => {
         await service.flush()
         await service.stop()
 
-        const expected = "Event: 'https://example.com/p?personal_api_key=[REDACTED]&event=signup'"
         const stored = logEntries.mock.calls.map(([message]) => parseJSON(message.value.toString()).message)
-        expect(stored).toEqual([expected])
+        expect(stored).toEqual(["Event: 'https://user:pw@example.com/p?personal_api_key=phx_fake&event=signup'"])
         const body = parseJSON(fetchMock.mock.calls[0][1]!.body as string) as any
-        expect(body.resourceLogs[0].scopeLogs[0].logRecords.map((r: any) => r.body.stringValue)).toEqual([expected])
+        expect(body.resourceLogs[0].scopeLogs[0].logRecords.map((r: any) => r.body.stringValue)).toEqual([
+            "Event: 'https://example.com/p?personal_api_key=[REDACTED]&event=signup'",
+        ])
     })
 
     it('sends accepted logs to the logs product with the log entry timestamps, and drains them on stop', async () => {

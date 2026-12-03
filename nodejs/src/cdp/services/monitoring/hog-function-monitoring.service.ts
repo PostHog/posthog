@@ -206,11 +206,7 @@ export class HogFunctionMonitoringService {
 
     /** Set `aboutInternalLogs` for logs about a batch that came from the internal producer, so they never go back to it and loop. */
     queueLogs(logEntries: LogEntry[], source: MetricLogSource, { aboutInternalLogs = false } = {}) {
-        const sourcedLogEntries = logEntries.map((logEntry) => ({
-            ...logEntry,
-            message: scrubLogText(logEntry.message),
-            log_source: source,
-        }))
+        const sourcedLogEntries = logEntries.map((logEntry) => ({ ...logEntry, log_source: source }))
         // Sorts its input and moves equal timestamps apart in place, so `sourcedLogEntries` carries the same timestamps as `logs`.
         const logs = fixLogDeduplication(sourcedLogEntries)
 
@@ -222,10 +218,16 @@ export class HogFunctionMonitoringService {
         if (!this.internalLogsSources.has(source)) {
             return
         }
+        // A team reads its own log_entries in full, including what its functions print. The copy for the
+        // internal logs product lands in PostHog's own project, so only that copy is scrubbed.
+        const internalLogEntries = sourcedLogEntries.map((logEntry) => ({
+            ...logEntry,
+            message: scrubLogText(logEntry.message),
+        }))
         if (aboutInternalLogs) {
-            this.internalLogsProducer?.skipLooping(source, sourcedLogEntries)
+            this.internalLogsProducer?.skipLooping(source, internalLogEntries)
         } else {
-            this.internalLogsProducer?.enqueue(source, sourcedLogEntries)
+            this.internalLogsProducer?.enqueue(source, internalLogEntries)
         }
     }
 
