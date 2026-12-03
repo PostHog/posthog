@@ -306,6 +306,8 @@ export interface ActivityLogPaginatedResponse<T> extends PaginatedResponse<T> {
 
 export interface ApiMethodOptions {
     parseJSON?: (text: string) => unknown
+    /** `get` resolves a successful response whose Content-Type is set and is not JSON as a Blob. */
+    blobForBinaryResponse?: boolean
     signal?: AbortSignal
     headers?: Record<string, any>
     onRequestTiming?: (timing: ApiRequestTiming) => void
@@ -384,6 +386,17 @@ export async function getJSONOrNull(response: Response, timing?: ApiRequestTimin
         }
         return null
     }
+}
+
+function hasBinaryBody(response: Response): boolean {
+    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    return (
+        response.ok &&
+        response.status !== 204 &&
+        !!contentType &&
+        contentType !== 'application/json' &&
+        !contentType.endsWith('+json')
+    )
 }
 
 function apiErrorFallback(response: Response, method: string, url: string): string {
@@ -2433,8 +2446,14 @@ const api = {
 
             return (response as FileSystemDeleteResponse) ?? null
         },
-        async move(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
-            return await new ApiRequest().fileSystemMove(id).create({ data: { new_path: newPath } })
+        async move(
+            id: NonNullable<FileSystemEntry['id']>,
+            newPath: string,
+            options: { rejectMerge?: boolean } = {}
+        ): Promise<FileSystemEntry> {
+            return await new ApiRequest()
+                .fileSystemMove(id)
+                .create({ data: { new_path: newPath, ...(options.rejectMerge ? { reject_merge: true } : {}) } })
         },
         async link(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
             return await new ApiRequest().fileSystemLink(id).create({ data: { new_path: newPath } })
@@ -6767,6 +6786,9 @@ const api = {
     async get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.getResponse(url, options, timing)
+            if (options?.blobForBinaryResponse && hasBinaryBody(res)) {
+                return await res.blob()
+            }
             return await getJSONFromSuccessResponse(res, 'GET', url, timing, options?.parseJSON)
         })
     },
