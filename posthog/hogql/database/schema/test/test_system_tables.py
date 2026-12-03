@@ -94,9 +94,9 @@ from products.customer_analytics.backend.facade.testing import (
     create_feature_request_product_area_link,
     create_meeting,
 )
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
-from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.endpoints.backend.facade.models import Endpoint, EndpointVersion
@@ -555,9 +555,11 @@ def _create_dashboard(team: Team, label: str) -> Dashboard:
     return Dashboard.objects.create(team=team, name=f"dashboard_{label}")
 
 
-def _create_dashboard_v2_board(team: Team, label: str) -> DashboardV2Board:
+def _create_dashboard_v2_board(team: Team, label: str) -> str:
+    user = User.objects.create(email=f"board_{label}@example.com")
+    spec = {"version": 2, "title": f"board_{label}", "tabs": [{"id": "main", "title": "Main", "tiles": []}]}
     with team_scope(team.pk):
-        return DashboardV2Board.objects.create(team=team, title=f"board_{label}", spec={})
+        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
