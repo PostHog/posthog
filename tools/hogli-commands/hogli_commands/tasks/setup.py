@@ -47,6 +47,7 @@ from hogli_commands.tasks._shared import (
 )
 
 ENV_EXAMPLE = ".env.example"
+JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 MODAL_REASON = "shared dev token"
@@ -266,6 +267,9 @@ def build_plan(
     if token is not None:
         desired[TOKEN_KEY] = token
 
+    example_values = env_file.values(example)
+    desired[JWT_KEY] = _jwt_desired(effective(parsed, JWT_KEY), example_values.get(JWT_KEY, []))
+
     funnel_dns = funnel_host or coder.tailscale_self_dns()
     if funnel_dns is None:
         remaining["funnel"] = FUNNEL_STEP
@@ -273,7 +277,6 @@ def build_plan(
         desired["SANDBOX_API_URL"] = Desired(f"https://{funnel_dns}", "Tailscale Funnel on port 443")
         desired["SANDBOX_MCP_URL"] = Desired(f"https://{funnel_dns}:10000/mcp", "Tailscale Funnel on port 10000")
 
-    example_values = env_file.values(example)
     rows = [row for key, want in desired.items() for row in _rows(parsed, key, want, example_values.get(key, []))]
     unsafe = [
         row
@@ -423,6 +426,25 @@ def _products_desired(current: str | None, products: str | None) -> Desired:
     return Desired(current, reason, notable=True)
 
 
+def _jwt_desired(current: str | None, examples: list[str]) -> Desired:
+    if current and current not in examples:
+        return Desired(current, "per-machine key")
+    return Desired(_new_jwt_key(), "per-machine key", overwrite_ok=True)
+
+
+def _new_jwt_key() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return pem.decode().strip().replace("\n", "\\n")
+
+
 def _token_desired(
     current: str | None, refresh_token: bool, non_interactive: bool, remaining: dict[str, str]
 ) -> Desired | None:
@@ -503,7 +525,7 @@ def _show(key: str, value: str | None, missing: str) -> str:
         return f"({missing})"
     if value == "":
         return "(empty)"
-    if key not in SECRET_KEYS:
+    if key not in SECRET_KEYS and key != JWT_KEY:
         return value
     if len(value) <= 12:
         return "…"
