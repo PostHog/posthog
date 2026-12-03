@@ -101,6 +101,7 @@ function ProjectDigestSelector({
     onToggleTeam,
     onToggleAllTeams,
     hint,
+    projectsOnly = false,
 }: {
     keyPrefix: string
     dataAttrPrefix: string
@@ -112,13 +113,16 @@ function ProjectDigestSelector({
     onToggleTeam: (teamId: number, enabled: boolean) => void
     onToggleAllTeams: (teamIds: number[], enabled: boolean) => void
     hint?: string
+    /** True when the setting keys on the project, so a project's environments get no row of their own. */
+    projectsOnly?: boolean
 }): JSX.Element {
     const { user, userLoading } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const [expanded, setExpanded] = useState(true)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const teams = currentOrganization?.teams ?? []
+    const allTeams = currentOrganization?.teams ?? []
+    const teams = projectsOnly ? allTeams.filter((team: TeamBasicType) => team.id === team.project_id) : allTeams
     const ownTeamIds = teams
         .filter((team: TeamBasicType) => lockedValueFor(user?.notification_locks, setting, team.id) === null)
         .map((team: TeamBasicType) => team.id)
@@ -155,7 +159,7 @@ function ProjectDigestSelector({
                 type="tertiary"
                 className="p-0"
             >
-                Select projects ({currentOrganization?.teams?.length || 0} available)
+                Select projects ({teams.length} available)
             </LemonButton>
 
             {expanded && (
@@ -729,6 +733,7 @@ export function UpdateEmailPreferences(): JSX.Element {
                     dataAttrPrefix="workflow_failures"
                     setting="messaging_failures_disabled"
                     inverse
+                    projectsOnly
                     isTeamDisabled={(teamId) => !!user?.notification_settings.messaging_failures_disabled?.[teamId]}
                     onToggleTeam={updateMessagingFailuresForTeam}
                     onToggleAllTeams={updateMessagingFailuresForAllTeams}
