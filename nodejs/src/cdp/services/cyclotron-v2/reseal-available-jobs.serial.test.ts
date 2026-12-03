@@ -80,6 +80,9 @@ describe('resealAvailableJobs', () => {
         await insert(sealed, 'available')
         await insert(plain, 'available')
         await insert(due, 'available', "now() - interval '1 minute'")
+        const malformed = parkedInvocation('$pageview')
+        await insert(malformed, 'available')
+        await pool.query('UPDATE cyclotron_jobs SET state = $2 WHERE id = $1', [malformed.id, Buffer.from('{not json')])
         await insert(running, 'running')
         const runningBefore = await storedState(running.id)
         const plainBefore = await storedState(plain.id)
@@ -87,10 +90,11 @@ describe('resealAvailableJobs', () => {
         const dryRun = await resealAvailableJobs(pool, ROTATED)
 
         expect(dryRun).toEqual({
-            scanned: 3,
+            scanned: 4,
             changed: 3,
             written: 0,
             conflicts: 0,
+            unreadable: [malformed.id],
             before: { 'sealed:key1': 2, 'ref:key1': 3 },
             after: { 'sealed:key0': 2, 'ref:key0': 3 },
         })
@@ -98,7 +102,7 @@ describe('resealAvailableJobs', () => {
 
         const applied = await resealAvailableJobs(pool, ROTATED, { apply: true })
 
-        expect(applied).toMatchObject({ scanned: 3, changed: 3, written: 3, conflicts: 0 })
+        expect(applied).toMatchObject({ scanned: 4, changed: 3, written: 3, conflicts: 0 })
         expect(await storedState(running.id)).toEqual(runningBefore)
         const newSalt = new EncryptedFields(NEW_SALT)
         for (const job of [sealed, plain, due]) {
@@ -127,7 +131,33 @@ describe('resealAvailableJobs', () => {
 
         const result = await resealAvailableJobs(racingPool, ROTATED, { apply: true })
 
-        expect(result).toMatchObject({ changed: 1, written: 0, conflicts: 1 })
+        expect(result).toMatchObject({
+            changed: 1,
+            written: 0,
+            conflicts: 1,
+            after: { 'sealed:key1': 1, 'ref:key1': 1 },
+        })
         expect(await storedState(sealed.id)).toEqual(reparked)
+    })
+
+    it('stops at the jobs that existed when it started', async () => {
+        await insert(
+            sealInvocation(parkedInvocation('$transactional_email'), new EncryptedFields(OLD_SEAL)),
+            'available'
+        )
+        let added = false
+        const busyPool = {
+            query: async (sql: string, params?: unknown[]) => {
+                if (!added && sql.includes('id > $1')) {
+                    added = true
+                    await insert(parkedInvocation('$pageview'), 'available')
+                }
+                return pool.query(sql, params)
+            },
+        } as unknown as Pool
+
+        const result = await resealAvailableJobs(busyPool, ROTATED, { batchSize: 1 })
+
+        expect(result.scanned).toBe(1)
     })
 })

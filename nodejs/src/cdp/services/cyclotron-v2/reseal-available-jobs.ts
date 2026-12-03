@@ -94,6 +94,7 @@ export type ResealReport = {
     changed: number
     written: number
     conflicts: number
+    unreadable: string[]
     before: Record<string, number>
     after: Record<string, number>
 }
@@ -105,39 +106,58 @@ export async function resealAvailableJobs(
     { apply = false, batchSize = 500 }: { apply?: boolean; batchSize?: number } = {}
 ): Promise<ResealReport> {
     const rings = { sealed: ring(keys.sealedStateKeys), salt: ring(keys.saltKeys) }
-    const report: ResealReport = { scanned: 0, changed: 0, written: 0, conflicts: 0, before: {}, after: {} }
+    const report: ResealReport = {
+        scanned: 0,
+        changed: 0,
+        written: 0,
+        conflicts: 0,
+        unreadable: [],
+        before: {},
+        after: {},
+    }
     const count = (into: Record<string, number>, labels: string[]): void =>
         labels.forEach((label) => (into[label] = (into[label] ?? 0) + 1))
 
+    // Workers seal newer jobs with the first keys already, and a busy queue would otherwise never let the scan end.
     let lastId = '00000000-0000-0000-0000-000000000000'
+    const { rows: newest } = await pool.query(`SELECT id FROM cyclotron_jobs ORDER BY id DESC LIMIT 1`)
+    const lastIdAtStart: string = newest[0]?.id ?? lastId
     for (;;) {
         const { rows } = await pool.query(
             `SELECT id, team_id, state FROM cyclotron_jobs
-             WHERE status = 'available' AND state IS NOT NULL AND id > $1
+             WHERE status = 'available' AND state IS NOT NULL AND id > $1 AND id <= $3
              ORDER BY id LIMIT $2`,
-            [lastId, batchSize]
+            [lastId, batchSize, lastIdAtStart]
         )
         for (const row of rows) {
-            const result = resealJobState(row.state, { id: row.id, teamId: row.team_id }, rings)
             report.scanned++
-            count(report.before, result.before)
-            count(report.after, result.after)
-            if (!result.state) {
+            let result: ReturnType<typeof resealJobState>
+            try {
+                result = resealJobState(row.state, { id: row.id, teamId: row.team_id }, rings)
+            } catch {
+                // The error can quote decrypted state, so only the job id leaves this function.
+                report.unreadable.push(row.id)
                 continue
             }
-            report.changed++
-            if (apply) {
-                // A worker that claimed or re-parked the job in the meantime changed the state, so the write misses.
-                const { rowCount } = await pool.query(
-                    `UPDATE cyclotron_jobs SET state = $2 WHERE id = $1 AND status = 'available' AND state = $3`,
-                    [row.id, result.state, row.state]
-                )
-                if (rowCount) {
-                    report.written++
-                } else {
-                    report.conflicts++
+            count(report.before, result.before)
+            let after = result.after
+            if (result.state) {
+                report.changed++
+                if (apply) {
+                    // A worker that claimed or re-parked the job changed the state, so the write misses.
+                    const { rowCount } = await pool.query(
+                        `UPDATE cyclotron_jobs SET state = $2 WHERE id = $1 AND status = 'available' AND state = $3`,
+                        [row.id, result.state, row.state]
+                    )
+                    if (rowCount) {
+                        report.written++
+                    } else {
+                        report.conflicts++
+                        after = result.before
+                    }
                 }
             }
+            count(report.after, after)
         }
         if (rows.length < batchSize) {
             return report
