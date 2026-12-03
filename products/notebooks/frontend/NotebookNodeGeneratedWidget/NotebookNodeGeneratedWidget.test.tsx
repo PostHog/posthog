@@ -53,7 +53,7 @@ jest.mock('react-intersection-observer', () => ({
 }))
 
 const SHORT_ID = 'generated-widget-progress'
-const MARKDOWN = '<Widget showFilters showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5" />'
+const MARKDOWN = '<Widget showFilters showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
 const cachedNotebook = {
     id: 'notebook-id',
     short_id: SHORT_ID,
@@ -99,7 +99,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'generating',
                 phase: 'generating_source',
-                model: 'claude-sonnet-5',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-27T12:00:00Z',
                 started_at: '2026-08-27T12:00:00Z',
             },
@@ -269,7 +269,7 @@ describe('NotebookNodeGeneratedWidget', () => {
             notebookShortId: SHORT_ID,
             nodeId: 'globe',
             prompt: 'Render a globe',
-            model: 'claude-sonnet-5' as const,
+            model: 'claude-sonnet-5-5' as const,
             isEditable: true,
             persistNotebook: async (): Promise<void> => undefined,
             getContent: () => null,
@@ -326,7 +326,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                         version_operation: 'initial',
                         prompt_delta: 'Render a globe',
                         effective_prompt: 'Render a globe',
-                        model: 'claude-sonnet-5',
+                        model: 'claude-sonnet-5-5',
                         created_at: '2026-08-27T12:00:00Z',
                         build_status: 'ready',
                         artifact_url: 'https://example.com/widget.html',
@@ -424,7 +424,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     details: 'The source sends rows to the parent window without using the approved bridge.',
                 },
             ],
-            model: 'claude-haiku-4-5',
+            model: 'claude-haiku-5-5',
             review_version: '1',
             reviewed_at: '2026-08-31T10:00:00Z',
         }
@@ -454,7 +454,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-5',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-27T12:00:00Z',
                     build_status: 'ready',
                     artifact_url: 'https://example.com/untrusted-widget.html',
@@ -639,7 +639,7 @@ describe('NotebookNodeGeneratedWidget', () => {
             severity: 'none' as const,
             summary: 'No security issues found.',
             findings: [],
-            model: 'claude-haiku-4-5',
+            model: 'claude-haiku-5-5',
             review_version: '1',
             reviewed_at: '2026-08-31T10:00:00Z',
         }
@@ -670,7 +670,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-5',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-31T10:00:00Z',
                     build_status: 'ready',
                     artifact_url: 'https://example.com/reviewed-widget.html',
@@ -766,7 +766,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-5',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-31T10:00:00Z',
                     build_status: 'failed',
                     artifact_url: null,
@@ -785,7 +785,7 @@ describe('NotebookNodeGeneratedWidget', () => {
         const notebookWithoutFilters = {
             ...cachedNotebook,
             content: buildMarkdownNotebookContent(
-                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5" />'
+                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
             ),
         }
         jest.mocked(api.notebooks.get).mockResolvedValue(notebookWithoutFilters)
@@ -833,7 +833,7 @@ describe('NotebookNodeGeneratedWidget', () => {
         const notebookWithoutFilters = {
             ...cachedNotebook,
             content: buildMarkdownNotebookContent(
-                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5" />'
+                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
             ),
         }
         jest.mocked(api.notebooks.get).mockResolvedValue(notebookWithoutFilters)

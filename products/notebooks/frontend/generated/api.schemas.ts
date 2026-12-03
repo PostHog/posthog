@@ -346,16 +346,17 @@ export interface ReusableWidgetReviewRequestApi {
 }
 
 /**
+ * * `claude-haiku-5-5` - claude-haiku-5-5
  * * `claude-sonnet-5` - claude-sonnet-5
- * * `claude-opus-5` - claude-opus-5
+ * * `claude-sonnet-5-5` - claude-sonnet-5-5
  * * `claude-opus-5-5` - claude-opus-5-5
  */
-export type WidgetGenerateRequestModelEnumApi =
-    (typeof WidgetGenerateRequestModelEnumApi)[keyof typeof WidgetGenerateRequestModelEnumApi]
+export type WidgetModelEnumApi = (typeof WidgetModelEnumApi)[keyof typeof WidgetModelEnumApi]
 
-export const WidgetGenerateRequestModelEnumApi = {
+export const WidgetModelEnumApi = {
+    ClaudeHaiku55: 'claude-haiku-5-5',
     ClaudeSonnet5: 'claude-sonnet-5',
-    ClaudeOpus5: 'claude-opus-5',
+    ClaudeSonnet55: 'claude-sonnet-5-5',
     ClaudeOpus55: 'claude-opus-5-5',
 } as const
 
@@ -382,10 +383,11 @@ export interface WidgetGenerateRequestApi {
     generation_id: string
     /** AI model used to generate the widget.
      *
+     * * `claude-haiku-5-5` - claude-haiku-5-5
      * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5
+     * * `claude-sonnet-5-5` - claude-sonnet-5-5
      * * `claude-opus-5-5` - claude-opus-5-5 */
-    model?: WidgetGenerateRequestModelEnumApi
+    model?: WidgetModelEnumApi
     /** Whether to generate from scratch or improve the current source.
      *
      * * `initial` - initial
@@ -1897,10 +1899,11 @@ export interface NotebookWidgetGenerateRequestApi {
     generation_id: string
     /** AI model used to generate the widget.
      *
+     * * `claude-haiku-5-5` - claude-haiku-5-5
      * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5
+     * * `claude-sonnet-5-5` - claude-sonnet-5-5
      * * `claude-opus-5-5` - claude-opus-5-5 */
-    model?: WidgetGenerateRequestModelEnumApi
+    model?: WidgetModelEnumApi
     /** Whether to generate from scratch or improve the current source.
      *
      * * `initial` - initial

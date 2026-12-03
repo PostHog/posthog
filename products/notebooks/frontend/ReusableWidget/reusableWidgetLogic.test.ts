@@ -146,7 +146,7 @@ describe('reusableWidgetLogic', () => {
                 id: 'job-1',
                 status: 'generating',
                 phase: 'generating_source',
-                model: 'claude-sonnet-5',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-09-01T00:00:00Z',
                 started_at: null,
             },
