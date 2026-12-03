@@ -45,10 +45,12 @@ export interface QuotaLimitingResult {
     limitedUntil?: number
 }
 
+type CopyReadError = 'timeout' | 'not_connected' | 'other'
+
 const quotaLimitingCopyReads = new Counter({
     name: 'quota_limiting_copy_reads_total',
-    help: 'Quota limit set reads from the copy cache, by result',
-    labelNames: ['resource', 'result'],
+    help: 'Quota limit set reads from the copy cache, by result and error kind',
+    labelNames: ['resource', 'result', 'error'],
 })
 
 const quotaLimitingShadowComparisons = new Counter({
@@ -222,11 +224,11 @@ export class QuotaLimiting {
                 throw error
             }
             await pool.release(client)
-            quotaLimitingCopyReads.labels({ resource, result: 'success' }).inc()
+            quotaLimitingCopyReads.labels({ resource, result: 'success', error: 'none' }).inc()
             quotaLimitingCopyLastSuccess.labels({ resource }).setToCurrentTime()
             return copyTokens
         } catch (error) {
-            quotaLimitingCopyReads.labels({ resource, result: 'failure' }).inc()
+            quotaLimitingCopyReads.labels({ resource, result: 'failure', error: copyReadError(error) }).inc()
             logger.warn('[QuotaLimiting] Error loading limited tokens from the copy cache', {
                 resource,
                 error: error instanceof Error ? error.message : String(error),
@@ -321,6 +323,28 @@ async function readLimitedTokens(
     }
 
     return resourceTokens
+}
+
+// ioredis 4 rejects these commands with a plain Error that has no code, so only the message tells them apart.
+const COMMAND_TIMEOUT_MESSAGE = 'Command timed out'
+const NOT_CONNECTED_MESSAGES = new Set([
+    "Stream isn't writeable and enableOfflineQueue options is false",
+    'Connection is closed.',
+])
+
+function copyReadError(error: unknown): CopyReadError {
+    if (!(error instanceof Error)) {
+        return 'other'
+    }
+    // generic-pool swallows a failed connect and rejects the acquire at acquireTimeoutMillis with a TimeoutError,
+    // a class it does not export. So an unreachable copy shows up as this error, not as a command timeout.
+    if (error.name === 'TimeoutError' || NOT_CONNECTED_MESSAGES.has(error.message)) {
+        return 'not_connected'
+    }
+    if (error.message === COMMAND_TIMEOUT_MESSAGE) {
+        return 'timeout'
+    }
+    return 'other'
 }
 
 function tokensLimitedAt(tokens: Record<string, number>, now: number): Set<string> {

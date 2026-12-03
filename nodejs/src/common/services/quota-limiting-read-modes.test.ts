@@ -30,22 +30,22 @@ type FakeQuotaStore = {
     reads: number
     clients: { released: number; destroyed: number }
     limit: (resource: QuotaResource, token: string) => void
-    failReads: () => void
+    failReads: (error?: Error) => void
     /** Holds every read until the returned function runs. */
     holdReads: () => () => void
 }
 
 const fakeQuotaStore = (): FakeQuotaStore => {
     const sortedSets = new Map<string, Map<string, number>>()
-    let failing = false
+    let readError: Error | undefined
     let held: Promise<void> | undefined
 
     const client = {
         zrangebyscore: async (key: string, minScore: number): Promise<string[]> => {
             store.reads++
             await held
-            if (failing) {
-                throw new Error('Connection is closed.')
+            if (readError) {
+                throw readError
             }
             return [...(sortedSets.get(key) ?? new Map<string, number>())]
                 .filter(([, score]) => score >= minScore)
@@ -75,8 +75,8 @@ const fakeQuotaStore = (): FakeQuotaStore => {
             members.set(token, Math.floor((Date.now() + 60 * 60 * 1000) / 1000))
             sortedSets.set(key, members)
         },
-        failReads: () => {
-            failing = true
+        failReads: (error = new Error('Connection is closed.')) => {
+            readError = error
         },
         holdReads: () => {
             let release: () => void = () => undefined
@@ -92,14 +92,21 @@ const fakeQuotaStore = (): FakeQuotaStore => {
     return store
 }
 
-const countsByResult = async (metricName: string, resource: QuotaResource): Promise<Record<string, number>> => {
+const countsByLabels = async (
+    metricName: string,
+    resource: QuotaResource,
+    labelNames: string[]
+): Promise<Record<string, number>> => {
     const metric = await register.getSingleMetric(metricName)!.get()
     return Object.fromEntries(
         metric.values
             .filter((value) => value.labels.resource === resource)
-            .map((value) => [value.labels.result, value.value])
+            .map((value) => [labelNames.map((labelName) => value.labels[labelName]).join('/'), value.value])
     )
 }
+
+const copyReadCounts = (resource: QuotaResource): Promise<Record<string, number>> =>
+    countsByLabels('quota_limiting_copy_reads_total', resource, ['result', 'error'])
 
 const lastCopySuccess = async (resource: QuotaResource): Promise<number | undefined> => {
     const metric = await register.getSingleMetric('quota_limiting_copy_last_success_timestamp_seconds')!.get()
@@ -159,38 +166,44 @@ describe('QuotaLimiting read modes', () => {
         {
             scenario: 'keeps the last good set when a refresh fails',
             firstReadSucceeds: true,
+            refreshError: new Error('WRONGTYPE Operation against a key holding the wrong kind of value'),
             limited: true,
-            copyReads: { success: 1, failure: 1 },
+            copyReads: { 'success/none': 1, 'failure/other': 1 },
             copyClients: { released: 1, destroyed: 1 },
         },
         {
             scenario: 'answers not limited when the copy never answered',
             firstReadSucceeds: false,
+            refreshError: undefined,
             limited: false,
-            copyReads: { failure: 2 },
+            copyReads: { 'failure/not_connected': 2 },
             copyClients: { released: 0, destroyed: 2 },
         },
-    ])('live $scenario', async ({ firstReadSucceeds, limited, copyReads, copyClients }) => {
+    ])('live $scenario', async ({ firstReadSucceeds, refreshError, limited, copyReads, copyClients }) => {
         const quotaLimiting = new QuotaLimiting(shared.pool, teamManager, { mode: 'live', pool: copy.pool })
         if (!firstReadSucceeds) {
             copy.failReads()
         }
         await quotaLimiting.isTeamTokenQuotaLimited(LIMITED_TOKEN, 'events')
 
-        copy.failReads()
+        copy.failReads(refreshError)
         quotaLimiting.clearCache('events')
 
         expect(await quotaLimiting.isTeamTokenQuotaLimited(LIMITED_TOKEN, 'events')).toBe(limited)
         expect(shared.reads).toBe(0)
-        expect(await countsByResult('quota_limiting_copy_reads_total', 'events')).toEqual(copyReads)
+        expect(await copyReadCounts('events')).toEqual(copyReads)
         expect((await lastCopySuccess('events')) !== undefined).toBe(firstReadSucceeds)
         expect(copy.clients).toEqual(copyClients)
     })
 
     it.each([
-        { copyState: 'unreachable', startCopy: startUnreachableCopy },
-        { copyState: 'hung after it connects', startCopy: startCopyThatHangsAfterConnecting },
-    ])('live answers within the bound when the copy is $copyState', async ({ startCopy }) => {
+        { copyState: 'unreachable', startCopy: startUnreachableCopy, copyRead: 'failure/not_connected' },
+        {
+            copyState: 'hung after it connects',
+            startCopy: startCopyThatHangsAfterConnecting,
+            copyRead: 'failure/timeout',
+        },
+    ])('live answers within the bound when the copy is $copyState', async ({ startCopy, copyRead }) => {
         const copyServer = await startCopy()
         const quotaLimiting = createQuotaLimiting(
             {
@@ -211,6 +224,7 @@ describe('QuotaLimiting read modes', () => {
                 answeredWithinBound: elapsedMs < QUOTA_LIMITING_COPY_TIMEOUT_MS + BOUND_MARGIN_MS,
             }).toEqual({ limited: false, answeredWithinBound: true })
             expect(shared.reads).toBe(0)
+            expect(await copyReadCounts('events')).toEqual({ [copyRead]: 1 })
         } finally {
             await closeCopyPool(quotaLimiting)
             await copyServer.close()
@@ -240,7 +254,7 @@ describe('QuotaLimiting read modes', () => {
         releaseCopyReads()
         await waitForExpect(
             async () =>
-                expect(await countsByResult('quota_limiting_shadow_comparisons_total', 'events')).toEqual({
+                expect(await countsByLabels('quota_limiting_shadow_comparisons_total', 'events', ['result'])).toEqual({
                     [result]: 1,
                 }),
             1000,
