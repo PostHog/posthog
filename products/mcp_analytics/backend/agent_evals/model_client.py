@@ -1,5 +1,8 @@
 from argparse import ArgumentParser
+from collections.abc import Mapping
+from typing import cast
 
+import httpx
 import anthropic
 
 from posthog.llm.gateway_client import (
@@ -45,7 +48,10 @@ def eval_model_client(stage: str, *, allow_recorded_prompts: bool = False) -> an
         client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage=stage)
     except GatewayNotConfiguredError as unset:
         raise ModelUnavailable(str(unset)) from None
-    except ValueError:
+    except (ValueError, httpx.InvalidURL):
         # The parser's message can quote the URL, which may hold a credential.
         raise ModelUnavailable("AI_GATEWAY_URL is not a valid URL") from None
-    return client.with_options(default_headers=ai_gateway_headers(privacy_mode=True))
+    # The SDK also sends ANTHROPIC_AUTH_TOKEN from the environment as a bearer, which a developer shell
+    # often holds for another endpoint. It drops a header whose default is Omit, though its type says str.
+    headers = {**(ai_gateway_headers(privacy_mode=True) or {}), "Authorization": anthropic.Omit()}
+    return client.with_options(default_headers=cast(Mapping[str, str], headers))
