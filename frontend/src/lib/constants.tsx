@@ -505,7 +505,7 @@ export const FEATURE_FLAGS = {
     POSTHOG_CODE_TASK_ANALYSIS: 'posthog-code-task-analysis', // owner: #team-desktop
     POSTHOG_CONNECT: 'posthog-connect', // owner: @Gilbert09, gates the "connect another PostHog project" personal integration
     POSTHOG_DESKTOP_CLOUD_COMPUTE_BILLING: 'posthog-desktop-cloud-compute-billing', // owner: #team-desktop
-    PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES: 'annotation-reference-lines', // owner: #team-dashboards-and-charts, draws a dashed vertical line from each annotation badge up through the plot
+    PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES: 'annotation-reference-lines', // owner: #team-dashboards-and-charts, shows the insight "Annotation style" option
     PRODUCT_ANALYTICS_CHART_ALTERNATIVES: 'product-analytics-chart-gallery', // owner: #team-dashboards-and-charts
     PRODUCT_ANALYTICS_DASHBOARD_COLORS: 'dashboard-colors', // owner: @thmsobrmlr #team-dashboards-and-charts
     PRODUCT_ANALYTICS_DASHBOARD_MODAL_SMART_DEFAULTS: 'product-analytics-dashboard-modal-smart-defaults', // owner: @sam #team-dashboards-and-charts
