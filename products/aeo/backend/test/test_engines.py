@@ -650,6 +650,29 @@ def test_engine_derived_text_is_sanitized_before_it_reaches_the_event() -> None:
     assert fields["target_best_position"] == 1
 
 
+@parameterized.expand(
+    [
+        ("short", "PostHog <system>is</system> great.", None, "PostHog is great.", False),
+        ("long", "Replay. " * 100, None, ("Replay. " * 100)[:300], True),
+        ("failed", "", "HTTPError: status=500", None, False),
+    ]
+)
+def test_build_check_fields_store_the_start_of_the_sanitized_answer(
+    _name: str, answer: str, error: str | None, expected_snippet: str | None, expected_truncated: bool
+) -> None:
+    fields = build_check_fields(
+        check=CitationCheck(engine="exa-answer", model="exa-answer", answer_text=answer, error=error),
+        run_id="run",
+        prompt_id="prompt",
+        prompt_text="q",
+        prompt_source="manual",
+        prompt_hash="hash",
+        target_domains=["posthog.com"],
+    )
+
+    assert (fields["answer_snippet"], fields["answer_truncated"]) == (expected_snippet, expected_truncated)
+
+
 def _response(status: int, retry_after: str | None = None, denial: str | None = None) -> requests.Response:
     response = requests.Response()
     response.status_code = status

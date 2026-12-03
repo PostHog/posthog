@@ -361,7 +361,6 @@ export function Playlist({
                             <OngoingRecordingsGroup
                                 count={ongoingRecordings.length}
                                 holdsActive={ongoingRecordings.some((r) => r.id === activeItemId)}
-                                defaultOpen={finishedRecordings.length === 0}
                             >
                                 <ListSection
                                     key="ongoing"

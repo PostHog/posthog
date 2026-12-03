@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "check_id": {
+            "description": "The check id (a UUID), from `aeo-prompts-checks-list` or `aeo-prompts-citations-list`.",
+            "type": "string"
+        },
+        "id": {
+            "description": "The prompt id (a UUID), from `aeo-prompts-list`.",
+            "type": "string"
+        }
+    },
+    "required": ["check_id", "id"],
+    "type": "object"
+}

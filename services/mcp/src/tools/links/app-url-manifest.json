@@ -589,6 +589,11 @@
         "params": [],
         "scope": "project"
     },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dataCatalog": {
         "template": "/data-catalog",
         "params": [],
@@ -1464,16 +1469,6 @@
         "params": [],
         "scope": "global"
     },
-    "productTour": {
-        "template": "/product_tours/{id}",
-        "params": ["id"],
-        "scope": "project"
-    },
-    "productTours": {
-        "template": "/product_tours",
-        "params": [],
-        "scope": "project"
-    },
     "projectCreateFirst": {
         "template": "/organization/create-project",
         "params": [],
@@ -1644,6 +1639,11 @@
         "params": [],
         "scope": "project"
     },
+    "serviceAccount": {
+        "template": "/settings/organization-service-accounts/{id}",
+        "params": ["id"],
+        "scope": "project"
+    },
     "sessionAttributionExplorer": {
         "template": "/web/session-attribution-explorer",
         "params": [],
@@ -1771,6 +1771,11 @@
     },
     "subscriptions": {
         "template": "/subscriptions",
+        "params": [],
+        "scope": "project"
+    },
+    "supportAiHandoffs": {
+        "template": "/support/handoffs",
         "params": [],
         "scope": "project"
     },
@@ -2019,6 +2024,21 @@
         "params": ["repoOwner", "repoName"],
         "scope": "project"
     },
+    "warehouse": {
+        "template": "/warehouse",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseAccess": {
+        "template": "/warehouse/access",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseConnect": {
+        "template": "/warehouse/connect",
+        "params": [],
+        "scope": "project"
+    },
     "warehouseDestination": {
         "template": "/data-management/warehouse-destinations",
         "params": [],
@@ -2029,8 +2049,43 @@
         "params": [],
         "scope": "project"
     },
+    "warehouseOverview": {
+        "template": "/warehouse/overview",
+        "params": [],
+        "scope": "project"
+    },
+    "warehousePostHogData": {
+        "template": "/warehouse/posthog-data",
+        "params": [],
+        "scope": "project"
+    },
     "warehouseProperties": {
         "template": "/data-management/warehouse-properties",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseQueries": {
+        "template": "/warehouse/queries",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseSettings": {
+        "template": "/warehouse/settings",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseSourceData": {
+        "template": "/warehouse/source-data",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseStorage": {
+        "template": "/warehouse/storage",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseUsage": {
+        "template": "/warehouse/usage",
         "params": [],
         "scope": "project"
     },
@@ -2047,6 +2102,11 @@
     "webAnalyticsContentAutopilot": {
         "template": "/web/ai-visibility",
         "params": [],
+        "scope": "project"
+    },
+    "webAnalyticsContentAutopilotBrand": {
+        "template": "/web/ai-visibility/brands/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "webAnalyticsContentAutopilotPrompt": {

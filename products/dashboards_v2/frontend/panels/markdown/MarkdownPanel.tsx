@@ -32,7 +32,7 @@ import {
 } from 'lib/components/MarkdownEditor/inline/inlineMarkdownSlashCommands'
 
 import type { PanelComponentProps } from '../core/panelDefinition'
-import { MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
+import { isOpenableHref, MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
 import type { MarkdownConfig } from './markdownSpec'
 
 // Images only show as links (see markdownContent), and Markdown has no underline.
@@ -75,7 +75,9 @@ export function MarkdownPanel({ panel, setConfig }: PanelComponentProps<Markdown
             handleClick: (_view, _pos, event) => {
                 const href =
                     event.target instanceof Element ? event.target.closest('a[href]')?.getAttribute('href') : null
-                if (!href || (focusedOnPress.current && !event.metaKey && !event.ctrlKey)) {
+                // The link extension already drops other schemes. This keeps a gap there from opening a script URL.
+                const opens = !!href && isOpenableHref(href)
+                if (!opens || (focusedOnPress.current && !event.metaKey && !event.ctrlKey)) {
                     return false
                 }
                 event.preventDefault()
@@ -126,10 +128,7 @@ export function MarkdownPanel({ panel, setConfig }: PanelComponentProps<Markdown
             {editable && <FormatMenu editor={editor} linkHost={linkHost} />}
             <EditorContent
                 editor={editor}
-                className={clsx(
-                    'TileGrid__text dash-MarkdownPanel text-sm',
-                    editable && 'dash-MarkdownPanel--editable'
-                )}
+                className={clsx('TileGrid__text dash-MarkdownPanel', editable && 'dash-MarkdownPanel--editable')}
             />
         </>
     )
@@ -369,7 +368,7 @@ function LinkButton({
             >
                 <IconLink />
             </PopoverTrigger>
-            <PopoverContent container={container} className="w-72 p-2">
+            <PopoverContent container={container} className="dash-MarkdownPanel__linkPopover">
                 <form
                     onSubmit={(event) => {
                         event.preventDefault()

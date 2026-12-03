@@ -1,53 +1,35 @@
+import clsx from 'clsx'
 import { useCallback, useContext, useMemo, useRef } from 'react'
 
 import { type TimeSeriesLineChartConfig, useResolvedChartTheme } from '@posthog/quill-charts'
 
-import { FilterControlsContext } from '../../../filters/filtersContext'
+import { dayjs } from 'lib/dayjs'
+
+import { useTimeFilter } from '../../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
-import { type TimeSeriesData, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
+import { useAppearance } from '../../core/appearance'
+import { PanelHostContext } from '../../core/panelHostContext'
+import { type TimeSeriesData, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
 
-/** The series and the axes, legend and tooltip that every time-series kind of chart shares. */
-export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & { baseConfig: BaseConfig } {
-    const theme = useResolvedChartTheme()
-    const assignedColors = useRef(new Map<string, string>())
-    const data = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
-    )
-    const baseConfig = useMemo(
-        (): BaseConfig => ({
-            xAxis: { allDays: data.labels },
-            yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: data.series.length > 1, position: 'top' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
-        }),
-        [data]
-    )
-    return { ...data, baseConfig }
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// Months differ in length, so a bucket's end steps by its interval rather than copying the previous bucket's length.
-function bucketEnd(start: number, interval: string | null | undefined): number | undefined {
-    const date = new Date(start)
-    switch (interval) {
-        case 'minute':
-            return start + 60 * 1000
-        case 'hour':
-            return start + 60 * 60 * 1000
-        case 'day':
-            return start + DAY_MS
-        case 'week':
-            return start + 7 * DAY_MS
-        case 'month':
-            return date.setUTCMonth(date.getUTCMonth() + 1)
-        default:
-            return undefined
+const BUCKET_UNITS = { minute: 'minute', hour: 'hour', day: 'day', week: 'week', month: 'month' } as const
+
+/** Steps on the calendar in `timezone`, so a day across a clock change or a month from the 31st ends on its boundary. */
+function bucketEnd(start: number, interval: string | null | undefined, timezone?: string): number | undefined {
+    const unit = BUCKET_UNITS[interval as keyof typeof BUCKET_UNITS]
+    if (!unit) {
+        return undefined
     }
+    if (!timezone) {
+        return dayjs.utc(start).add(1, unit).valueOf()
+    }
+    // dayjs keeps the start's UTC offset through `add`, so step the wall clock and read it back in `timezone`.
+    const wallClock = dayjs(start).tz(timezone).add(1, unit).format('YYYY-MM-DDTHH:mm:ss')
+    return dayjs.tz(wallClock, timezone).valueOf()
 }
 
 /**
@@ -58,7 +40,8 @@ export function zoomedTimeRange(
     labels: string[],
     startIndex: number,
     endIndex: number,
-    interval?: string | null
+    interval?: string | null,
+    timezone?: string
 ): TimeRange | undefined {
     const start = Date.parse(labels[startIndex])
     const lastStart = Date.parse(labels[endIndex])
@@ -67,30 +50,85 @@ export function zoomedTimeRange(
     }
     const next = Date.parse(labels[endIndex + 1] ?? '')
     const previous = Date.parse(labels[endIndex - 1] ?? '')
-    const end =
-        bucketEnd(lastStart, interval) ??
-        (Number.isNaN(next) ? lastStart + (Number.isNaN(previous) ? DAY_MS : lastStart - previous) : next)
+    const lastBucketMs = Number.isNaN(previous) ? DAY_MS : lastStart - previous
+    // The next label is where the bucket ends in the project's timezone, which interval arithmetic in UTC can miss.
+    const isDate = !labels[startIndex].includes('T')
+    const end = Number.isNaN(next)
+        ? (bucketEnd(lastStart, interval, isDate ? undefined : timezone) ?? lastStart + lastBucketMs)
+        : next
     // Date labels stay dates, so the range reads in the project's timezone rather than as UTC midnight.
-    if (!labels[startIndex].includes('T')) {
+    if (isDate) {
         return { from: labels[startIndex], to: new Date(end - DAY_MS).toISOString().slice(0, 10) }
     }
     return { from: new Date(start).toISOString(), to: new Date(end).toISOString() }
 }
 
-export function useZoomToTimeRange(
+function useZoomToTimeRange(
     labels: string[],
     interval?: string | null
 ): ((range: { startIndex: number; endIndex: number }) => void) | undefined {
-    const { timeRange } = useContext(FilterControlsContext)
-    const onChange = timeRange?.onChange
+    const onChange = useTimeFilter()?.onChange
+    const { timezone } = useContext(PanelHostContext)
     const onZoom = useCallback(
         ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
-            const range = zoomedTimeRange(labels, startIndex, endIndex, interval)
-            if (range) {
-                onChange?.(range)
+            const range = zoomedTimeRange(labels, startIndex, endIndex, interval, timezone)
+            if (range && onChange) {
+                onChange(range)
             }
         },
-        [labels, interval, onChange]
+        [labels, interval, onChange, timezone]
     )
     return onChange ? onZoom : undefined
+}
+
+/**
+ * The series, the axes, legend and tooltip that every time-series kind of chart shares, and a drag on the plot that
+ * zooms the time range. Put `zoomClassName` on the div around the chart, so the drag does not also move a headerless tile.
+ */
+export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
+    baseConfig: BaseConfig
+    onDateRangeZoom: ReturnType<typeof useZoomToTimeRange>
+    zoomClassName: string
+} {
+    const theme = useResolvedChartTheme()
+    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    const data = useMemo(() => timeSeriesFromFrames(frames, theme.colors, slots), [frames, theme.colors, slots])
+    const baseConfig = useMemo(
+        (): BaseConfig => ({
+            xAxis: { allDays: data.labels, timezone },
+            yAxis: yAxisFor(data.axes, data.series),
+            legend: { show: data.series.length > 1, position: 'bottom' },
+            tooltip: { placement: 'cursor', sortedByValue: true },
+        }),
+        [data, timezone]
+    )
+    const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
+    return {
+        ...data,
+        baseConfig,
+        onDateRangeZoom,
+        zoomClassName: clsx('ChartPanel__zoom-wrapper', onDateRangeZoom && 'TileGrid__zoomable'),
+    }
+}
+
+/**
+ * Colors categories from the dashboard's shared series slots, so a breakdown value such as `Chrome` matches its color in
+ * the time-series charts. A row category's key carries its frame and row, which the slot key leaves out.
+ */
+export function useSharedCategoryColors<T extends { key: string; color?: string }>(categories: T[]): T[] {
+    const theme = useResolvedChartTheme()
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    return useMemo(() => {
+        const slotKey = (key: string): string => key.replace(/^\d+:/, '').replace(/#\d+$/, '')
+        const colors = stableSeriesColors(
+            categories.map((category) => slotKey(category.key)),
+            theme.colors,
+            slots
+        )
+        return categories.map((category) => ({ ...category, color: colors.get(slotKey(category.key)) }))
+    }, [categories, theme.colors, slots])
 }

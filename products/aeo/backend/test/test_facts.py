@@ -10,7 +10,13 @@ from parameterized import parameterized
 
 from posthog.models.team import Team
 
-from products.aeo.backend.facts import backfill_facts, has_checks_without_facts, write_facts
+from products.aeo.backend.facts import (
+    backfill_answer_snippets,
+    backfill_facts,
+    has_checks_without_answer_snippet,
+    has_checks_without_facts,
+    write_facts,
+)
 from products.aeo.backend.models import AEOCheckCitation, AEOCheckSearch, AEOCitationCheck, AEOPrompt
 
 
@@ -176,3 +182,27 @@ class TestCheckFacts(BaseTest):
 
         assert AEOCheckCitation.objects.for_team(self.team.id).count() == 2
         assert AEOCheckSearch.objects.for_team(self.team.id).count() == 2
+
+    def test_the_snippet_backfill_fills_every_check_without_one_and_then_nothing(self) -> None:
+        long_answer = "Example records every session. " * 20
+        long = self._check(answer_text=long_answer)
+        short = self._check(answer_text="Rival does replay.")
+        failed = self._check(check_failed=True)
+        written_by_a_run = self._check(answer_text="Kept as written.", answer_snippet="Kept", answer_truncated=True)
+
+        before = has_checks_without_answer_snippet(self.team.id)
+        filled = (backfill_answer_snippets(self.team.id), backfill_answer_snippets(self.team.id))
+
+        stored = {
+            check_id: (snippet, truncated)
+            for check_id, snippet, truncated in AEOCitationCheck.objects.for_team(self.team.id).values_list(
+                "id", "answer_snippet", "answer_truncated"
+            )
+        }
+        assert (before, has_checks_without_answer_snippet(self.team.id), filled) == (True, False, (3, 0))
+        assert [stored[check.id] for check in (long, short, failed, written_by_a_run)] == [
+            (long_answer[:300], True),
+            ("Rival does replay.", False),
+            (None, False),
+            ("Kept", True),
+        ]

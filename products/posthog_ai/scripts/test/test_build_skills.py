@@ -670,7 +670,7 @@ def test_lint_all_requires_a_known_audience_on_every_product_skill(
     assert error is None or error in capsys.readouterr().err
 
 
-def test_served_skills_file_lists_customer_and_scout_skills_by_frontmatter_name(tmp_path: Path) -> None:
+def test_served_skills_file_lists_customer_skills_by_frontmatter_name(tmp_path: Path) -> None:
     headers = {
         "renamed-dir": "name: flagged-skill\nmetadata:\n  audience: customer\n  feature_flag: some-flag\n",
         "slack-skill": "name: slack-skill\nmetadata:\n  audience: customer\n  consumers: slack, posthog_ai\n",
@@ -689,7 +689,6 @@ def test_served_skills_file_lists_customer_and_scout_skills_by_frontmatter_name(
     assert json.loads(served_file.read_text()) == {
         "skills": {
             "flagged-skill": {"audience": "customer", "feature_flag": "some-flag"},
-            "scout-skill": {"audience": "scout"},
             "slack-skill": {"audience": "customer", "consumers": ["slack", "posthog_ai"]},
         }
     }
@@ -719,7 +718,7 @@ def test_lint_all_fails_when_the_served_skills_file_does_not_match_the_headers(
     [
         ("customer", "x" * 30_000, True),
         ("customer", "x\n" * 600, True),
-        ("scout", "x" * 30_000, True),
+        ("scout", "x" * 30_000, False),
         ("customer", "short", False),
         ("internal", "x" * 30_000, False),
     ],

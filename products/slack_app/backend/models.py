@@ -256,14 +256,7 @@ class SlackSettings(UUIDModel):
         blank=True,
         help_text="Let PostHog pick the model for each new task this user starts from Slack.",
     )
-    # Only read on a personal row. Superseded by `chatgpt_apps_mode`, and read only when that is NULL:
-    # True resolves to `ChatGPTAppsMode.ALWAYS`.
-    chatgpt_apps_enabled = models.BooleanField(
-        null=True,
-        blank=True,
-        help_text="Let Slack tasks that run on this user's ChatGPT plan use the apps connected to that plan.",
-    )
-    # Only read on a personal row. NULL falls back to `chatgpt_apps_enabled`, then to off.
+    # Only read on a personal row. NULL means the user never picked, which resolves to off.
     chatgpt_apps_mode = models.CharField(
         max_length=16,
         null=True,
@@ -444,8 +437,8 @@ class SlackChannel(UUIDModel):
 
 
 class SlackChannelSettings(UUIDModel):
-    """Settings that one PostHog organization sets for one Slack channel: the default project, repository and
-    untagged question mode.
+    """Settings that one PostHog organization sets for one Slack channel: the default project, repository,
+    untagged question mode and task instructions.
 
     A Slack workspace can connect to projects in several organizations, so each organization keeps its own row
     and reads and writes only that row. Routing uses a row only for a project the author can open, and the
@@ -473,13 +466,18 @@ class SlackChannelSettings(UUIDModel):
         blank=True,
         help_text="The repository, as owner/name, that tasks started in this channel use.",
     )
-    # Only ``ask`` or ``never``: a channel makes untagged pickups stricter and never opts a person in.
+    # ``ask`` and ``never`` make each author's mode stricter. ``auto`` applies only to authors who never picked a mode.
     untagged_question_mode = models.CharField(
         max_length=16,
         null=True,
         blank=True,
         choices=UntaggedFollowupMode.choices,
         help_text="What PostHog does with top-level questions in this channel that do not tag the app.",
+    )
+    task_instructions = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Instructions that the agent gets with every task started in this channel.",
     )
     # db_constraint=False: a foreign key constraint to posthog_user locks that hot table when the table is created.
     updated_by = models.ForeignKey(
@@ -493,6 +491,9 @@ class SlackChannelSettings(UUIDModel):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # Add every new setting here, or a row that holds only that setting is deleted as empty.
+    SETTING_FIELDS = ("default_integration_id", "default_repository", "untagged_question_mode", "task_instructions")
 
     class Meta:
         constraints = [

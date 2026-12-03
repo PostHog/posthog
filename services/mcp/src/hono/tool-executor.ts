@@ -14,6 +14,7 @@ import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-k
 import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
+    ContextSwitchWithoutHandleError,
     ExecCommandError,
     handleToolError,
     MissingOrganizationContextError,
@@ -89,7 +90,13 @@ import {
     attachGuidanceNotice,
 } from './guidance/engine'
 import type { InstructionsBuilder } from './instructions'
-import { getEffectiveMCPClientContext, getEffectiveMCPClientIdentity, resolveSessionKey } from './mcp-context'
+import {
+    carriesContextHandle,
+    clientConversationKey,
+    getEffectiveMCPClientContext,
+    getEffectiveMCPClientIdentity,
+    resolveSessionKey,
+} from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
 import type { ResolvedState } from './request-state-resolver'
 import type { SkillCatalogService } from './skill-catalog-service'
@@ -118,8 +125,9 @@ interface ExecMetricState {
      * a normal result, so the canonical event still records the failure.
      */
     innerFailure: { error: unknown } | undefined
-    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404. */
+    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404 or `learn` refused a name. */
     skillLookupMissKind: SkillLookupMissKind | undefined
+    missedSkillName: string | undefined
     resultEmpty: boolean
 }
 
@@ -293,19 +301,19 @@ export class ToolExecutor {
             },
             requestMeta
         )
-        const carriedContextHandle =
-            hooks?.carriedContextHandle ??
-            Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)
+        const clientKey = clientConversation ? clientConversationKey(clientConversation) : undefined
+        const carriedContextHandle = hooks?.carriedContextHandle ?? carriesContextHandle(state.requestContext)
         const missingSavedSelection = carriedContextHandle && state.suppliedHandleHadNoSavedSelection === true
         const carriedContextSessionKey = carriedContextHandle
-            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId)
+            ? (state.requestContext.mcpConversationId ?? state.requestContext.mcpSessionId ?? clientKey)
             : undefined
         const { analyticsMeta, args, preparedCall } = this.extractAnalyticsMetadata(
             toolName,
             rawArgs,
             originalTool,
             requestMeta,
-            state.requestContext
+            state.requestContext,
+            clientKey
         )
         // RequestContext shares this object so analytics follows the SDK's conversation handle.
         if (preparedCall?.conversationId) {
@@ -334,16 +342,18 @@ export class ToolExecutor {
                 : toolName
         const isContextSwitch = targetToolName === 'switch-project' || targetToolName === 'switch-organization'
         if (isContextSwitch && !carriedContextHandle) {
+            const rejection = new ContextSwitchWithoutHandleError()
+            toolCallsTotal.inc({ tool: targetToolName, status: 'error' })
+            void trackToolCall(
+                targetToolName,
+                0,
+                true,
+                callState,
+                errorAnalyticsProperties(classifyToolError(rejection, targetToolName), rejection),
+                analyticsMeta
+            )
             return this.deliverConversationHandle(
-                {
-                    isError: true,
-                    content: [
-                        {
-                            type: 'text',
-                            text: 'Switch not applied. Retry with the returned `conversation_id` and include it on subsequent calls. If your client cannot retain it, pin the project or organization in the connection URL.',
-                        },
-                    ],
-                },
+                { isError: true, content: [{ type: 'text', text: rejection.message }] },
                 preparedCall
             )
         }
@@ -375,13 +385,20 @@ export class ToolExecutor {
         try {
             const projectId = await state.context.stateManager.getProjectId()
             const usesTransportSession = Boolean(state.requestContext.mcpSessionId)
-            const handle = usesTransportSession ? '`Mcp-Session-Id`' : '`conversation_id`'
+            const usesClientConversation = !usesTransportSession && Boolean(state.requestContext.clientConversation)
+            const handle = usesTransportSession
+                ? '`Mcp-Session-Id`'
+                : usesClientConversation
+                  ? 'conversation'
+                  : '`conversation_id`'
             const reason = missingSavedSelection
                 ? `No saved project selection was found for this ${handle}.`
                 : 'This request carried no usable `conversation_id` or MCP session.'
             const switchAgain = usesTransportSession
                 ? 'Call `switch-project` in this MCP session to select a different project. To use a conversation’s saved selection, send its `conversation_id` without the session header.'
-                : 'To select a different project again, call `switch-project` with this `conversation_id`.'
+                : usesClientConversation
+                  ? 'To select a different project again, call `switch-project` in this conversation.'
+                  : 'To select a different project again, call `switch-project` with this `conversation_id`.'
             const recovery = missingSavedSelection
                 ? switchAgain
                 : 'To use a project you switched to, pass the `conversation_id` from that conversation on subsequent calls.'
@@ -504,7 +521,8 @@ export class ToolExecutor {
         rawArgs: Record<string, unknown>,
         originalTool: ListToolsResult['tools'][number] | undefined,
         requestMeta: Record<string, unknown> | undefined,
-        requestContext: ResolvedState['requestContext']
+        requestContext: ResolvedState['requestContext'],
+        clientKey: string | undefined
     ): {
         analyticsMeta: ToolCallAnalyticsMeta
         args: Record<string, unknown>
@@ -517,7 +535,8 @@ export class ToolExecutor {
                 originalTool,
                 requestMeta,
                 // Wrapper-only analytics hints cannot restore selections, so they must not suppress minting.
-                sessionId: carriesContext ? resolveSessionKey(requestContext) : undefined,
+                // A client conversation id keys the selection, so a minted handle would only move the call to an empty one.
+                sessionId: carriesContext ? resolveSessionKey(requestContext) : clientKey,
             })
             return {
                 analyticsMeta: {
@@ -805,6 +824,7 @@ export class ToolExecutor {
             commandMeta: undefined,
             innerFailure: undefined,
             skillLookupMissKind: undefined,
+            missedSkillName: undefined,
             resultEmpty: false,
         }
         // Exec shortens a result before its guidance is known, so it reserves room for the notice a result
@@ -951,7 +971,7 @@ export class ToolExecutor {
                     ...execInputShape,
                     ...(failureShape ?? execSkillShape),
                     ...(execMetrics.skillLookupMissKind
-                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind)
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
                         : {}),
                     input_tokens: estimateTokens(validation.data),
                     output_tokens:
@@ -990,6 +1010,9 @@ export class ToolExecutor {
                     ...execShape,
                     ...execInputShape,
                     ...errorAnalyticsProperties(classification, error),
+                    ...(execMetrics.skillLookupMissKind
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
+                        : {}),
                     ...execMetrics.commandMeta,
                     ...guidanceAnalyticsProperties(guidance),
                 },
@@ -1038,10 +1061,15 @@ export class ToolExecutor {
     }
 
     private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
+        const service = this.skillCatalogService
+        const catalog = service?.getCatalog()
+        if (!service || !catalog) {
+            return undefined
+        }
         const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
-        return this.skillCatalogService
-            ?.getCatalog()
-            ?.filter((name) => isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }))
+        return catalog.filter((name) =>
+            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
+        )
     }
 
     /**
@@ -1151,7 +1179,20 @@ export class ToolExecutor {
                 mcpClientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
                 toolResultTokenLimit: state.clientProfile.capabilities.toolResultTokenLimit,
                 guidanceBytes,
-                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(state, this.servedSkillCatalog(state)),
+                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(
+                    state,
+                    this.servedSkillCatalog(state),
+                    (skill) => {
+                        if (execMetrics.skillLookupMissKind) {
+                            return
+                        }
+                        // The release tells a skill the served-skills filter hides from one that does not exist.
+                        execMetrics.skillLookupMissKind = this.skillCatalogService?.isInRelease(skill)
+                            ? 'not_served'
+                            : 'unknown'
+                        execMetrics.missedSkillName = skill
+                    }
+                ),
                 flagGatedTools: state.flagGatedTools,
                 ...(state.heldTools ? { heldTools: state.heldTools } : {}),
                 builtInSkillHint: this.builtInSkillHint(state),
@@ -1359,7 +1400,8 @@ function resolveToolErrorClassification(error: unknown): ToolErrorClassification
     if (
         error instanceof MissingProjectContextError ||
         error instanceof MissingOrganizationContextError ||
-        error instanceof PinnedContextSwitchError
+        error instanceof PinnedContextSwitchError ||
+        error instanceof ContextSwitchWithoutHandleError
     ) {
         return { errorType: 'missing_context' }
     }
@@ -1467,7 +1509,8 @@ function resolveSafeErrorMessage(error: unknown): string | undefined {
     if (
         error instanceof MissingProjectContextError ||
         error instanceof MissingOrganizationContextError ||
-        error instanceof PinnedContextSwitchError
+        error instanceof PinnedContextSwitchError ||
+        error instanceof ContextSwitchWithoutHandleError
     ) {
         return error.message
     }

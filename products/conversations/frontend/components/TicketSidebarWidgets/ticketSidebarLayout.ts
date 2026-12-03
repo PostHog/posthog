@@ -109,3 +109,14 @@ export interface TicketSidebarWidgetSlot {
 
 /** A widget the current user may not see (such as staff actions) has no slot, so the editor leaves it out too. */
 export type TicketSidebarWidgetSlots = Partial<Record<TicketSidebarWidgetKey, TicketSidebarWidgetSlot>>
+
+/** The widgets to render, in layout order: the visible ones that have something to show on this ticket. */
+export function shownTicketSidebarWidgets(
+    layout: TicketSidebarLayout,
+    slots: TicketSidebarWidgetSlots
+): { key: TicketSidebarWidgetKey; content: JSX.Element }[] {
+    return layout.visible.flatMap((key) => {
+        const content = slots[key]?.content
+        return content ? [{ key, content }] : []
+    })
+}

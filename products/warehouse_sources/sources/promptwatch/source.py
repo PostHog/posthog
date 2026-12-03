@@ -103,7 +103,7 @@ class PromptWatchSource(ResumableSource[PromptWatchSourceConfig, PromptWatchResu
             category=DataWarehouseSourceCategory.ANALYTICS,
             label="Promptwatch",
             iconPath="/static/services/promptwatch.png",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             caption=(
                 "Create a read-only API key in Promptwatch under Settings > API Keys. "
                 "Requires the Explore plan or higher. Syncs use your account's API units (hourly request quota). "

@@ -196,6 +196,7 @@ Each deletion resolves fresh shard topology, including sibling clusters.
 Topology discovery caps bootstrap socket waits and query execution by the remaining batch time, including sibling discovery.
 Shard and verification connections use a finite socket timeout of twice the shared query execution limit.
 Query failure logs include the team, stage, and error code, without database exception text or membership keys.
+Membership cleanup queries carrying identifiers sanitize database errors before query tracing records them, while preserving numeric error codes.
 Candidates are removed only after verified erasure.
 Deleted-team erasure also removes eligibility config and clears scan state after membership is gone.
 Live-team erasure keeps eligibility config and unrelated membership.
@@ -419,6 +420,7 @@ Organization admins set the retention in project and organization settings, and 
 - A team with no set period uses its default period, which waits for the team's pass, every 3 months.
 - The default period is the plan's period, capped at 24 months when the organization has the `product_analytics_standard_data_retention` feature. Billing gives that feature to current plans only, so older plans default to their whole period. The default never goes below the organization's minimum.
 - `Team.event_retention_months` is the plan's period, which billing sets. A period never deletes past it before the team's pass.
+- A team in the `EVENTS_DELETION_EXEMPT_TEAM_IDS` setting keeps all its events and sessions. It gets no pass, the cleanup skips its set period, and its settings page shows no next deletion. The setting holds PostHog's own project on US Cloud.
 - The Events retention page under Custom tools (`/admin/events-retention/`) lists every team that has a value of its own or belongs to an organization with a config.
   It shows each team's billing months (`Team.event_retention_months`), its effective retention, where that comes from, and the first month the cleanup keeps, 100 teams per page.
 

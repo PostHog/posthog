@@ -112,7 +112,6 @@ customerly/customerly.py::_get_article_rows
 dagster_cloud/dagster_cloud.py::_iter_fanout_rows
 dagster_cloud/dagster_cloud.py::_iter_insights_rows
 dagster_cloud/dagster_cloud.py::_make_paginated_request
-dataforseo/dataforseo.py::get_rows
 datahub/datahub.py::get_rows
 dbt/dbt.py::_iter_discovery_rows
 dbt/dbt.py::_iter_run_fanout_rows

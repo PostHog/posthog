@@ -161,7 +161,6 @@ import {
     OrganizationFeatureFlag,
     OrganizationFeatureFlagKeysResponse,
     OrganizationFeatureFlagsCopyBody,
-    OrganizationMemberScopedApiKeysResponse,
     OrganizationMemberType,
     OrganizationType,
     PersonListParams,
@@ -170,7 +169,6 @@ import {
     PluginConfigTypeNew,
     PluginConfigWithPluginInfoNew,
     PluginLogEntry,
-    ProductTour,
     ProjectSecretAPIKeyRequest,
     ProjectType,
     PropertyDefinition,
@@ -220,7 +218,6 @@ import type { CopyFlagsResponseApi } from 'products/feature_flags/frontend/gener
 import type {
     EmailDomainConnectCheckApi,
     GitHubBranchesResponseApi,
-    GitHubReposResponseApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 import type { LogExplanation } from 'products/logs/frontend/components/LogsViewer/LogDetailsModal/Tabs/ExploreWithAI/types'
 import type { TasksRunsLogsRetrieveParams } from 'products/logs/frontend/generated/api.schemas'
@@ -1083,10 +1080,6 @@ export class ApiRequest {
         return this.organizationMembers().addPathComponent(uuid)
     }
 
-    public organizationMemberScopedApiKeys(uuid: OrganizationMemberType['user']['uuid']): ApiRequest {
-        return this.organizationMember(uuid).addPathComponent('scoped_api_keys')
-    }
-
     // # Persons
     public persons(teamId?: TeamType['id']): ApiRequest {
         return this.teamProjectDetail(teamId).addPathComponent('persons')
@@ -1269,15 +1262,6 @@ export class ApiRequest {
             return this.survey(id, teamId).addPathComponent('activity')
         }
         return this.surveys(teamId).addPathComponent('activity')
-    }
-
-    // Product tours
-    public productTours(teamId?: TeamType['id']): ApiRequest {
-        return this.projectsDetail(teamId).addPathComponent('product_tours')
-    }
-
-    public productTour(id: ProductTour['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.productTours(teamId).addPathComponent(id)
     }
 
     // Error tracking
@@ -1546,10 +1530,6 @@ export class ApiRequest {
 
     public integrationLinearTeams(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('linear_teams')
-    }
-
-    public integrationGitHubRepositories(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.integrations(teamId).addPathComponent(id).addPathComponent('github_repos')
     }
 
     public integrationGitHubBranches(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
@@ -2636,7 +2616,6 @@ const api = {
                     ActivityScope.TAG,
                     ActivityScope.BATCH_EXPORT,
                     ActivityScope.ENDPOINT,
-                    ActivityScope.PRODUCT_TOUR,
                     ActivityScope.TICKET,
                     ActivityScope.COHORT,
                     ActivityScope.OAUTH_APPLICATION,
@@ -3198,6 +3177,9 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
+            /** Comma-separated, such as `query_usage,example_values`. */
+            include?: string
+            ordering?: string
         }): string {
             return new ApiRequest()
                 .propertyDefinitions(teamId)
@@ -3611,11 +3593,6 @@ const api = {
             data: Partial<Pick<OrganizationMemberType, 'level'>>
         ): Promise<OrganizationMemberType> {
             return new ApiRequest().organizationMember(uuid).update({ data })
-        },
-        scopedApiKeys: {
-            async list(uuid: string): Promise<OrganizationMemberScopedApiKeysResponse> {
-                return new ApiRequest().organizationMemberScopedApiKeys(uuid).get()
-            },
         },
     },
 
@@ -4072,15 +4049,6 @@ const api = {
             assignee: ErrorTrackingIssue['assignee']
         ): Promise<{ content: string }> {
             return await new ApiRequest().errorTrackingAssignIssue(id).update({ data: { assignee } })
-        },
-
-        async bulkMarkStatus(
-            ids: ErrorTrackingIssue['id'][],
-            status: ErrorTrackingIssue['status']
-        ): Promise<{ content: string }> {
-            return await new ApiRequest().errorTrackingIssueBulk().create({
-                data: { action: 'set_status', ids, status: status },
-            })
         },
 
         async bulkAssign(
@@ -5152,19 +5120,6 @@ const api = {
             async get(taskId: Task['id'], runId: TaskRun['id'], params: Record<string, any> = {}): Promise<TaskRun> {
                 return await new ApiRequest().taskRun(taskId, runId).withQueryString(params).get()
             },
-            async getLogs(taskId: Task['id'], runId: TaskRun['id']): Promise<string> {
-                const run = await new ApiRequest().taskRun(taskId, runId).get()
-                if (run.log_url) {
-                    const response = await fetch(run.log_url, {
-                        cache: 'no-store',
-                        headers: {
-                            'Cache-Control': 'no-cache',
-                        },
-                    })
-                    return await response.text()
-                }
-                return ''
-            },
             /**
              * Fetch the assembled resume-chain ACP log for a run (the products/tasks `logs/`
              * endpoint returns JSONL — one `StoredLogEntry` per line, concatenated server-side
@@ -5451,39 +5406,6 @@ const api = {
         },
         async getArchivedResponseUuids(surveyId: Survey['id']): Promise<string[]> {
             return await new ApiRequest().survey(surveyId).withAction('archived-response-uuids').get()
-        },
-    },
-
-    productTours: {
-        async list({ search }: { search?: string } = {}): Promise<PaginatedResponse<ProductTour>> {
-            return await new ApiRequest()
-                .productTours()
-                .withQueryString(search ? { search } : {})
-                .get()
-        },
-        async get(tourId: ProductTour['id']): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).get()
-        },
-        async create(data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTours().create({ data })
-        },
-        async update(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).update({ data })
-        },
-        async delete(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).delete()
-        },
-        async saveDraft(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('draft').update({ data })
-        },
-        async publishDraft(tourId: ProductTour['id'], data?: Record<string, any>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('publish_draft').create({ data })
-        },
-        async discardDraft(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).withAction('discard_draft').delete()
-        },
-        async draftStatus(tourId: ProductTour['id']): Promise<{ updated_at: string; has_draft: boolean }> {
-            return await new ApiRequest().productTour(tourId).withAction('draft_status').get()
         },
     },
 
@@ -6098,12 +6020,6 @@ const api = {
         },
         async linearTeams(id: IntegrationType['id']): Promise<{ teams: LinearTeamType[] }> {
             return await new ApiRequest().integrationLinearTeams(id).get()
-        },
-        async githubRepositories(
-            id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
-        ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
         },
         async githubBranches(
             id: IntegrationType['id'],

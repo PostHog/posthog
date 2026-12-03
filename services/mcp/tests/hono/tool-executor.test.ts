@@ -13,8 +13,10 @@ vi.mock('@/resources', () => ({
 }))
 
 import type { ApiClient } from '@/api/client'
-import servedSkillsJson from '@/generated/served-skills.json'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from '@/hono/constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_TIME_SERIES_CHARTS_FLAG,
+} from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
@@ -27,6 +29,7 @@ import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import { StateManager } from '@/lib/StateManager'
 import { CHART_DATA_PREAMBLE } from '@/lib/time-series-chart-data'
 import { RENDER_UI_RESOURCE_URI, URI_MAP } from '@/resources/ui-apps.generated'
+import { PRODUCT_SERVED_SKILLS } from '@/skills/served-skills'
 import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import { getToolDefinition } from '@/tools/toolDefinitions'
@@ -35,9 +38,7 @@ import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { makeToolExecutorState, mockApi } from '../shared/test-utils'
 
-const OPEN_SERVED_SKILL = (
-    Object.entries(servedSkillsJson.skills) as [string, { feature_flag?: string; consumers?: string[] }][]
-).find(([, entry]) => !entry.feature_flag && !entry.consumers)![0]
+const OPEN_SERVED_SKILL = [...PRODUCT_SERVED_SKILLS].find(([, entry]) => !entry.feature_flag && !entry.consumers)![0]
 
 // A tool with a renderable (dispatchable) UI app — used to exercise the render-ui path.
 const uiAppTool = {
@@ -308,6 +309,7 @@ describe('ToolExecutor', () => {
                 ])
                 const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                     getCatalog: () => skills,
+                    getServedSkills: () => PRODUCT_SERVED_SKILLS,
                     isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const useExec = mode === 'exec'
@@ -344,6 +346,8 @@ describe('ToolExecutor', () => {
             ])
             const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                 getCatalog: () => skills,
+                getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                isInRelease: (name: string) => skills.has(name),
             } as any)
             const tools = catalog.getFilteredTools({ scopes: ['*'] }).filter((tool) => tool.name === 'skill-get')
             const state = makeToolExecutorState(tools as any, {
@@ -517,6 +521,8 @@ describe('ToolExecutor', () => {
                 ])
                 const skillExecutor = new ToolExecutor(catalog, new InstructionsBuilder(''), {
                     getCatalog: () => skills,
+                    getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                    isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const state = makeToolExecutorState([], {
                     useSingleExec: true,
@@ -827,6 +833,8 @@ describe('ToolExecutor', () => {
                 const instructionsBuilder = new InstructionsBuilder('')
                 const skillExecutor = new ToolExecutor(catalog, instructionsBuilder, {
                     getCatalog: () => skills,
+                    getServedSkills: () => PRODUCT_SERVED_SKILLS,
+                    isInRelease: (name: string) => skills.has(name),
                 } as any)
                 const state = makeToolExecutorState([], {
                     toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: skillsEnabled },

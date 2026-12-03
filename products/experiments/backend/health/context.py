@@ -511,6 +511,9 @@ class ZeroMetric:
     has_filters: bool
     # Of `events`, those that the project last received before launch, by the time of the last one.
     stopped_events: Mapping[str, datetime]
+    # Of `events`, those that the project first received after the end of the calculation's data, which the zero
+    # therefore can't count.
+    events_after_data: tuple[str, ...]
 
 
 @frozen
@@ -1065,7 +1068,7 @@ def _limit_end(score: float | None) -> datetime | None:
 def _other_experiments_on_flag(experiment: Experiment) -> tuple[ExperimentOnFlag, ...]:
     others = (
         live_experiments_for_flag(experiment.feature_flag_id)
-        .filter(team_id=experiment.team_id)
+        .for_team(experiment.team_id)
         .exclude(id=experiment.id)
         .values_list("start_date", "end_date", "archived", named=True)
     )
