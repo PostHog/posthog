@@ -1,6 +1,6 @@
 // hog-worker does the file work of `hog error-tracking` with the Rust code posthog-cli runs, so
 // both write the same bytes. hog starts one worker per command and talks to it in JSON lines over
-// stdin and stdout. The worker sends {"type":"hello","protocol":1,"version":"1.0.0"}, then answers
+// stdin and stdout. The worker sends {"type":"hello","protocol":2,"version":"1.0.0"}, then answers
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
 //   detect             {"sourcemap":[index],"composed":[],"mapping":[],"elf":[],"macho":[]}
@@ -26,6 +26,13 @@
 //   pack_native        {"unreadable":[[{"path","message"}]],"containers":[{"contentHash",...} | {"failed"}
 //                      | null]}, failed for every slice of a dSYM bundle that failed, and null for a
 //                      native file that a dSYM which fits replaces
+//   jvm_bundle         {"skipped":[{"path","reason"}],"conflicts":[{"key","paths"}],"fileCount":3,
+//                      "maxFiles":100000,"sourceBytes":4096,"maxSourceBytes":2147483648,
+//                      "bundle":{"id","contentHash","size","path"} | null}, null when no file is
+//                      left, or before any file is read when more than maxFiles are or their
+//                      sizes add up to more than maxSourceBytes. It writes `<id>.jvmbundle` into
+//                      `output`, or nothing when `output` is null
+//   jvm_read           {"id","contentHash","size"} | {"invalid":"reason"}
 // Each architecture of a fat Mach-O is a binary with an id of its own. `pack_native` reads each
 // list in `sources` when it packs the binaries that use it, keeps it only until they are packed,
 // and answers one `unreadable` list for it, and one container per item.
@@ -41,6 +48,7 @@ mod constant;
 mod dsym;
 mod guard;
 mod hermes;
+mod jvm;
 mod memory;
 mod native;
 mod node;
@@ -66,7 +74,7 @@ use pair::{Action, SourcePair, Unreadable};
 use store::Store;
 use trace::Trace;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 
 // A release build carries hog's version, which release/build-worker.ts passes in this variable,
 // so the two binaries of a release name the same version. Any other build is a dev build.
@@ -169,6 +177,13 @@ enum Request {
         folder: Option<String>,
         max_size: usize,
     },
+    JvmBundle {
+        files: Vec<String>,
+        output: Option<String>,
+    },
+    JvmRead {
+        path: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -266,6 +281,8 @@ enum Answer {
         unreadable: Vec<Vec<sources::Unreadable>>,
         containers: Vec<Option<Packed>>,
     },
+    JvmBundled(jvm::Bundled),
+    JvmRead(jvm::Read),
     Done {},
 }
 
@@ -498,6 +515,14 @@ impl Worker {
                 folder,
                 max_size,
             } => self.pack_native(&sources, &items, folder.as_deref(), max_size),
+            Request::JvmBundle { files, output } => {
+                jvm::bundle(&files, output.as_deref().map(Path::new))
+                    .map(Answer::JvmBundled)
+                    .map_err(Failure::failed)
+            }
+            Request::JvmRead { path } => jvm::read(Path::new(&path))
+                .map(Answer::JvmRead)
+                .map_err(Failure::failed),
         }
     }
 

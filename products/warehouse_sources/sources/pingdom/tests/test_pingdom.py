@@ -91,6 +91,17 @@ def _checks(*ids: int) -> ScriptedResponse:
     return _response("checks", [{"id": check_id, "name": f"check {check_id}"} for check_id in ids])
 
 
+def _iso(epoch_seconds: int) -> str:
+    return datetime.fromtimestamp(epoch_seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parent_and_child_paths(endpoint: str) -> tuple[str, str]:
+    config = PINGDOM_ENDPOINTS[endpoint]
+    assert config.fanout is not None
+    child_path = config.path.replace("{checkid}", "1").replace("{check_id}", "1")
+    return config.fanout.parent_name, child_path
+
+
 class TestPerCheckFanout:
     @time_machine.travel(NOW, tick=False)
     def test_results_walk_every_check_and_page_in_one_window(self) -> None:
@@ -137,18 +148,31 @@ class TestPerCheckFanout:
                     (NOW - DAY_SECONDS, NOW),
                 ],
             ),
+            ("analysis", NOW - DAY_SECONDS, [(NOW - DAY_SECONDS, NOW)]),
+            # The transaction check reports take RFC 3339 bounds and store an RFC 3339 watermark.
+            (
+                "transaction_check_performance",
+                _iso(NOW - 2 * DAY_SECONDS),
+                [(_iso(NOW - 2 * DAY_SECONDS), _iso(NOW))],
+            ),
+            (
+                "transaction_check_performance",
+                _iso(NOW - 10 * DAY_SECONDS),
+                [(_iso(NOW - 10 * DAY_SECONDS), _iso(NOW - 3 * DAY_SECONDS)), (_iso(NOW - 3 * DAY_SECONDS), _iso(NOW))],
+            ),
+            ("transaction_check_performance", None, [(_iso(NOW - 7 * DAY_SECONDS), _iso(NOW))]),
         ],
     )
     @time_machine.travel(NOW, tick=False)
     def test_incremental_sync_walks_bounded_windows_from_the_watermark(
-        self, endpoint: str, watermark: int | None, expected_windows: list[tuple[int, int]]
+        self, endpoint: str, watermark: int | str | None, expected_windows: list[tuple[int | str, int | str]]
     ) -> None:
-        path = PINGDOM_ENDPOINTS[endpoint].path.replace("{checkid}", "1")
+        parent, path = _parent_and_child_paths(endpoint)
         result = _driver().run(
             endpoint,
             route(
                 {
-                    "/checks": [_checks(1)] * len(expected_windows),
+                    PINGDOM_ENDPOINTS[parent].path: [_response(parent, [{"id": 1}])] * len(expected_windows),
                     path: [_response(endpoint, [])] * len(expected_windows),
                 }
             ),
@@ -169,27 +193,55 @@ class TestPerCheckFanout:
         assert result.raised is None
         assert max(int(offset) for offset in result.params("offset") if offset is not None) <= 43200
 
-    def test_performance_and_outages_request_one_page_per_check(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint, row, expected_params, expected_row",
+        [
+            (
+                "performance",
+                {"starttime": 100, "avgresponse": 200, "uptime": 3600},
+                {"resolution": "hour", "includeuptime": "true", "from": str(NOW - 7 * DAY_SECONDS), "to": str(NOW)},
+                {"starttime": 100, "avgresponse": 200, "uptime": 3600, "checkid": 1},
+            ),
+            (
+                "transaction_check_states",
+                {"status": "down", "from": "2027-01-01T00:00:00Z", "error_in_step": 2},
+                {"order": "asc", "from": _iso(NOW - 365 * DAY_SECONDS), "to": _iso(NOW)},
+                {"status": "down", "from": "2027-01-01T00:00:00Z", "error_in_step": 2, "check_id": 1},
+            ),
+            (
+                "transaction_check_performance",
+                {"from": "2027-01-01T00:00:00Z", "average_response": 120, "steps": [{"response_time": 40}]},
+                {"resolution": "hour", "include_uptime": "true", "from": _iso(NOW - 7 * DAY_SECONDS), "to": _iso(NOW)},
+                {
+                    "from": "2027-01-01T00:00:00Z",
+                    "average_response": 120,
+                    "steps": [{"response_time": 40}],
+                    "check_id": 1,
+                },
+            ),
+        ],
+    )
+    @time_machine.travel(NOW, tick=False)
+    def test_report_endpoints_request_one_page_per_check(
+        self, endpoint: str, row: dict[str, Any], expected_params: dict[str, str], expected_row: dict[str, Any]
+    ) -> None:
+        parent, path = _parent_and_child_paths(endpoint)
         result = _driver().run(
-            "performance",
+            endpoint,
             route(
                 {
-                    "/checks": [_checks(1)],
-                    "/summary.performance/1": [
-                        _response("performance", [{"starttime": 100, "avgresponse": 200, "uptime": 3600}])
-                    ],
+                    PINGDOM_ENDPOINTS[parent].path: [_response(parent, [{"id": 1, "name": "check 1"}])],
+                    path: [_response(endpoint, [row])],
                 }
             ),
         )
 
         assert result.raised is None
         request = result.requests[-1]
-        assert (request.param("resolution"), request.param("includeuptime"), request.param("offset")) == (
-            "hour",
-            "true",
-            None,
-        )
-        assert result.rows == [{"starttime": 100, "avgresponse": 200, "uptime": 3600, "checkid": 1}]
+        assert request.path.endswith(path)
+        assert {name: request.param(name) for name in expected_params} == expected_params
+        assert request.param("offset") is None
+        assert result.rows == [expected_row]
 
     def test_resume_skips_finished_checks_and_reuses_the_window(self) -> None:
         window_end = NOW - 600
@@ -240,5 +292,5 @@ class TestPingdomSourceResponse:
     @pytest.mark.parametrize("config", list(PINGDOM_ENDPOINTS.values()))
     def test_partition_keys_are_stable_fields(self, config):
         if config.partition_key:
-            # Event, interval-start and creation timestamps never change once written.
-            assert config.partition_key in {"time", "timefrom", "starttime", "created_at"}
+            # Event, interval-start, first-test and creation timestamps never change once written.
+            assert config.partition_key in {"time", "timefrom", "starttime", "from", "timefirsttest", "created_at"}

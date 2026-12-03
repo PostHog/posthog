@@ -124,6 +124,7 @@ import type {
     SignalReportCheckReplacementApi,
     SignalReportClaimApi,
     SignalReportDeletionStatusApi,
+    SignalReportErrorTrackingIssueResponseApi,
     SignalReportFeedbackRequestApi,
     SignalReportFeedbackResponseApi,
     SignalReportFeedbackStateApi,
@@ -183,6 +184,7 @@ import type {
     SignalsReportPrReviewCommentsCreateParams,
     SignalsReportsAvailableReviewersRetrieve200,
     SignalsReportsAvailableReviewersRetrieveParams,
+    SignalsReportsForErrorTrackingIssueParams,
     SignalsReportsForMeRetrieveParams,
     SignalsReportsListParams,
     SignalsReportsPlanStepsDestroyParams,
@@ -1845,6 +1847,43 @@ export const signalsReportsBulkClaim = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(signalReportBulkClaimRequestApi),
     })
+}
+
+export const getSignalsReportsForErrorTrackingIssueUrl = (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/`
+}
+
+/**
+ * Ids of the inbox reports that reference an error tracking issue, most recently updated first, at most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out.
+ * @summary List the inbox reports that reference an error tracking issue
+ */
+export const signalsReportsForErrorTrackingIssue = async (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams,
+    options?: RequestInit
+): Promise<SignalReportErrorTrackingIssueResponseApi> => {
+    return apiMutator<SignalReportErrorTrackingIssueResponseApi>(
+        getSignalsReportsForErrorTrackingIssueUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getSignalsReportsForMeRetrieveUrl = (projectId: string, params?: SignalsReportsForMeRetrieveParams) => {
