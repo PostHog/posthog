@@ -5,7 +5,7 @@ from typing import Any
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import override_settings
 
 from cryptography.fernet import Fernet
@@ -97,6 +97,10 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
 
         assert captured == []
         assert "re-emitted=0 unreadable=1 failed=0 changed=1" in out
+
+    def test_refuses_a_batch_size_below_one(self) -> None:
+        with self.assertRaises(CommandError):
+            self._run("--batch-size", "0")
 
     def test_counts_a_skipped_person_update_as_failed(self) -> None:
         _, out = self._run("--live-run", person_processing_disabled=True)
