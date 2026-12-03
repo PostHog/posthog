@@ -6,6 +6,7 @@ from uuid import UUID
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import Count, Q, QuerySet
+from django.utils import timezone
 
 from posthog.models.event_filter_config import EventFilterPipelineOverride
 from posthog.models.event_ingestion_restriction_config import IngestionPipeline
@@ -254,10 +255,17 @@ def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> Error
         ingestion_enabled = fields.get("ingestion_enabled")
         if isinstance(ingestion_enabled, bool):
             set_exception_ingestion_enabled(team_id, ingestion_enabled)
+        update_fields = list(updates)
+        if "auto_resolve_after_days" in updates:
+            if updates["auto_resolve_after_days"] is None:
+                settings.auto_resolve_enabled_at = None
+            elif settings.auto_resolve_enabled_at is None:
+                settings.auto_resolve_enabled_at = timezone.now()
+            update_fields.append("auto_resolve_enabled_at")
         for key, value in updates.items():
             setattr(settings, key, value)
-        if updates:
-            settings.save(update_fields=list(updates))
+        if update_fields:
+            settings.save(update_fields=update_fields)
         return settings
 
 

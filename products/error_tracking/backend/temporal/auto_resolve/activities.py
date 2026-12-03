@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import structlog
 from temporalio import activity
 
@@ -16,8 +18,11 @@ def list_auto_resolve_teams() -> list[int]:
 
 @activity.defn
 @close_db_connections
-def resolve_quiet_issues(team_id: int, dry_run: bool) -> int:
-    count = auto_resolve.auto_resolve_issues(team_id, dry_run=dry_run)
+def resolve_quiet_issues(
+    team_id: int, dry_run: bool, as_of: datetime, progress: auto_resolve.SweepProgress
+) -> auto_resolve.SweepProgress:
+    result = auto_resolve.auto_resolve_issues(team_id, as_of=as_of, progress=progress, dry_run=dry_run)
+    count = result.resolved - progress.resolved
     logger.info("error_tracking.auto_resolve.evaluated", team_id=team_id, issue_count=count, dry_run=dry_run)
     activity.metric_meter().create_counter("error_tracking_auto_resolve_issues").add(count, {"dry_run": dry_run})
-    return count
+    return result

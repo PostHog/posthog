@@ -16,7 +16,8 @@ from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Product, tag_queries
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
-from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, log_activity
+from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, bulk_log_activity
+from posthog.models.team.event_retention import events_retention_periods
 from posthog.models.team.team import Team
 
 from products.error_tracking.backend.logic import is_exception_ingestion_enabled
@@ -32,8 +33,18 @@ logger = structlog.get_logger(__name__)
 
 # Cymbal suppresses receipt writes for up to one hour after a successful write.
 RECEIPT_CACHE_WINDOW = timedelta(hours=1)
+# Cymbal caches an opt-out for 60 seconds. Leave room for batches already in flight to reach ClickHouse.
+RECEIPT_WARMUP = timedelta(minutes=5)
 ISSUES_PER_SWEEP = 500
 CANDIDATES_PER_QUERY = 5000
+MAX_PAGES_PER_ACTIVITY = 5
+
+
+@frozen
+class SweepProgress:
+    resolved: int = 0
+    after_id: str | None = None
+    days: int | None = None
 
 
 @frozen(slots=False)
@@ -78,12 +89,26 @@ def _issues_seen_since(team: Team, cutoff: datetime, issue_ids: list[UUID]) -> s
         },
         workload=Workload.OFFLINE,
         ch_user=ClickHouseUser.ERROR_TRACKING,
-        settings=HogQLGlobalSettings(max_execution_time=60),
+        settings=HogQLGlobalSettings(
+            max_execution_time=60,
+            timeout_overflow_mode="throw",
+            read_overflow_mode="throw",
+            result_overflow_mode="throw",
+        ),
     )
     return {UUID(str(row[0])) for row in result.results or []}
 
 
-def _resolve_batch(team: Team, days: int, cutoff: datetime, issue_ids: list[UUID], *, limit: int, dry_run: bool) -> int:
+def _resolve_batch(
+    team: Team,
+    days: int,
+    cutoff: datetime,
+    issue_ids: list[UUID],
+    *,
+    armed_before: datetime,
+    limit: int,
+    dry_run: bool,
+) -> int | None:
     candidates = _quiet_issue_candidates(team.pk, cutoff).filter(pk__in=issue_ids)
     if dry_run:
         return candidates[:limit].count()
@@ -91,30 +116,39 @@ def _resolve_batch(team: Team, days: int, cutoff: datetime, issue_ids: list[UUID
     with transaction.atomic():
         if (
             not ErrorTrackingSettings.objects.select_for_update()
-            .filter(team_id=team.pk, auto_resolve_after_days=days)
+            .filter(team_id=team.pk, auto_resolve_after_days=days, auto_resolve_enabled_at__lte=armed_before)
             .exists()
         ):
-            return 0
+            return None
         if not is_exception_ingestion_enabled(team.pk):
-            return 0
+            return None
         # An exception can arrive after the history query. Cymbal updates receipt time under this same lock.
         issues = list(candidates.select_for_update(skip_locked=True, of=("self",))[:limit])
         resolved_ids = [issue.pk for issue in issues]
+        resolved_at = timezone.now()
         ErrorTrackingIssue.objects.filter(team_id=team.pk, pk__in=resolved_ids).update(
-            status=ErrorTrackingIssue.Status.RESOLVED, state_updated_at=timezone.now()
+            status=ErrorTrackingIssue.Status.RESOLVED,
+            state_updated_at=resolved_at,
+            resolved_at=resolved_at,
+            resolved_until=ErrorTrackingIssue.ResolvedUntil.NEXT_OCCURRENCE,
         )
-        for issue in issues:
-            log_activity(
-                organization_id=team.organization_id,
-                team_id=team.pk,
-                user=None,
-                item_id=issue.pk,
-                scope="ErrorTrackingIssue",
-                activity="auto_resolved",
-                detail=Detail(name=issue.name, context=AutoResolveActivityContext(after_days=days)),
-                was_impersonated=False,
-                strict=True,
-            )
+        bulk_log_activity(
+            [
+                {
+                    "organization_id": team.organization_id,
+                    "team_id": team.pk,
+                    "user": None,
+                    "item_id": str(issue.pk),
+                    "scope": "ErrorTrackingIssue",
+                    "activity": "auto_resolved",
+                    "detail": Detail(name=issue.name, context=AutoResolveActivityContext(after_days=days)),
+                    "was_impersonated": False,
+                }
+                for issue in issues
+            ],
+            notify=False,
+            strict=True,
+        )
 
     if resolved_ids:
         try:
@@ -124,33 +158,55 @@ def _resolve_batch(team: Team, days: int, cutoff: datetime, issue_ids: list[UUID
     return len(resolved_ids)
 
 
-def auto_resolve_issues(team_id: int, *, dry_run: bool = False) -> int:
+def auto_resolve_issues(
+    team_id: int,
+    *,
+    as_of: datetime,
+    progress: SweepProgress,
+    dry_run: bool = False,
+) -> SweepProgress:
     if not team_flag_enabled(AUTO_RESOLVE_FLAG, team_id, only_evaluate_locally=True):
-        return 0
-    config = ErrorTrackingSettings.objects.select_related("team").filter(team_id=team_id).first()
+        return SweepProgress(resolved=progress.resolved)
+    armed_before = as_of - RECEIPT_WARMUP
+    config = (
+        ErrorTrackingSettings.objects.select_related("team")
+        .filter(team_id=team_id, auto_resolve_enabled_at__lte=armed_before)
+        .first()
+    )
     if config is None or config.auto_resolve_after_days is None or not is_exception_ingestion_enabled(team_id):
-        return 0
+        return SweepProgress(resolved=progress.resolved)
 
     days = config.auto_resolve_after_days
-    now = timezone.now()
-    cutoff = now - timedelta(days=days)
-    if cutoff < now - relativedelta(months=config.team.event_retention_months):
+    if progress.days is not None and progress.days != days:
+        return SweepProgress(resolved=progress.resolved)
+    cutoff = as_of - timedelta(days=days)
+    if cutoff < timezone.now() - relativedelta(months=events_retention_periods([config.team])[team_id]):
         logger.info("error_tracking.auto_resolve.insufficient_history", team_id=team_id, after_days=days)
-        return 0
+        return SweepProgress(resolved=progress.resolved)
 
     candidates = _quiet_issue_candidates(team_id, cutoff)
-    after_id = None
-    resolved = 0
-    while resolved < ISSUES_PER_SWEEP:
+    after_id = progress.after_id
+    resolved = progress.resolved
+    for _ in range(MAX_PAGES_PER_ACTIVITY):
         page = candidates if after_id is None else candidates.filter(pk__gt=after_id)
         issue_ids = list(page.values_list("pk", flat=True)[:CANDIDATES_PER_QUERY])
         if not issue_ids:
-            break
-        after_id = issue_ids[-1]
+            return SweepProgress(resolved=resolved)
         seen = _issues_seen_since(config.team, cutoff, issue_ids)
         quiet = [issue_id for issue_id in issue_ids if issue_id not in seen]
-        if quiet:
-            resolved += _resolve_batch(
-                config.team, days, cutoff, quiet, limit=ISSUES_PER_SWEEP - resolved, dry_run=dry_run
-            )
-    return resolved
+        count = _resolve_batch(
+            config.team,
+            days,
+            cutoff,
+            quiet,
+            armed_before=armed_before,
+            limit=ISSUES_PER_SWEEP - resolved,
+            dry_run=dry_run,
+        )
+        if count is None:
+            return SweepProgress(resolved=resolved)
+        resolved += count
+        if resolved >= ISSUES_PER_SWEEP or len(issue_ids) < CANDIDATES_PER_QUERY:
+            return SweepProgress(resolved=resolved)
+        after_id = str(issue_ids[-1])
+    return SweepProgress(resolved=resolved, after_id=after_id, days=days)

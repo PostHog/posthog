@@ -1042,6 +1042,7 @@ class ErrorTrackingSettings(models.Model):
     per_issue_rate_limit_bucket_size_minutes = models.IntegerField(null=True, blank=True)
     ai_issue_summaries_enabled = models.BooleanField(default=False, db_default=False)
     auto_resolve_after_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    auto_resolve_enabled_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = "posthog_errortrackingsettings"
