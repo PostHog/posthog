@@ -43,6 +43,7 @@ _REAL_SLEEP = time.sleep
 _REAL_MONOTONIC = time.monotonic
 _REAL_TIME = time.time
 _REAL_ASYNC_SLEEP = asyncio.sleep
+_SHELL_PROXY_ENVIRONMENT = {key: value for key, value in os.environ.items() if "proxy" in key.lower()}
 
 
 class RunStopped(BaseException):
@@ -334,11 +335,14 @@ def fake_environment(responder: Responder, request_limit: int = _REQUEST_LIMIT) 
         yield redis
 
     # `requests` reads proxy settings from the environment, and a proxy changes which exception a
-    # scripted network error surfaces as. Clear them so a test gets the same result in every shell.
-    environment_without_proxies = {key: value for key, value in os.environ.items() if "proxy" not in key.lower()}
+    # scripted network error surfaces as. Drop the shell's own proxy settings so a test gets the same
+    # result in every shell, but keep any a test set itself.
+    environment_without_shell_proxies = {
+        key: value for key, value in os.environ.items() if _SHELL_PROXY_ENVIRONMENT.get(key) != value
+    }
 
     patches: list[Any] = [
-        mock.patch.dict(os.environ, environment_without_proxies, clear=True),
+        mock.patch.dict(os.environ, environment_without_shell_proxies, clear=True),
         mock.patch.object(HTTPConnection, "connect", connect),
         mock.patch.object(HTTPSConnection, "connect", connect),
         mock.patch.object(socket.socket, "connect", blocked_connection),

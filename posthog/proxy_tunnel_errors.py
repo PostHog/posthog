@@ -5,17 +5,28 @@ urllib3 wraps a connect failure as `ProxyError('Unable to connect to proxy', ...
 opens, before it sends `CONNECT`. A proxy that then hangs up or never answers the `CONNECT` raises
 the same `Connection aborted.` or `Read timed out.` that a failing destination raises.
 
-Setting the flag only after the tunnel opens restores the urllib3 1.x behavior, where every failure
-before the tunnel was up surfaced as a proxy error. Code that classifies egress-proxy failures by
-message relies on this: the warehouse sources egress classifiers, the data modeling Trino
-connect-failure check and the Modal sandbox proxy check.
+The patch keeps the flag false until the tunnel is up, so every failure before then surfaces as a
+proxy error, as it did in urllib3 1.x. A failure that is not a status reply is re-raised as
+`EgressProxyTunnelDropped`, so classifiers can tell a proxy that dropped the `CONNECT` from a
+destination that dropped the connection later. Code that classifies egress-proxy failures by message
+relies on this: the warehouse sources egress classifiers, the data modeling Trino connect-failure
+check and the Modal sandbox proxy check.
 
 `PostHogConfig.ready()` patches urllib3 for every process.
 """
 
+import http.client
+
 from urllib3.connection import HTTPConnection
 
 _PATCHED_MARKER = "_posthog_flags_proxy_after_tunnel"
+
+# `http.client` raises this prefix for a non-200 reply to `CONNECT`. Callers match the status in it.
+_TUNNEL_STATUS_PREFIX = "Tunnel connection failed:"
+
+
+class EgressProxyTunnelDropped(OSError):
+    """The proxy accepted the TCP connection, then dropped or timed out the `CONNECT` without a status."""
 
 
 def install() -> None:
@@ -25,7 +36,12 @@ def install() -> None:
 
     def _tunnel(self: HTTPConnection, *args: object, **kwargs: object) -> None:
         self._has_connected_to_proxy = False
-        original_tunnel(self, *args, **kwargs)
+        try:
+            original_tunnel(self, *args, **kwargs)
+        except (OSError, http.client.HTTPException) as e:
+            if str(e).startswith(_TUNNEL_STATUS_PREFIX):
+                raise
+            raise EgressProxyTunnelDropped(f"Proxy dropped the CONNECT: {e!r}") from e
         self._has_connected_to_proxy = True
 
     HTTPConnection._tunnel = _tunnel  # type: ignore[method-assign]

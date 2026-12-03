@@ -152,7 +152,7 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     "Connection aborted",
     # The egress proxy answered our CONNECT with a transient gateway status
     # (`http.client` raises `OSError("Tunnel connection failed: <code> ...")`).
-    # 502/503/504 are the proxy or its upstream being briefly unreachable or
+    # 500/502/503/504 are the proxy or its upstream being briefly unreachable or
     # overloaded, so a fresh attempt recovers. We match only these gateway
     # codes, not deterministic proxy responses like 407 (auth required).
     "Tunnel connection failed: 500",
@@ -172,9 +172,9 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # Our egress proxy timing out or hanging up on the CONNECT. Matching the inner exception keeps
     # these apart from a non-retryable 407 proxy-auth response, which shares the prefix.
     "Unable to connect to proxy', NewConnectionError",
+    "Unable to connect to proxy', NameResolutionError",
     "Unable to connect to proxy', ConnectTimeoutError",
-    "Unable to connect to proxy', ReadTimeoutError",
-    "Unable to connect to proxy', RemoteDisconnected",
+    "Unable to connect to proxy', EgressProxyTunnelDropped",
 )
 
 

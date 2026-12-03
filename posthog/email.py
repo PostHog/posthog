@@ -260,7 +260,7 @@ RETRYABLE_HTTP_SEND_ERRORS = (WorkflowsEmailError, OperationalError, InterfaceEr
 
 def _never_connected(err: requests.ConnectionError) -> bool:
     """Whether the request failed before a connection existed, so Workflows cannot have received it."""
-    if isinstance(err, requests.ConnectTimeout):
+    if isinstance(err, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
         return True
     reason = err.args[0] if err.args else None
     if isinstance(reason, urllib3.exceptions.MaxRetryError):

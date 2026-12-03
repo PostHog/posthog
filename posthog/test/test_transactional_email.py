@@ -144,11 +144,13 @@ class TestTransactionalEmail(SimpleTestCase):
         assert isinstance(result.result, TransactionalEmailDeliveryUncertain)
         assert str(result.result) == "request_failed"
 
-    @parameterized.expand([("connect_timeout",), ("rate_limited",)])
+    @parameterized.expand([("connect_timeout",), ("proxy_error",), ("rate_limited",)])
     def test_task_retries_only_confirmed_non_acceptance(self, failure: str) -> None:
         with patch("posthog.transactional_email.requests.post") as post:
             if failure == "connect_timeout":
                 post.side_effect = requests.ConnectTimeout("private request")
+            elif failure == "proxy_error":
+                post.side_effect = requests.exceptions.ProxyError("private request")
             else:
                 post.return_value = Mock(status_code=429)
             with self.assertRaises(Retry) as raised:

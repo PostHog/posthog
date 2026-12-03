@@ -294,7 +294,7 @@ def _log(actor: User | None, owner: User, row: DevGatewayToken, activity: str, c
 
 
 def _never_sent(error: requests.RequestException) -> bool:
-    if isinstance(error, requests.ConnectTimeout):
+    if isinstance(error, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
         return True
     if not isinstance(error, (requests.Timeout, requests.ConnectionError)):
         return True

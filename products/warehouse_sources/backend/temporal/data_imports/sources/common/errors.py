@@ -45,10 +45,10 @@ TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     "Tunnel connection failed: 503",
     "Tunnel connection failed: 504",
     "Unable to connect to proxy', NewConnectionError",
+    "Unable to connect to proxy', NameResolutionError",
     "Unable to connect to proxy', ConnectTimeoutError",
-    "Unable to connect to proxy', ReadTimeoutError",
-    "Unable to connect to proxy', RemoteDisconnected",
-    "Unable to connect to proxy', ConnectionResetError",
+    # `posthog.proxy_tunnel_errors` raises this when the proxy drops the CONNECT without a status.
+    "Unable to connect to proxy', EgressProxyTunnelDropped",
 )
 
 

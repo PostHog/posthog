@@ -138,7 +138,7 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     # the Trino client failed to connect while it submitted the statement, so no cluster received the
     # query. A read timeout comes later, when the cluster may already hold the statement.
     r"|failed to execute: HTTPSConnectionPool\([^)]*\): Max retries exceeded with url: /v1/statement "
-    r"\(Caused by (?:ProxyError|NewConnectionError|ConnectTimeoutError)\("
+    r"\(Caused by (?:ProxyError|NewConnectionError|NameResolutionError|ConnectTimeoutError)\("
 )
 
 # A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an

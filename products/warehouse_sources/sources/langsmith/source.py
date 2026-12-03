@@ -158,9 +158,10 @@ Leave the **Host** field blank for the US cloud (`api.smith.langchain.com`). Set
             # shared retry policy retries GET/HEAD/OPTIONS only, so urllib3 re-raises the drop bare
             # on the runs/query POST and requests reports "Connection aborted". A drop after the
             # headers, while `_read_capped_body` streams the body, is past the retry path already
-            # and reports "Connection broken".
+            # and reports "Connection broken", or "Response ended prematurely" at a chunk boundary.
             "Connection aborted",
             "Connection broken",
+            "Response ended prematurely",
         }
 
     def get_schemas(
