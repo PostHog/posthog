@@ -199,7 +199,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
     ):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
         rows: list[dict[str, Any]] = []
-        recipients = [*self._recipients(2), {"to": "{{ person.email }}"}]
+        recipients = [*self._recipients(2), {"to": "{{person.email}}@example.com", "idempotency_key": "key-2"}]
 
         with patch.object(
             KafkaProducerForTests,

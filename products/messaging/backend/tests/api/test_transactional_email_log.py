@@ -21,6 +21,8 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
 from posthog.constants import AvailableFeature
 from posthog.errors import wrap_clickhouse_query_error
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import Element, Organization, OrganizationMembership, Team
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -35,9 +37,14 @@ from products.access_control.backend.facade.testing import (
     set_member_property_access,
 )
 from products.messaging.backend.facade.contracts import EmailStatsInterval
-from products.messaging.backend.models.email_status_sql import EMAIL_STATUS_DATA_TABLE, EMAIL_STATUS_EVENTS_DATA_TABLE
+from products.messaging.backend.models.email_status_sql import (
+    EMAIL_STATUS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_KAFKA_COLUMNS,
+)
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
+from products.messaging.backend.services.refused_send_status import record_refused_sends
 from products.messaging.backend.services.transactional_email_log import MAX_RESULTS_RECIPIENTS, _bucket_starts
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
@@ -315,6 +322,32 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         ]
         assert results[0]["template_name"] == "Password reset"
         assert results[0]["sending_domain"] == "mail.example.com"
+
+    @parameterized.expand([("transactional_email_paused",), ("sender_not_verified",)])
+    def test_lists_a_send_the_api_refused_from_the_rows_it_produced(self, _flag, reason):
+        produced: list[str] = []
+        with patch.object(
+            KafkaProducerForTests,
+            "produce",
+            lambda _producer, topic, value, **_kwargs: (
+                produced.append(value.decode()) if topic == KAFKA_EMAIL_STATUS else None
+            ),
+        ):
+            record_refused_sends(self.team.id, UUID(str(self.workflow_id)), ["refused@example.com"], reason)
+        sync_execute(
+            f"""
+            INSERT INTO {EMAIL_STATUS_EVENTS_DATA_TABLE}
+            SELECT *, now64(6), 0, 0 FROM format(JSONEachRow, %(structure)s, %(rows)s)
+            """,
+            {"structure": EMAIL_STATUS_EVENTS_KAFKA_COLUMNS, "rows": "\n".join(produced)},
+        )
+
+        response = self.client.get(self._url(), {"status": "failed", "reason": reason})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [(r["recipient"], r["status"], r["reason"], r["template_name"]) for r in response.json()["results"]] == [
+            ("refused@example.com", "failed", reason, "Password reset")
+        ]
 
     @parameterized.expand([("restricted", 403), ("granted", 200), ("admin", 200)])
     def test_send_list_follows_property_access(self, _flag, access: PropertyAccess, expected: int) -> None:
