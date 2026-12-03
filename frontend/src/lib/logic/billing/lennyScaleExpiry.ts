@@ -25,6 +25,7 @@ export interface LennyScaleExpiryNotice {
     status: 'info' | 'warning'
     title: string
     message: string
+    detail: string
     buttonCTA: string
 }
 
@@ -84,26 +85,20 @@ export const buildLennyScaleExpiryNotice = ({
     window,
     hoursRemaining,
 }: LennyScaleExpiry): LennyScaleExpiryNotice => {
-    const expiryDate = dayjs.utc(expiresAt).format('LL')
-    const removeBefore = `To avoid the paid Scale add-on, remove Scale from your billing settings before ${expiryDate} (UTC).`
-
-    if (window === 'final') {
-        const timeRemaining =
-            hoursRemaining < 24
-                ? pluralize(Math.ceil(hoursRemaining), 'hour')
-                : pluralize(Math.ceil(hoursRemaining / 24), 'day')
-        return {
-            status: 'warning',
-            title: `Your Lenny's Newsletter deal ends in ${timeRemaining}. On ${expiryDate}, the Scale add-on switches from free to paid.`,
-            message: `${removeBefore} Want to keep it? You don't need to do anything.`,
-            buttonCTA: 'Manage Scale',
-        }
-    }
+    const expiry = dayjs.utc(expiresAt)
+    const timeRemaining =
+        hoursRemaining < 24
+            ? pluralize(Math.ceil(hoursRemaining), 'hour')
+            : pluralize(Math.ceil(hoursRemaining / 24), 'day')
 
     return {
-        status: 'info',
-        title: `Your Lenny's Newsletter deal ends on ${expiryDate}. The Scale add-on then switches from free to paid, and your free tier limits go back to the standard limits.`,
-        message: `If you want to keep Scale, you don't need to do anything. ${removeBefore} We recommend doing this at least a day in advance.`,
-        buttonCTA: 'Review your add-ons',
+        status: window === 'final' ? 'warning' : 'info',
+        title:
+            window === 'final'
+                ? `Your free Scale access ends in ${timeRemaining}`
+                : `Your free Scale access ends on ${expiry.format('MMMM D')}`,
+        message: `Scale becomes paid automatically. Remove it before ${expiry.format('LL')} (UTC) to avoid a charge.`,
+        detail: 'Your doubled free tier allowances will also return to standard.',
+        buttonCTA: 'Manage Scale',
     }
 }

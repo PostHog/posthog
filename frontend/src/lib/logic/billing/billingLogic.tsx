@@ -109,6 +109,10 @@ export interface BillingAlertConfig {
     message?: string
     contactSupport?: boolean
     buttonCTA?: string
+    /** A muted line under the message. Only the stacked layout shows it. */
+    detail?: string
+    /** Puts the title, message, detail and action on separate rows, so long copy gets the full banner width. */
+    layout?: 'stacked'
     dismissKey?: string
     productKey?: ProductKey
     action?: LemonBannerAction
@@ -2046,6 +2050,7 @@ export const billingLogic = kea<billingLogicType>([
             ) {
                 const alert: BillingAlertConfig = {
                     kind: 'lenny_scale_expiry',
+                    layout: 'stacked',
                     ...buildLennyScaleExpiryNotice(lennyScaleExpiry),
                     productKey: ProductKey.PLATFORM_AND_SUPPORT,
                 }

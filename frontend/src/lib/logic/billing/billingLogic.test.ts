@@ -1242,15 +1242,16 @@ describe('billingLogic', () => {
         })
 
         it.each([
-            { name: '30-day', daysToExpiry: 10, status: 'info', buttonCTA: 'Review your add-ons' },
-            { name: 'final', daysToExpiry: 1, status: 'warning', buttonCTA: 'Manage Scale' },
-        ])('shows the $name notice to an admin on free Lenny Scale', async ({ daysToExpiry, status, buttonCTA }) => {
+            { name: '30-day', daysToExpiry: 10, status: 'info' },
+            { name: 'final', daysToExpiry: 1, status: 'warning' },
+        ])('shows the $name notice to an admin on free Lenny Scale', async ({ daysToExpiry, status }) => {
             await loadAlert({ daysToExpiry })
 
             expect(billingLogic.values.billingAlert).toMatchObject({
                 kind: 'lenny_scale_expiry',
+                layout: 'stacked',
                 status,
-                buttonCTA,
+                buttonCTA: 'Manage Scale',
                 productKey: ProductKey.PLATFORM_AND_SUPPORT,
             })
         })

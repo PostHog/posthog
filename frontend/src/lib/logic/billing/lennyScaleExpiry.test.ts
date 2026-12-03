@@ -61,7 +61,8 @@ describe('getLennyScaleExpiry', () => {
         expect(expiry && buildLennyScaleExpiryNotice(expiry)).toMatchObject({
             status: 'warning',
             // pluralize joins the count and the unit with a no-break space.
-            title: "Your Lenny's Newsletter deal ends in 12\u00a0hours. On December 2, 2026, the Scale add-on switches from free to paid.",
+            title: 'Your free Scale access ends in 12\u00a0hours',
+            message: 'Scale becomes paid automatically. Remove it before December 2, 2026 (UTC) to avoid a charge.',
         })
     })
 })
