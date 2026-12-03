@@ -30,3 +30,20 @@ export const metricSpec: VizSpec<MetricOptions> = {
     optionsSchema: metricOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
 }
+
+const THRESHOLD_COLORS = {
+    green: 'var(--success-foreground)',
+    yellow: 'var(--warning-foreground)',
+    red: 'var(--destructive-foreground)',
+} as const
+
+export function thresholdColor(
+    value: number,
+    thresholds: NonNullable<MetricOptions['thresholds']>
+): string | undefined {
+    const reached = thresholds.filter((threshold) => value > threshold.above)
+    if (reached.length === 0) {
+        return undefined
+    }
+    return THRESHOLD_COLORS[reached.reduce((top, next) => (next.above > top.above ? next : top)).color]
+}

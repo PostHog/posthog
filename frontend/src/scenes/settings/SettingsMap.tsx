@@ -252,6 +252,13 @@ const EvalSuggestionsSettings = lazy(() =>
         }))
     )
 )
+const FeatureFlagReplicationSettings = lazy(() =>
+    retryImport(() =>
+        import('products/feature_flags/frontend/replication/FeatureFlagReplicationSettings').then((m) => ({
+            default: m.FeatureFlagReplicationSettings,
+        }))
+    )
+)
 
 export const SETTINGS_MAP: SettingSection[] = [
     // ENVIRONMENT
@@ -1223,6 +1230,19 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <FeatureFlagRequestAllowlist />,
                 allowForTeam: isRequestAllowlistVisible,
                 keywords: ['allow', 'allowlist', 'domain', 'ip', 'origin', 'abuse', 'token'],
+            },
+            {
+                id: 'feature-flag-replication',
+                title: 'Replication',
+                description:
+                    'Send flags from this project to other projects of the organization, for example from Staging to Production. Each flag chooses the projects it replicates to. A project sends or receives flags, never both.',
+                flag: 'FEATURE_FLAG_REPLICATION',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <FeatureFlagReplicationSettings />
+                    </Suspense>
+                ),
+                keywords: ['replication', 'sync', 'environment', 'staging', 'production', 'copy'],
             },
             {
                 id: 'feature-flag-require-evaluation-contexts',
