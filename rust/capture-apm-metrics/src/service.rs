@@ -196,6 +196,11 @@ pub async fn export_metrics_http(
     gate.strip_repeats(&mut rows, &labelled);
 
     let row_count = rows.len();
+    let flags = if rows.is_empty() {
+        None
+    } else {
+        detector.take_flags(token)
+    };
     if let Err(e) = service
         .sink
         .write_metrics(
@@ -204,9 +209,13 @@ pub async fn export_metrics_http(
             body.len() as u64,
             Some(records_bytes),
             timestamps_overridden,
+            flags.as_ref().map(|flags| flags.header()),
         )
         .await
     {
+        if let Some(flags) = flags {
+            detector.restore_flags(flags);
+        }
         error!("Failed to send metrics to Kafka: {}", e);
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,

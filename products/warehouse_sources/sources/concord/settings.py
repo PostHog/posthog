@@ -72,6 +72,9 @@ class ConcordEndpointConfig:
     # A per-agreement endpoint answering with one object describing the agreement rather than a
     # collection, so it yields a single row keyed on the parent agreement.
     single_object_child: bool = False
+    # A per-agreement endpoint answering with an object that maps each row's id to the row, rather
+    # than an array.
+    rows_keyed_by_id: bool = False
     description: Optional[str] = None
 
 
@@ -286,6 +289,16 @@ CONCORD_ENDPOINTS: dict[str, ConcordEndpointConfig] = {
         primary_keys=["agreement_uuid"],
         should_sync_default=False,
         description="Metadata on each agreement, such as its tags, track-changes setting and negotiation origin. One request per agreement, so it is off by default.",
+    ),
+    "agreement_comments": ConcordEndpointConfig(
+        name="agreement_comments",
+        path="/organizations/{organization_id}/agreements/{agreement_uid}/comments",
+        pagination="agreement_fanout",
+        rows_keyed_by_id=True,
+        primary_keys=["agreement_uuid", "uuid"],
+        partition_key="createdAt",
+        should_sync_default=False,
+        description="Comment threads on each agreement, with the commented text, the replies and whether the thread is resolved. One request per agreement, so it is off by default.",
     ),
 }
 

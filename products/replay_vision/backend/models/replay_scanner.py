@@ -16,6 +16,8 @@ from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.tagged_items_relation import Taggable
 from posthog.models.utils import UUIDModel
 
+from products.replay_vision.backend.facade.enums import ScannerProvider
+
 # This model loads at django.setup() in every process; posthog.schema (the pydantic
 # models) is runtime-imported in the accessor that materializes the typed query.
 if TYPE_CHECKING:
@@ -59,10 +61,6 @@ class ScannerType(models.TextChoices):
     SCORER = "scorer", "Scorer"
     SUMMARIZER = "summarizer", "Summarizer"
     EXPERIMENT = "experiment", "Experiment"
-
-
-class ScannerProvider(models.TextChoices):
-    GOOGLE = "google", "Google"
 
 
 class ScannerModel(models.TextChoices):
@@ -191,7 +189,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         help_text="0..1 random downsample applied after the query matches.",
     )
 
-    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE)
+    provider = models.CharField(max_length=32, choices=ScannerProvider.choices, default=ScannerProvider.GOOGLE.value)
     model = models.CharField(max_length=64, choices=scanner_model_choices)
 
     enabled = models.BooleanField(
@@ -299,9 +297,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         ),
     )
 
-    # Admission budget cache: the spend aggregates snapshotted at the last refresh, plus credits
-    # admitted since. The fast admission path is one conditional UPDATE on these columns; the
-    # aggregates re-run under the row lock only when the cache is stale. See create_observation.
+    # A copy of the scanner's ReplayVisionAdmissionBudget row, kept for pods on the previous release that still admit against it.
     admission_budget_used = models.IntegerField(
         null=True,
         blank=True,

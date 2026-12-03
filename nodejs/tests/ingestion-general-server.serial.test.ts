@@ -50,6 +50,10 @@ describe('ingestion general server', () => {
         server = new IngestionGeneralServer({
             LOG_LEVEL: 'debug',
             PLUGIN_SERVER_MODE: PluginServerMode.ingestion_v2,
+            INGESTION_PIPELINE: 'ai',
+            // The gRPC connection is lazy, so startup needs no live router.
+            PERSONHOG_ENABLED: true,
+            PERSONHOG_ADDR: 'localhost:50052',
         })
         await server.start()
         expect(process.exit).not.toHaveBeenCalledWith(1)
@@ -60,6 +64,9 @@ describe('ingestion general server', () => {
         async ({ cdpMmdbEnabled }) => {
             const config: Partial<IngestionGeneralServerConfig> & Pick<CdpConfig, 'CDP_MMDB_ENABLED'> = {
                 PLUGIN_SERVER_MODE: PluginServerMode.ingestion_v2,
+                INGESTION_PIPELINE: 'ai',
+                PERSONHOG_ENABLED: true,
+                PERSONHOG_ADDR: 'localhost:50052',
                 CLOUD_DEPLOYMENT: 'US',
                 MMDB_FILE_LOCATION: 'non-existent-file.mmdb',
                 CDP_MMDB_ENABLED: cdpMmdbEnabled,

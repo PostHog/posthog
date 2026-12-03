@@ -4,6 +4,32 @@ import { compileHog } from '../templates/compiler'
 import { execHog } from './hog-exec'
 
 describe('hog-exec', () => {
+    it('runs a bytecode array but refuses a VM state', async () => {
+        // print('ran')
+        const bytecode = ['_H', 1, 32, 'ran', 2, 'print', 1, 35]
+        const print = jest.fn()
+        const vmState = {
+            bytecodes: { root: { bytecode } },
+            stack: [],
+            upvalues: [],
+            callStack: [],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+        }
+
+        const refused = await execHog(vmState, { functions: { print } })
+        expect(refused.error?.message).toBe('Invalid Hog bytecode: expected an array')
+        expect(print).not.toHaveBeenCalled()
+
+        const ran = await execHog(bytecode, { functions: { print } })
+        expect(ran.error).toBeUndefined()
+        expect(print).toHaveBeenCalledWith('ran')
+    })
+
     describe('thread relief', () => {
         jest.setTimeout(10000)
         let interval: NodeJS.Timeout

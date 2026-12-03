@@ -60,7 +60,7 @@ export function QuillSQLEditorSceneActions({
     } = useValues(sqlEditorLogic)
     const { updatingDataWarehouseSavedQuery } = useValues(dataWarehouseViewsLogic)
     const { convertToNotebook, openHistoryModal } = useActions(editorSceneLogic)
-    const { updateInsight, closeEditingObject, updateEditingMetric, setEditingMetricName, discardChanges } =
+    const { updateInsight, closeEditingObject, updateEditingMetric, setEditingMetricName, confirmDiscardChanges } =
         useActions(sqlEditorLogic)
 
     const continueInNotebookDisabledReason = queryInput?.trim()
@@ -83,7 +83,7 @@ export function QuillSQLEditorSceneActions({
     const discardChangesButton = (
         <Button
             variant="outline"
-            onClick={() => discardChanges()}
+            onClick={() => confirmDiscardChanges()}
             disabledReason={
                 insightLoading || viewUpdateInProgress || updatingDataWarehouseSavedQuery
                     ? 'Wait for the current operation to finish'

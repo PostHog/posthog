@@ -29,7 +29,7 @@ import {
     trackToolsList,
     trackToolSpan,
 } from '@/hono/analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG } from '@/hono/constants'
+import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -374,6 +374,7 @@ describe('Hono MCP analytics contexts', () => {
         [MCP_INBOX_FIRST_FLAG, true],
         [MCP_INBOX_FIRST_FLAG, false],
         [MCP_INBOX_FIRST_FLAG, undefined],
+        [MCP_SELF_DRIVING_NUDGE_FLAG, true],
     ])('records the evaluated experiment flag %s: %s', async (flagKey, flagValue) => {
         const state = makeState({ toolFeatureFlags: { [flagKey]: flagValue } })
 
@@ -1015,6 +1016,7 @@ describe('Hono MCP analytics contexts', () => {
                     skill: 'retention-analysis',
                     path: readKind === 'skill' ? undefined : 'references/functions.md',
                     readKind,
+                    requestedAlias: readKind === 'file' ? 'old-retention' : undefined,
                 })
 
                 expect(mockCapture).toHaveBeenCalledTimes(1)
@@ -1030,6 +1032,11 @@ describe('Hono MCP analytics contexts', () => {
                     expect(properties).not.toHaveProperty('skill_file_path')
                 } else {
                     expect(properties.skill_file_path).toBe('references/functions.md')
+                }
+                if (readKind === 'file') {
+                    expect(properties.skill_requested_alias).toBe('old-retention')
+                } else {
+                    expect(properties).not.toHaveProperty('skill_requested_alias')
                 }
             }
         )

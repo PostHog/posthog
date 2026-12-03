@@ -30,6 +30,7 @@ from posthog.hogql.batch import BatchQueryResult
 from posthog.hogql.multi_query import MultiQueryPlanner, RuleRejection, SharingPlan, SharingQuery, execute_group
 from posthog.hogql.scripts.batch_demo import DatabaseClickHouse, ExecutionStatistics
 from posthog.hogql.scripts.multi_query_corpus import CorpusBatch, build_corpus, prepare_batch
+from posthog.hogql.shared_subquery import SharedSubqueryRule
 from posthog.hogql.sharing_rules import CountFusionRule, SameAggregationTopNRule
 from posthog.hogql.visitor import clone_expr
 
@@ -44,7 +45,7 @@ SYNTHETIC_BENCHMARK = "posthog/hogql/scripts/multi_query_bench_synthetic.py::Syn
 
 
 def sharing_planner() -> MultiQueryPlanner:
-    return MultiQueryPlanner([SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule()])
+    return MultiQueryPlanner([SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule(), SharedSubqueryRule()])
 
 
 def lifted_limit_rejections(prepared: Sequence[SharingQuery]) -> tuple[RuleRejection, ...]:
