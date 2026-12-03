@@ -70,6 +70,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
                     status="danger"
                     icon={<IconTrash />}
                     tooltip="Stop receiving flags"
+                    aria-label={`Stop receiving flags from ${projectName(sourceLink.source_project)}`}
                     disabledReason={restrictedReason}
                     loading={linksLoading}
                     onClick={() => confirmRemove(sourceLink.id, projectName(sourceLink.source_project))}
@@ -93,6 +94,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
                                 status="danger"
                                 icon={<IconTrash />}
                                 tooltip="Stop sending flags"
+                                aria-label={`Stop sending flags to ${projectName(link.target_project)}`}
                                 disabledReason={restrictedReason}
                                 loading={linksLoading}
                                 onClick={() => confirmRemove(link.id, projectName(link.target_project))}

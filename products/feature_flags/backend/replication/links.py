@@ -12,11 +12,11 @@ from uuid import UUID
 from django.db import connection, transaction
 from django.db.models import Q
 
-import posthoganalytics
 from rest_framework.exceptions import ValidationError
 
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+from posthog.ph_client import feature_enabled_or_false
 
 from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
 
@@ -25,14 +25,12 @@ REPLICATION_FEATURE_FLAG = "feature-flag-replication"
 
 
 def replication_enabled(user: User, organization_id: str) -> bool:
-    return bool(
-        posthoganalytics.feature_enabled(
-            REPLICATION_FEATURE_FLAG,
-            user.distinct_id or str(user.uuid),
-            groups={"organization": organization_id},
-            only_evaluate_locally=False,
-            send_feature_flag_events=False,
-        )
+    return feature_enabled_or_false(
+        REPLICATION_FEATURE_FLAG,
+        user.distinct_id or str(user.uuid),
+        groups={"organization": organization_id},
+        only_evaluate_locally=False,
+        send_feature_flag_events=False,
     )
 
 
@@ -44,6 +42,17 @@ def links_of_team(team_id: int) -> list[FeatureFlagReplicationLink]:
         .filter(Q(team_id=team_id) | Q(target_team_id=team_id))
         .select_related("team", "target_team")
         .order_by("created_at", "id")
+    )
+
+
+def link_of_team(team_id: int, link_id: int) -> FeatureFlagReplicationLink | None:
+    """The link where the project sends or receives, or None when it belongs to other projects."""
+    # unscoped: the receiving project reads the link too.
+    return (
+        FeatureFlagReplicationLink.objects.unscoped()
+        .filter(Q(team_id=team_id) | Q(target_team_id=team_id), pk=link_id)
+        .select_related("team", "target_team")
+        .first()
     )
 
 
@@ -114,12 +123,13 @@ def create_link(source: Team, target: Team, *, user: User, was_impersonated: boo
     return link
 
 
-def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> None:
+def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> bool:
     with transaction.atomic():
         # A concurrent delete of the same link already logged it.
         deleted, _ = FeatureFlagReplicationLink.objects.unscoped().filter(pk=link.pk).delete()
         if deleted:
             _log_link_change(link, user, was_impersonated, "deleted")
+    return bool(deleted)
 
 
 def remove_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:

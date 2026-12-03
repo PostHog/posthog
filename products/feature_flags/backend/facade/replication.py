@@ -47,11 +47,12 @@ def create_replication_link(source: Team, target: Team, *, user: User, was_imper
     return _to_contract(_links.create_link(source, target, user=user, was_impersonated=was_impersonated))
 
 
-def delete_replication_link(project_id: int, link_id: int, *, user: User | None, was_impersonated: bool) -> None:
-    """Remove a link where the project sends or receives. Does nothing for another project's link."""
-    for link in _links.links_of_team(project_id):
-        if link.pk == link_id:
-            _links.delete_link(link, user=user, was_impersonated=was_impersonated)
+def delete_replication_link(project_id: int, link_id: int, *, user: User | None, was_impersonated: bool) -> bool:
+    """Remove a link where the project sends or receives. Returns False when no such link exists."""
+    link = _links.link_of_team(project_id, link_id)
+    if link is None:
+        return False
+    return _links.delete_link(link, user=user, was_impersonated=was_impersonated)
 
 
 def remove_replication_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:

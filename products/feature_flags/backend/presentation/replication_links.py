@@ -26,6 +26,7 @@ from products.feature_flags.backend.facade.replication import (
 ADMIN_OF_BOTH_PROJECTS_ERROR = "You need admin access to both projects to link them."
 ADMIN_TO_UNLINK_ERROR = "You need admin access to this project to remove the link."
 PROJECT_NOT_FOUND_ERROR = "Project not found in this organization."
+LINK_NOT_FOUND_ERROR = "Link not found."
 
 
 class ReplicationLinkProjectSerializer(serializers.Serializer):
@@ -124,12 +125,14 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         ),
     )
     def destroy(self, request: Request, *args, **kwargs) -> Response:
-        link = next((link for link in links_of_project(self.team.pk) if str(link.id) == str(kwargs["pk"])), None)
-        if link is None:
-            raise NotFound("Link not found.")
         if not self._can_admin(request, self.team.pk):
             raise PermissionDenied(ADMIN_TO_UNLINK_ERROR)
-        delete_replication_link(
-            self.team.pk, link.id, user=cast(User, request.user), was_impersonated=is_impersonated(request)
-        )
+        try:
+            link_id = int(kwargs["pk"])
+        except ValueError:
+            raise NotFound(LINK_NOT_FOUND_ERROR)
+        if not delete_replication_link(
+            self.team.pk, link_id, user=cast(User, request.user), was_impersonated=is_impersonated(request)
+        ):
+            raise NotFound(LINK_NOT_FOUND_ERROR)
         return Response(status=status.HTTP_204_NO_CONTENT)

@@ -19,7 +19,7 @@ from products.feature_flags.backend.facade.replication import create_replication
 from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
 
 
-@patch("products.feature_flags.backend.replication.links.posthoganalytics.feature_enabled", return_value=True)
+@patch("products.feature_flags.backend.replication.links.feature_enabled_or_false", return_value=True)
 class TestFeatureFlagReplicationLinks(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -108,6 +108,15 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert not FeatureFlagReplicationLink.objects.unscoped().exists()
 
+    def test_rejects_a_target_the_caller_can_view_but_not_administer(self, _flag_enabled: Any) -> None:
+        self._hide_production_from_member_admin_of_team()
+        AccessControl.objects.filter(team=self.production).update(access_level="member")
+
+        response = self._link(self.team, self.production)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not FeatureFlagReplicationLink.objects.unscoped().exists()
+
     def test_hides_the_other_project_from_a_member_who_cannot_access_it(self, _flag_enabled: Any) -> None:
         FeatureFlagReplicationLink.objects.unscoped().create(team=self.team, target_team=self.production)
         self._hide_production_from_member_admin_of_team()
@@ -173,9 +182,20 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not FeatureFlagReplicationLink.objects.unscoped().exists()
+        for team in (self.team, self.production):
+            assert ActivityLog.objects.filter(
+                team_id=team.id,
+                scope="Team",
+                detail__changes__0__field="feature_flag_replication_link",
+                detail__changes__0__action="deleted",
+            ).exists()
 
-    def test_moving_a_project_to_another_organization_removes_its_links(self, _flag_enabled: Any) -> None:
+    @parameterized.expand([("that sends flags", "sender"), ("that receives flags", "receiver")])
+    def test_moving_a_project_to_another_organization_removes_its_links(
+        self, _flag_enabled: Any, _name: str, moved: str
+    ) -> None:
         FeatureFlagReplicationLink.objects.unscoped().create(team=self.team, target_team=self.production)
+        moved_team = self.team if moved == "sender" else self.production
         kept = FeatureFlagReplicationLink.objects.unscoped().create(
             team=self.eu, target_team=Team.objects.create(organization=self.organization)
         )
@@ -185,7 +205,7 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         other_membership.save()
 
         response = self.client.post(
-            f"/api/projects/{self.team.project.id}/change_organization/",
+            f"/api/projects/{moved_team.project.id}/change_organization/",
             {"organization_id": other_organization.id},
         )
 
