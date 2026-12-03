@@ -1372,9 +1372,9 @@ tools:
                 description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
             lifecycle_locked:
                 description:
-                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause,
-                    resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an
-                    automatic pause.
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     scout-create:
         operation: signals_scout_create
         enabled: true
@@ -2343,9 +2343,9 @@ tools:
                 description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
             lifecycle_locked:
                 description:
-                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause,
-                    resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an
-                    automatic pause.
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     signals-scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true
