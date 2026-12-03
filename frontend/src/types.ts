@@ -5494,6 +5494,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const

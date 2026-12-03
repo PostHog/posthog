@@ -31,6 +31,7 @@ import IconLinkedIn from 'public/services/linkedin.png'
 import IconMailjet from 'public/services/mailjet.png'
 import IconMetaAds from 'public/services/meta-ads.png'
 import IconMotherDuck from 'public/services/motherduck.png'
+import IconNotion from 'public/services/notion.png'
 import IconPardot from 'public/services/pardot.png'
 import IconPinterest from 'public/services/pinterest_ads.png'
 import IconPostgres from 'public/services/postgres.png'
@@ -147,6 +148,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     's3-compatible': IconS3Compatible,
     snowflake: IconSnowflake,
     motherduck: IconMotherDuck,
+    notion: IconNotion,
     'youtube-analytics': IconYouTubeAnalytics,
 }
 
