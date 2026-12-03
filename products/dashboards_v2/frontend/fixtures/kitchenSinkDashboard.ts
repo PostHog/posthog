@@ -426,6 +426,13 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-color-green', 0, 10, 6, 10, chart('Green above 50, lower is better', SQL.pageviewsOverTime, { type: 'metric', options: { lowerIsBetter: true, thresholds: [{ above: 50, color: 'green' }] } })),
                     tile('ts-color-none', 6, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
                 ]),
+                section('ts-big-number-colors', 0, 212, 24, 'Big number colors', [
+                    tile('ts-big-color-plain', 0, 0, 6, 10, chart('No thresholds', SQL.pageviewsOverTime, { type: 'big-number' })),
+                    tile('ts-big-color-red', 6, 0, 6, 10, chart('Red above 100', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 100, color: 'red' }] } })),
+                    tile('ts-big-color-yellow', 12, 0, 6, 10, chart('Yellow above 150, red above 500', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 150, color: 'yellow' }, { above: 500, color: 'red' }] } })),
+                    tile('ts-big-color-green', 18, 0, 6, 10, chart('Green above 50', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 50, color: 'green' }] } })),
+                    tile('ts-big-color-none', 0, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
+                ]),
                 section('ts-skeletons', 0, 138, 24, 'Loading skeletons', [
                     tile('ts-skeleton-metric', 0, 0, 6, 10, chart('Metric', SAMPLE.loading, { type: 'metric' })),
                     tile('ts-skeleton-line', 6, 0, 6, 10, chart('Line', SAMPLE.loading, { type: 'line' })),

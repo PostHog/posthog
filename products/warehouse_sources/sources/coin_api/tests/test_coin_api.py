@@ -154,6 +154,27 @@ class TestResolveTimeseriesRequest:
                 {"asset_id_base": "USD", "asset_id_quote": "BTC", "period_id": "1DAY"},
             ),
             (
+                "exchange_in_query",
+                "metrics_exchange_history",
+                "/v1/metrics/exchange/history",
+                {"exchange_id": "BINANCE", "metric_id": "FUNDING_RATE", "period_id": "1DAY"},
+                {"exchange_id": "BINANCE", "metric_id": "FUNDING_RATE", "period_id": "1DAY"},
+            ),
+            (
+                "exchange_and_asset_in_query",
+                "metrics_asset_history",
+                "/v1/metrics/asset/history",
+                {"exchange_id": "BINANCE", "asset_id": "BTC", "metric_id": "FUNDING_RATE", "period_id": "1DAY"},
+                {"exchange_id": "BINANCE", "asset_id": "BTC", "metric_id": "FUNDING_RATE", "period_id": "1DAY"},
+            ),
+            (
+                "orderbook_symbol_in_path_with_time_end",
+                "orderbooks_history",
+                "/v1/orderbooks/SYM/history",
+                {"time_end": "2024-06-01T00:00:00Z"},
+                {"symbol_id": "SYM"},
+            ),
+            (
                 "no_period",
                 "quotes_history",
                 "/v1/quotes/SYM/history",
@@ -173,28 +194,46 @@ class TestResolveTimeseriesRequest:
             exchange_rate_base_asset="USD",
             exchange_rate_quote_asset="BTC",
             time_end="2024-06-01T00:00:00Z",
+            exchange_id="BINANCE",
+            asset_id="BTC",
         )
         assert (request.path, request.params, request.row_defaults) == (path, params, row_defaults)
 
 
 class TestTimeseriesEndpoint:
-    def test_requires_symbol_id(self) -> None:
-        result = _driver().run("ohlcv_history", [])
+    @parameterized.expand(
+        [
+            ("symbol", "ohlcv_history", {}, "requires a symbol_id"),
+            ("orderbook_symbol", "orderbooks_history", {}, "requires a symbol_id"),
+            ("metric", "metrics_symbol_history", {"symbol_id": "SYM"}, "requires a metric_id"),
+            ("quote_asset", "exchange_rates_history", {}, "requires a quote asset"),
+            ("exchange", "metrics_exchange_history", {"metric_id": "M"}, "requires an exchange_id"),
+            ("asset", "metrics_asset_history", {"metric_id": "M", "exchange_id": "BINANCE"}, "requires an asset_id"),
+        ]
+    )
+    def test_missing_series_setting_raises_before_any_request(
+        self, _name: str, endpoint: str, config: dict[str, str], message: str
+    ) -> None:
+        result = _driver(**config).run(endpoint, [])
         assert isinstance(result.raised, ValueError)
-        assert "requires a symbol_id" in str(result.raised)
+        assert message in str(result.raised)
         assert result.requests == []
 
-    def test_requires_metric_id(self) -> None:
-        result = _driver(symbol_id="SYM").run("metrics_symbol_history", [])
-        assert isinstance(result.raised, ValueError)
-        assert "requires a metric_id" in str(result.raised)
-        assert result.requests == []
-
-    def test_requires_quote_asset(self) -> None:
-        result = _driver().run("exchange_rates_history", [])
-        assert isinstance(result.raised, ValueError)
-        assert "requires a quote asset" in str(result.raised)
-        assert result.requests == []
+    def test_orderbooks_history_uses_smaller_page_and_walks_forward(self) -> None:
+        page_limit = COIN_API_ENDPOINTS["orderbooks_history"].page_limit
+        assert page_limit is not None
+        full_page = [
+            {"symbol_id": "SYM", "time_exchange": f"2024-01-01T00:00:00.{i:07d}Z", "asks": [], "bids": []}
+            for i in range(page_limit)
+        ]
+        result = _driver(symbol_id="SYM", start_date="2023-01-01T00:00:00").run(
+            "orderbooks_history", [ScriptedResponse(json=full_page), ScriptedResponse(json=[])]
+        )
+        assert result.raised is None
+        assert result.paths == ["/v1/orderbooks/SYM/history", "/v1/orderbooks/SYM/history"]
+        assert result.params("limit") == [str(page_limit), str(page_limit)]
+        assert result.params("time_start") == ["2023-01-01T00:00:00", full_page[-1]["time_exchange"]]
+        assert all(request.param("time_end") is not None for request in result.requests)
 
     def test_exchange_rates_history_injects_both_assets(self) -> None:
         rows = [{"time_period_start": "2024-01-01T00:00:00.0000000Z", "rate_close": 1.0}]
