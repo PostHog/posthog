@@ -67,7 +67,7 @@ class FakeZendesk:
         self.requests: list[tuple[int, str]] = []
         self.hang_on: dict[int, set[int]] = {}
         self._hung: set[tuple[int, int]] = set()
-        self.dead_attempts: set[tuple[str, int]] = set()
+        self.dead_attempts: set[tuple[str | None, int]] = set()
         self.release = threading.Event()
         self.hung_count = 0
 
@@ -102,7 +102,9 @@ class FakeZendesk:
         }
 
     def comments(self, request: Any) -> dict[str, Any]:
-        ticket_id = int(re.search(r"/tickets/(\d+)/comments", request.url).group(1))
+        match = re.search(r"/tickets/(\d+)/comments", request.url)
+        assert match is not None
+        ticket_id = int(match.group(1))
         self.requests.append((self.job, f"comments/{ticket_id}"))
         if ticket_id in self.hang_on.get(self.job, set()) and (self.job, ticket_id) not in self._hung:
             self._hung.add((self.job, ticket_id))
