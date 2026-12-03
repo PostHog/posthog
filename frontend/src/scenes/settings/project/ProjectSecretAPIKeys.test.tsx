@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
@@ -187,12 +187,6 @@ describe('<ProjectSecretAPIKeys />', () => {
         }
     })
 
-    const selectedAccess = (scopeLabel: string): string | null | undefined =>
-        screen
-            .getByText(scopeLabel, { selector: 'b' })
-            .closest('.group')
-            ?.querySelector('.LemonSegmentedButton__option--selected')?.textContent
-
     it.each([
         {
             description: 'opens the create dialog on a known preset for an admin',
@@ -238,6 +232,7 @@ describe('<ProjectSecretAPIKeys />', () => {
         logic.unmount()
         teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
         jest.spyOn(api.projectSecretApiKeys, 'list').mockResolvedValue(createKeys(keyCount))
+        const create = jest.spyOn(api.projectSecretApiKeys, 'create').mockResolvedValue(createKeys(1)[0])
         router.actions.push(urls.settings('project-secret-api-keys'), { preset })
         logic.mount()
         if (visitBeforeKeysLoad) {
@@ -250,7 +245,13 @@ describe('<ProjectSecretAPIKeys />', () => {
         if (expectsDialog) {
             expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
             expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
-            expect(selectedAccess('Transactional email')).toBe('Write')
+            fireEvent.click(screen.getByText('Create key'))
+            await waitFor(() =>
+                expect(create).toHaveBeenCalledWith({
+                    label: 'Send transactional email',
+                    scopes: ['transactional_email:write'],
+                })
+            )
         } else {
             expect(screen.queryByText('Create project secret API key', { selector: 'h3' })).not.toBeInTheDocument()
         }
