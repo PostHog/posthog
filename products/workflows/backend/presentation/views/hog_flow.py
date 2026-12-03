@@ -2030,7 +2030,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
             "Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or "
-            "what the goal matches; publishing does. "
+            "what the goal matches, and publishing a workflow with an A/B test step is refused for now. "
             "exit: {reason}."
         ),
     )
