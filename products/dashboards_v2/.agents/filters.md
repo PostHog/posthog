@@ -55,10 +55,10 @@ A variable is a kind of filter (`filters/variable/`) whose value goes into a que
 
 A preset is a named set of filter values, such as "Paid traffic", that a viewer applies in one pick (`filters/presets/filterPresets.ts`).
 
-- The host supplies them: `useFiltersController(kinds, presets)`, or `presets` on its own `FiltersController`. With none, the bar has no Presets menu.
+- The host supplies them as `presets` on its `FiltersController`. With none, the bar has no Presets menu.
 - Each entry is a filter and its value. A board filter on the same field (`findFilterOn`) gets the value.
 - A field the board has no filter on gets a filter for this viewer only, with an id starting `preset:`. It is never saved, so the bar offers no edit, remove or move for it.
-- Applying a preset replaces every value: filters it doesn't name are cleared. Locked filters keep theirs unless the person can change locked filters.
+- Applying a preset replaces every value: filters it doesn't name are cleared, except the date range, which stays unless the preset sets it. Locked filters keep theirs unless the person can change locked filters.
 - The menu names the preset whose values match the current ones.
 
 ## Per-chart overrides

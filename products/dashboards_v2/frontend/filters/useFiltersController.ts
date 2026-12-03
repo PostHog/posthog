@@ -16,10 +16,10 @@ export type FiltersController = {
  * Keeps each viewer's picked values in component state, for a host with nowhere else to keep them. A host that keeps
  * them in the URL or its own logic builds a `FiltersController` itself instead.
  */
-export function useFiltersController(kinds: FilterDefinition[], presets?: FilterPreset[]): FiltersController {
+export function useFiltersController(kinds: FilterDefinition[]): FiltersController {
     const [values, setValues] = useState<Record<string, unknown>>({})
     const onValueChange = useCallback((id: string, value: unknown) => {
         setValues((state) => withFilterValue(state, id, value))
     }, [])
-    return useMemo(() => ({ kinds, values, onValueChange, presets }), [kinds, values, onValueChange, presets])
+    return useMemo(() => ({ kinds, values, onValueChange }), [kinds, values, onValueChange])
 }

@@ -50,4 +50,11 @@ describe('filter presets', () => {
         expect(changes).not.toHaveProperty('browser')
         expect(appliedPreset([mobile], locked, { ...changes, browser: ['Safari'] }, kinds)).toBe(mobile)
     })
+
+    it('keeps the picked date range and still names the applied preset', () => {
+        const withTime: SavedFilter[] = [...board, { id: 'time', type: 'time', config: {} }]
+        const changes = presetValues(mobile, withTime, kinds)
+        expect(changes).not.toHaveProperty('time')
+        expect(appliedPreset([mobile], withTime, { ...changes, time: { date_from: '-90d' } }, kinds)).toBe(mobile)
+    })
 })

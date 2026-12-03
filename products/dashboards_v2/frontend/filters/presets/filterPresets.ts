@@ -1,6 +1,7 @@
 import type { SavedFilter } from '../../dashboard/document/dashboardTypes'
 import { clearedValue, filterValue } from '../filtersContext'
 import { type FilterSpec, filterField, findFilterOn } from '../filterSpec'
+import { TIME_FILTER_TYPE } from '../time/timeFilterSpec'
 
 /**
  * A named set of filter values, such as "Paid traffic", that a viewer applies in one pick. The host supplies them, so
@@ -37,7 +38,8 @@ export function presetFilters(presets: FilterPreset[], saved: SavedFilter[], kin
 }
 
 /**
- * Every value the preset changes: its own value where it sets one, otherwise cleared. A locked filter is left out
+ * Every value the preset changes: its own value where it sets one, otherwise cleared. The date range is kept unless
+ * the preset sets it, so picking a preset never resets the period a viewer is looking at. A locked filter is left out
  * unless the person can change locked filters.
  */
 export function presetValues(
@@ -53,7 +55,11 @@ export function presetValues(
         }
         const field = filterField(filter, kinds)
         const entry = preset.filters.find((candidate) => filterField(candidate.filter, kinds) === field)
-        values[filter.id] = entry ? entry.value : clearedValue(filter, kinds)
+        if (entry) {
+            values[filter.id] = entry.value
+        } else if (filter.type !== TIME_FILTER_TYPE) {
+            values[filter.id] = clearedValue(filter, kinds)
+        }
     }
     return values
 }
