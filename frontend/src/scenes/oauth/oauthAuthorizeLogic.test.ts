@@ -312,6 +312,14 @@ describe('oauthAuthorizeLogic', () => {
         expect(logic.values.effectiveScopes).toContain('feature_flag:read')
     })
 
+    it.each(['external_data_source', 'plugin'])('warns before granting write access to %s', (scopeObject) => {
+        logic.actions.setScopes(['openid', `${scopeObject}:write`])
+        expect(logic.values.scopeRows.find((r) => r.key === scopeObject)).toMatchObject({
+            value: 'write',
+            warning: expect.stringMatching(/^Add with care: /),
+        })
+    })
+
     it('resets access selections when scopes are reloaded', () => {
         logic.actions.setScopes(['openid', 'feature_flag:write'])
         setAllScopeAccess('read')
