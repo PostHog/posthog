@@ -276,9 +276,14 @@ def save_validated_workflow(
 def _track_disabled_from_active(before: HogFlow, validated_data: dict) -> dict:
     # Every status write goes through here, so no way of stopping a live workflow (disable or archive,
     # from the API, MCP or a canvas) leaves later MCP content edits landing on the live config.
-    # Restoring an archived workflow keeps the mark; only going live again clears it.
+    # Restoring an archived workflow keeps disabled_from_active; only going live again clears it.
     target_status = validated_data.get("status")
-    if target_status is None or target_status == before.status:
+    if target_status is None:
+        return validated_data
+    # Only the archive of a finished broadcast marks it sent. Any other status write clears the mark, so a
+    # person archiving a broadcast that reads as sent moves it to the archived list.
+    validated_data = {"archived_as_sent": False, **validated_data}
+    if target_status == before.status:
         return validated_data
     disabled_from_active = target_status != HogFlow.State.ACTIVE and (
         before.status == HogFlow.State.ACTIVE or before.disabled_from_active

@@ -24,6 +24,7 @@ import {
     broadcastsLogic,
     getBroadcastChannel,
     getBroadcastStatus,
+    readsAsArchived,
 } from './broadcastsLogic'
 import { BroadcastStatusTag } from './BroadcastStatusTag'
 
@@ -60,7 +61,7 @@ export function BroadcastsTable(): JSX.Element {
             key: 'name',
             render: (_, item) => (
                 <div className="flex items-center gap-2">
-                    {item.status === 'archived' ? (
+                    {readsAsArchived(item) ? (
                         <Tooltip title="Restore this broadcast to make changes">
                             <span className="font-semibold text-sm text-muted">
                                 {item.name || 'Untitled broadcast'}
@@ -143,7 +144,7 @@ export function BroadcastsTable(): JSX.Element {
         {
             width: 0,
             render: function Render(_, item) {
-                const isArchived = item.status === 'archived'
+                const isArchived = readsAsArchived(item)
                 const accessReason = manageDisabledReason(item.user_access_level)
                 return (
                     <More

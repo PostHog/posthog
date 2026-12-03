@@ -1176,13 +1176,13 @@ class TestHogFlowAPI(APIBaseTest):
                 },
             ),
             ("sending", {"Sending"}),
-            ("sent", {"Sent", "Sent after a failed run"}),
-            ("partially_sent", {"Some sends errored"}),
+            ("sent", {"Sent", "Sent after a failed run", "Archived after its send"}),
+            ("partially_sent", {"Some sends errored", "Archived after some sends errored"}),
             ("failed", {"Run failed", "Launch never finished"}),
             ("archived", {"Archived"}),
             (
                 "sent,failed",
-                {"Sent", "Sent after a failed run", "Run failed", "Launch never finished"},
+                {"Sent", "Sent after a failed run", "Archived after its send", "Run failed", "Launch never finished"},
             ),
         ]
     )
@@ -1196,9 +1196,15 @@ class TestHogFlowAPI(APIBaseTest):
             runs: tuple[str, ...] = (),
             schedule: str | None = None,
             origin_product: str | None = "broadcasts",
+            archived_as_sent: bool = False,
         ) -> None:
             flow = HogFlow.objects.create(
-                team=self.team, name=name, created_by=self.user, origin_product=origin_product, status=status
+                team=self.team,
+                name=name,
+                created_by=self.user,
+                origin_product=origin_product,
+                status=status,
+                archived_as_sent=archived_as_sent,
             )
             for minutes_ago, run in enumerate(reversed(runs)):
                 job = HogFlowBatchJob.objects.create(
@@ -1217,7 +1223,11 @@ class TestHogFlowAPI(APIBaseTest):
                 )
 
         create("Draft", status="draft")
-        create("Archived", status="archived")
+        create("Archived", status="archived", runs=("completed",))
+        create("Archived after its send", status="archived", runs=("completed",), archived_as_sent=True)
+        create(
+            "Archived after some sends errored", status="archived", runs=("partially_failed",), archived_as_sent=True
+        )
         create("Scheduled", schedule="active")
         create("Recurring between runs", runs=("completed",), schedule="active")
         create("Sending", runs=("active",))

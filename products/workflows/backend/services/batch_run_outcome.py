@@ -178,5 +178,8 @@ def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> No
     )
 
     transaction.on_commit(
-        lambda: schedule_broadcast_archive_check(team_id=team_id, hog_flow_id=str(hog_flow_id)), robust=True
+        lambda: schedule_broadcast_archive_check(
+            team_id=team_id, hog_flow_id=str(hog_flow_id), batch_job_id=str(batch_job_id)
+        ),
+        robust=True,
     )

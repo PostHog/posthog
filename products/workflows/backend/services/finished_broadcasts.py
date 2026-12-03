@@ -69,6 +69,8 @@ class BroadcastCheck(StrEnum):
     # The sender sees a failed or stopped send and may send it again.
     LAST_SEND_FAILED = "last_send_failed"
     MORE_TO_SEND = "more_to_send"
+    # A newer send started after the one this check is for. That send queues its own check once it settles.
+    NEWER_SEND = "newer_send"
     NOT_ROLLED_OUT = "not_rolled_out"
     # The backfill hit an error on this broadcast.
     FAILED = "failed"
@@ -104,8 +106,9 @@ def is_plain_broadcast(actions: Any) -> bool:
     )
 
 
-def _database_check(team_id: int, hog_flow_id: UUID, now: datetime) -> BroadcastCheck | None:
-    """The checks that read Postgres. None means the broadcast passed them."""
+def _database_check(team_id: int, hog_flow_id: UUID, now: datetime, batch_job_id: UUID | None) -> BroadcastCheck | None:
+    """The checks that read Postgres. None means the broadcast passed them. With a batch job id, the
+    broadcast passes only while that job is still its latest send."""
     flow = (
         HogFlow.objects.filter(team_id=team_id, pk=hog_flow_id)
         .values("status", "origin_product", "actions", "updated_at")
@@ -121,9 +124,12 @@ def _database_check(team_id: int, hog_flow_id: UUID, now: datetime) -> Broadcast
     batch_jobs = HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=hog_flow_id)
     if batch_jobs.filter(status__in=UNFINISHED_BATCH_JOB_STATES).exists():
         return BroadcastCheck.MORE_TO_SEND
-    latest_status = batch_jobs.order_by("-created_at").values_list("status", flat=True).first()
-    if latest_status is None:
+    latest = batch_jobs.order_by("-created_at").values_list("id", "status").first()
+    if latest is None:
         return BroadcastCheck.NEVER_SENT
+    latest_id, latest_status = latest
+    if batch_job_id is not None and latest_id != batch_job_id:
+        return BroadcastCheck.NEWER_SEND
     if latest_status not in SENT_BATCH_JOB_STATES:
         return BroadcastCheck.LAST_SEND_FAILED
     quiet_since = now - QUIET_PERIOD
@@ -149,18 +155,18 @@ def _queue_check(team_id: int, hog_flow_id: UUID) -> BroadcastCheck | None:
     return None if count == 0 else BroadcastCheck.STILL_SENDING
 
 
-def _archive(team: Team, hog_flow_id: UUID) -> BroadcastCheck:
+def _archive(team: Team, hog_flow_id: UUID, batch_job_id: UUID | None) -> BroadcastCheck:
     result = BroadcastCheck.ARCHIVED
 
     def archive_under_lock(locked: WorkflowEditState) -> dict[str, Any] | None:
         nonlocal result
         # The queue count ran outside the lock. A run that started since then needs a new batch run or an
         # edit, which this re-check sees.
-        recheck = _database_check(team.id, locked.id, timezone.now())
+        recheck = _database_check(team.id, locked.id, timezone.now(), batch_job_id)
         if recheck is not None:
             result = recheck
             return None
-        return {"status": HogFlow.State.ARCHIVED}
+        return {"status": HogFlow.State.ARCHIVED, "archived_as_sent": True}
 
     before = field_values(HogFlow.objects.get(team_id=team.id, pk=hog_flow_id))
     save_validated_workflow(team_id=team.id, hog_flow_id=hog_flow_id, validate=archive_under_lock)
@@ -180,10 +186,12 @@ def _archive(team: Team, hog_flow_id: UUID) -> BroadcastCheck:
     return result
 
 
-def _check_and_archive(team: Team, hog_flow_id: UUID, *, apply: bool) -> BroadcastCheck:
-    result = _database_check(team.id, hog_flow_id, timezone.now()) or _queue_check(team.id, hog_flow_id)
+def _check_and_archive(
+    team: Team, hog_flow_id: UUID, *, apply: bool, batch_job_id: UUID | None = None
+) -> BroadcastCheck:
+    result = _database_check(team.id, hog_flow_id, timezone.now(), batch_job_id) or _queue_check(team.id, hog_flow_id)
     if result is None:
-        result = _archive(team, hog_flow_id) if apply else BroadcastCheck.ARCHIVED
+        result = _archive(team, hog_flow_id, batch_job_id) if apply else BroadcastCheck.ARCHIVED
     BROADCAST_CHECKS.labels(result=result.value).inc()
     return result
 
@@ -205,14 +213,15 @@ def _rolled_out(team: Team) -> bool:
     )
 
 
-def archive_broadcast_if_finished(*, team_id: int, hog_flow_id: UUID) -> BroadcastCheck:
-    """Archive one broadcast when it finished sending, for a team the flag is on for."""
+def archive_broadcast_if_finished(*, team_id: int, hog_flow_id: UUID, batch_job_id: UUID) -> BroadcastCheck:
+    """Archive one broadcast when the send of `batch_job_id` finished and is still its latest, for a team the
+    flag is on for."""
     team = Team.objects.only("id", "uuid", "organization_id").filter(id=team_id).first()
     if team is None or not _rolled_out(team):
         BROADCAST_CHECKS.labels(result=BroadcastCheck.NOT_ROLLED_OUT.value).inc()
         return BroadcastCheck.NOT_ROLLED_OUT
     with team_scope(team_id):
-        return _check_and_archive(team, hog_flow_id, apply=True)
+        return _check_and_archive(team, hog_flow_id, apply=True, batch_job_id=batch_job_id)
 
 
 def archive_finished_broadcasts(*, team_ids: Collection[int] | None, apply: bool) -> TallyCounter[BroadcastCheck]:

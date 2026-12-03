@@ -63513,6 +63513,8 @@ export namespace Schemas {
        * * `active` - Active
        * * `archived` - Archived */
       status?: HogFlowStateEnum;
+      /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
+      readonly archived_as_sent: boolean;
       /** Product surface that owns this workflow (e.g. `loops` for Desktop loops). Set only when creating a workflow, and never to `transactional_email_keys`: the email send API sets that one. Filter the list with `?origin_product=`.
        *
        * * `loops` - Loops
@@ -63798,6 +63800,8 @@ export namespace Schemas {
        * * `active` - Active
        * * `archived` - Archived */
       status?: HogFlowStateEnum;
+      /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
+      readonly archived_as_sent: boolean;
       /** Product surface that owns this workflow (e.g. `loops` for Desktop loops). Set only when creating a workflow, and never to `transactional_email_keys`: the email send API sets that one. Filter the list with `?origin_product=`.
        *
        * * `loops` - Loops
@@ -63903,6 +63907,8 @@ export namespace Schemas {
       readonly tags: readonly string[];
       readonly version: number;
       readonly status: HogFlowStateEnum;
+      /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
+      readonly archived_as_sent: boolean;
       readonly origin_product: HogFlowOriginProductEnum | null;
       /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
       readonly kind: WorkflowKindEnum;
@@ -64305,6 +64311,8 @@ export namespace Schemas {
        * * `active` - Active
        * * `archived` - Archived */
       status?: HogFlowStateEnum;
+      /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
+      readonly archived_as_sent: boolean;
       /** Product surface that owns this workflow. This value cannot change after creation.
        *
        * * `loops` - Loops
@@ -98965,6 +98973,8 @@ export namespace Schemas {
        * * `active` - Active
        * * `archived` - Archived */
       status?: HogFlowStateEnum;
+      /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
+      readonly archived_as_sent?: boolean;
       /** Product surface that owns this workflow. This value cannot change after creation.
        *
        * * `loops` - Loops
@@ -154713,7 +154723,7 @@ export namespace Schemas {
      */
     broadcast_eligible?: boolean;
     /**
-     * Comma-separated broadcast statuses as the broadcasts UI shows them: draft, scheduled, sending, sent, partially_sent, failed, archived. Scheduled, sending, sent, partially_sent and failed come from the latest run and whether a schedule still has sends to come. A latest run that is completed reads as sent, partially_failed as partially_sent, and failed or cancelled as failed. With a schedule still to come, a completed or partially_failed latest run reads as scheduled.
+     * Comma-separated broadcast statuses as the broadcasts UI shows them: draft, scheduled, sending, sent, partially_sent, failed, archived. Scheduled, sending, sent, partially_sent and failed come from the latest run and whether a schedule still has sends to come. A latest run that is completed reads as sent, partially_failed as partially_sent, and failed or cancelled as failed. With a schedule still to come, a completed or partially_failed latest run reads as scheduled. A broadcast archived automatically after its send finished reads as sent or partially_sent, not archived.
      */
     broadcast_status?: string;
     created_at?: string;

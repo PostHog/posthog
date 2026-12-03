@@ -286,6 +286,8 @@ class HogFlow(Taggable, UUIDTModel):
     draft_encrypted_inputs: EncryptedJSONStringField = EncryptedJSONStringField(null=True, blank=True)
     # Distinguish workflows disabled from live so MCP content edits still stage while status is draft.
     disabled_from_active = models.BooleanField(default=False, db_default=False)
+    # Archived by the system once its send finished, so the broadcasts UI shows it as sent.
+    archived_as_sent = models.BooleanField(default=False, db_default=False)
 
     # Skip-forward map for deleted steps: {deleted_action_id: next surviving action_id}. Maintained
     # by the API whenever a live graph edit deletes actions, so runs parked on a deleted step can

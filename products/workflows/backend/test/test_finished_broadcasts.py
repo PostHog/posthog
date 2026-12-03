@@ -1,8 +1,9 @@
 from datetime import timedelta
 from io import StringIO
 from typing import Any
+from uuid import UUID
 
-from posthog.test.base import BaseTest
+from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
@@ -40,7 +41,7 @@ def in_flight(count: Any) -> MagicMock:
     return response
 
 
-class TestArchiveFinishedBroadcast(BaseTest):
+class TestArchiveFinishedBroadcast(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.two_hours_ago = timezone.now() - timedelta(hours=2)
@@ -85,9 +86,16 @@ class TestArchiveFinishedBroadcast(BaseTest):
         )
         self._age(flow)
 
-    def _check(self, flow: HogFlow) -> BroadcastCheck:
+    def _check(self, flow: HogFlow, batch_job_id: UUID | None = None) -> BroadcastCheck:
+        if batch_job_id is None:
+            batch_job_id = (
+                HogFlowBatchJob.objects.filter(hog_flow=flow)
+                .order_by("-created_at")
+                .values_list("id", flat=True)
+                .first()
+            )
         with self.captureOnCommitCallbacks(execute=True):
-            return archive_broadcast_if_finished(team_id=self.team.id, hog_flow_id=flow.id)
+            return archive_broadcast_if_finished(team_id=self.team.id, hog_flow_id=flow.id, batch_job_id=batch_job_id)
 
     @parameterized.expand(
         [
@@ -103,7 +111,7 @@ class TestArchiveFinishedBroadcast(BaseTest):
         assert self._check(flow) == BroadcastCheck.ARCHIVED
 
         flow.refresh_from_db()
-        assert (flow.status, flow.disabled_from_active) == (HogFlow.State.ARCHIVED, True)
+        assert (flow.status, flow.disabled_from_active, flow.archived_as_sent) == (HogFlow.State.ARCHIVED, True, True)
         self.reload_mock.assert_called_once_with(team_id=self.team.id, hog_flow_ids=[str(flow.id)])
         [entry] = list(ActivityLog.objects.filter(scope="HogFlow", item_id=str(flow.id)))
         assert (entry.activity, entry.is_system, entry.user) == ("updated", True, None)
@@ -123,6 +131,8 @@ class TestArchiveFinishedBroadcast(BaseTest):
             ("last send failed", {"job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
             ("last send stopped", {"job": "cancelled"}, BroadcastCheck.LAST_SEND_FAILED),
             ("resend failed after a send", {"later_job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
+            # The newer send queues its own check once it settles, and may still settle failed.
+            ("newer send not settled yet", {"newer_job": "completed"}, BroadcastCheck.NEWER_SEND),
             ("last occurrence claimed half an hour ago", {"recent_schedule": True}, BroadcastCheck.RECENTLY_CHANGED),
             ("recurring", {"schedule": HogFlowSchedule.Status.ACTIVE}, BroadcastCheck.MORE_TO_SEND),
             ("paused schedule", {"schedule": HogFlowSchedule.Status.PAUSED}, BroadcastCheck.MORE_TO_SEND),
@@ -146,6 +156,12 @@ class TestArchiveFinishedBroadcast(BaseTest):
                 [HogFlowBatchJob(team=self.team, hog_flow=flow, status=case["later_job"])]
             )
             self._age(flow)
+        checked_job_id = HogFlowBatchJob.objects.filter(hog_flow=flow).values_list("id", flat=True).first()
+        if "newer_job" in case:
+            HogFlowBatchJob.objects.bulk_create(
+                [HogFlowBatchJob(team=self.team, hog_flow=flow, status=case["newer_job"])]
+            )
+            self._age(flow)
         if case.get("recent_schedule"):
             self._schedule(flow, HogFlowSchedule.Status.COMPLETED)
             HogFlowSchedule.objects.filter(hog_flow=flow).update(updated_at=timezone.now() - timedelta(minutes=30))
@@ -158,7 +174,7 @@ class TestArchiveFinishedBroadcast(BaseTest):
         if case.get("flag") is False:
             self.flag_mock.return_value = False
 
-        assert self._check(flow) == expected
+        assert self._check(flow, checked_job_id if "newer_job" in case else None) == expected
 
         flow.refresh_from_db()
         assert flow.status == HogFlow.State.ACTIVE
@@ -207,19 +223,20 @@ class TestArchiveFinishedBroadcast(BaseTest):
 
         if queued:
             enqueue.assert_called_once_with(
-                args=(self.team.id, str(flow.id)), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
+                args=(self.team.id, str(flow.id), str(job.id)), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
             )
         else:
             enqueue.assert_not_called()
 
     def test_the_check_retries_while_sends_are_queued_then_gives_up(self) -> None:
         flow = self._broadcast()
+        job = HogFlowBatchJob.objects.get(hog_flow=flow)
         self.count_mock.return_value = in_flight(2)
 
         with self.assertRaises(Retry):
-            archive_broadcast_when_finished.apply(args=(self.team.id, str(flow.id)), retries=0)
+            archive_broadcast_when_finished.apply(args=(self.team.id, str(flow.id), str(job.id)), retries=0)
         result = archive_broadcast_when_finished.apply(
-            args=(self.team.id, str(flow.id)), retries=BROADCAST_ARCHIVE_MAX_RETRIES
+            args=(self.team.id, str(flow.id), str(job.id)), retries=BROADCAST_ARCHIVE_MAX_RETRIES
         )
 
         assert result.state == "SUCCESS"
@@ -244,3 +261,17 @@ class TestArchiveFinishedBroadcast(BaseTest):
         finished.refresh_from_db()
         recurring.refresh_from_db()
         assert (finished.status, recurring.status) == (status, HogFlow.State.ACTIVE)
+
+    @parameterized.expand([("restore as draft", "draft"), ("archive by hand", "archived")])
+    def test_a_status_a_person_sets_clears_the_sent_mark(self, _name: str, status: str) -> None:
+        flow = self._broadcast()
+        assert self._check(flow) == BroadcastCheck.ARCHIVED
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}", {"status": status}, format="json"
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["archived_as_sent"] is False
+        flow.refresh_from_db()
+        assert (flow.status, flow.archived_as_sent) == (status, False)

@@ -3841,6 +3841,13 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
     abort_action = serializers.CharField(read_only=True, allow_null=True)
     variables: serializers.Field = serializers.JSONField(read_only=True, allow_null=True)
     billable_action_types = serializers.JSONField(read_only=True, allow_null=True)
+    archived_as_sent = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "True when the system archived this broadcast because its send finished. It reads as sent, not "
+            "archived. Any status a person sets, such as archived or draft, sets it back to false."
+        ),
+    )
     last_run = serializers.SerializerMethodField(
         help_text="Newest task this loop workflow created, as its last run. Null when the workflow is not a loop or has not run."
     )
@@ -3879,6 +3886,7 @@ class HogFlowMinimalSerializer(UserAccessControlSerializerMixin, serializers.Ser
             "tags",
             "version",
             "status",
+            "archived_as_sent",
             "origin_product",
             "kind",
             "channels",
@@ -4428,6 +4436,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "tags",
             "version",
             "status",
+            "archived_as_sent",
             "origin_product",
             "kind",
             "channels",
@@ -6060,7 +6069,9 @@ _BROADCAST_DOCS = {"x-product": "workflows", "x-swagger-tag": ["workflows", "bro
                     "sent, partially_sent, failed, archived. Scheduled, sending, sent, partially_sent and failed "
                     "come from the latest run and whether a schedule still has sends to come. A latest run that is "
                     "completed reads as sent, partially_failed as partially_sent, and failed or cancelled as failed. "
-                    "With a schedule still to come, a completed or partially_failed latest run reads as scheduled."
+                    "With a schedule still to come, a completed or partially_failed latest run reads as scheduled. "
+                    "A broadcast archived automatically after its send finished reads as sent or partially_sent, "
+                    "not archived."
                 ),
             ),
             OpenApiParameter(

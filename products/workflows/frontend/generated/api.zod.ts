@@ -2050,6 +2050,11 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                 .describe(
                     'draft (no execution), active (live), archived (disabled).\n\n\* `draft` - Draft\n\* `active` - Active\n\* `archived` - Archived'
                 ),
+            archived_as_sent: zod
+                .boolean()
+                .describe(
+                    'True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false.'
+                ),
             origin_product: zod
                 .union([
                     zod

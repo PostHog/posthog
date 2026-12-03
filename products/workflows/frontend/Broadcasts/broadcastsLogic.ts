@@ -230,14 +230,19 @@ function toServerStatusFilter(status: BroadcastsStatusFilter): string | undefine
     return status === 'partially_failed' ? 'partially_sent' : status
 }
 
+/** The system archives a broadcast once its send finishes, and that one still reads as sent. */
+export function readsAsArchived(broadcast: { status?: string | null; archived_as_sent?: boolean }): boolean {
+    return broadcast.status === 'archived' && !broadcast.archived_as_sent
+}
+
 export function getBroadcastStatus(
-    broadcast: { status?: string | null; origin_product?: string | null },
+    broadcast: { status?: string | null; origin_product?: string | null; archived_as_sent?: boolean },
     details: BroadcastRowDetails | undefined
 ): BroadcastStatus {
     if (broadcast.status === 'draft') {
         return 'draft'
     }
-    if (broadcast.status === 'archived') {
+    if (readsAsArchived(broadcast)) {
         return 'archived'
     }
     if (!details) {

@@ -164,17 +164,19 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         ),
     )
     live = Q(status=HogFlow.State.ACTIVE)
+    # A broadcast the system archived after its send finished still reads as sent.
+    sent = live | Q(status=HogFlow.State.ARCHIVED, archived_as_sent=True)
     # Only a wizard launch always leaves a schedule or a run. An opened workflow can wait for an API send.
     nothing_to_come = Q(_latest_run_status__isnull=True, _has_pending_schedule=False)
     unfinished_launch = nothing_to_come & Q(origin_product="broadcasts")
     running = [HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE]
     conditions = {
         "draft": Q(status=HogFlow.State.DRAFT),
-        "archived": Q(status=HogFlow.State.ARCHIVED),
+        "archived": Q(status=HogFlow.State.ARCHIVED, archived_as_sent=False),
         "sending": live & Q(_latest_run_status__in=running),
-        "sent": live & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
+        "sent": sent & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
         # Kept apart from failed, because a sender who sees Failed can resend and reach the same people twice.
-        "partially_sent": live
+        "partially_sent": sent
         & Q(_latest_run_status=HogFlowBatchJobState.PARTIALLY_FAILED, _has_pending_schedule=False),
         "scheduled": live
         & (

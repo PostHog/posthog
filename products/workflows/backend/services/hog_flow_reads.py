@@ -398,6 +398,7 @@ def _to_workflow(
         description=flow.description,
         version=flow.version,
         status=flow.status,
+        archived_as_sent=flow.archived_as_sent,
         origin_product=flow.origin_product,
         created_at=flow.created_at,
         created_by=flow.created_by,

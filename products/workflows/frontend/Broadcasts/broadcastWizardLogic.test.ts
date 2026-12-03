@@ -45,6 +45,7 @@ function savedBroadcast(overrides: { name: string; subject: string; updatedAt: s
         name: overrides.name,
         version: 1,
         status: 'draft',
+        archived_as_sent: false,
         created_at: '2026-01-01T00:00:00Z',
         created_by: { id: 1, uuid: 'user-1', email: 'user@example.com', type: 'human', hedgehog_config: null },
         updated_at: overrides.updatedAt,

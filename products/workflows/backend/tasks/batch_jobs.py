@@ -144,8 +144,10 @@ class BroadcastStillSending(Exception):
     max_retries=BROADCAST_ARCHIVE_MAX_RETRIES,
 )
 @skip_team_scope_audit
-def archive_broadcast_when_finished(self: Task, team_id: int, hog_flow_id: str) -> None:
-    result = archive_broadcast_if_finished(team_id=team_id, hog_flow_id=UUID(hog_flow_id))
+def archive_broadcast_when_finished(self: Task, team_id: int, hog_flow_id: str, batch_job_id: str) -> None:
+    result = archive_broadcast_if_finished(
+        team_id=team_id, hog_flow_id=UUID(hog_flow_id), batch_job_id=UUID(batch_job_id)
+    )
     if not result.check_again:
         return
     if self.request.retries >= BROADCAST_ARCHIVE_MAX_RETRIES:
@@ -156,7 +158,7 @@ def archive_broadcast_when_finished(self: Task, team_id: int, hog_flow_id: str) 
     raise BroadcastStillSending(f"{hog_flow_id}: {result.value}")
 
 
-def schedule_broadcast_archive_check(*, team_id: int, hog_flow_id: str) -> None:
+def schedule_broadcast_archive_check(*, team_id: int, hog_flow_id: str, batch_job_id: str) -> None:
     archive_broadcast_when_finished.apply_async(
-        args=(team_id, hog_flow_id), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
+        args=(team_id, hog_flow_id, batch_job_id), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
     )
