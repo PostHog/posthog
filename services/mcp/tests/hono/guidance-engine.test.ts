@@ -650,13 +650,16 @@ describe('GuidanceEngine', () => {
             redis.advance(60 * 60)
             outcomes.push(...(await run(engine, onSession('user-1', 'sess-2'), [cohortsCreate])))
             outcomes.push(...(await run(engine, onSession('user-2', 'sess-3'), [cohortsCreate])))
-            redis.advance(30 * 24 * 60 * 60)
+            redis.advance(30 * 24 * 60 * 60 - 2 * 60 * 60)
             outcomes.push(...(await run(engine, onSession('user-1', 'sess-4'), [cohortsCreate])))
+            redis.advance(2 * 60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-5'), [cohortsCreate])))
 
             expect(outcomes).toEqual([
                 'cohorts-create-messaging:shown',
                 'cohorts-create-messaging:already_shown',
                 'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:already_shown',
                 'cohorts-create-messaging:shown',
             ])
         })
