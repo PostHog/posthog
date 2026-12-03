@@ -63,6 +63,11 @@ fn ends_each_value_where_the_scan_stops() {
             "GET /cb?state=s;code=[REDACTED] done",
         ),
         ("GET /cb?state=s&code: 503", "GET /cb?state=s&code: 503"),
+        (
+            "GET /cb?integration%2Faccess_token=fake done",
+            "GET /cb?integration%2Faccess_token=[REDACTED] done",
+        ),
+        ("x a%2Ctoken=fake", "x a%2Ctoken=fake"),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");

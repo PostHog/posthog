@@ -50,7 +50,10 @@ const AUTH_SCHEMES: &[&str] = &["bearer", "basic", "token", "digest"];
 const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
 const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
 const PARAMETER_START: &str = "%3[Ff]|%26|%23";
-const NAME_ESCAPE: &str = "%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[DdEe])";
+// Any escape can be part of a name, as in `integration%2Faccess_token`, except the escaped `#`,
+// `&`, `=` and `?` that end a name or start the next parameter.
+const NAME_ESCAPE: &str =
+    "%(?:[01][0-9A-Fa-f]|2[0-24578-9A-Fa-f]|3[0-9A-Ca-cEe]|[4-9A-Fa-f][0-9A-Fa-f])";
 
 static ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("%[0-9A-Fa-f]{2}").expect("the escape pattern is valid"));
