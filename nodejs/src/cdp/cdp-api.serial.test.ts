@@ -5837,19 +5837,13 @@ describe('CDP API', () => {
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
                     const refusedRow = { recipient: refused.to, function_id: hogFlow.id }
-                    await waitForExpect(() =>
-                        expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
-                            loggedReason
-                                ? [
-                                      expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
-                                      expect.objectContaining({
-                                          ...refusedRow,
-                                          status: 'failed',
-                                          reason: loggedReason,
-                                      }),
-                                  ]
-                                : []
-                        )
+                    expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
+                        loggedReason
+                            ? [
+                                  expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
+                                  expect.objectContaining({ ...refusedRow, status: 'failed', reason: loggedReason }),
+                              ]
+                            : []
                     )
                     const refusedKeyedId = runIdOf(refused)
                     expect(emailStatusRows().filter((row) => row.message_id === refusedKeyedId)).toEqual([])
