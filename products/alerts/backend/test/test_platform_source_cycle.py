@@ -12,7 +12,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 from temporalio.testing import ActivityEnvironment
@@ -84,6 +84,7 @@ from products.alerts.backend.platform_source_cycle import (
     compare_series_values_after_check,
     evaluate_insight_check,
     fail_insight_check,
+    missed_ticks,
     plan_insight_batch,
     platform_upsert_of,
     readmit_retried_check,
@@ -179,11 +180,29 @@ _SIBLING_FIRST: Final = [("sibling lower threshold", 5.0), ("alert upper thresho
 _MOVED_FIRST: Final = [("sibling lower threshold", 5.0), ("alert upper threshold", 200.0)]
 
 
+class TestMissedTicks(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("admitted on its due tick", CUTOFF, 0),
+            ("never checked", None, 0),
+            ("due between ticks, admitted on the first tick after", CUTOFF - timedelta(seconds=30), 0),
+            ("one tick late", CUTOFF - timedelta(minutes=1), 1),
+            ("two ticks late", CUTOFF - timedelta(minutes=2), 2),
+            ("due between ticks, two ticks late", CUTOFF - timedelta(minutes=2, seconds=30), 2),
+        ]
+    )
+    def test_missed_ticks_counts_the_ticks_that_found_the_check_due_first(
+        self, _name: str, next_check_at: datetime | None, expected: int
+    ) -> None:
+        assert missed_ticks(next_check_at, CUTOFF) == expected
+
+
 class TestPlatformInsightEvaluation(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
-        get_client().delete(INFLIGHT_KEY, QUERY_INFLIGHT_KEY, CHART_RENDER_INFLIGHT_KEY)
-        self.addCleanup(get_client().delete, INFLIGHT_KEY, QUERY_INFLIGHT_KEY, CHART_RENDER_INFLIGHT_KEY)
+        turned_away = [f"{INFLIGHT_KEY}:turned-away:{(CUTOFF + timedelta(minutes=m)).isoformat()}" for m in (0, 1)]
+        get_client().delete(INFLIGHT_KEY, QUERY_INFLIGHT_KEY, CHART_RENDER_INFLIGHT_KEY, *turned_away)
+        self.addCleanup(get_client().delete, INFLIGHT_KEY, QUERY_INFLIGHT_KEY, CHART_RENDER_INFLIGHT_KEY, *turned_away)
         self.organization.available_product_features = [
             {"key": AvailableFeature.HIGH_FREQUENCY_ALERTS, "name": "High-frequency alerts"},
             {"key": AvailableFeature.REAL_TIME_ALERTS, "name": "Real-time alerts"},
@@ -1339,28 +1358,38 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         slot = slot_of(first.next_check_at, CUTOFF)
         expires_at = time.time() + 3600
 
-        (admitted,) = plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at)
-        assert admitted == str(first.id)
-        assert plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at + 60) == ()
+        with patch(f"{_MODULE}.increment_checks_deferred") as deferred:
+            (admitted,) = plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at)
+            assert admitted == str(first.id)
+            for _poll in range(3):
+                assert plan_insight_batch(self.team.id, slot, CUTOFF, expires_at=expires_at + 60) == ()
+            next_tick = CUTOFF + timedelta(minutes=1)
+            assert plan_insight_batch(self.team.id, slot, next_tick, expires_at=expires_at + 120) == ()
+        assert [record.args for record in deferred.call_args_list] == [
+            (SourceKind.INSIGHT.value, 1),
+            (SourceKind.INSIGHT.value, 1),
+        ]
 
         with patch(f"{_MODULE}.check_alert_for_insight", return_value=AlertEvaluationResult(value=1.0, breaches=[])):
             evaluate_insight_check(self.team.id, slot, CUTOFF, admitted, held_until=expires_at, evaluation_id="test")
 
         # Through the activity the workflow calls, so a dropped `exclude` or cadence there fails here too.
-        replanned = plan_platform_insight_checks_activity(
-            InsightBatchPlanInputs(
-                evaluation=SourceEvaluationInputs(
-                    source=SourceKind.INSIGHT,
-                    cutoff=CUTOFF.isoformat(),
-                    batch_key=AlertBatchKey(team_id=self.team.id, slot=slot),
-                ),
-                expires_at=expires_at,
-                exclude=(admitted,),
+        with patch(f"{_MODULE}.record_missed_ticks") as missed:
+            replanned = plan_platform_insight_checks_activity(
+                InsightBatchPlanInputs(
+                    evaluation=SourceEvaluationInputs(
+                        source=SourceKind.INSIGHT,
+                        cutoff=CUTOFF.isoformat(),
+                        batch_key=AlertBatchKey(team_id=self.team.id, slot=slot),
+                    ),
+                    expires_at=expires_at,
+                    exclude=(admitted,),
+                )
             )
-        )
         assert replanned == [
             AdmittedInsightCheck(configuration_id=str(second.id), real_time=True, owned_by_platform=True)
         ]
+        missed.assert_called_once_with(SourceKind.INSIGHT.value, 1)
 
     def _investigated_alert(self, **overrides: Any) -> tuple[AlertConfiguration, PlatformConfigurationSnapshot]:
         alert = self._alert(

@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet, Sum
+from django.db.models import CharField, Count, Exists, OuterRef, Q, QuerySet, Subquery, Sum
+from django.db.models.functions import Cast
 from django.http import Http404
 from django.utils import timezone
 
@@ -90,7 +91,16 @@ from products.access_control.backend.presentation.access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
+from products.conversations.backend.ai.handoff import (
+    HANDOFF_STATUSES,
+    AiHandoffReason,
+    filter_ai_handoffs,
+    handoff_reason,
+    latest_ai_note_previews,
+    reason_q,
+)
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
 from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
 from products.conversations.backend.api.serializers import TicketAssignmentSerializer
@@ -102,10 +112,12 @@ from products.conversations.backend.api.ticket_filters import (
     query_params_to_view_filters,
 )
 from products.conversations.backend.cache import (
+    get_cached_ai_handoff_counts,
     get_cached_unread_count,
     invalidate_identity_tickets_cache,
     invalidate_tickets_cache,
     invalidate_unread_count_cache,
+    set_cached_ai_handoff_counts,
     set_cached_unread_count,
 )
 from products.conversations.backend.events import (
@@ -124,9 +136,11 @@ from products.conversations.backend.models import (
     TicketView,
 )
 from products.conversations.backend.models.constants import (
+    WORKFLOW_AUTHOR_TYPE,
     AiFeedbackReason,
     Channel,
     ChannelDetail,
+    LastMessageFrom,
     Status,
     TicketMessageType,
 )
@@ -139,7 +153,11 @@ from products.conversations.backend.services.attachments import (
     save_uploaded_media,
 )
 from products.conversations.backend.services.delivery import cancel_open_deliveries_for_ticket
-from products.conversations.backend.services.messages import ticket_message_type
+from products.conversations.backend.services.messages import (
+    TICKET_MESSAGE_SCOPE,
+    public_ticket_message_context,
+    ticket_message_type,
+)
 from products.conversations.backend.services.setup_test_ticket import (
     DEFAULT_SETUP_TEST_MESSAGE,
     create_setup_test_ticket,
@@ -514,6 +532,28 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
     person = TicketPersonSerializer(read_only=True, allow_null=True)
     email_to = serializers.SerializerMethodField()
     session_context = TicketSessionContextField(read_only=True)
+    last_message_from = serializers.SerializerMethodField(
+        help_text=(
+            "Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. "
+            "Private notes are skipped. Null when the ticket has no public messages."
+        )
+    )
+    last_message_author_id = serializers.SerializerMethodField(
+        help_text="User ID of the teammate who wrote the latest customer-visible message. Null otherwise."
+    )
+    ai_handoff_reason = serializers.SerializerMethodField(
+        help_text=(
+            "What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), "
+            "question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). "
+            "Null when the AI has not finished, or when its reply went to the customer."
+        )
+    )
+    ai_note_preview = serializers.SerializerMethodField(
+        help_text=(
+            "First characters of the latest private AI note on the ticket. "
+            "Only set on list requests that pass `ai_handoff`. Null otherwise."
+        )
+    )
 
     class Meta:
         model = Ticket
@@ -536,6 +576,10 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             "message_count",
             "last_message_at",
             "last_message_text",
+            "last_message_from",
+            "last_message_author_id",
+            "ai_handoff_reason",
+            "ai_note_preview",
             "unread_team_count",
             "unread_customer_count",
             "session_id",
@@ -639,6 +683,22 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             ]
             data["ai_triage"] = triage
         return data
+
+    @extend_schema_field(serializers.ChoiceField(choices=LastMessageFrom.choices, allow_null=True))
+    def get_last_message_from(self, obj: Ticket) -> str | None:
+        return getattr(obj, "last_message_from", None)
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_last_message_author_id(self, obj: Ticket) -> int | None:
+        return getattr(obj, "last_message_author_id", None)
+
+    @extend_schema_field(serializers.ChoiceField(choices=AiHandoffReason.choices, allow_null=True))
+    def get_ai_handoff_reason(self, obj: Ticket) -> str | None:
+        return handoff_reason(obj.ai_triage)
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_ai_note_preview(self, obj: Ticket) -> str | None:
+        return getattr(obj, "ai_note_preview", None)
 
     def get_email_to(self, obj: Ticket) -> str | None:
         config = getattr(obj, "email_config", None)
@@ -789,6 +849,25 @@ class TicketUnreadCountResponseSerializer(serializers.Serializer):
     )
 
 
+_AI_HANDOFF_COUNT_KEYS = ("total", *AiHandoffReason.values, "in_progress")
+
+
+class TicketAiHandoffCountsResponseSerializer(serializers.Serializer):
+    total = serializers.IntegerField(
+        min_value=0, help_text="Tickets the AI agent has handed to a teammate and that nobody has replied to since."
+    )
+    reply_ready = serializers.IntegerField(min_value=0, help_text="Handoffs with a drafted reply to review and send.")
+    question_ready = serializers.IntegerField(
+        min_value=0, help_text="Handoffs with a drafted clarifying question to review and send."
+    )
+    needs_answer = serializers.IntegerField(
+        min_value=0, help_text="Handoffs where the AI agent could not draft a reply."
+    )
+    in_progress = serializers.IntegerField(
+        min_value=0, help_text="New or open tickets the AI agent is still working on."
+    )
+
+
 class TicketTagSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Tag name, as it appears on tickets.")
 
@@ -927,7 +1006,15 @@ class _TicketUpdateDiff:
 )
 class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     scope_object = "ticket"
-    scope_object_read_actions = ["list", "retrieve", "unread_count", "tags", "messages", "full_email"]
+    scope_object_read_actions = [
+        "list",
+        "retrieve",
+        "unread_count",
+        "ai_handoff_counts",
+        "tags",
+        "messages",
+        "full_email",
+    ]
     # "create" stays listed so a ticket:write token reaches the create() override below and
     # gets a clear 405 (pointing to the SDK), rather than a misleading "not supported" 403.
     scope_object_write_actions = [
@@ -1159,6 +1246,59 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             "See https://posthog.com/docs/support/javascript-api for details.",
         )
 
+    def _attach_last_message_authors(self, tickets: Sequence[Ticket]) -> None:
+        """Batch-fetch who wrote each ticket's latest customer-visible message, so the list can show who replied."""
+        if not tickets:
+            return
+        # One indexed LIMIT 1 per ticket, so the cost stays flat as threads grow.
+        latest_public_message = (
+            Comment.objects.filter(
+                team_id=self.team_id,
+                scope=TICKET_MESSAGE_SCOPE,
+                item_id=Cast(OuterRef("id"), output_field=CharField()),
+                deleted=False,
+            )
+            .filter(public_ticket_message_context())
+            .order_by("-created_at")[:1]
+        )
+        latest_messages = (
+            Ticket.objects.filter(team_id=self.team_id, id__in=[ticket.id for ticket in tickets])
+            .annotate(
+                latest_message_id=Subquery(latest_public_message.values("id")),
+                latest_created_by_id=Subquery(latest_public_message.values("created_by_id")),
+                latest_item_context=Subquery(latest_public_message.values("item_context")),
+            )
+            .filter(latest_message_id__isnull=False)
+            .values("id", "latest_created_by_id", "latest_item_context")
+        )
+        by_ticket_id = {
+            str(row["id"]): {"created_by_id": row["latest_created_by_id"], "item_context": row["latest_item_context"]}
+            for row in latest_messages
+        }
+        for ticket in tickets:
+            row = by_ticket_id.get(str(ticket.id))
+            if row is None:
+                continue
+            context = row["item_context"] if isinstance(row["item_context"], dict) else {}
+            author_type = context.get("author_type")
+            # Messages without an author type are customer messages, as the widget reads them.
+            if author_type == "customer" or (author_type is None and row["created_by_id"] is None):
+                ticket.last_message_from = LastMessageFrom.CUSTOMER
+            elif author_type == "AI":
+                ticket.last_message_from = LastMessageFrom.AI
+            elif author_type == WORKFLOW_AUTHOR_TYPE:
+                ticket.last_message_from = LastMessageFrom.WORKFLOW
+            else:
+                ticket.last_message_from = LastMessageFrom.TEAMMATE
+                ticket.last_message_author_id = row["created_by_id"]
+
+    def _attach_ai_note_previews(self, tickets: Sequence[Ticket]) -> None:
+        if not tickets or not self.request.query_params.get("ai_handoff"):
+            return
+        previews = latest_ai_note_previews(team_id=self.team_id, ticket_ids=[str(ticket.id) for ticket in tickets])
+        for ticket in tickets:
+            ticket.ai_note_preview = previews.get(str(ticket.id))
+
     def _attach_persons_to_tickets(self, tickets: Sequence[Ticket]) -> None:
         """Batch-fetch persons by distinct_id and attach to tickets."""
         distinct_ids = sorted([t.distinct_id for t in tickets if t.distinct_id])
@@ -1336,6 +1476,17 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 ),
             ),
             OpenApiParameter(
+                "ai_handoff",
+                OpenApiTypes.STR,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    "Return only tickets the AI agent has handed to a teammate: the AI run is finished, the "
+                    "ticket is new or open, and no teammate has replied publicly since the run. Accepts a single "
+                    "reason or a comma-separated list. "
+                    f"Valid values: {', '.join(f'`{v}`' for v in AiHandoffReason.values)}."
+                ),
+            ),
+            OpenApiParameter(
                 "snoozed",
                 OpenApiTypes.BOOL,
                 location=OpenApiParameter.QUERY,
@@ -1359,7 +1510,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             ),
         ],
     )
-    def list(self, request, *args, **kwargs):
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """List tickets with person data attached."""
         # _search_path starts as the class default (None) on each request's fresh
         # viewset instance; filter_queryset sets it when a search filter is applied.
@@ -1370,11 +1521,15 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
             if page is not None:
                 self._attach_persons_to_tickets(page)
+                self._attach_last_message_authors(page)
+                self._attach_ai_note_previews(page)
                 serializer = self.get_serializer(page, many=True)
                 return self.get_paginated_response(serializer.data)
 
             tickets = list(queryset)
             self._attach_persons_to_tickets(tickets)
+            self._attach_last_message_authors(tickets)
+            self._attach_ai_note_previews(tickets)
             serializer = self.get_serializer(tickets, many=True)
             return Response(serializer.data)
         finally:
@@ -1383,7 +1538,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                     time.perf_counter() - start
                 )
 
-    def retrieve(self, request, *args, **kwargs):
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Get single ticket and mark as read by team."""
         instance = self.get_object()
         # Marking as read is a write to shared team state - gate it by editor access so a
@@ -1397,6 +1552,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
         # Attach person data
         self._attach_persons_to_tickets([instance])
+        self._attach_last_message_authors([instance])
 
         # Track internal analytics
         try:
@@ -1413,7 +1569,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
-    def update(self, request, *args, **kwargs):
+    def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Handle ticket updates including assignee changes."""
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
@@ -1444,7 +1600,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 instance,
                 validated_assignee,
                 self.organization,
-                request.user,
+                cast("User", request.user),
                 self.team_id,
                 is_impersonated(request),
             )
@@ -1458,6 +1614,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         self._emit_update_side_effects(request, instance, diff)
 
         # Re-serialize to include updated assignee
+        self._attach_last_message_authors([instance])
         response_serializer = self.get_serializer(instance)
         return Response(response_serializer.data)
 
@@ -1644,6 +1801,43 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         transaction.on_commit(_emit_bulk_side_effects)
 
         return Response({"updated": len(changed), "ids": [str(t.id) for t, _ in changed]})
+
+    @extend_schema(
+        summary="Count AI handoffs",
+        responses={200: TicketAiHandoffCountsResponseSerializer},
+    )
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def ai_handoff_counts(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """
+        Count the tickets the AI agent has handed to a teammate, by what each one needs.
+
+        Counts only tickets the caller can see. Returns zeros when support is turned off.
+        """
+        if not self.team.conversations_enabled:
+            return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
+
+        # The tab polls this action, and each call scans the project's open tickets. A short cache
+        # per user absorbs repeated calls from several tabs. Service credentials have no user id.
+        user_id = request.user.pk if request.user.is_authenticated else None
+        if user_id is not None:
+            cached = get_cached_ai_handoff_counts(self.team_id, user_id)
+            if cached is not None:
+                return Response(TicketAiHandoffCountsResponseSerializer(cached).data)
+
+        # `_filter_queryset_by_access_level` only filters the list action, so this aggregate filters
+        # explicitly. Without it the counts include tickets the caller is denied.
+        visible = filter_queryset(
+            Ticket.objects.filter(team_id=self.team_id),
+            resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
+        )
+        counts = filter_ai_handoffs(visible).aggregate(
+            total=Count("id"),
+            **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
+        )
+        counts["in_progress"] = visible.filter(status__in=HANDOFF_STATUSES, ai_triage__status="in_progress").count()
+        if user_id is not None:
+            set_cached_ai_handoff_counts(self.team_id, user_id, counts)
+        return Response(TicketAiHandoffCountsResponseSerializer(counts).data)
 
     @extend_schema(
         summary="Count unread tickets",

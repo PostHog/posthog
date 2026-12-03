@@ -96,6 +96,12 @@ Mark a **rate** (a percentage, a retention, a conversion, a margin, an average p
 A 12-month retention moves a few points when something real happens; under the count bars of 20% it would read "within" until most customers left at once, so the script scales a rate's bars to its own swing instead.
 The lenses are trend-adjusted and volatility-aware so steady growth and noise stay quiet; the script computes them, and [`references/driver-analysis.md`](references/driver-analysis.md#detection) explains each field of its verdict.
 
+A **bridge** is a metric that returns a period's opening value, the flows that change it (new, expansion, contraction, churn, reactivation) and its closing value, such as a revenue, MRR or customer-count bridge.
+Judge the opening and closing values as sums, and each flow as a **share of the opening value**: send `flow / opening` per period as the series with `rate: true`, and name it `<flow column>:share_of_open`.
+On a growing base every flow grows in money with it, faster than a trend fitted on earlier periods, so a flow judged in money reads "the business got bigger" as a step.
+A flow whose share of the opening value holds is within baseline, however far its money moved.
+Record `bridge=open:<column>, flows=[...]` on the watchlist row, so every run judges the same shares.
+
 ## Query budget
 
 Read this before any SQL.
@@ -130,6 +136,7 @@ A warehouse table sits in object storage, so every scan costs read bytes, and a 
 
 - **Memory stays small by construction.** Every query you write groups into at most 20 rows (days, periods or segments) and never by a column with more than 50 distinct values; the aggregation state is what a query holds, and with these rules it is megabytes.
   The one exception is the concentration query of gate 3, which groups by the entity column of a table with one row per entity and period, in the full-method tier only, returning the top 20.
+  Grouping by a customer or account id there is allowed, and it is the step to run when no dimension exists, not one to skip.
 - **These rules stand in for a byte budget the platform does not enforce yet.** The platform caps a query at 60 seconds and at a memory limit; it does not cap bytes read, so the budget above is what protects the warehouse.
   A query that hits either cap demotes the measure one tier and writes `pattern:business_metrics:<measure>:slow`, so no later run repeats the scan.
 - **One query at a time.** Do not fan out.
@@ -152,6 +159,9 @@ The budget counts reads, not series: a read judges every series it returns (see 
 A metric is due when its latest closed period, inside the grain's judging window, is later than the `last_judged` on its `watchlist:` row.
 A closed month does not change, so a second read of it costs a call and a record to learn nothing; skip a metric that is not due without reading it.
 The only re-read of a judged period is a `pending:` entry, which decomposes it over its pinned windows.
+A `pending:` entry the budget deferred has not been decomposed yet: take it first, like any candidate.
+Once a decomposition on an entry ended without a driver, re-read it only when the next attempt has something new to work with: a dimension hint note, a metric or materialized view with a dimension for that measure, or changed rows in the source for its windows.
+Keep `attempts=<n>` on the entry, counting the decompositions that ran; after 2 that ended without a driver, forget the entry, record the move on the watchlist row as remembered (below), and do not read that period again.
 
 Take, in this order: `pending:` candidates, every due daily metric, the due weekly, monthly and quarterly metrics, oldest `last_judged` first, and then **new candidates**: approved metrics with no `watchlist:` row yet, describing each and reading it for the first time.
 Prefer metrics on materialized views and small tables over metrics on large raw tables, because they cost less.
@@ -206,6 +216,10 @@ If the fetch fails, do not hand-roll the lens: record each series as `not_run`, 
 Judge all series in **one** call, each request carrying its series name: `python3 /tmp/lens.py` with `{"requests": [{"name": "usage:<segment>", "mode": "judge", "grain": "monthly", "series": [...], "count_basis": true}, ...]}` on stdin.
 Read each result's `verdict`, `clears_report_bar` (either lens), `report_lens` and its `windows`; the request and response shapes, and what each field means for your decision, are in [`references/driver-analysis.md`](references/driver-analysis.md#the-script).
 
+A lens block with `continuing_since` found a level shift that began in that earlier period, and judged the latest period against the new level instead.
+The shift is news only when the watchlist never judged its onset period (no row, or `last_judged` before it): then judge the series cut at the onset period, and treat that period as the candidate.
+Otherwise the onset run already decided on it, and the latest period stands on its own verdict.
+
 Rank the moves: report-grade first (`clears_report_bar`), then by deviation over bar.
 The top 2 go to gate 3; the others become `pending:` entries with their windows pinned.
 No lens passes: stamp `last_judged` on the `watchlist:` row and move on.
@@ -215,6 +229,7 @@ No lens passes: stamp `last_judged` on the `watchlist:` row and move on.
 Run the decomposition in [`references/driver-analysis.md`](references/driver-analysis.md#decomposition) over the `windows` of the result's `report_lens` (or of the lens that passed), never windows of your own, within the tier the table size allows: a metric with its own dimension column decomposes from its own rows; a warehouse-backed metric needs one query per profiled dimension; an insight-backed metric one `query-trends` call per dimension.
 Feed each dimension's segment rows to the script's `decompose` mode and read its `verdict`; the four verdicts and how to read them are in the reference's [Reading the result](references/driver-analysis.md#reading-the-result) table.
 On a table with one row per customer or account and period, with no low-cardinality dimension that explains the move, ask **who** moved it: the [concentration lens](references/driver-analysis.md#concentration) names the few entities that carry a move ("80% of the churn is 3 accounts"), which is often the whole story for revenue.
+A bridge flow is not a column, so the lens reads it per entity from period-end snapshots in both comparison windows, as the [bridge flow recipe](references/driver-analysis.md#a-bridge-flow) shows.
 For a ratio, a mix effect is "more traffic from a low-converting country", not "the country converts worse".
 Drill down one more level only inside the top segment, only with the dimensions you already profiled, and only in the full-method tier.
 Stop at two levels.
@@ -242,7 +257,7 @@ key:     series:business_metrics:<measure>   (only for a series you read with yo
 content: "grain=daily, filled=2026-11-01, last=2026-11-24, reads=3, values=2026-10-21:40.8k,2026-10-22:41.9k,...,2026-11-24:29.1k"
 
 key:     pending:business_metrics:<measure>
-content: "step lens passed on 2026-11-23 (value 29.1k vs expected 41.2k); decomposition not run, budget spent; story:2026-11-23:eu-pro-plan"
+content: "step lens passed on 2026-11-23 (value 29.1k vs expected 41.2k); decomposition not run, budget spent; attempts=0; story:2026-11-23:eu-pro-plan"
 
 key:     noise:business_metrics:<measure>:<reason>
 content: "month-end invoicing spike every 1st, explained by billing cycle; skip day-1 steps"
@@ -262,6 +277,8 @@ Then:
   Persistence counts **periods, not runs**: report it when the same series moves the same way in 3 consecutive judged days (daily) or 2 consecutive closed periods (weekly and up).
   Rereading one closed month three times is one period, not three.
   A period inside its baseline resets the streak to 0.
+  A move nothing can place is remembered, not pending: no dimension column, no profile, no hint, and a concentration lens that returns `none`.
+  Name once, in that run's close-out, the data that would place it (a dimension hint, or a materialized view at the metric's grain with a dimension column), and write `pattern:business_metrics:<measure>:no-dimension`, so later runs repeat it only when the move persists.
 - **Skip** when a `noise:` or `addressed:` entry covers it.
 
 Build the notebook first (`notebooks-create-markdown`, then `notebooks-add-cell`); its layout is in [`references/report-charts.md`](references/report-charts.md#the-notebook-cells).

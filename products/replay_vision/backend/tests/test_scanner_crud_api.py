@@ -20,18 +20,13 @@ from posthog.models.tagged_item import TaggedItem
 from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.experiment_launch import start_scanners_of_launched_experiments
+from products.replay_vision.backend.facade.enums import ScannerProvider
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_scanner import (
-    ReplayScanner,
-    ScannerModel,
-    ScannerOrigin,
-    ScannerProvider,
-    ScannerType,
-)
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries.scanner_candidate_query import SETTLE_INTERVAL
 from products.replay_vision.backend.scanner_access import recording_viewer_access
@@ -385,6 +380,74 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         )
         self.assertEqual(with_column.status_code, 400, with_column.json())
         self.assertEqual(with_column.json()["attr"], "experiment_targeting")
+
+    @patch("products.replay_vision.backend.api.scanners.scanner_serializer.scope_api_enabled", return_value=True)
+    def test_a_scope_saved_off_on_a_draft_experiment_is_accepted(self, _scope_flag: Any) -> None:
+        # PostHog offers "Set up experiment scanner" right after an experiment is created, while it
+        # is still a draft. The experiment type accepts that (the test below), so the scope has to
+        # as well, or the flag flip turns a working flow into a 400.
+        draft = create_experiment(self.team, "scope-waiting-flag", variants=["control", "test"])
+        launched = create_experiment(self.team, "scope-live-flag", variants=["control", "test"], launched=True)
+
+        def post(name: str, experiment_id: int, *, enabled: bool, **scope_overrides: Any) -> Any:
+            return self.client.post(
+                self.scanners_url,
+                data={
+                    "name": name,
+                    "scanner_type": ScannerType.SUMMARIZER,
+                    "scanner_config": {"prompt": "p", "length": "medium"},
+                    "model": ScannerModel.GEMINI_3_8_FLASH,
+                    "enabled": enabled,
+                    "scope": {
+                        "kind": "experiment",
+                        "experiment_id": experiment_id,
+                        "variants": ["control", "test"],
+                        "start_on_launch": True,
+                        **scope_overrides,
+                    },
+                },
+                format="json",
+            )
+
+        waiting = post("scope-waiting", draft.id, enabled=False)
+        self.assertEqual(waiting.status_code, 201, waiting.json())
+        self.assertTrue(waiting.json()["scope"]["start_on_launch"])
+
+        enabled_on_draft = post("scope-enabled-on-draft", draft.id, enabled=True)
+        self.assertEqual(enabled_on_draft.status_code, 400, enabled_on_draft.json())
+        self.assertIn("hasn't launched", enabled_on_draft.json()["detail"])
+
+        unknown_variant = post("scope-unknown-variant", draft.id, enabled=False, variants=["nope"])
+        self.assertEqual(unknown_variant.status_code, 400, unknown_variant.json())
+        self.assertIn("not a variant", unknown_variant.json()["detail"])
+
+        on_launched = post("scope-on-launched", launched.id, enabled=False)
+        self.assertEqual(on_launched.status_code, 201, on_launched.json())
+        self.assertNotIn("start_on_launch", on_launched.json()["scope"])
+
+        early_enable = self.client.patch(
+            f"{self.scanners_url}{waiting.json()['id']}/", data={"enabled": True}, format="json"
+        )
+        self.assertEqual(early_enable.status_code, 400, early_enable.json())
+        self.assertEqual(early_enable.json()["attr"], "enabled")
+
+        by_hand = post("scope-enabled-by-hand", launched.id, enabled=False, start_on_launch=True)
+        self.assertEqual(by_hand.status_code, 201, by_hand.json())
+        by_hand_id = by_hand.json()["id"]
+        ReplayScanner.objects.filter(id=by_hand_id).update(scope={**by_hand.json()["scope"], "start_on_launch": True})
+        enabled = self.client.patch(f"{self.scanners_url}{by_hand_id}/", data={"enabled": True}, format="json")
+        self.assertEqual(enabled.status_code, 200, enabled.json())
+        by_hand_scope = ReplayScanner.objects.get(id=by_hand_id).scope
+        assert by_hand_scope is not None
+        self.assertNotIn("start_on_launch", by_hand_scope)
+
+        launch = self.client.post(f"/api/projects/{self.team.id}/experiments/{draft.id}/launch/")
+        self.assertEqual(launch.status_code, 200, launch.json())
+        started = ReplayScanner.objects.get(id=waiting.json()["id"])
+        self.assertTrue(started.enabled)
+        assert started.scope is not None
+        self.assertNotIn("start_on_launch", started.scope)
+        self.assertEqual(started.scope["experiment_id"], draft.id)
 
     def test_experiment_scanner_saved_off_on_a_draft_turns_on_at_launch(self) -> None:
         draft = create_experiment(self.team, "waiting-flag", variants=["control", "test"])

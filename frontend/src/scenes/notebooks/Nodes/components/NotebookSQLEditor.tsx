@@ -202,7 +202,7 @@ export function useNotebookQuerySQLEditorSync<T extends { query: QuerySchema }>(
                 isFirstSeed &&
                 !hasAlreadyRunSqlEditorSourceQuery(editorSourceQuery, lastRunQuery)
             ) {
-                runQuery(editorSourceQuery.source.query, undefined, true)
+                runQuery(editorSourceQuery.source.query, undefined, true, true)
             }
             return
         }
@@ -260,7 +260,7 @@ function useNotebookQuerySQLEditorOutputSync<T extends { query: QuerySchema }>({
         setQueryInput(editorSourceQuery.source.query)
         setSourceQuery(editorSourceQuery)
         if (isFirstSeed && !hasAlreadyRunSqlEditorSourceQuery(editorSourceQuery, lastRunQuery)) {
-            runQuery(editorSourceQuery.source.query, undefined, true)
+            runQuery(editorSourceQuery.source.query, undefined, true, true)
         }
     }, [editorSourceQuery, lastRunQuery, runQuery, setQueryInput, setSourceQuery, tabId])
 

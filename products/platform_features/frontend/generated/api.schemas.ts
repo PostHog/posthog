@@ -1356,6 +1356,8 @@ export interface CommentSlackThreadRefApi {
     channel_name: string
     /** Deep link that opens the mirrored Slack thread. */
     url: string
+    /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+    can_unlink: boolean
 }
 
 export interface CommentApi {
@@ -1483,6 +1485,27 @@ export interface CommentSlackThreadApi {
     readonly created_at: string
     /** User who mirrored the discussion. Null if since deleted. */
     readonly created_by: UserBasicApi | null
+}
+
+export interface LinkSlackThreadApi {
+    /**
+     * Resource type the discussion is attached to (e.g. Ticket).
+     * @maxLength 79
+     */
+    scope: string
+    /**
+     * ID of the resource the discussion is attached to.
+     * @maxLength 72
+     */
+    item_id: string
+    /** ID of the Slack integration (kind='slack') whose bot reads and replies in the thread. */
+    integration_id: number
+    /**
+     * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
+     * @maxLength 2048
+     * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
+     */
+    url: string
 }
 
 /**

@@ -22,6 +22,8 @@ from functools import partial
 from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
+from posthog.schema import TrendsQuery
+
 from posthog.hogql import ast
 from posthog.hogql.ast import CompareOperationOp
 from posthog.hogql.compilation import compilation_budget
@@ -30,10 +32,11 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import hogql_select_rewrite
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.dataclasses import frozen
+from posthog.hogql_queries.utils.breakdowns import has_breakdown_filter
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
@@ -50,6 +53,7 @@ from products.product_analytics.backend.facade.contracts import (
     SeriesValuesFeature as Feature,
     SeriesValuesUnavailable,
 )
+from products.product_analytics.backend.hogql_queries.trends.display import TrendsDisplay
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
 INSERT_QUERY_TEMPLATE = """
@@ -378,21 +382,33 @@ class SeriesValuesRewrite:
     # A `time.monotonic()` value. No build starts after it, and no INSERT of a build runs past it.
     deadline: float | None = None
     settled_until: datetime = field(default_factory=lambda: _settled_until(datetime.now(UTC)))
+    trusted: frozenset[Feature] | None = None
+    settled_seconds: float | None = None
+    build_on_miss: bool = True
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
+    raised: bool = False
+
+    @property
+    def reads_stored_values(self) -> bool:
+        return bool(self.built)
 
     def rewrite(
         self, node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rewriter = _Rewriter(self, context)
-        rewritten = rewriter.visit(node)
-        if self.mode == "stored_only":
-            reads = _EventsReads()
-            reads.visit(rewritten)
-            if reads.found or not rewriter.count_queries:
-                raise _Declined(Blocker.NO_COUNT_QUERY)
+        try:
+            rewriter = _Rewriter(self, context)
+            rewritten = rewriter.visit(node)
+            if self.mode == "stored_only":
+                reads = _EventsReads()
+                reads.visit(rewritten)
+                if reads.found or not rewriter.count_queries:
+                    raise _Declined(Blocker.NO_COUNT_QUERY)
+        except Exception:
+            self.raised = True
+            raise
         return rewritten
 
 
@@ -432,6 +448,9 @@ class _Rewriter(CloningVisitor):
         return node
 
     def _blocker(self, query: _CountQuery, team: Team, stored_until: datetime) -> Blocker | None:
+        trusted = self.request.trusted
+        if trusted is not None and not (query.features and query.features <= trusted):
+            return Blocker.NOT_TRUSTED
         modifiers = self.context.modifiers
         # Stored rows are UTC hours, so they only add up into local hours and days in a zone that is a
         # whole hour from UTC.
@@ -497,7 +516,7 @@ class _Rewriter(CloningVisitor):
             # The first call only looks for stored values, so a query that finds them all builds no
             # database, and a build makes one database for all of its windows.
             result = ensure(run_inserts=False)
-            if not result.ready:
+            if not result.ready and self.request.build_on_miss:
                 result = ensure(run_inserts=True, database=_insert_database(team))
         finally:
             hogql_select_rewrite.reset(hook)
@@ -510,6 +529,9 @@ class _Rewriter(CloningVisitor):
         # read as zero.
         if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
             return Blocker.NOT_READY
+        settled_seconds = self.request.settled_seconds
+        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
+            return Blocker.NOT_SETTLED
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
@@ -518,11 +540,18 @@ class _Rewriter(CloningVisitor):
 
 @contextmanager
 def rewriting_series_values(
-    mode: RewriteMode, *, wait_timeout_seconds: float | None = None
+    mode: RewriteMode,
+    *,
+    wait_timeout_seconds: float | None = None,
+    trusted: frozenset[Feature] | None = None,
+    settled_seconds: float | None = None,
+    build_on_miss: bool = True,
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
-    request = SeriesValuesRewrite(mode=mode, deadline=deadline)
+    request = SeriesValuesRewrite(
+        mode=mode, deadline=deadline, trusted=trusted, settled_seconds=settled_seconds, build_on_miss=build_on_miss
+    )
     token = hogql_select_rewrite.set(request.rewrite)
     try:
         yield request
@@ -530,17 +559,32 @@ def rewriting_series_values(
         hogql_select_rewrite.reset(token)
 
 
+def series_values_blocker(query: TrendsQuery) -> Blocker | None:
+    # The values returned are those of the first series. Several series, several formulas, a comparison with
+    # the previous period and a breakdown each give the result more than one, so they are declined until a
+    # caller can say which one it wants.
+    formulas = (query.trendsFilter.formulaNodes or query.trendsFilter.formulas or []) if query.trendsFilter else []
+    if len(query.series) > 1 or len(formulas) > 1:
+        return Blocker.MULTIPLE_SERIES
+    if query.compareFilter and query.compareFilter.compare:
+        return Blocker.COMPARE
+    if has_breakdown_filter(query.breakdownFilter):
+        return Blocker.BREAKDOWN
+    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
+    # the range limit for any project older than a year.
+    if query.dateRange and query.dateRange.date_from == "all":
+        return Blocker.ALL_TIME_RANGE
+    if TrendsDisplay(query.trendsFilter.display if query.trendsFilter else None).is_total_value():
+        return Blocker.TOTAL_VALUE
+    return None
+
+
 def precomputed_series_values(
     runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
-    # The values returned are those of the first series, so a query with several is declined until a
-    # caller can say which series it wants.
-    if len(runner.query.series) > 1:
-        return SeriesValuesUnavailable(reason=Blocker.MULTIPLE_SERIES)
-    # An all-time range starts at the first event, which the runner has to look up, and it is longer than
-    # the range limit for any project older than a year.
-    if runner.query.dateRange and runner.query.dateRange.date_from == "all":
-        return SeriesValuesUnavailable(reason=Blocker.ALL_TIME_RANGE)
+    blocker = series_values_blocker(runner.query)
+    if blocker is not None:
+        return SeriesValuesUnavailable(reason=blocker)
     with rewriting_series_values("stored_only", wait_timeout_seconds=wait_timeout_seconds) as request:
         try:
             finished = _finished_buckets(runner, request.settled_until)
@@ -621,6 +665,13 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
             return False
         covered_until = max(covered_until, window.end)
     return covered_until >= jobs.end
+
+
+def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
+    return all(
+        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
+        for window in windows
+    )
 
 
 def _insert_database(team: Team) -> Database:
