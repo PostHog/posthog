@@ -94,6 +94,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     WarehouseProperties: () =>
         import('../../products/customer_analytics/frontend/scenes/WarehousePropertiesScene/WarehousePropertiesScene'),
     DashboardV2: () => import('../../products/dashboards_v2/frontend/scene/DashboardScene'),
+    DashboardV2List: () => import('../../products/dashboards_v2/frontend/scene/BoardListScene'),
     DataCatalog: () => import('../../products/data_catalog/frontend/DataCatalogScene'),
     DataCatalogMetric: () => import('../../products/data_catalog/frontend/DataCatalogMetricScene'),
     DataCatalogNewMetric: () => import('../../products/data_catalog/frontend/DataCatalogNewMetricScene'),
