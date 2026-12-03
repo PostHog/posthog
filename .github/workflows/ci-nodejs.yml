@@ -286,8 +286,8 @@ jobs:
                   RUST_REBUILD_ALL: ${{ steps.rust-affected.outputs.rebuild-all }}
                   RUST_AFFECTED_CRATES: ${{ steps.rust-affected.outputs.crates }}
                   RUST_NODE_E2E_CRATES: '["ingestion-consumer"]'
-                  # The Kafka parity e2e spawns identity, the publisher and the parity monitor through the harness.
-                  RUST_PERSONHOG_E2E_CRATES: '["personhog-identity", "personhog-test-harness", "personhog-parity-monitor"]'
+                  # The Kafka parity e2e and the person suites spawn these services through the harness.
+                  RUST_PERSONHOG_E2E_CRATES: '["personhog-identity", "personhog-test-harness", "personhog-parity-monitor", "personhog-leader", "personhog-router", "personhog-writer", "personhog-replica", "personhog-changelog-relay"]'
               run: |
                   # `schedule` alongside `push`: the paths filter is skipped on both, so
                   # NODEJS_CHANGED is empty there. Without this the hourly run would decide
@@ -1014,19 +1014,23 @@ jobs:
 
             # The Kafka parity test spawns this stack through the harness's `stack`
             # subcommand; building it here keeps the spawn out of the test's clock.
-            # Keyed on the test file, as the e2e step is: a branch that predates
-            # the test has neither the file nor its package script.
+            # Keyed on the files that use the stack: a branch that predates
+            # them has neither the tests nor their package scripts.
             - name: Pre-build the personhog stack and harness
               run: |
-                  if [ -f nodejs/tests/service-e2e/personhog-kafka-parity.serial.test.ts ]; then
+                  if [ -f nodejs/tests/service-e2e/personhog-kafka-parity.serial.test.ts ] || [ -f nodejs/tests/helpers/personhog-stack.ts ]; then
                     packages=(-p personhog-replica -p personhog-router -p personhog-leader -p personhog-writer -p personhog-identity -p personhog-test-harness)
                     # The parity test spawns the monitor through the stack; a branch without the crate runs the test without it.
                     if [ -d rust/personhog-parity-monitor ]; then
                       packages+=(-p personhog-parity-monitor)
                     fi
+                    # The person suites run the stack with the changelog relay; a branch without them does not need it.
+                    if [ -f nodejs/tests/helpers/personhog-stack.ts ]; then
+                      packages+=(-p personhog-changelog-relay)
+                    fi
                     cd rust && cargo build "${packages[@]}"
                   else
-                    echo "Kafka parity e2e test is not present on this branch; skipping the stack build."
+                    echo "No test on this branch uses the personhog stack; skipping the stack build."
                   fi
 
             - name: Test Rust ingestion consumer with Node ingestion API
@@ -1064,13 +1068,32 @@ jobs:
                     echo "Kafka parity e2e test is not present on this branch; skipping."
                   fi
 
+            # The person suites run Node's person code against the harness-spawned stack built above.
+            - name: Test person processing against the personhog stack
+              env:
+                  DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_posthog'
+                  BEHAVIORAL_COHORTS_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_behavioral_cohorts'
+                  PERSONS_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_persons'
+                  PERSONS_READONLY_DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/test_persons'
+                  REDIS_URL: 'redis://localhost'
+                  NODE_OPTIONS: '--max_old_space_size=4096'
+                  LOG_LEVEL: ${{ runner.debug == '1' && 'info' || 'error' }}
+                  # New compileHog callers must generate and commit their source-addressed fixture.
+                  HOG_BYTECODE_CACHE_REQUIRED: 'true'
+              run: |
+                  if [ -f nodejs/tests/helpers/personhog-stack.ts ]; then
+                    cd nodejs && pnpm run test:persons-on-personhog-e2e
+                  else
+                    echo "The person suites on the personhog stack are not present on this branch; skipping."
+                  fi
+
             # The spawned stack logs each service under the target directory;
             # the test's failure message only carries their tails.
             - name: Upload personhog stack logs
               if: failure()
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  name: personhog-kafka-parity-logs
+                  name: personhog-stack-logs
                   path: rust/target/debug/harness-logs/
                   if-no-files-found: ignore
                   retention-days: 7

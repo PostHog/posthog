@@ -210,6 +210,27 @@ These are the signals scouts (`signals-scout-*`) and the PostHog Review perspect
 The published bundle still ships them, and Claude Code then leaves their descriptions out of the skill listing, which every installed skill shares.
 `hogli lint:skills` fails when a skill with one of those name prefixes leaves the flag out.
 
+### Aliases
+
+A client that asks for a skill by name keeps asking for that name after the skill is renamed.
+List the old name under `metadata.aliases`, with commas between names, so it still reads the skill:
+
+```yaml
+---
+name: analyzing-funnel-drop-off
+metadata:
+  audience: customer
+  aliases: funnel-drop-off
+---
+```
+
+Keep aliases for renames. A new name for a different job is a new skill.
+The MCP `learn` command and `hog skills` resolve an alias to the skill on read and install, and name the skill by its own name in what they return.
+They never list an alias or match one in a search.
+`hogli lint:skills` and `hogli build:skills` fail when an alias is another skill's name, another skill's alias, or a name PostHog/context-mill owns.
+Consumers resolve a context-mill skill's own name before any alias, so an alias that is also the name of a context-mill skill never reaches your skill.
+Context-mill skills declare aliases in their `config.yaml`, as its README describes.
+
 ### Progressive disclosure
 
 `SKILL.md` serves as an overview that points agents to detailed materials as needed.
