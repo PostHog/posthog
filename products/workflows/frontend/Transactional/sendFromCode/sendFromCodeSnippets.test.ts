@@ -101,7 +101,7 @@ describe('sendFromCodeSnippet', () => {
     })
 
     test.each<SendFromCodeSdk>(['node', 'python', 'curl'])(
-        'sends the longest template key the API takes from %s, with an idempotency key the API accepts and no other email shares',
+        'sends the longest template key the API takes from %s, with an idempotency key the API accepts that differs for another template key',
         (sdk) => {
             const templateKey = 'k'.repeat(256)
 
