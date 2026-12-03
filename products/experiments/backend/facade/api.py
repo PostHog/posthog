@@ -455,9 +455,10 @@ def get_experiment_definition(*, team_id: int, experiment_id: int) -> Experiment
     )
     if experiment is None:
         return None
-    variants = ((experiment.feature_flag.filters or {}).get("multivariate") or {}).get("variants") or []
     return ExperimentDefinition(
-        variant_rollouts={variant["key"]: variant.get("rollout_percentage", 0) for variant in variants},
+        variant_rollouts={
+            variant["key"]: variant.get("rollout_percentage", 0) for variant in experiment.feature_flag.variants
+        },
         primary_metric=(experiment.metrics or [None])[0],
     )
 
