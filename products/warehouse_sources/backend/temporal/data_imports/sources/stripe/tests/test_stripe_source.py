@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.fan
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent import (
     ParentTableRef,
+    WarehouseParentSnapshotFileMissingError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
     DriveResult,
@@ -3804,6 +3805,21 @@ class TestStripeWarehouseResumeAcrossParentVersions:
             timedelta(0),
         ):
             pipeline.run_attempt(newest, nested_method)
+
+        assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
+        assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]
+
+    def test_a_lost_file_of_the_checkpointed_version_restarts_the_next_attempt_fresh(self, tmp_path):
+        pipeline, uri, newest = self._interrupted_run(tmp_path)
+        current_files = set(deltalake.DeltaTable(uri).file_uris())
+        for file_uri in set(deltalake.DeltaTable(uri, version=newest.version - 1).file_uris()) - current_files:
+            Path(file_uri).unlink()
+
+        with pytest.raises(WarehouseParentSnapshotFileMissingError):
+            pipeline.run_attempt(newest, _paging_nested_method()[0])
+
+        nested_method, calls = _paging_nested_method()
+        pipeline.run_attempt(newest, nested_method)
 
         assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
         assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]
