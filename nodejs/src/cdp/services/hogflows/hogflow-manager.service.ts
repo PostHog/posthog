@@ -55,33 +55,25 @@ const counterHogFlowRefreshes = new Counter({
 
 export type HogFlowTeamInfo = Pick<HogFlow, 'id' | 'team_id' | 'version'>
 
-// The small columns that move on every write that changes how a flow runs: `version` on a publish,
-// `updated_at` on any other model save, and `email_sending_paused_at` on the pause and resume
-// queryset updates, which skip `updated_at`.
-type HogFlowStamp = Pick<HogFlow, 'id' | 'version' | 'updated_at' | 'email_sending_paused_at'>
+// A row version is the row's `xmin`. Postgres writes a new row version with a new `xmin` on every
+// UPDATE, including queryset updates and backfills that skip `updated_at` and `version`, and a
+// streaming replica keeps the primary's `xmin`. An unchanged `xmin` means the cached flow is current.
+const ROW_VERSION_COLUMN = 'xmin::text AS row_version'
 
-// A write that moves no stamp column and publishes no reload, such as a backfill command, still
-// reaches a hot flow, because its full row is read again once the last full read is this old.
+// `xmin` is a transaction id that wraps around, so a hot flow is still read in full at this age.
 const FULL_READ_MAX_AGE_MS = 10 * 60 * 1000
 
 const PRIMARY_RESULT_TTL_MS = 60 * 1000
 const PRIMARY_RESULT_MAX_SIZE = 10_000
 
-const toMillis = (value: HogFlow['updated_at'] | HogFlow['email_sending_paused_at']): number | null =>
-    value === null || value === undefined ? null : new Date(value).getTime()
-
-const hasStamp = (flow: HogFlow, stamp: HogFlowStamp | undefined): boolean =>
-    stamp !== undefined &&
-    stamp.version === flow.version &&
-    toMillis(stamp.updated_at) === toMillis(flow.updated_at) &&
-    toMillis(stamp.email_sending_paused_at) === toMillis(flow.email_sending_paused_at)
+type HogFlowRow = HogFlow & { row_version?: string }
 
 export class HogFlowManagerService {
     private lazyLoader: LazyLoader<HogFlow>
     private lazyLoaderByTeam: LazyLoader<HogFlowTeamInfo[]>
     private primaryReads = new Map<HogFlow['id'], Promise<HogFlow | null>>()
     private primaryResults = new Map<HogFlow['id'], { flow: HogFlow | null; until: number }>()
-    private fullReadAt = new WeakMap<HogFlow, number>()
+    private fullReads = new WeakMap<HogFlow, { at: number; rowVersion: string }>()
 
     constructor(
         private postgres: PostgresRouter,
@@ -93,8 +85,8 @@ export class HogFlowManagerService {
         // are expected to reach in-flight runs, so a hot flow self-heals within ~30s via a
         // non-blocking background refresh, with a 2 minute hard cap - without these, a missed
         // publish serves stale config for the 5 minute default and the expiry refetch blocks the
-        // worker's hot path. A refresh of a cached flow reads its stamp first and reads the full
-        // row only when the stamp moved, because the full row can be large and every hot flow
+        // worker's hot path. A refresh of a cached flow reads its row version first and reads the
+        // full row only when the row changed, because the full row can be large and every hot flow
         // refreshes on every worker.
         const cacheOptions = {
             refreshAgeMs: 2 * 60 * 1000,
@@ -261,12 +253,6 @@ export class HogFlowManagerService {
         const unchanged = await this.findUnchangedHogFlows(ids)
         const changedIds = ids.filter((id) => !unchanged[id])
         const fetched = changedIds.length > 0 ? await this.fetchHogFlows(changedIds) : {}
-        const now = Date.now()
-        for (const flow of Object.values(fetched)) {
-            if (flow) {
-                this.fullReadAt.set(flow, now)
-            }
-        }
         counterHogFlowRefreshes.labels({ outcome: 'kept' }).inc(Object.keys(unchanged).length)
         counterHogFlowRefreshes.labels({ outcome: 'read_in_full' }).inc(changedIds.length)
         return { ...unchanged, ...fetched }
@@ -275,27 +261,29 @@ export class HogFlowManagerService {
     private async findUnchangedHogFlows(ids: string[]): Promise<Record<string, HogFlow>> {
         const now = Date.now()
         const candidates = ids.flatMap((id) => {
-            const cached = this.lazyLoader.peek(id)
-            const fullReadAt = cached ? this.fullReadAt.get(cached) : undefined
-            return cached && fullReadAt !== undefined && now - fullReadAt < FULL_READ_MAX_AGE_MS ? [cached] : []
+            const flow = this.lazyLoader.peek(id)
+            const fullRead = flow ? this.fullReads.get(flow) : undefined
+            return flow && fullRead && now - fullRead.at < FULL_READ_MAX_AGE_MS ? [{ flow, ...fullRead }] : []
         })
         if (candidates.length === 0) {
             return {}
         }
-        const stamps = await this.fetchHogFlowStamps(candidates.map((flow) => flow.id))
+        const rowVersions = await this.fetchHogFlowRowVersions(candidates.map(({ flow }) => flow.id))
         return Object.fromEntries(
-            candidates.filter((flow) => hasStamp(flow, stamps[flow.id])).map((flow) => [flow.id, flow])
+            candidates
+                .filter(({ flow, rowVersion }) => rowVersions[flow.id] === rowVersion)
+                .map(({ flow }) => [flow.id, flow])
         )
     }
 
-    private async fetchHogFlowStamps(ids: string[]): Promise<Record<string, HogFlowStamp>> {
-        const response = await this.postgres.query<HogFlowStamp>(
+    private async fetchHogFlowRowVersions(ids: string[]): Promise<Record<string, string>> {
+        const response = await this.postgres.query<{ id: string; row_version: string }>(
             PostgresUse.COMMON_READ,
-            `SELECT id, version, updated_at, email_sending_paused_at FROM posthog_hogflow WHERE id = ANY($1)`,
+            `SELECT id, ${ROW_VERSION_COLUMN} FROM posthog_hogflow WHERE id = ANY($1)`,
             [ids],
-            'fetchHogFlowStamps'
+            'fetchHogFlowRowVersions'
         )
-        return Object.fromEntries(response.rows.map((row) => [row.id, row]))
+        return Object.fromEntries(response.rows.map((row) => [row.id, row.row_version]))
     }
 
     private async fetchTeamHogFlows(teamIds: string[]): Promise<Record<string, HogFlowTeamInfo[]>> {
@@ -326,16 +314,22 @@ export class HogFlowManagerService {
     ): Promise<Record<string, HogFlow | undefined>> {
         logger.debug('[HogFlowManager]', 'Fetching hog flows', { ids })
 
-        const response = await this.postgres.query<HogFlow>(
+        const response = await this.postgres.query<HogFlowRow>(
             use,
-            `SELECT ${HOG_FLOW_FIELDS.join(', ')} FROM posthog_hogflow WHERE id = ANY($1)`,
+            `SELECT ${HOG_FLOW_FIELDS.join(', ')}, ${ROW_VERSION_COLUMN} FROM posthog_hogflow WHERE id = ANY($1)`,
             [ids],
             'fetchHogFlows'
         )
 
         const items = response.rows
+        const readAt = Date.now()
 
         return items.reduce<Record<string, HogFlow | undefined>>((acc, item) => {
+            const rowVersion = item.row_version
+            delete item.row_version
+            if (rowVersion !== undefined) {
+                this.fullReads.set(item, { at: readAt, rowVersion })
+            }
             // Ensure billable_action_types is properly parsed as an array
             // PostgreSQL might return empty JSON arrays as empty objects
             if (item.billable_action_types !== undefined && item.billable_action_types !== null) {
