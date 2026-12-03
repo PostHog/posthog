@@ -128,6 +128,8 @@ def _resolve_timeseries_request(
     exchange_rate_base_asset: str,
     exchange_rate_quote_asset: str,
     time_end: str,
+    exchange_id: str = "",
+    asset_id: str = "",
 ) -> CoinApiTimeseriesRequest:
     path = config.path
     params: dict[str, Any] = {}
@@ -139,6 +141,12 @@ def _resolve_timeseries_request(
         else:
             params["symbol_id"] = symbol_id
         row_defaults["symbol_id"] = symbol_id
+    if config.requires_exchange:
+        params["exchange_id"] = exchange_id
+        row_defaults["exchange_id"] = exchange_id
+    if config.requires_asset:
+        params["asset_id"] = asset_id
+        row_defaults["asset_id"] = asset_id
     if config.requires_metric:
         params["metric_id"] = metric_id
         row_defaults["metric_id"] = metric_id
@@ -166,13 +174,14 @@ def _get_timeseries_rows(
     initial_time_start: str,
     resumable_source_manager: ResumableSourceManager[CoinApiResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
+    page_limit = config.page_limit or PAGE_LIMIT
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     time_start = resume.time_start if resume is not None and resume.time_start else initial_time_start
     if resume is not None and resume.time_start:
         logger.debug(f"CoinAPI: resuming {config.name} from time_start={time_start}")
 
     while True:
-        params: dict[str, Any] = {**extra_params, "time_start": time_start, "limit": PAGE_LIMIT}
+        params: dict[str, Any] = {**extra_params, "time_start": time_start, "limit": page_limit}
 
         data = fetch(_build_url(path, params))
         if not isinstance(data, list) or not data:
@@ -186,7 +195,7 @@ def _get_timeseries_rows(
         yield data
 
         # A short page is the last page.
-        if len(data) < PAGE_LIMIT:
+        if len(data) < page_limit:
             break
 
         next_time_start = _format_time(data[-1][incremental_field])
@@ -215,6 +224,8 @@ def get_rows(
     metric_id: str = "",
     exchange_rate_base_asset: str = "USD",
     exchange_rate_quote_asset: str = "",
+    exchange_id: str = "",
+    asset_id: str = "",
     start_date: str = "",
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
@@ -255,6 +266,16 @@ def get_rows(
             f"CoinAPI endpoint '{endpoint}' requires a symbol_id. Set the Symbol ID field on the source "
             f"(e.g. BITSTAMP_SPOT_BTC_USD) to sync this table."
         )
+    if config.requires_exchange and not exchange_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires an exchange_id. Set the Exchange ID field on the source "
+            f"(e.g. BINANCE, from the exchanges table) to sync this table."
+        )
+    if config.requires_asset and not asset_id:
+        raise ValueError(
+            f"CoinAPI endpoint '{endpoint}' requires an asset_id. Set the Asset ID field on the source "
+            f"(e.g. BTC, from the assets table) to sync this table."
+        )
     if config.requires_metric and not metric_id:
         raise ValueError(
             f"CoinAPI endpoint '{endpoint}' requires a metric_id. Set the Metric ID field on the source "
@@ -273,6 +294,8 @@ def get_rows(
         metric_id=metric_id,
         exchange_rate_base_asset=exchange_rate_base_asset or "USD",
         exchange_rate_quote_asset=exchange_rate_quote_asset,
+        exchange_id=exchange_id,
+        asset_id=asset_id,
         # Bounded once per sync. Rows arriving after this point are picked up by the next sync,
         # which starts from the watermark this one leaves behind.
         time_end=_format_time(datetime.now(UTC)),
@@ -304,6 +327,8 @@ def coin_api_source(
     metric_id: str = "",
     exchange_rate_base_asset: str = "USD",
     exchange_rate_quote_asset: str = "",
+    exchange_id: str = "",
+    asset_id: str = "",
     start_date: str = "",
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
@@ -323,6 +348,8 @@ def coin_api_source(
             metric_id=metric_id,
             exchange_rate_base_asset=exchange_rate_base_asset,
             exchange_rate_quote_asset=exchange_rate_quote_asset,
+            exchange_id=exchange_id,
+            asset_id=asset_id,
             start_date=start_date,
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
