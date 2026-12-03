@@ -81,7 +81,12 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
 from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
 from products.warehouse_sources.backend.facade.hogql import get_view_or_table_by_name
-from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import (
+    COMPANION_OF_KEY,
+    ExternalDataJob,
+    ExternalDataSchema,
+    ExternalDataSource,
+)
 from products.warehouse_sources.backend.facade.types import (
     ExternalDataJobStatus,
     ExternalDataSchemaStatus,
@@ -889,8 +894,12 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         cutoff_time = now - timedelta(days=days)
 
         try:
+            # A run's extra job for a history table is part of the same run, not a run of its own.
             external_jobs = ExternalDataJob.objects.filter(
-                team_id=self.team_id, finished_at__gte=cutoff_time, billable=True
+                ~Q(schema_snapshot__has_key=COMPANION_OF_KEY),
+                team_id=self.team_id,
+                finished_at__gte=cutoff_time,
+                billable=True,
             )
 
             external_stats = external_jobs.aggregate(
@@ -985,7 +994,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     }
 
             running_external_data_jobs = ExternalDataJob.objects.filter(
-                team_id=self.team_id, status=ExternalDataJobStatus.RUNNING, billable=True, created_at__gte=cutoff_time
+                ~Q(schema_snapshot__has_key=COMPANION_OF_KEY),
+                team_id=self.team_id,
+                status=ExternalDataJobStatus.RUNNING,
+                billable=True,
+                created_at__gte=cutoff_time,
             ).count()
             running_modeling_jobs = DataModelingJob.objects.filter(
                 team_id=self.team_id, status=DataModelingJob.Status.RUNNING, created_at__gte=cutoff_time
