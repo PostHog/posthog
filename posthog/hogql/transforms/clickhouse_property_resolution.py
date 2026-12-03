@@ -2017,26 +2017,36 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         if single is None:
             return None
         field_type, key = single
-        # The legacy table reads a property-group key from its materialized column when it has one, and from the JSON
-        # text when materialization is off. Its NULL test then depends on the conversion, as the native cast does. The
-        # resolver runs as it does for a query on the legacy table, so both tables make the same choice.
-        legacy_source = resolve_materialized_property_source(
-            field_type, key, replace(self.context, use_new_events_schema=False)
-        )
-        if legacy_source is None or legacy_source.kind != "property_group":
-            return None
         if self._is_virtual_feature_flag_property(field_type, key):
             flag = _single_feature_flag(field_type, [key], self.context)
-            if flag is None:
+            if flag is None or not self._legacy_table_reads_property_group(field_type, key):
                 return None
             _record_property_usage(self.context, "json_subcolumn")
             flag_present = _feature_flag_present(*flag)
             return flag_present if present else _call("not", [flag_present])
         source = resolve_materialized_property_source(field_type, key, self.context)
-        if source is None or source.kind != "json_subcolumn":
+        if (
+            source is None
+            or source.kind != "json_subcolumn"
+            or not self._legacy_table_reads_property_group(field_type, key)
+        ):
             return None
         _record_property_usage(self.context, source.kind)
         return _json_property_presence_expr(field_type, key, source=source, present=present)
+
+    def _legacy_table_reads_property_group(self, field_type: ast.FieldType, key: str) -> bool:
+        """Whether a query on the legacy table reads this property of the native events table from a property group.
+
+        The legacy table reads a property-group key from its materialized or dmat column when it has one, and from the
+        JSON text when materialization is off. Its NULL test then depends on the conversion, as the native cast does.
+        The resolver runs on a copy of the context that reads the legacy table, so both tables make the same choice.
+        """
+        legacy_context = replace(self.context, use_new_events_schema=False)
+        # The group lookup reads no registry, so a key outside every group never loads the materialized columns.
+        if resolve_property_group_source(field_type, key, legacy_context) is None:
+            return False
+        legacy_source = resolve_materialized_property_source(field_type, key, legacy_context)
+        return legacy_source is not None and legacy_source.kind == "property_group"
 
     def _optimize_native_json_null_compare(self, node: ast.CompareOperation) -> ast.Expr | None:
         """`properties.x IS [NOT] NULL` on the native table."""

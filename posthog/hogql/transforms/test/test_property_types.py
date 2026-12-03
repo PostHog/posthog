@@ -957,18 +957,18 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
                 [native_stored_document(document) for document in native_documents],
             ),
         }
+        metadata = PropertyMetadata(
+            event_properties=event_properties,
+            materialized_columns=lambda: {"events": {("materialized_value", "properties"): materialized_column}},
+        )
         rows_by_table = {}
         for table, (source, stored) in sources.items():
-            context = self._context(use_new_events_schema=table == "native", event_properties=event_properties)
-            context.property_metadata = PropertyMetadata(
-                event_properties=event_properties,
-                materialized_columns=lambda: {"events": {("materialized_value", "properties"): materialized_column}},
-            )
+            context = self._context(use_new_events_schema=table == "native")
             context.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
             context.modifiers.materializationMode = MaterializationMode.LEGACY_NULL_AS_NULL
             for modifier, value in modifiers.items():
                 setattr(context.modifiers, modifier, value)
-            with patch("posthog.hogql.printer.utils.build_property_swapper"):
+            with patch("posthog.hogql.transforms.property_types.load_property_metadata", return_value=metadata):
                 printed, _ = prepare_and_print_ast(
                     parse_select(f"SELECT {operand} IS NOT NULL, {operand} IS NULL, isNotNull({operand}) FROM events"),
                     context,
