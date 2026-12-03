@@ -53,8 +53,10 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
     until = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     window = (until - WINDOW, until)
     candidates = {(runs.team_id, runs.flow_id): runs for runs in _fetch_flows_over_failed_runs(window)}
+    # The sweep covers every team; each workflow counts only under the team its metrics came from, by the pair key.
     flows = {
         (flow.team_id, str(flow.id)): flow
+        # nosemgrep: idor-lookup-without-team -- the team_id__in filter and the pair key scope each row to its team.
         for flow in HogFlow.objects.filter(
             team_id__in={team_id for team_id, _ in candidates},
             id__in={flow_id for _, flow_id in candidates},

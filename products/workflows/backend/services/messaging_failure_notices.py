@@ -106,6 +106,7 @@ def still_wanted(user: User, team: Team, workflow_id: str) -> bool:
     if is_muted(user, team.id):
         return False
     # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
+    # nosemgrep: environment-model-scoped-by-project -- the workflow can run in any environment of the entry's project.
     workflow = HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id).select_related("team").first()
     if workflow is None or not notices_enabled(workflow.team):
         return False
