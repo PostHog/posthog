@@ -31,7 +31,7 @@ from posthog.models.user import User
 
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, provisioning_cache
+from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, is_well_formed_token, provisioning_cache
 from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path
 
 logger = structlog.get_logger(__name__)
@@ -113,6 +113,10 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         _capture("missing_token")
         logger.warning("stripe_provisioning.login.missing_token")
         return HttpResponseRedirect("/?error=missing_token")
+    if not is_well_formed_token(token):
+        _capture("expired_or_invalid_token")
+        logger.warning("stripe_provisioning.login.malformed_token")
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 

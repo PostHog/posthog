@@ -20,6 +20,7 @@ from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PENDIN
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_JWKS_URI,
     TEST_PARTNER_SCOPES,
+    ConcurrentRedeemAfterRead,
     ProvisioningTestBase,
     provisioning_config,
 )
@@ -133,6 +134,17 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         assert code_data["scopes"] == ["query:read", "project:read"]
         assert code_data["partner_id"] == str(partner.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_ok") is None
+
+    def test_auto_approval_that_loses_a_concurrent_approval_keeps_no_code(self):
+        partner = self._make_skip_consent_partner()
+        self._set_pending_auth("state_raced", self.user.email, partner=partner, consent_required=False)
+        with (
+            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
+            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
+        ):
+            res = self.client.get("/api/agentic/authorize?state=state_raced")
+        assert res["Location"].endswith("?error=expired_or_invalid_state")
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
 
     @parameterized.expand(
         [
@@ -552,6 +564,17 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         self._set_pending_auth("state_consume", self.user.email)
         self._confirm("state_consume", self.team.id)
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}state_consume") is None
+
+    def test_confirm_that_loses_a_concurrent_confirm_keeps_no_code(self):
+        self._set_pending_auth("state_raced", self.user.email)
+        with (
+            patch("ee.api.agentic_provisioning.views.authorize.provisioning_cache", ConcurrentRedeemAfterRead()),
+            patch("ee.api.agentic_provisioning.accounts.secrets.token_urlsafe", return_value="raced_code"),
+        ):
+            res = self._confirm("state_raced", self.team.id)
+        assert res.status_code == 400
+        assert res.json()["error"] == "expired_or_invalid_state"
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}raced_code") is None
 
     @patch("ee.api.agentic_provisioning.views.authorize.capture_provisioning_event")
     def test_confirm_success_attributes_partner(self, mock_capture_event):

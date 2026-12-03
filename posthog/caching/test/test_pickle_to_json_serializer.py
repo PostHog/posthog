@@ -52,7 +52,6 @@ PROVISIONING_VALUES: list[tuple[str, Any]] = [
     ),
     ("deep_link", {"user_id": 1, "team_id": None, "purpose": "login", "path": None}),
     ("dedup_state", "pending_state_token"),
-    ("bearer_memo", False),
 ]
 
 
@@ -82,6 +81,7 @@ class TestPickleToJSONSerializer(SimpleTestCase):
     def test_refuses_a_value_that_is_not_plain_data(self, _name: str, payload: bytes) -> None:
         LOADED_CALLS.clear()
 
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as refused:
             PickleToJSONSerializer({}).loads(payload)
         self.assertEqual(LOADED_CALLS, [])
+        self.assertNotIn("_record_load", str(refused.exception))

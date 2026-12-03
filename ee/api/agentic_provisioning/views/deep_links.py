@@ -33,6 +33,7 @@ from ee.api.agentic_provisioning.constants import (
     DEEP_LINK_MAX_PATH_LENGTH,
     DEEP_LINK_TTL_SECONDS,
     VERIFY_EMAIL_REASON,
+    is_well_formed_token,
     provisioning_cache,
 )
 from ee.api.agentic_provisioning.exceptions import ProvisioningError
@@ -142,6 +143,10 @@ def agentic_login(request: Any) -> HttpResponseBase:
         capture_deep_link_event("missing_token")
         logger.warning("agentic_login.missing_token")
         return HttpResponseRedirect("/?error=missing_token")
+    if not is_well_formed_token(token):
+        capture_deep_link_event("expired_or_invalid_token")
+        logger.warning("agentic_login.malformed_token")
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 

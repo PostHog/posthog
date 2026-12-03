@@ -44,7 +44,7 @@ from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
     AUTH_CODE_CACHE_PREFIX,
     PARTNER_TOKEN_EXPIRY_SECONDS,
-    is_well_formed_auth_code,
+    is_well_formed_token,
     provisioning_cache,
 )
 from ee.api.agentic_provisioning.exceptions import ProvisioningError
@@ -167,7 +167,7 @@ class OAuthTokenView(ProvisioningAPIView):
         if not code:
             capture_provisioning_event("token_exchange", "missing_code", grant_type="authorization_code")
             raise ProvisioningError("invalid_request", "code is required")
-        if not is_well_formed_auth_code(code):
+        if not is_well_formed_token(code):
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "Invalid or expired authorization code")
 

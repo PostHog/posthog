@@ -10,7 +10,7 @@ PICKLE_PROTO_MARKER = b"\x80"
 
 class _DenyAllUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> NoReturn:
-        raise ValueError(f"cache value must not reference {module}.{name}")
+        raise ValueError("cache value must not reference any class")
 
 
 class PickleToJSONSerializer(PickleSerializer):

@@ -155,6 +155,11 @@ class TestAgenticLogin(ProvisioningTestBase):
         assert res.status_code == 302
         assert res["Location"] == f"/project/{self.team.id}"
 
+    def test_malformed_token_is_rejected_without_a_cache_read(self):
+        with patch("ee.api.agentic_provisioning.views.deep_links.provisioning_cache", UnreachableCache()):
+            res = self.client.get(f"/agentic/login?token={'a' * 129}")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (
             patch("ee.api.agentic_provisioning.views.deep_links.provisioning_cache", UnreachableCache()),

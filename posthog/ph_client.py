@@ -104,9 +104,10 @@ _RESET_QUERY = re.compile(
 )
 _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
 # Provisioning deep links are server-side login routes, so the frontend mirror has no copy of this pattern.
+# The views decode percent escapes in parameter names and values, so the whole query and fragment go.
 _PROVISIONING_LOGIN_QUERY = re.compile(
-    rf"{_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}partners{_URL_SEPARATOR}stripe){_URL_SEPARATOR}login"
-    rf"{_URL_SEPARATOR}?(?:\?|%3F)[^#\s\"'<>]*",
+    rf"({_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}partners{_URL_SEPARATOR}stripe){_URL_SEPARATOR}login"
+    rf"{_URL_SEPARATOR}?)(?:\?|%3F)[^\s\"'<>]*",
     re.IGNORECASE,
 )
 
@@ -126,7 +127,7 @@ _SENSITIVE_URL_SEGMENTS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[s
         r"\1:token",
     ),
     (_RESET_QUERY, _redact_query_token),
-    (_PROVISIONING_LOGIN_QUERY, _redact_query_token),
+    (_PROVISIONING_LOGIN_QUERY, r"\1?:query"),
     (re.compile(rf"({_URL_SEPARATOR}signup{_URL_SEPARATOR}){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
     # Invite signup passes the invite id to social login in the query.
     (re.compile(rf"((?:\?|&|%3F|%26)invite_id(?:=|%3D)){_UUID}(?![0-9a-f])", re.IGNORECASE), r"\1:id"),
