@@ -87,7 +87,11 @@ def is_usage_enabled(user: User, team: Team) -> bool:
 
 
 def usage_snapshot_history(team_id: int) -> list[UsageSnapshotSummary]:
-    rows = UsageSnapshot.objects.for_team(team_id).defer("payload").order_by("-created_at")[:USAGE_HISTORY_LIMIT]
+    rows = (
+        UsageSnapshot.objects.for_team(team_id)
+        .defer("payload", "suggested_metrics")
+        .order_by("-created_at")[:USAGE_HISTORY_LIMIT]
+    )
     return [summary_of(row) for row in rows]
 
 
@@ -138,7 +142,7 @@ def _denied_tables_and_views(team: Team, user: User, user_access_control: UserAc
     for name in database.get_view_names():
         view = database.get_table(name)
         if isinstance(view, SavedQuery):
-            reads[name] = _tables_named(view.query)
+            reads[name] = tables_named(view.query)
     # A view that reads a denied table or a denied view is denied, so denials spread through the readers of each view.
     readers: dict[str, list[str]] = defaultdict(list)
     for name, tables in reads.items():
@@ -177,13 +181,13 @@ def sql_reads_denied_table(sql: str, denied_tables: frozenset[str]) -> bool:
     """Whether the SQL names a table the reader cannot read. SQL that does not parse counts as denied."""
     if not denied_tables:
         return False
-    tables = _tables_named(sql)
+    tables = tables_named(sql)
     return tables is None or references_denied_table(sorted(tables), set(denied_tables))
 
 
 # The cache holds about one large snapshot's stored queries. Each entry keeps its query text on every web worker.
 @lru_cache(maxsize=8_000)
-def _tables_named(sql: str) -> frozenset[str] | None:
+def tables_named(sql: str) -> frozenset[str] | None:
     """The tables a stored query names, or None when it does not parse. Every read checks the same stored rows."""
     try:
         return frozenset(table_names_as_written({"query": sql}, keep_table_functions=True))
