@@ -12,6 +12,7 @@ today, and the hour that holds the upper bound. A SELECT around the two sums `to
 the query around the rewrite still gets one row per bucket.
 """
 
+import json
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -30,6 +31,7 @@ from posthog.hogql.compilation import compilation_budget
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.property_metadata import load_property_metadata
 from posthog.hogql.query import hogql_select_rewrite
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
 from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
@@ -127,11 +129,14 @@ class _Declined(Exception):
 class _ConditionReads(TraversingVisitor):
     def __init__(self) -> None:
         self.roots: set[str] = set()
+        self.properties: set[str] = set()
         self.has_subquery = False
         self.calls: set[str] = set()
 
     def visit_field(self, node: ast.Field) -> None:
         self.roots.add(str(node.chain[0]))
+        if node.chain[0] == "properties" and len(node.chain) > 1:
+            self.properties.add(str(node.chain[1]))
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.has_subquery = True
@@ -475,6 +480,22 @@ class _Rewriter(CloningVisitor):
         known = [deadline for deadline in deadlines if deadline is not None]
         return min(known) if known else None
 
+    def _job_identity(self, query: _CountQuery) -> dict[str, str]:
+        identity = {"engine": "series_values_v1"}
+        reads = _ConditionReads()
+        for condition in query.filters:
+            reads.visit(condition)
+        if reads.properties:
+            metadata = load_property_metadata(
+                self.context,
+                event_property_names=reads.properties,
+                person_property_names=set(),
+                group_property_names={},
+            )
+            types = {name: metadata.event_properties.get(name, {}).get("type") for name in reads.properties}
+            identity["property_types"] = json.dumps(types, sort_keys=True)
+        return identity
+
     def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> list[str] | Blocker:
         """Makes sure the stored hours exist. Returns the jobs that hold them, or why they are not ready."""
         # The series of one query run in parallel. Once one of them is declined the whole call is, so the
@@ -504,7 +525,7 @@ class _Rewriter(CloningVisitor):
             query_type="series_values_insert",
             wait_timeout_seconds=seconds_left,
             read_after_write=True,
-            cache_key_context={"engine": "series_values_v1"},
+            cache_key_context=self._job_identity(query),
             # The wait only stops the next INSERT from starting. Each INSERT gets the time left until the
             # deadline as its own limit, so one that starts late cannot run past it.
             insert_deadline=deadline,

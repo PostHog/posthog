@@ -31,6 +31,8 @@ from posthog.exceptions import QueryRanConcurrently
 from posthog.hogql_queries.query_runner import ExecutionMode
 
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
+from products.event_definitions.backend.facade.enums import PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition, set_property_type
 from products.product_analytics.backend.facade.contracts import SeriesValuesBlocker as Blocker
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import precomputed_series_values
 from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
@@ -195,6 +197,21 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
         assert any("series_values_preaggregated" in select for select in selects) is (mode == "served")
         assert self._jobs() == jobs
+
+    def test_a_stored_count_is_not_read_after_a_filtered_property_changes_type(self) -> None:
+        query = _query(properties=[EventPropertyFilter(key="plan", operator=PropertyOperator.IS_SET)])
+        create_property_definition(team_id=self.team.pk, name="plan", property_type=PropertyType.String)
+        as_text = self._run(query)
+        self._store(query)
+        set_property_type(team_id=self.team.pk, name="plan", property_type=PropertyType.Numeric)
+        as_number = self._run(query)
+
+        with self._flags(_BOTH_KINDS):
+            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+
+        assert json.dumps(as_number.results, default=str) != json.dumps(as_text.results, default=str)
+        assert (outcome.mode, outcome.reason) == ("shadow", Blocker.NOT_READY)
+        assert json.dumps(result.results, default=str) == json.dumps(as_number.results, default=str)
 
     @parameterized.expand(
         [
