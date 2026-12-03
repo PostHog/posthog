@@ -11,7 +11,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use metrics::{counter, histogram};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tracing::error;
+use tracing::{error, warn};
 
 use super::governor::Adaptation;
 use super::in_flight::RequestId;
@@ -21,7 +21,9 @@ use super::state_machine::{
 };
 use super::worker_pool::WorkerPoolSource;
 use super::{make_batch_id, BatcherCompletion, BatcherOutputs, RevokeId};
-use crate::debug_recorder::{partition_offsets, record_if, DebugEventKind, DebugRecorder};
+use crate::debug_recorder::{
+    partition_offsets, record_if, DebugEventKind, DebugRecorder, PartitionOffsets,
+};
 use crate::grpc_transport::{GrpcTransport, SendOptions};
 use crate::order_sentinel::{KeyOrderSentinel, SendKind, SentinelBatch};
 use crate::routing::Candidate;
@@ -365,9 +367,13 @@ impl<S: RequestSender, W: Workers> BatcherTask<S, W> {
             worker_outcomes,
             idle_workers,
             busy_workers,
+            isolated,
             fatal,
             next_wakeup,
         } = effects;
+        for offsets in &isolated {
+            log_isolated(offsets);
+        }
         let key_sentinel = Arc::clone(&self.key_sentinel);
         let mut sentinel = key_sentinel.batch();
         for ack in &key_acks {
@@ -498,6 +504,29 @@ async fn sleep_until(wakeup: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
         None => std::future::pending().await,
     }
+}
+
+/// Names the offsets to read from the topic, never the routing key, because
+/// a routing key is a customer identifier.
+fn log_isolated(offsets: &PartitionOffsets) {
+    let (Some(&(first_offset, _)), Some(&(_, last_offset))) =
+        (offsets.ranges.first(), offsets.ranges.last())
+    else {
+        return;
+    };
+    let messages: i64 = offsets
+        .ranges
+        .iter()
+        .map(|(first, last)| last - first + 1)
+        .sum();
+    warn!(
+        topic = %offsets.topic,
+        partition = offsets.partition,
+        first_offset,
+        last_offset,
+        messages,
+        "Key isolated: its requests kept failing, so its messages go out alone"
+    );
 }
 
 #[cfg(test)]

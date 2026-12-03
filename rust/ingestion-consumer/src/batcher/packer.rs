@@ -95,6 +95,7 @@ impl Packer {
     /// or a worker's time budget.
     /// Classes go in `KeyQueues::ready_sizes` order, and a later class goes
     /// ahead only while every earlier one waits below the target.
+    /// A request of the `alone` class carries one key.
     pub fn pack(
         &mut self,
         keys: &mut KeyQueues,
@@ -150,7 +151,9 @@ impl Packer {
         class: RequestClass,
         reason: PackReason,
     ) -> Request {
-        let runs = keys.take_runs(class, |taken| self.targets.reached(taken));
+        let runs = keys.take_runs(class, |taken| {
+            (class.alone && taken.messages > 0) || self.targets.reached(taken)
+        });
         counter!("ingestion_consumer_batcher_packed_requests_total", "reason" => reason.as_str())
             .increment(1);
         Request::from_runs(class, runs)

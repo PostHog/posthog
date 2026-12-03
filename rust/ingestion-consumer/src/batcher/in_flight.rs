@@ -234,6 +234,7 @@ mod tests {
         assignment_epoch: 0,
         replay: false,
         unbudgeted: false,
+        alone: false,
     };
 
     fn run(key: &str, offsets: &[i64]) -> KeyRun {

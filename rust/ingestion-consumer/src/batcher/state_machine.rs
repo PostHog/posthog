@@ -30,6 +30,7 @@ use super::request::{Request, RequestClass};
 use super::retry_policy::{RetryPolicy, RetryReason};
 use super::worker_assigner::{WorkerAssigner, WorkerInFlight};
 use super::RevokeId;
+use crate::debug_recorder::PartitionOffsets;
 use crate::order_sentinel::ack_mark;
 use crate::routing::Candidate;
 use crate::types::SerializedKafkaMessage;
@@ -82,6 +83,8 @@ pub struct Effects {
     /// A draining worker listed here has finished its work.
     pub idle_workers: Vec<WorkerId>,
     pub busy_workers: Vec<WorkerId>,
+    /// One entry per partition of each key that starts to go out alone.
+    pub isolated: Vec<PartitionOffsets>,
     pub fatal: Option<String>,
     pub next_wakeup: Option<Instant>,
 }
@@ -567,9 +570,10 @@ impl ActiveState {
             },
         );
         for run in runs {
-            let settlement = Settlement::Failed {
-                messages: run.messages,
-                retry_at,
+            let messages = run.messages;
+            let settlement = match cause {
+                FailureCause::Fault => Settlement::Failed { messages, retry_at },
+                FailureCause::Busy => Settlement::Busy { messages, retry_at },
             };
             self.settle_key(&run.routing_key, settlement, now, &mut effects)?;
         }
@@ -690,6 +694,10 @@ impl ActiveState {
                 "progressed" => if escalation.progressed { "true" } else { "false" }
             )
             .increment(1);
+        }
+        if !settled.isolated.is_empty() {
+            counter!("ingestion_consumer_isolated_keys_total").increment(1);
+            effects.isolated.extend(settled.isolated);
         }
         if settled.evicted {
             effects.evicted_keys.push(Arc::clone(routing_key));
@@ -2264,6 +2272,60 @@ mod tests {
             ],
             "a failure keeps the escalation, the escalated replay goes first, and a budgeted \
              replay never rides along"
+        );
+    }
+
+    #[test]
+    fn keys_whose_requests_fail_twice_in_a_row_go_out_alone_with_their_budget() {
+        type Sent<'a> = (Vec<(&'a str, Vec<i64>)>, Option<Duration>);
+        fn sent(effects: &Effects) -> Vec<Sent<'_>> {
+            effects
+                .sends
+                .iter()
+                .map(|send| (shape(send), send.soft_budget))
+                .collect()
+        }
+        let now = Instant::now();
+        let retry_at = now + FAULT_DELAY;
+        let workers = pool(&["w"]);
+        let both = || vec![message("a", 0, 1), message("a", 0, 2), message("b", 0, 3)];
+        let (batcher, effects) = budgeted_batcher(4, 3, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![run("a", &[1, 2]), run("b", &[3])],
+        );
+        let first = effects.sends[0].request;
+
+        let (batcher, effects) =
+            batcher.on_request_failed(now, &workers, first, FailureCause::Fault, both());
+        assert!(effects.isolated.is_empty());
+        let (batcher, effects) = batcher.on_wakeup(retry_at, &workers);
+        assert_eq!(
+            sent(&effects),
+            vec![(vec![("a", vec![1, 2]), ("b", vec![3])], Some(BUDGET))],
+            "one failure can be collateral, so the keys stay packed"
+        );
+        let second = effects.sends[0].request;
+
+        let (batcher, effects) =
+            batcher.on_request_failed(retry_at, &workers, second, FailureCause::Fault, both());
+        let offsets = |ranges: Vec<(i64, i64)>| PartitionOffsets {
+            topic: "events".to_string(),
+            partition: 0,
+            ranges,
+        };
+        assert_eq!(
+            effects.isolated,
+            vec![offsets(vec![(1, 2)]), offsets(vec![(3, 3)])]
+        );
+        let (_, effects) = batcher.on_wakeup(retry_at + FAULT_DELAY, &workers);
+        assert_eq!(
+            sent(&effects),
+            vec![
+                (vec![("a", vec![1, 2])], Some(BUDGET)),
+                (vec![("b", vec![3])], Some(BUDGET)),
+            ]
         );
     }
 

@@ -10,6 +10,8 @@ pub struct RequestClass {
     pub assignment_epoch: u64,
     pub replay: bool,
     pub unbudgeted: bool,
+    /// The request carries one key, because that key's requests kept failing.
+    pub alone: bool,
 }
 
 #[derive(Debug)]
