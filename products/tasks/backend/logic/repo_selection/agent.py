@@ -20,7 +20,7 @@ from posthog.models.team.team import Team
 from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
 from posthog.sync import database_sync_to_async
 
-from products.tasks.backend.facade.profiles import TaskProfile, TaskSource
+from products.tasks.backend.facade.profiles import GithubAccess, TaskProfile, TaskSource
 from products.tasks.backend.logic.repo_selection.activity import (
     ACTIVITY_PROMPT_GUIDE,
     RepositoryFigures,
@@ -32,7 +32,7 @@ from products.tasks.backend.logic.repo_selection.activity import (
 from products.tasks.backend.logic.repo_selection.types import RepoSelectionResult
 from products.tasks.backend.logic.services.custom_prompt_internals import CustomPromptSandboxContext
 from products.tasks.backend.logic.services.custom_prompt_multi_turn_runner import MultiTurnSession
-from products.tasks.backend.logic.services.sandbox import SandboxResources
+from products.tasks.backend.logic.services.sandbox import SandboxResources, is_public_sandbox_repo
 from products.tasks.backend.models import TaskRun
 
 if TYPE_CHECKING:
@@ -434,8 +434,15 @@ def filter_repository_candidates_for_sources(
     candidate_repos: list[str],
     source_repositories: Collection[str],
     require_private_destination: bool = False,
+    *,
+    team_only: bool = False,
+    public_only: bool = False,
 ) -> list[str]:
-    github = resolve_team_github_integration(team_id)
+    github = (
+        resolve_team_github_integration(team_id, team_only=True)
+        if team_only
+        else resolve_team_github_integration(team_id)
+    )
     if github is None:
         return []
     sources = {repository.strip().lower() for repository in source_repositories}
@@ -449,7 +456,11 @@ def filter_repository_candidates_for_sources(
         {} if github.repository_cache_is_stale() else _candidate_visibility(github, [*normalized.values(), *sources])
     )
     allowed = _filter_repository_sources(list(normalized.values()), sources, visibility, require_private_destination)
-    return [repository for repository, name in normalized.items() if name in allowed]
+    return [
+        repository
+        for repository, name in normalized.items()
+        if name in allowed and (not public_only or visibility.get(name) is False)
+    ]
 
 
 def _build_repo_selection_prompt(
@@ -496,6 +507,8 @@ def _build_repo_selection_prompt(
     schema.get("properties", {}).pop("autostart_eligible", None)
     schema.get("properties", {}).pop("research_context", None)
     schema.get("properties", {}).pop("blocked_reason", None)
+    schema.get("properties", {}).pop("discovery_scope", None)
+    schema.get("$defs", {}).pop("RepositoryDiscoveryScope", None)
     schema.get("$defs", {}).pop("ReportResearchContext", None)
     schema_json = json.dumps(schema, indent=2)
     visibility = visibility or {}
@@ -748,6 +761,7 @@ async def select_repository(
     source: TaskSource | None = None,
     github: GitHubIntegrationBase | None = None,
     candidate_repos: list[str] | None = None,
+    scope_reads_to_candidates: bool = False,
     step_name: str = "repo_selection",
     spend_signal_id: str | None = None,
     sandbox_environment_id: str | None = None,
@@ -862,14 +876,24 @@ async def select_repository(
         figures=figures,
     )
     runtime = _resolve_repo_selection_runtime(model, runtime_adapter, reasoning_effort)
+    readable = candidate_repos
+    if scope_reads_to_candidates and not require_private_destination:
+        readable = await database_sync_to_async(filter_repository_candidates_for_sources, thread_sensitive=False)(
+            team_id, candidate_repos, (), team_only=True, public_only=True
+        )
+    read_scope = (
+        tuple(repo for repo in readable if not is_public_sandbox_repo(repo)) if scope_reads_to_candidates else ()
+    )
     sandbox_context = CustomPromptSandboxContext(
         team_id=team_id,
         user_id=user_id,
-        repository=REPO_SELECTION_DUMMY_REPOSITORY,
+        repository=None if scope_reads_to_candidates else REPO_SELECTION_DUMMY_REPOSITORY,
         sandbox_environment_id=sandbox_environment_id,
         # Read-only PostHog scopes so the agent can call `execute-sql` against `system.integration_repository_cache`.
         posthog_mcp_scopes="read_only",
-        github_read_access=True,
+        github_read_access=not scope_reads_to_candidates,
+        github_read_repositories=read_scope,
+        github_access=(GithubAccess.READ if read_scope else GithubAccess.NONE) if scope_reads_to_candidates else None,
         disable_skills=True,
         sandbox_resources=SandboxResources(cpu_cores=2, memory_gb=8),
         # The caller's per-step runtime/model override, or the selector default when it names none.
@@ -922,6 +946,7 @@ async def select_repository(
     result.research_context = None
     # The server records this after selection. A value the model emitted must not reach the workflow.
     result.blocked_reason = None
+    result.discovery_scope = None
     try:
         if result.repository is not None:
             result.repository = result.repository.strip().lower()

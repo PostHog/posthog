@@ -2,6 +2,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from functools import cache
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -40,10 +41,12 @@ from products.signals.backend.assignment_flags import assignment_writer_enabled
 from products.signals.backend.auto_start import ReviewerContent
 from products.signals.backend.contracts import MonitoringUnresolvedSignalExtra
 from products.signals.backend.enums import ReportLinkKind, SignalSourceProduct, SignalSourceType, SuggestedSourceProduct
+from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable, ResearchAccessPolicy
+from products.signals.backend.github_readiness import check_report_github_readiness
 from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportArtefact, SignalReportCheck
 from products.signals.backend.receivers import _is_safety_suppressed
-from products.signals.backend.recurrence import latest_dismissal
+from products.signals.backend.recurrence import latest_dismissal, recurrence_rejects_repository
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_CONTENT_NEEDLE, WRONG_REPO_CONTENT_NEEDLE
 from products.signals.backend.report_charts import ReportChart, chart_batch_error
 from products.signals.backend.report_check_research import check_versions
@@ -61,6 +64,7 @@ from products.signals.backend.report_generation.research import (
     Priority,
     PriorityAssessment,
     RecurrenceReportContext,
+    ReportLayer,
     ReportResearchOutput,
     SignalFinding,
     run_multi_turn_research,
@@ -75,7 +79,13 @@ from products.signals.backend.report_generation.reviewer_telemetry import (
     capture_suggested_reviewers_resolved,
     capture_suggested_reviewers_unresolved,
 )
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult, persisted_repo_selection
+from products.signals.backend.report_generation.select_repo import (
+    RepoSelectionResult,
+    discovery_targets,
+    persisted_repo_selection,
+    repo_selection_set_by_person,
+    repository_discovery_scope,
+)
 from products.signals.backend.report_lifecycle import report_status_filter
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS, ReportMetric, metric_batch_error
 from products.signals.backend.report_monitoring_provenance import (
@@ -125,8 +135,9 @@ from products.tasks.backend.facade.agents import (
     SandboxRunFailed,
     turn_failure_error_type,
 )
+from products.tasks.backend.facade.profiles import GithubAccess
 from products.tasks.backend.facade.repo_selection import filter_repository_candidates_for_sources
-from products.tasks.backend.facade.repo_selection_types import ReportResearchContext
+from products.tasks.backend.facade.repo_selection_types import ReportResearchContext, RepositoryDiscoveryScope
 
 logger = structlog.get_logger(__name__)
 
@@ -144,6 +155,7 @@ class RunAgenticReportInput:
     repo_selection_as_of: datetime | None = None
     signal_id: str | None = None
     github_optional: bool = False
+    discover_repository: bool = False
 
 
 @frozen
@@ -752,12 +764,8 @@ def _priority_adjusted_since(team_id: int, report_id: str, priority_judgment_id:
 def _decision_held_by_person(team_id: int, report_id: str, content: BaseModel) -> bool:
     """Whether a person holds the decision `content` would replace, so the run must not append it.
 
-    A person's actionability stands until a person changes it, whatever the run concludes. A
-    person's repository is the one the selection step reuses, so a run that reused it unchanged
-    writes no copy: the copy would carry the run's attribution and hide who chose the repository.
-    A selection that differs is written as before. That covers a run that could not reuse the
-    person's repository (the installation no longer reaches it, or source privacy refuses it) and
-    a reuse that recorded a new research context.
+    A run must preserve a person's chosen target and its attribution, including when a later
+    access check prevents using it. A cleared selection can be replaced on a fresh research pass.
     """
     if isinstance(content, ActionabilityAssessment):
         return (
@@ -770,7 +778,7 @@ def _decision_held_by_person(team_id: int, report_id: str, content: BaseModel) -
         selection = SignalReportArtefact.latest_person_content(
             team_id=team_id, report_id=report_id, model=RepoSelectionResult
         )
-        return selection == content
+        return selection is not None and (selection.repository is not None or selection == content)
     return False
 
 
@@ -781,6 +789,7 @@ def _append_agentic_report_artefacts(
     artefacts: list[ArtefactDraft],
     priority_judgment_id: UUID | None = None,
     reviewer_proposal: ReviewerProposal | None = None,
+    repo_selection_as_of: datetime | None = None,
 ) -> bool:
     # Append-only: each (re-promotion) run adds a new version of its artefacts rather than
     # replacing the previous ones. The report's current judgments / repo selection / reviewers are
@@ -803,8 +812,16 @@ def _append_agentic_report_artefacts(
         priority_adjusted_mid_run = any(isinstance(draft.content, PriorityAssessment) for draft in artefacts) and (
             _priority_adjusted_since(team_id, report_id, priority_judgment_id)
         )
+        selection_replaced = repo_selection_as_of is not None and _reviewer_selection_written_since(
+            team_id, report_id, repo_selection_as_of
+        )
         wrote_reviewers = False
         for draft in artefacts:
+            if isinstance(draft.content, RepoSelectionResult) and (
+                selection_replaced
+                or (draft.content.discovery_scope is not None and repo_selection_set_by_person(team_id, report_id))
+            ):
+                continue
             if priority_adjusted_mid_run and isinstance(draft.content, PriorityAssessment):
                 continue
             if _decision_held_by_person(team_id, report_id, draft.content):
@@ -1088,7 +1105,9 @@ async def _persist_agentic_report_artefacts(
     # Keep a reviewer's target after an access outage only while source privacy still permits it.
     previous = (
         await database_sync_to_async(persisted_repo_selection, thread_sensitive=False)(report_id)
-        if repo_selection.research_context and repo_selection.research_context.mode == "data_only"
+        if repo_selection.discovery_scope is None
+        and repo_selection.research_context
+        and repo_selection.research_context.mode == "data_only"
         else None
     )
     preserve_previous = (
@@ -1154,6 +1173,7 @@ async def _persist_agentic_report_artefacts(
         team_id=team_id,
         report_id=report_id,
         artefacts=artefacts,
+        repo_selection_as_of=repo_selection_as_of,
         priority_judgment_id=priority_judgment_id,
         reviewer_proposal=reviewer_proposal,
     )
@@ -1315,13 +1335,82 @@ def _capture_research_steering_attached(*, team_id: int, report_id: str, steerin
         logger.exception("Failed to capture signals_research_steering_attached", report_id=report_id)
 
 
+def _discovered_repositories(
+    input: RunAgenticReportInput, result: ReportResearchOutput, candidates: list[str], scope: RepositoryDiscoveryScope
+) -> tuple[RepoSelectionResult, list[ReportLayer]]:
+    targets = discovery_targets(input.team_id, scope)
+    eligible = set(candidates).intersection(targets.candidates)
+
+    @cache
+    def verified_target(repo: str | None) -> str | None:
+        if (
+            not repo
+            or repo not in eligible
+            or recurrence_rejects_repository(team_id=input.team_id, report_id=input.report_id, repository=repo)
+        ):
+            return None
+        try:
+            return repo if ResearchAccessPolicy.repository_available(input.team_id, repo) else None
+        except RepositoryAccessTemporarilyUnavailable:
+            return None
+
+    layers = [layer.model_copy(update={"repository": verified_target(layer.repository)}) for layer in result.layers]
+    fallback = input.repo_selection.repository
+    selection = input.repo_selection.model_copy(
+        update={"discovery_scope": targets.scope, "repository": fallback if fallback in targets.candidates else None}
+    )
+    recommendation = result.repository_recommendation
+    if recommendation and (repo := verified_target(recommendation.repository.strip().lower())):
+        selection = RepoSelectionResult(
+            repository=repo,
+            reason=recommendation.reason,
+            discovery_scope=targets.scope.model_copy(update={"target_verified_by_research": True}),
+            task_id=result.research_task_id,
+            research_context=ReportResearchContext(mode="code", repository_status="available"),
+            autostart_eligible=input.repo_selection.autostart_eligible,
+        )
+    return selection, layers
+
+
 async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportOutput:
     """Run the sandbox-backed report research and persist its artefacts after full success."""
     try:
-        assert input.github_optional or input.repo_selection.repository is not None, (
+        assert input.github_optional or input.discover_repository or input.repo_selection.repository is not None, (
             "run_agentic_report_activity called without a repository"
         )
         repository = input.repo_selection.repository
+        discovery_scope = None
+        candidates: list[str] = []
+        if input.discover_repository and not await database_sync_to_async(
+            repo_selection_set_by_person, thread_sensitive=False
+        )(input.team_id, input.report_id):
+            discovery_scope = await database_sync_to_async(repository_discovery_scope, thread_sensitive=False)(
+                input.team_id, input.report_id, input.signals, repository
+            )
+            targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(
+                input.team_id, discovery_scope
+            )
+            discovery_scope, candidates = targets.scope, targets.candidates
+        readable = candidates
+        if discovery_scope is not None and not discovery_scope.require_private_destination:
+            readable = await database_sync_to_async(filter_repository_candidates_for_sources, thread_sensitive=False)(
+                input.team_id, candidates, (), team_only=True, public_only=True
+            )
+        if repository and discovery_scope is not None and repository.lower() not in readable:
+            repository = None
+            input = replace(
+                input,
+                repo_selection=input.repo_selection.model_copy(
+                    update={"repository": None, "discovery_scope": discovery_scope}
+                ),
+            )
+        if input.discover_repository and not repository and not candidates and not input.github_optional:
+            if not await database_sync_to_async(check_report_github_readiness, thread_sensitive=False)(
+                input.team_id, input.report_id
+            ):
+                raise ApplicationError(
+                    "GitHub access was lost during discovery", type="ResearchSuspendedForGitHub", non_retryable=True
+                )
         if repository is not None:
             async with Heartbeater():
                 sources = await database_sync_to_async(monitoring_repository_sources, thread_sensitive=False)(
@@ -1353,7 +1442,9 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
         async with Heartbeater():
             # 1. Get context for the sandbox
             user_id = await database_sync_to_async(
-                resolve_acting_user_id_for_team if input.github_optional else resolve_user_id_for_team,
+                resolve_acting_user_id_for_team
+                if input.github_optional or input.discover_repository
+                else resolve_user_id_for_team,
                 thread_sensitive=False,
             )(input.team_id)
             if user_id is None:
@@ -1367,11 +1458,17 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             custom_image_id = await database_sync_to_async(resolve_custom_image_id, thread_sensitive=False)(
                 input.team_id, SignalAgentRole.RESEARCH
             )
+            read_candidates = tuple(repo for repo in readable if not tasks_facade.is_public_sandbox_repo(repo))
+            github_access = None
+            if repository is None or candidates:
+                github_access = GithubAccess.READ if read_candidates else GithubAccess.NONE
             context = CustomPromptSandboxContext(
                 team_id=input.team_id,
                 user_id=user_id,
                 repository=repository,
-                github_read_access=input.github_optional and repository is not None,
+                github_read_access=github_access is None and input.github_optional and repository is not None,
+                github_read_repositories=read_candidates,
+                github_access=github_access,
                 sandbox_environment_id=sandbox_env_id,
                 # Reads, plus the scratchpad: the research agent queries data/insights and can
                 # list the report's artefacts, but never writes artefacts itself — the pipeline
@@ -1519,14 +1616,27 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 current_tags=presentation_context.current_tags,
                 team_tags=presentation_context.team_tags,
                 current_suggested_prompts=presentation_context.current_suggested_prompts,
+                repository_candidates=candidates,
                 source_issues=source_issues,
             )
+            selection = input.repo_selection
+            layers = result.layers
+            if discovery_scope is not None:
+                if not input.github_optional and not await database_sync_to_async(
+                    check_report_github_readiness, thread_sensitive=False
+                )(input.team_id, input.report_id):
+                    raise ApplicationError(
+                        "GitHub access was lost during discovery", type="ResearchSuspendedForGitHub", non_retryable=True
+                    )
+                selection, layers = await database_sync_to_async(_discovered_repositories, thread_sensitive=False)(
+                    input, result, candidates, discovery_scope
+                )
             # 4. Persist artefacts, avoid partial data from failed runs
             await _persist_agentic_report_artefacts(
                 input.team_id,
                 input.report_id,
                 result,
-                input.repo_selection,
+                selection,
                 repo_selection_as_of=input.repo_selection_as_of,
                 priority_judgment_id=priority_judgment_id,
                 reviewer_proposal=reviewer_proposal,
@@ -1564,6 +1674,11 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 summary=result.summary,
                 checks_summary=result.checks_summary,
             )
+        if discovery_scope is not None:
+            saved_selection = await database_sync_to_async(persisted_repo_selection, thread_sensitive=False)(
+                input.report_id
+            )
+            repository = saved_selection.repository if saved_selection is not None else None
         logger.info(
             "signals agentic report completed",
             report_id=input.report_id,
@@ -1589,7 +1704,10 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             checks_error=result.checks_error,
             checks_snapshot=checks_snapshot,
             checks_monitoring_enabled=monitoring_enabled,
-            layers=[layer.model_dump(mode="json") for layer in result.layers],
+            layers=[
+                layer.model_dump(mode="json", exclude={"repository"} if discovery_scope is None else None)
+                for layer in layers
+            ],
             research_task_id=result.research_task_id,
             charts_enabled=True,
             tags=result.tags,

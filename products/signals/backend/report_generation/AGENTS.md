@@ -7,7 +7,7 @@ It is exercised locally via management commands, and it is also used by the prod
 
 - `select_repo.py`
   Selects the most relevant GitHub repository for a set of signals.
-  - If no eligible repo passes the source-visibility check: returns `None`. Missing GitHub access permits project-data research only for eligible projects; other projects suspend new research until access returns. With working GitHub and no match, other projects go to `pending_input`.
+  - If no eligible repo passes the source-visibility check: returns `None`. Missing GitHub access permits project-data research only for eligible projects; other projects suspend new research until access returns. With working GitHub, research and eligible automatic implementation can replace an agent-selected target using evidence from the project’s eligible repositories. A person’s explicit selection stays pinned.
   - If 1 eligible repo passes the source-visibility check: returns it directly (no sandbox needed).
   - If multiple eligible repos pass the source-visibility check: spawns a sandbox agent that uses `gh` CLI to explore candidates and pick the best match. Uses `PostHog/.github` as a small dummy repo for the sandbox clone, since the agent only needs `gh` CLI access (not the repo itself).
   - Output: `RepoSelectionResult(repository: str | None, reason: str)`.

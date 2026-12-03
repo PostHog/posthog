@@ -82,6 +82,7 @@ from products.signals.backend.report_generation.research import (
     PriorityAssessment,
 )
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
+from products.signals.backend.report_generation.select_repo import DiscoveryTargets
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules
 from products.signals.backend.scout_harness.tools.report import set_scout_report_reviewers
 from products.signals.backend.signal_metadata import ReportSignalMeta, SignalSourceReference
@@ -93,6 +94,7 @@ from products.signals.backend.trial.funding import TrialFunding
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskSource
+from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult, RepositoryDiscoveryScope
 
 SCOUT_SKILL = "signals-scout-error-tracking"
 
@@ -101,6 +103,83 @@ SCOUT_SKILL = "signals-scout-error-tracking"
 def reachable_implementation_repository():
     with patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True):
         yield
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "enabled,initial,verified",
+    [
+        (False, None, False),
+        (True, None, False),
+        (False, "example/old", False),
+        (True, "example/old", False),
+        (True, "example/app", True),
+    ],
+)
+def test_settled_report_can_choose_an_implementation_target(
+    team, organization, enabled, initial, verified, reachable_implementation_repository
+):
+    enabler = _create_org_member_with_github("enabler@example.com", organization, "example-enabler")
+    SignalSourceConfig.objects.create(
+        team=team, source_product="error_tracking", source_type="issue_created", created_by=enabler
+    )
+    SignalTeamConfig.objects.update_or_create(team=team, defaults={"autostart_enabled": enabled})
+    report = SignalReport.objects.create(
+        team=team, status=SignalReport.Status.READY, title="Example", summary="The renderer drops an event."
+    )
+    scope = RepositoryDiscoveryScope(
+        source_repositories=[],
+        require_private_destination=False,
+        provisional_repository="example/old" if verified else initial,
+        target_verified_by_research=verified,
+    )
+    for kind, content in (
+        ("repo_selection", RepoSelectionResult(repository=initial, reason="First lookup", discovery_scope=scope)),
+        ("priority_judgment", PriorityAssessment(priority=Priority.P2, explanation="Affects sessions")),
+        (
+            "actionability_judgment",
+            ActionabilityAssessment(
+                actionability=ActionabilityChoice.IMMEDIATELY_ACTIONABLE,
+                already_addressed=False,
+                explanation="Reproducible rendering bug",
+            ),
+        ),
+    ):
+        SignalReportArtefact.objects.create(team=team, report=report, type=kind, content=content.model_dump_json())
+    target = "example/app"
+    with (
+        patch(
+            "products.signals.backend.report_generation.select_repo.discovery_targets",
+            return_value=DiscoveryTargets(scope=scope, candidates=[target]),
+        ),
+        patch("products.signals.backend.auto_start.discovery_candidates", return_value=[target]),
+        patch(
+            "products.signals.backend.report_generation.select_repo.select_repository_for_team",
+            return_value=RepoSelectionResult(repository=target, reason="Contains the renderer"),
+        ) as select,
+        patch.object(tasks_facade, "create_and_run_task") as launch,
+    ):
+
+        def create_task(**kwargs):
+            task = apps.get_model("tasks", "Task").objects.create(
+                team=team, title=kwargs["title"], description=kwargs["description"]
+            )
+            run = apps.get_model("tasks", "TaskRun").objects.create(team=team, task=task)
+            return SimpleNamespace(task_id=task.id, team_id=team.id, latest_run=SimpleNamespace(id=run.id))
+
+        launch.side_effect = create_task
+        outcome = async_to_sync(maybe_autostart_from_report_artefacts)(
+            team_id=team.id, report_id=str(report.id), can_run_repository_selector=True
+        )
+    assert select.await_count == int(enabled and not verified)
+    if enabled:
+        assert outcome.status == "started"
+        assert launch.call_args.kwargs["repository"] == target
+        assert ("/tmp/posthog-self-driving-provisional" in launch.call_args.kwargs["description"]) == bool(initial)
+        assert "example/old" not in (launch.call_args.kwargs.get("github_access_repositories") or [])
+    else:
+        assert outcome.status == "blocked"
+        launch.assert_not_called()
 
 
 @pytest.fixture
@@ -426,6 +505,7 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("in_trial", [False, True], ids=["outside_trial", "in_trial"])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organization, team, in_trial):
     picked = _create_org_member_with_github("picked@example.com", organization, "pickedcat")
     fallback = _create_org_member_with_github("fallback@example.com", organization, "fallback")

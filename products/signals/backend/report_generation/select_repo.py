@@ -1,13 +1,8 @@
 """Repository selection for Signals reports.
 
-Thin wrapper around `products.tasks.backend.logic.repo_selection.select_repository`.
-Renders `SignalData` to text and collapses both `RepoSelectionRejectedError`
-(LLM hallucination) and `RepoSelectionUnavailableError` (no eligible repos)
-along with invalid agent output and failed sandbox runs
-into `RepoSelectionResult(repository=None, ...)` — Signals has no picker
-fallback, so the shared module's operational-vs-semantic distinction has
-nowhere to land; `summary.py` treats `repository=None` as
-``REQUIRES_HUMAN_INPUT``.
+The shared selector returns a target from the project's eligible repositories. When the initial
+lookup cannot choose one, the report workflow uses GitHub readiness to decide whether to pause
+or continue research. Eligible implementation runs can select a target from the finished report.
 """
 
 from __future__ import annotations
@@ -15,18 +10,27 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
+from uuid import UUID
 
+from django.db import transaction
+
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
+from posthog.models.integration_repository_cache import IntegrationRepositoryCacheEntry
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.agent_runtime import STEP_REPO_SELECTION, resolve_agent_runtime
-from products.signals.backend.models import SignalReportArtefact
+from products.signals.backend.artefact_attribution import ArtefactAttribution
+from products.signals.backend.models import SignalReport, SignalReportArtefact
+from products.signals.backend.recurrence import recurrence_rejects_repository
 from products.signals.backend.repo_corrections import wrong_repo_corrections_block
 from products.signals.backend.report_generation.source_repository import source_repository_from_signals
 from products.signals.backend.report_monitoring_provenance import (
     MonitoringRepositorySources,
+    monitoring_repository_allowed,
     monitoring_repository_sources,
 )
+from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.task_profiles import REPO_SELECTION, REPO_SELECTION_WITHOUT_REPORT
 from products.tasks.backend.facade.agents import SandboxRunFailed
 from products.tasks.backend.facade.profiles import SourceKind, TaskSource
@@ -35,10 +39,12 @@ from products.tasks.backend.facade.repo_selection import (
     RepoSelectionRejectedError,
     RepoSelectionResult,
     RepoSelectionUnavailableError,
+    filter_repository_candidates_for_sources,
     list_team_connected_repositories,
     resolve_team_github_integration,
     select_repository,
 )
+from products.tasks.backend.facade.repo_selection_types import RepositoryDiscoveryScope
 
 if TYPE_CHECKING:
     # Deferred (see _select below): importing temporal.types runs the signals temporal package
@@ -64,7 +70,7 @@ __all__ = [
 
 def with_server_selection_fields(content: RepoSelectionResult) -> RepoSelectionResult:
     """Drop any GitHub blocker from a client write: only the research pipeline sets it."""
-    return content.model_copy(update={"blocked_reason": None})
+    return content.model_copy(update={"blocked_reason": None, "discovery_scope": None})
 
 
 def persisted_repo_selection(report_id: str) -> RepoSelectionResult | None:
@@ -103,6 +109,86 @@ def saved_repository_connected(team_id: int, repository: str) -> bool:
     return not connected or repository.lower() in connected
 
 
+def repository_discovery_scope(
+    team_id: int, report_id: str, signals: list[SignalData], checkout: str | None = None
+) -> RepositoryDiscoveryScope:
+    sources = {repo for signal in signals if (repo := source_repository_from_signals([signal]))}
+    if checkout:
+        sources.add(checkout.lower())
+    sources.update(
+        issue.repository
+        for issue in source_issues_by_report(team_id=team_id, report_ids=[report_id]).get(report_id, [])
+    )
+    monitoring = monitoring_repository_sources(team_id, signals)
+    if monitoring:
+        sources.update(monitoring.repositories)
+    previous = persisted_repo_selection(report_id)
+    provisional = checkout.lower() if checkout else None
+    if previous and previous.repository == checkout and previous.discovery_scope:
+        provisional = previous.discovery_scope.provisional_repository
+        if provisional:
+            sources.add(provisional)
+    return RepositoryDiscoveryScope(
+        source_repositories=sorted(sources),
+        provisional_repository=provisional,
+        require_private_destination=bool(monitoring and monitoring.require_private_destination)
+        or bool(previous and previous.discovery_scope and previous.discovery_scope.require_private_destination),
+    )
+
+
+@frozen
+class DiscoveryTargets:
+    scope: RepositoryDiscoveryScope
+    candidates: list[str]
+
+
+def discovery_targets(team_id: int, scope: RepositoryDiscoveryScope) -> DiscoveryTargets:
+    connected = list_team_connected_repositories(team_id)
+    if not scope.require_private_destination:
+        sources = set(connected).union(scope.source_repositories)
+        public = filter_repository_candidates_for_sources(
+            team_id, sorted(sources), (), team_only=True, public_only=True
+        )
+        # MCP can read cached READMEs and file trees from every integration in the environment, including personal ones.
+        if (
+            sources.difference(public)
+            or IntegrationRepositoryCacheEntry.objects.filter(team_id=team_id).exclude(full_name__in=public).exists()
+        ):
+            scope = scope.model_copy(update={"require_private_destination": True})
+    eligible = filter_repository_candidates_for_sources(
+        team_id,
+        connected,
+        scope.source_repositories,
+        scope.require_private_destination,
+        team_only=True,
+    )
+    # GitHub caps a scoped installation token at 500 names. Keep the report's own sources in the grant first.
+    sources = set(scope.source_repositories)
+    return DiscoveryTargets(scope=scope, candidates=sorted(eligible, key=lambda repo: repo not in sources)[:500])
+
+
+def discovery_candidates(team_id: int, scope: RepositoryDiscoveryScope) -> list[str]:
+    return discovery_targets(team_id, scope).candidates
+
+
+def implementation_context_repository(team_id: int, report_id: str, repository: str) -> str | None:
+    selection = SignalReportArtefact.latest_content(team_id=team_id, report_id=report_id, model=RepoSelectionResult)
+    if selection is None or selection.repository != repository or selection.discovery_scope is None:
+        return None
+    scope = selection.discovery_scope
+    provisional = scope.provisional_repository
+    if not provisional or provisional == repository:
+        return None
+    candidates = discovery_candidates(team_id, scope)
+    if (
+        repository in candidates
+        and provisional in candidates
+        and monitoring_repository_allowed(team_id, report_id, repository)
+    ):
+        return provisional
+    return None
+
+
 async def select_repository_for_team(
     team_id: int,
     user_id: int,
@@ -118,14 +204,13 @@ async def select_repository_for_team(
     source_repository: str | None = None,
     source_repositories: Collection[str] = (),
     require_private_destination: bool = False,
+    candidates: list[str] | None = None,
 ) -> RepoSelectionResult:
     """Select the most relevant repository for a free-form request against the team's repos.
 
     ``request_section`` is the caller-rendered string describing the request (e.g. rendered
     signals or a custom agent's initial prompt). Rejection, unavailability, invalid output,
-    and failed sandbox runs collapse into ``RepoSelectionResult(repository=None, ...)``
-    — Signals/custom agents have no picker fallback, so callers treat ``repository=None`` as
-    "no match / requires human input".
+    and failed sandbox runs return ``RepoSelectionResult(repository=None, ...)`` with the reason.
 
     ``source_repository`` is a repository the request names itself (see
     :mod:`~products.signals.backend.report_generation.source_repository`). The shared selector
@@ -138,10 +223,20 @@ async def select_repository_for_team(
     # custom agents, scout emit) sees the project's past wrong-repo corrections, rather than per
     # caller. Best-effort inside (None on failure or no corrections).
     past_corrections = await database_sync_to_async(wrong_repo_corrections_block, thread_sensitive=False)(team_id)
+    github = None
+    if candidates is not None:
+        github = await database_sync_to_async(resolve_team_github_integration, thread_sensitive=False)(
+            team_id, team_only=True
+        )
+        if github is None:
+            return RepoSelectionResult(repository=None, reason="The project no longer has a GitHub installation.")
     try:
         return await select_repository(
             team_id=team_id,
             user_id=user_id,
+            github=github,
+            candidate_repos=candidates,
+            scope_reads_to_candidates=candidates is not None,
             context=request_section,
             profile=REPO_SELECTION if signal_report_id else REPO_SELECTION_WITHOUT_REPORT,
             source=TaskSource(kind=SourceKind.SIGNAL_REPORT, id=signal_report_id) if signal_report_id else None,
@@ -180,7 +275,9 @@ async def select_repository_for_team(
         # No picker fallback — collapse operational failure into a null result.
         logger.warning("repo selection unavailable: %s", exc.reason)
         return RepoSelectionResult(repository=None, reason=exc.reason)
-    except (ValueError, SandboxRunFailed):
+    except (ValueError, SandboxRunFailed) as exc:
+        if candidates is not None and isinstance(exc, SandboxRunFailed) and exc.transient:
+            raise
         logger.exception("repo selection agent failed", extra={"team_id": team_id, "report_id": signal_report_id})
         return RepoSelectionResult(
             repository=None,
@@ -229,4 +326,84 @@ async def select_repository_for_report(
         source_repository=source_repository_from_signals(signals),
         source_repositories=monitoring_sources.repositories if monitoring_sources else (),
         require_private_destination=monitoring_sources.require_private_destination if monitoring_sources else False,
+    )
+
+
+def _store_implementation_selection(snapshot: SignalReport, expected_id: UUID, selection: RepoSelectionResult) -> bool:
+    team_id, report_id = snapshot.team_id, str(snapshot.id)
+    with transaction.atomic():
+        report = SignalReport.objects.select_for_update().get(team_id=team_id, id=report_id)
+        latest_id = (
+            SignalReportArtefact.objects.filter(team_id=team_id, report_id=report_id, type="repo_selection")
+            .order_by("-created_at", "-id")
+            .values_list("id", flat=True)
+            .first()
+        )
+        if (
+            latest_id != expected_id
+            or report.status != SignalReport.Status.READY
+            or report.run_count != snapshot.run_count
+            or report.content_revision_count != snapshot.content_revision_count
+            or report.title != snapshot.title
+            or report.summary != snapshot.summary
+        ):
+            return False
+        attribution = (
+            ArtefactAttribution.from_task(selection.task_id) if selection.task_id else ArtefactAttribution.system()
+        )
+        SignalReportArtefact.append_status(
+            team_id=team_id, report_id=report_id, content=selection, attribution=attribution, reevaluate_autostart=False
+        )
+        return True
+
+
+async def choose_implementation_repository(report: SignalReport, user_id: int, scope: RepositoryDiscoveryScope) -> bool:
+    current = (
+        await SignalReportArtefact.objects.filter(team_id=report.team_id, report_id=report.id, type="repo_selection")
+        .order_by("-created_at", "-id")
+        .afirst()
+    )
+    if current is None:
+        return False
+    expected = RepoSelectionResult.model_validate_json(current.content)
+    if current.created_by_id is not None or expected.discovery_scope != scope:
+        return False
+    targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(report.team_id, scope)
+    candidates = targets.candidates
+    if not candidates:
+        return False
+    chosen = await select_repository_for_team(
+        report.team_id,
+        user_id,
+        f"Choose the implementation repository for this researched finding.\n"
+        f"Provisional target: {expected.repository or 'none'}. Keep it if the evidence supports it. "
+        f"Choose another eligible repository if it owns the change, and explain the evidence.\n\n"
+        f"{report.title}\n\n{report.summary}",
+        signal_report_id=str(report.id),
+        spend_signal_id=str(report.triggering_signal_id) if report.triggering_signal_id else None,
+        candidates=candidates,
+        source_repositories=targets.scope.source_repositories,
+        require_private_destination=targets.scope.require_private_destination,
+    )
+    current_targets = await database_sync_to_async(discovery_targets, thread_sensitive=False)(
+        report.team_id, targets.scope
+    )
+    if (
+        chosen.repository is None
+        or chosen.repository not in candidates
+        or chosen.repository not in current_targets.candidates
+    ):
+        return False
+    if await database_sync_to_async(recurrence_rejects_repository, thread_sensitive=False)(
+        team_id=report.team_id, report_id=str(report.id), repository=chosen.repository
+    ):
+        return False
+    if not await database_sync_to_async(monitoring_repository_allowed, thread_sensitive=False)(
+        report.team_id, str(report.id), chosen.repository
+    ):
+        return False
+    chosen.discovery_scope = current_targets.scope
+    chosen.autostart_eligible = expected.autostart_eligible
+    return await database_sync_to_async(_store_implementation_selection, thread_sensitive=False)(
+        report, current.id, chosen
     )

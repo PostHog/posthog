@@ -714,7 +714,17 @@ class SignalReportSummaryWorkflow:
                     retry_policy=RetryPolicy(maximum_attempts=3),
                 )
                 return False
-            if repo_result.repository is None and not github_optional:
+            discover_repository = (
+                repo_result.repository is None
+                and (
+                    repo_result.research_context is None
+                    or repo_result.research_context.repository_status == "selection_unresolved"
+                )
+                and workflow.patched("signals-research-led-repository-selection")
+            )
+            if repo_result.repository and workflow.patched("signals-provisional-research-repository"):
+                discover_repository = True
+            if repo_result.repository is None and not github_optional and not discover_repository:
                 log.warning(
                     "Report has no repository selected",
                     reason=repo_result.reason,
@@ -747,6 +757,7 @@ class SignalReportSummaryWorkflow:
                         signals=fetch_result.signals,
                         repo_selection=repo_result,
                         repo_selection_as_of=repo_selection_as_of,
+                        discover_repository=discover_repository,
                         github_optional=github_optional,
                     ),
                 )
@@ -943,8 +954,9 @@ class SignalReportSummaryWorkflow:
                                 requested_user_id=inputs.requested_implementation_user_id,
                                 requested_task_id=inputs.requested_implementation_task_id,
                                 requested_after_run_count=inputs.requested_after_run_count,
+                                can_run_repository_selector=discover_repository,
                             ),
-                            start_to_close_timeout=timedelta(minutes=5),
+                            start_to_close_timeout=timedelta(minutes=45 if discover_repository else 5),
                             retry_policy=RetryPolicy(maximum_attempts=3),
                         )
                     except Exception:
@@ -985,6 +997,8 @@ class SignalReportSummaryWorkflow:
                     )
             return has_new_signals
         except Exception as e:
+            if _activity_error_type(e) == "ResearchSuspendedForGitHub":
+                return False
             startup_failure = research_startup_failure(e)
             await workflow.execute_activity(
                 mark_report_failed_activity,
@@ -1544,6 +1558,7 @@ class MaybeAutostartImplementationInput:
     requested_user_id: int | None = None
     requested_task_id: str | None = None
     requested_after_run_count: int | None = None
+    can_run_repository_selector: bool = False
 
 
 @temporalio.activity.defn
@@ -1573,7 +1588,10 @@ async def maybe_autostart_implementation_activity(input: MaybeAutostartImplement
     else:
         try:
             await maybe_autostart_from_report_artefacts(
-                team_id=input.team_id, report_id=input.report_id, ch_user=ClickHouseUser.SIGNALS
+                team_id=input.team_id,
+                report_id=input.report_id,
+                can_run_repository_selector=input.can_run_repository_selector,
+                ch_user=ClickHouseUser.SIGNALS,
             )
             # A plan never starts its own run, so its first layers start here, at the same settle point.
             await database_sync_to_async(start_unblocked_layers_of_plan, thread_sensitive=False)(

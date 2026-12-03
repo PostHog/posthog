@@ -315,7 +315,7 @@ The repository must be one the project's own GitHub installation reaches and tha
 The change appends an attributed `repo_selection` artefact, so the work log keeps the earlier selection.
 The new row keeps the earlier row's `research_context`.
 It keeps the earlier `autostart_eligible` only when that row named a repository, and is otherwise not autostart eligible, so it changes where work goes without granting or withdrawing an automatic pull request.
-Selecting the current repository adds no row.
+Explicitly selecting the agent's current repository pins it to the person. Repeating the same human choice adds no row.
 
 A person can change the report's actionability, its already-addressed value, or both with `PUT /api/projects/:id/signals/reports/:report_id/actionability/`.
 The change appends an attributed `actionability_judgment` artefact that keeps the value the request omits, and later research runs keep it.
@@ -330,6 +330,10 @@ The shared repository selection prompt also asks the agent to check other source
 For information from a private repository or another explicitly private source, it prefers a relevant private candidate and returns no repository if none is suitable or its visibility cannot be confirmed.
 Each candidate carries a private, public, or unknown label from the cached GitHub repository list, so the agent does not query GitHub for visibility.
 These broader context checks remain prompt guidance; the source-repository restriction does not validate selections made outside the shared selector.
+
+The first repository lookup is provisional. Research can keep that repository or verify another one from the report evidence and the project’s connected repositories. An unresolved lookup starts discovery without a checkout. The server checks project access, source visibility and prior repository corrections before accepting a target. An eligible implementation uses the verified repository directly. If research left the target unresolved or provisional, the implementation selector uses the finished report to choose one. An explicit human selection takes precedence.
+
+The implementation sandbox checks out the selected PR target as its working repository. If the first lookup picked a different repository and both are still eligible, the sandbox also fetches the provisional repository into `/tmp/posthog-self-driving-provisional` with read-only access. Losing access to this optional checkout leaves the PR target in place. If both stages picked the same repository, one checkout serves both purposes.
 
 ### GitHub-optional research access
 
@@ -807,6 +811,10 @@ A Temporal workflow marked `Completed` can have returned a failed or skipped sco
 The onboarding UI reads the latest scout run, so a restart replaces the failed state with progress and then the new result.
 Reload a page that still shows the previous failure once after restarting; terminal states stop polling.
 While the new investigation is pending or running, the page polls every ten seconds and refreshes the report list when a report appears.
+
+Repository discovery grants read access to at most 500 eligible repositories, prioritizing the report’s source repositories. When discovery can read private code, automatic implementation can target only confirmed-private repositories. When a public destination is possible, both research and the implementation selector receive code-read access only to confirmed-public repositories. The MCP repository cache also exposes README contents and file paths. A private or unverified repository among the connected candidates or cached entries restricts automatic implementation to confirmed-private destinations. Research and implementation recheck this scope before saving a target.
+
+When research splits a change into multiple PRs, it can select an eligible repository for each child report. Each implementation uses its child's verified target. A child whose target is unclear or no longer eligible waits while independent children can proceed. A repository explicitly selected by a person still applies to the plan. Across repositories, a dependent PR uses its own repository's base branch after its dependency opens a PR.
 
 ### Access recovery
 

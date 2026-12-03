@@ -61,15 +61,21 @@ from products.signals.backend.report_generation.research import (
     Priority,
     PriorityAssessment,
     PriorityUpdate,
+    ReportLayer,
     ReportPresentationOutput,
     ReportResearchOutput,
+    RepositoryRecommendation,
     ResearchReviewerDecision,
     SignalFinding,
     _resolve_actionability_response,
     _resolve_priority_response,
     run_multi_turn_research,
 )
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult
+from products.signals.backend.report_generation.select_repo import (
+    DiscoveryTargets,
+    RepoSelectionResult,
+    choose_implementation_repository,
+)
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS, ReportMetric
 from products.signals.backend.startup_failure import RESEARCH_STARTUP_FAILURE, research_startup_failure
 from products.signals.backend.supersession import ImplementationResearchContext
@@ -77,6 +83,7 @@ from products.signals.backend.temporal.agentic.report import (
     RESEARCH_MCP_SCOPES,
     RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE,
     RunAgenticReportInput,
+    _discovered_repositories,
     _load_linked_report_context,
     _load_previous_research,
     _load_recurrence_report_context,
@@ -109,7 +116,7 @@ from products.tasks.backend.facade.agents import (
     SandboxRunFailed,
 )
 from products.tasks.backend.facade.contracts import AgentStartupFailure
-from products.tasks.backend.facade.repo_selection_types import ReportResearchContext
+from products.tasks.backend.facade.repo_selection_types import ReportResearchContext, RepositoryDiscoveryScope
 from products.tasks.backend.models import Task
 
 
@@ -272,6 +279,7 @@ async def _run_activity_with_output(
     repo_selection_as_of=None,
     research_kwargs=None,
     during_research=None,
+    discover_repository=False,
     repo_selection=None,
     signal_id=None,
 ):
@@ -286,7 +294,7 @@ async def _run_activity_with_output(
 
     async def fake_run_multi_turn_research(*args, **kwargs):
         if research_kwargs is not None:
-            research_kwargs.update(kwargs)
+            research_kwargs.update(kwargs, read_grant=args[1].github_read_repositories)
         if during_research is not None:
             await during_research()
         return output
@@ -301,6 +309,7 @@ async def _run_activity_with_output(
                 team_id=ateam.id,
                 report_id=str(report.id),
                 signals=_build_signals(),
+                discover_repository=discover_repository,
                 repo_selection=repo_selection or RepoSelectionResult(repository="posthog/posthog", reason="test"),
                 repo_selection_as_of=repo_selection_as_of,
                 signal_id=signal_id,
@@ -1421,6 +1430,7 @@ async def test_run_agentic_report_activity_persists_artefacts(
         repo_selection_content = json.loads(artefacts[3].content)
         assert repo_selection_content == {
             "blocked_reason": None,
+            "discovery_scope": None,
             "repository": "posthog/posthog",
             "reason": "Single repository connected: posthog/posthog",
             "research_context": None,
@@ -3039,3 +3049,188 @@ def test_resolve_priority_response(response, previous, expected_explanation, exp
     result, is_new = _resolve_priority_response(response, previous)
     assert is_new is expected_is_new
     assert result.explanation == expected_explanation
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("pin", [None, "before_research", "before_ready"])
+async def test_research_can_correct_only_an_agent_checkout(
+    ateam: Team, monkeypatch: pytest.MonkeyPatch, pin: str | None
+) -> None:
+    report = await SignalReport.objects.acreate(team=ateam, status=SignalReport.Status.IN_PROGRESS)
+    initial = RepoSelectionResult(repository="example/web", reason="Initial lookup")
+
+    async def pin_repository() -> None:
+        editor = await User.objects.acreate(email=f"editor-{ateam.id}@example.com")
+        await database_sync_to_async(SignalReportArtefact.append_status)(
+            team_id=ateam.id,
+            report_id=str(report.pk),
+            content=initial,
+            attribution=ArtefactAttribution.from_user(editor.pk),
+            reevaluate_autostart=False,
+        )
+
+    pinned = pin == "before_research"
+    if pinned:
+        await pin_repository()
+    output = _build_research_output()
+    output.repository_recommendation = RepositoryRecommendation(
+        repository="example/api", reason="The failing handler lives in the API."
+    )
+    output.layers = [
+        ReportLayer(title="API", scope="Update the handler.", repository="example/api"),
+        ReportLayer(title="Client", scope="Read the new field.", repository="EXAMPLE/CLIENT", depends_on=0),
+        ReportLayer(title="Site", scope="Update the site.", repository="example/web"),
+        ReportLayer(title="Docs", scope="Locate the documentation."),
+    ]
+    mod = "products.signals.backend.temporal.agentic.report"
+    monkeypatch.setattr(f"{mod}.resolve_acting_user_id_for_team", lambda *args: 1)
+
+    await Integration.objects.acreate(
+        team=ateam,
+        kind="github",
+        integration_id="123",
+        config={"installation_id": 123},
+        repository_cache=[
+            {"id": 1, "name": "web", "full_name": "example/web", "private": False},
+            {"id": 2, "name": "api", "full_name": "example/api", "private": True},
+            {"id": 3, "name": "client", "full_name": "example/client", "private": True},
+        ],
+        repository_cache_updated_at=timezone.now(),
+    )
+    monkeypatch.setattr(f"{mod}.check_report_github_readiness", lambda *args: True)
+    monkeypatch.setattr(f"{mod}.ResearchAccessPolicy.repository_available", lambda *args: True)
+    research: dict[str, object] = {}
+    result = await _run_activity_with_output(
+        monkeypatch, ateam, report, output, repo_selection=initial, discover_repository=True, research_kwargs=research
+    )
+    latest = await database_sync_to_async(SignalReportArtefact.latest_content)(
+        team_id=ateam.id, report_id=str(report.pk), model=RepoSelectionResult
+    )
+    assert latest is not None
+    assert research["repository_candidates"] == ([] if pinned else ["example/api", "example/client"])
+    assert research["read_grant"] == (() if pinned else ("example/api", "example/client"))
+    if not pinned:
+        assert latest.discovery_scope and latest.discovery_scope.require_private_destination
+        assert latest.discovery_scope.provisional_repository == "example/web"
+        assert latest.discovery_scope.target_verified_by_research
+    assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
+
+    if pin == "before_ready":
+        await pin_repository()
+    await mark_report_ready_activity(
+        MarkReportReadyInput(
+            team_id=ateam.id,
+            report_id=str(report.pk),
+            title="Plan",
+            summary="Plan",
+            processed_signal_count=1,
+            layers=result.layers,
+        )
+    )
+    selections = {
+        title: RepoSelectionResult.model_validate_json(content)
+        async for title, content in SignalReportArtefact.objects.filter(team=ateam, type="repo_selection")
+        .exclude(report=report)
+        .values_list("report__title", "content")
+    }
+    assert {title: selection.repository for title, selection in selections.items()} == (
+        dict.fromkeys(["API", "Client", "Site", "Docs"], "example/web")
+        if pin
+        else {"API": "example/api", "Client": "example/client", "Site": None, "Docs": None}
+    )
+    for selection in selections.values():
+        if pin:
+            assert selection.discovery_scope is None
+        else:
+            assert selection.discovery_scope is not None
+            assert selection.discovery_scope.provisional_repository == "example/web"
+            assert selection.discovery_scope.target_verified_by_research == bool(selection.repository)
+
+
+@pytest.mark.parametrize(
+    "target,still_allowed,expected",
+    [("EXAMPLE/APP", True, "example/app"), ("example/other", True, None), ("example/app", False, None)],
+)
+@pytest.mark.parametrize("initial", [None, "example/provisional"])
+def test_discovery_only_autostarts_on_a_still_authorized_candidate(
+    monkeypatch: pytest.MonkeyPatch, target: str, still_allowed: bool, expected: str | None, initial: str | None
+) -> None:
+    selection = RepoSelectionResult(repository=initial, reason="Initial selection")
+    request = RunAgenticReportInput(
+        team_id=1, report_id=str(uuid4()), signals=[], repo_selection=selection, discover_repository=True
+    )
+    output = _build_research_output()
+    output.repository_recommendation = RepositoryRecommendation(
+        repository=target, reason="The component lives in this repository."
+    )
+    module = "products.signals.backend.temporal.agentic.report"
+    monkeypatch.setattr(f"{module}.recurrence_rejects_repository", lambda **kwargs: False)
+    monkeypatch.setattr(
+        f"{module}.discovery_targets",
+        lambda team_id, scope: DiscoveryTargets(
+            scope=scope, candidates=["example/app", "example/provisional"] if still_allowed else []
+        ),
+    )
+    monkeypatch.setattr(f"{module}.ResearchAccessPolicy.repository_available", lambda *args: True)
+
+    scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
+    applied, _ = _discovered_repositories(request, output, ["example/app"], scope)
+    assert applied.repository == (expected or (initial if still_allowed else None))
+    if expected:
+        assert applied.autostart_eligible
+        assert applied.task_id == output.research_task_id
+    else:
+        assert applied.discovery_scope == scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "target_replaced,initial",
+    [(False, None), (True, None), (False, "example/provisional"), (True, "example/provisional")],
+)
+async def test_implementation_chooses_from_the_finished_report_and_respects_later_edits(
+    ateam, monkeypatch, target_replaced, initial
+):
+    scope = RepositoryDiscoveryScope(source_repositories=["example/private"], require_private_destination=True)
+    report = await SignalReport.objects.acreate(
+        team=ateam,
+        title="Example finding",
+        summary="The failure is in the rendering component.",
+        status=SignalReport.Status.READY,
+    )
+    pending = RepoSelectionResult(repository=initial, reason="Research candidate", discovery_scope=scope)
+    await SignalReportArtefact.objects.acreate(
+        team=ateam, report=report, type="repo_selection", content=pending.model_dump_json()
+    )
+    module = "products.signals.backend.report_generation.select_repo"
+    monkeypatch.setattr(
+        f"{module}.discovery_targets", lambda team_id, scope: DiscoveryTargets(scope=scope, candidates=["example/app"])
+    )
+    monkeypatch.setattr(f"{module}.monitoring_repository_allowed", lambda *args: True)
+    monkeypatch.setattr(f"{module}.recurrence_rejects_repository", lambda **kwargs: False)
+
+    async def select(team_id, user_id, request, **kwargs):
+        assert report.summary in request
+        assert kwargs["candidates"] == ["example/app"]
+        assert kwargs["source_repositories"] == ["example/private"]
+        assert kwargs["require_private_destination"]
+        if target_replaced:
+            await SignalReportArtefact.objects.acreate(
+                team=ateam,
+                report=report,
+                type="repo_selection",
+                content=RepoSelectionResult(
+                    repository="example/corrected", reason="A reviewer corrected the target"
+                ).model_dump_json(),
+            )
+        return RepoSelectionResult(repository="example/app", reason="The renderer is here")
+
+    monkeypatch.setattr(f"{module}.select_repository_for_team", select)
+    assert await choose_implementation_repository(report, 1, scope) is (not target_replaced)
+    latest = await SignalReportArtefact.alatest_content(
+        team_id=ateam.id, report_id=str(report.id), model=RepoSelectionResult
+    )
+    assert latest is not None
+    assert latest.repository == ("example/corrected" if target_replaced else "example/app")

@@ -9,6 +9,8 @@ from django.utils import timezone
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
+from posthog.models.integration import Integration
+
 from products.signals.backend.agent_runtime import DEFAULT_RUNTIME
 from products.signals.backend.artefact_schemas import Dismissal
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportArtefact
@@ -112,6 +114,89 @@ class TestRepoCorrections(BaseTest):
 
 
 class TestSelectRepositoryPassesCorrections(BaseTest):
+    def test_only_a_distinct_still_eligible_first_pick_is_available_as_context(self) -> None:
+        original, target = "example/web", "example/api"
+        report_id = str(SignalReport.objects.create(team=self.team).pk)
+        scope = select_repo.repository_discovery_scope(self.team.id, report_id, [], original)
+        SignalReportArtefact.append_status(
+            team_id=self.team.id,
+            report_id=report_id,
+            content=RepoSelectionResult(repository=target, reason="Verified handler", discovery_scope=scope),
+            attribution=ArtefactAttribution.system(),
+            reevaluate_autostart=False,
+        )
+        assert (
+            select_repo.repository_discovery_scope(self.team.id, report_id, [], target).provisional_repository
+            == original
+        )
+        with patch.object(select_repo, "discovery_candidates", return_value=[target, original]) as candidates:
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) == original
+            assert select_repo.implementation_context_repository(self.team.id, report_id, original) is None
+            candidates.return_value = [target]
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) is None
+            candidates.return_value = [original]
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) is None
+
+    def test_large_private_discovery_grant_keeps_its_source_and_excludes_public_targets(self) -> None:
+        private = [f"example/repo-{index:03d}" for index in range(501)]
+        source = private[-1]
+        Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="321",
+            config={"installation_id": 321},
+            repository_cache=[
+                {"id": index, "full_name": repo, "name": repo.split("/")[1], "private": repo != "example/public"}
+                for index, repo in enumerate(["example/public", *private], start=1)
+            ],
+            repository_cache_updated_at=timezone.now(),
+        )
+        report = SignalReport.objects.create(team=self.team)
+        scope = select_repo.repository_discovery_scope(self.team.id, str(report.pk), [], source)
+        targets = select_repo.discovery_targets(self.team.id, scope)
+        assert targets.scope.require_private_destination
+        assert len(targets.candidates) == 500
+        assert source in targets.candidates
+        assert "example/public" not in targets.candidates
+
+    def test_cache_entry_outside_github_grant_blocks_public_destination(self) -> None:
+        integration = Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="321",
+            config={"installation_id": 321},
+            repository_cache=[{"id": 1, "full_name": "example/sdk", "name": "sdk", "private": False}],
+            repository_cache_updated_at=timezone.now(),
+        )
+        report = SignalReport.objects.create(team=self.team)
+        scope = select_repo.repository_discovery_scope(self.team.id, str(report.pk), [], "example/sdk")
+        allowed = select_repo.discovery_targets(self.team.id, scope)
+        assert allowed.candidates == ["example/sdk"]
+        assert not allowed.scope.require_private_destination
+        cached = integration.repository_cache_entries.create(
+            team=self.team,
+            full_name="example/removed",
+            readme="Private implementation notes",
+            default_branch="main",
+            default_branch_sha="sha",
+        )
+        restricted = select_repo.discovery_targets(self.team.id, allowed.scope)
+        assert restricted.candidates == []
+        assert restricted.scope.require_private_destination
+        cached.delete()
+        assert select_repo.discovery_candidates(self.team.id, restricted.scope) == []
+
+    def test_implementation_selector_retries_transient_sandbox_failure(self) -> None:
+        error = SandboxRunFailed("Temporarily unavailable", error_type="ProcessTaskTransientError")
+        with (
+            patch.object(select_repo, "resolve_team_github_integration"),
+            patch.object(select_repo, "select_repository", new=AsyncMock(side_effect=error)),
+            self.assertRaises(SandboxRunFailed),
+        ):
+            async_to_sync(select_repo.select_repository_for_team)(
+                self.team.id, self.user.id, "context", candidates=["example/app"]
+            )
+
     @parameterized.expand(
         [
             ("invalid_output", ValueError("Invalid selection output")),

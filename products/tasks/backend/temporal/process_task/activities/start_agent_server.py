@@ -73,6 +73,7 @@ from products.tasks.backend.temporal.observability import (
 )
 from products.tasks.backend.temporal.process_task.ai_gateway_token import resolve_sandbox_ai_product
 from products.tasks.backend.temporal.process_task.organization import guard_organization_execution
+from products.tasks.backend.temporal.process_task.report_context_checkout import prepare_report_context_checkout
 from products.tasks.backend.temporal.process_task.utils import (
     McpServerConfig,
     format_allowed_domains_for_log,
@@ -482,7 +483,9 @@ def _join_protected_base_branch_lookup(
         executor.shutdown(wait=False)
 
 
-def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbox_id: str) -> _LaunchParams:
+def _prepare_launch(
+    ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbox_id: str, sandbox: SandboxBase
+) -> _LaunchParams:
     protected_base_branch_lookup = _start_protected_base_branch_lookup(ctx)
     task = retry_on_db_connection_drop(lambda: Task.objects.select_related("created_by", "team").get(id=ctx.task_id))
     try:
@@ -513,6 +516,12 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
             {"task_id": ctx.task_id, "run_id": ctx.run_id},
             cause=TaskRun.DoesNotExist(f"TaskRun {ctx.run_id} not found"),
         )
+    prepare_report_context_checkout(
+        sandbox,
+        task,
+        ctx.repositories,
+        routed_git_reads=ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True,
+    )
     release_task_run_milestone_claims(ctx.run_id, run_uses_dedicated_stream(task_run.state))
     task_run_session_token: str | None = None
     if event_stream_ingest_enabled or task.runtime == Task.Runtime.PI:
@@ -905,7 +914,7 @@ def start_agent_server(input: StartAgentServerInput) -> StartAgentServerOutput:
         with StepTimer(
             "agent_server_prepare", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
         ) as prepare_timer:
-            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
 
         with StepTimer(
             "agent_server_ready", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
@@ -1045,7 +1054,7 @@ def launch_agent_server(input: StartAgentServerInput) -> StartAgentServerOutput:
         with StepTimer(
             "agent_server_prepare", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
         ) as prepare_timer:
-            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+            params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
 
         with StepTimer(
             "agent_server_launch", boot_path=input.boot_path, origin_product=ctx.origin_product, runtime=runtime
@@ -1154,7 +1163,7 @@ def await_agent_server_ready(input: StartAgentServerInput) -> StartAgentServerOu
                         origin_product=ctx.origin_product,
                         runtime=runtime,
                     ) as prepare_timer:
-                        params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id)
+                        params = _prepare_launch(ctx, input.posthog_mcp_scopes, input.sandbox_id, sandbox)
                     prepare_ms = prepare_timer.elapsed_ms
                     with StepTimer(
                         "agent_server_invoke",

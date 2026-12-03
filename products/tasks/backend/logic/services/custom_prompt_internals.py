@@ -175,6 +175,7 @@ class CustomPromptSandboxContext:
     ``contents: read``, so a run that pins repositories still clones them and just cannot push.
     Best-effort: if no team GitHub integration exists or the mint fails, the sandbox starts
     without a token."""
+    github_read_repositories: tuple[str, ...] = ()
     github_token_scope: Literal["read", "push"] | None = None
     github_access: GithubAccess | None = None
     """Lower the GitHub access the profile allows for this run. ``GithubAccess.NONE`` attaches no GitHub credential,
@@ -357,6 +358,8 @@ async def _create_task_and_trigger(
         github_access=context.github_access,
     )
     extra_run_state: dict[str, Any] = {}
+    if (context.github_read_access or context.github_access == GithubAccess.READ) and context.github_read_repositories:
+        extra_run_state["github_access_repositories"] = list(context.github_read_repositories)
     if context.system_prompt is not None:
         extra_run_state["systemPrompt"] = context.system_prompt
     if context.mcp_exclude_tools:

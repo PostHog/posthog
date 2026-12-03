@@ -12,6 +12,13 @@ class ReportResearchContext(BaseModel):
     ]
 
 
+class RepositoryDiscoveryScope(BaseModel):
+    source_repositories: list[str]
+    require_private_destination: bool
+    provisional_repository: str | None = None
+    target_verified_by_research: bool = False
+
+
 class RepoSelectionResult(BaseModel):
     """Outcome of repository selection: the chosen repo (or none) and why.
 
@@ -23,6 +30,7 @@ class RepoSelectionResult(BaseModel):
     repository: str | None = Field(
         description="Selected repository in 'owner/repo' format, or null if none of the candidates are relevant."
     )
+    discovery_scope: RepositoryDiscoveryScope | None = None
     blocked_reason: str | None = Field(
         default=None, description="Server-recorded access blocker; null for unresolved selection."
     )

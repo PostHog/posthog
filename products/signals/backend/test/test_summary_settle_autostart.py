@@ -60,12 +60,15 @@ async def test_autostart_preserves_repository_retry_delay(retry_after: int | Non
         patch(
             f"{SUMMARY_MODULE_PATH}.maybe_autostart_from_report_artefacts",
             new=AsyncMock(side_effect=RepositoryAccessTemporarilyUnavailable(wait=retry_after)),
-        ),
+        ) as autostart,
         pytest.raises(ApplicationError) as raised,
     ):
         await ActivityEnvironment().run(
-            maybe_autostart_implementation_activity, MaybeAutostartImplementationInput(team_id=1, report_id="report")
+            maybe_autostart_implementation_activity,
+            MaybeAutostartImplementationInput(team_id=1, report_id="report", can_run_repository_selector=True),
         )
+    assert autostart.await_args is not None
+    assert autostart.await_args.kwargs["can_run_repository_selector"]
     assert raised.value.next_retry_delay == (timedelta(seconds=retry_after) if retry_after else None)
 
 

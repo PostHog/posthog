@@ -840,7 +840,7 @@ class GitHubSandboxCredential:
         # repositories decide what the sandbox can read, never what it can write. Re-mint the same
         # read-only grant instead; best-effort like the original.
         if ctx.github_read_access:
-            token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
+            token = get_readonly_github_token(ctx.team_id, repositories=ctx.github_access_repositories)
             if token and _loop_owner_credentials_revoked(task, ctx.state):
                 token = None
             if token:
@@ -1022,6 +1022,7 @@ def build_sandbox_credentials(ctx: "TaskProcessingContext") -> list[SandboxCrede
     credentials: list[SandboxCredential] = []
     if (
         ctx.has_github_credentials
+        or ctx.github_read_access
         or ctx.agent_egress_git_reads
         or (ctx.state or {}).get("agent_egress_git_reads") is True
     ):

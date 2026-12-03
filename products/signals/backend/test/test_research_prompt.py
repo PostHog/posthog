@@ -61,7 +61,7 @@ class TestRenderSignalForResearch:
     def test_research_only_requests_code_evidence_when_available(self, code_available):
         prompt = build_initial_research_prompt(_make_signal({}), 1, code_available=code_available)
         assert ("**Git blame:**" in prompt) is code_available
-        assert ("full PostHog repository is available" in prompt) is code_available
+        assert ("selected repository is available on disk" in prompt) is code_available
         assert ("No repository is checked out for this run." in prompt) is not code_available
         for guidance in [
             "<writing_guide>",
@@ -97,6 +97,14 @@ class TestRenderSignalForResearch:
             finding, is_new = _resolve_finding_response(response, None, "sig-1")
             assert is_new
             assert artefact_type_for_model(type(finding)) == "signal_finding"
+
+    @pytest.mark.parametrize("checkout", [False, True])
+    @pytest.mark.parametrize("discovery", [False, True])
+    def test_plan_repository_schema(self, checkout: bool, discovery: bool) -> None:
+        prompt = build_report_presentation_prompt(1, code_available=checkout, repository_discovery=discovery)
+        schema = json.loads(prompt.split("<jsonschema>")[1].split("</jsonschema>")[0])
+        assert ("layers" in schema["properties"]) is (checkout or discovery)
+        assert ("repository" in schema["$defs"]["ReportLayer"]["properties"]) is discovery
 
     def test_renders_attached_images_with_author_prefix(self):
         signal = _make_signal(
