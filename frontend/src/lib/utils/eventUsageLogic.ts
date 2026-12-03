@@ -1916,12 +1916,14 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
         },
         // The OAuth callback could not match its state token to a cookie, so the connect stopped with
         // `posthog_state_expired`. `other_flow_cookie_present` tells an expired or dropped cookie apart
-        // from one where a parallel connect was in progress.
+        // from one where a parallel connect was in progress. `elapsed_seconds` is the time since the
+        // connect started, so an expiry shows as a value past the state lifetime.
         reportIntegrationStateMismatch: ({ kind, details }) => {
             posthog.capture('integration_state_mismatch', {
                 integration_kind: kind,
                 has_token: details.hasToken,
                 other_flow_cookie_present: details.otherFlowCookiePresent,
+                elapsed_seconds: details.elapsedSeconds,
             })
         },
         reportTimeToSeeData: async ({ payload }) => {

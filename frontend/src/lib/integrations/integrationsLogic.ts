@@ -114,6 +114,16 @@ function clearOAuthStateCookie(token: string): void {
     document.cookie = `${oauthStateCookieName(token)}=; max-age=0; path=/`
 }
 
+// `authorize` puts the start time (Unix seconds, server clock) in the state, so a mismatch can say
+// how long the user spent at the provider. Flows started before that shipped carry none.
+function oauthFlowElapsedSeconds(startedAt: unknown): number | undefined {
+    const started = Number(startedAt)
+    if (!startedAt || !Number.isFinite(started)) {
+        return undefined
+    }
+    return Math.round(Date.now() / 1000 - started)
+}
+
 function hasOtherOAuthStateCookies(): boolean {
     return document.cookie.split(';').some((cookie) => cookie.trim().startsWith(OAUTH_STATE_COOKIE_PREFIX))
 }
@@ -1179,7 +1189,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
 
             const { code, error, stripe_user_id, account_id, user_id } = searchParams
             const state = decodeOpaqueOAuthState(searchParams.state)
-            const { next, token, source, server_id, team_id } = fromParamsGivenUrl(state ?? '')
+            const { next, token, source, server_id, team_id, started_at } = fromParamsGivenUrl(state ?? '')
             const resolvedKind = kind
             let replaceUrl: string = next || urls.settings('project-integrations')
 
@@ -1222,7 +1232,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 return
             }
 
-            // The CSRF state cookie only lives for a few minutes (OAUTH_STATE_COOKIE_MAX_AGE in integration.py). If the
+            // The CSRF state cookie expires after OAUTH_STATE_MAX_AGE_SECONDS (posthog/models/integration/oauth.py). If the
             // authorization round-trip outlived it, or the browser dropped the cookie, the token won't
             // match. That's recoverable by simply retrying, so say so instead of surfacing the generic
             // "Something went wrong" that a thrown error would fall back to.
@@ -1230,6 +1240,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                 actions.reportIntegrationStateMismatch(resolvedKind, {
                     hasToken: !!token,
                     otherFlowCookiePresent: hasOtherOAuthStateCookies(),
+                    elapsedSeconds: oauthFlowElapsedSeconds(started_at),
                 })
                 const url = new URL(replaceUrl, window.location.origin)
                 if (landsOnErrorAwarePage(url.pathname)) {

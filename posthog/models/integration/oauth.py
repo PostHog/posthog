@@ -36,6 +36,10 @@ from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
+# How long a connect may stay at the provider (sign-in, MFA, picking an ad account) before PostHog
+# refuses its callback. The state cookie and the PKCE verifier share it, so neither expires first.
+OAUTH_STATE_MAX_AGE_SECONDS = 60 * 30
+
 
 def _extract_oauth_error_message(res: requests.Response) -> str | None:
     """Pull a human-readable error from a failed OAuth token-exchange response.
@@ -1121,7 +1125,9 @@ class OauthIntegration:
         # Carry the initiating team through the OAuth round-trip. The fixed callback URL is not
         # project-scoped, so without this the SPA re-resolves to the user's default team on
         # reload and the integration lands on the wrong project.
-        state_payload: dict[str, str] = {"next": next, "token": token}
+        # started_at lets the callback report how long the user spent at the provider when the state
+        # no longer matches, because the expired cookie can't say.
+        state_payload: dict[str, str] = {"next": next, "token": token, "started_at": str(int(time.time()))}
         if team_id is not None:
             state_payload["team_id"] = str(team_id)
         if kind in OAUTH_REDIRECT_URI_ALIASES:
@@ -1168,7 +1174,7 @@ class OauthIntegration:
                 )
                 query_params["code_challenge"] = code_challenge
                 query_params["code_challenge_method"] = "S256"
-                cache.set(f"oauth_pkce_verifier/{token}", code_verifier, timeout=60 * 5)
+                cache.set(f"oauth_pkce_verifier/{token}", code_verifier, timeout=OAUTH_STATE_MAX_AGE_SECONDS)
 
         return f"{oauth_config.authorize_url}?{urlencode(query_params)}"
 

@@ -8608,7 +8608,10 @@ class TestPosthogConnectAuthorize:
 
         assert tokens[0] != tokens[1]
         for token in tokens:
-            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
+            cookie = client.cookies[f"ph_oauth_state_{token[:16]}"]
+            assert cookie.value == token
+            # Users often spend 5 to 16 minutes at the provider (sign-in, MFA, picking an account).
+            assert int(cookie["max-age"]) > 16 * 60
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",

@@ -512,6 +512,37 @@ describe('integrationsLogic', () => {
             document.cookie = 'ph_oauth_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
         })
 
+        // The mismatch event carries the time since `authorize` started the flow, so an expired state
+        // shows as a value past the state lifetime. A state from before `started_at` shipped, or a
+        // crafted one, reports no elapsed time instead of a wrong number.
+        it.each([
+            ['a flow started 16 minutes ago', '&started_at=1796299200', 960],
+            ['a state without a start time', '', undefined],
+            ['a start time that is not a number', '&started_at=soon', undefined],
+        ])('reports the elapsed time for %s', async (_name, startedAtParam, expectedElapsedSeconds) => {
+            jest.spyOn(Date, 'now').mockReturnValue((1796299200 + 960) * 1000)
+            document.cookie = 'ph_oauth_state=a-different-token'
+
+            await expectLogic(logic, () => {
+                logic.actions.handleOauthCallback('google-ads' as IntegrationKind, {
+                    state: `next=%2Fdata-warehouse%2Fnew-source%3Fkind%3Dgoogle-ads&token=csrf-tok${startedAtParam}`,
+                    code: 'oauth-code',
+                })
+            })
+                .toDispatchActions([
+                    logic.actionCreators.reportIntegrationStateMismatch('google-ads' as IntegrationKind, {
+                        hasToken: true,
+                        otherFlowCookiePresent: false,
+                        elapsedSeconds: expectedElapsedSeconds,
+                    }),
+                ])
+                .toFinishAllListeners()
+
+            expect(createSpy).not.toHaveBeenCalled()
+
+            document.cookie = 'ph_oauth_state=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+        })
+
         // The data warehouse source wizard shows the reason beside its connect button, so both a
         // provider rejection and an expired state reach it in the URL rather than as a toast that
         // is gone before the user retries.

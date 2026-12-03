@@ -4,7 +4,7 @@ import json
 import time
 import base64
 import hashlib
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Optional
 from urllib.parse import parse_qs, urlencode
 
@@ -112,6 +112,7 @@ class TestOauthIntegrationModel(BaseTest):
         with pytest.raises(NotImplementedError):
             OauthIntegration.authorize_url("salesforce", token="state_token", next="/projects/test")
 
+    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("salesforce", token="state_token", next="/projects/test")
@@ -123,7 +124,7 @@ class TestOauthIntegrationModel(BaseTest):
                 "scope": "full refresh_token",
                 "redirect_uri": "https://localhost:8010/integrations/salesforce/callback",
                 "response_type": "code",
-                "state": "next=%2Fprojects%2Ftest&token=state_token",
+                "state": "next=%2Fprojects%2Ftest&token=state_token&started_at=1796299200",
                 "code_challenge": params["code_challenge"],
                 "code_challenge_method": "S256",
             }
@@ -154,6 +155,7 @@ class TestOauthIntegrationModel(BaseTest):
             state = {k: v[0] for k, v in parse_qs(params["state"]).items()}
             assert state["team_id"] == "228502"
 
+    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_sends_an_opaque_state_to_providers_that_mangle_it(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url(
@@ -165,6 +167,7 @@ class TestOauthIntegrationModel(BaseTest):
             assert state == {
                 "next": "/data-warehouse/new-source?kind=helpscout",
                 "token": "state_token",
+                "started_at": "1796299200",
                 "team_id": "228502",
             }
 
@@ -184,6 +187,14 @@ class TestOauthIntegrationModel(BaseTest):
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
             )
             assert params["code_challenge"] == expected_challenge
+
+    def test_pkce_verifier_outlives_a_slow_provider_sign_in(self):
+        # The callback exchanges the code only after the user finishes at the provider, often 5 to 16
+        # minutes later. A verifier gone by then fails the connect even with a valid state cookie.
+        with self.settings(**self.mock_settings), time_machine.travel(datetime.now(UTC), tick=False) as traveller:
+            OauthIntegration.authorize_url("salesforce", token="slow_state_token", next="/projects/test")
+            traveller.shift(timedelta(minutes=16))
+            assert cache.get("oauth_pkce_verifier/slow_state_token")
 
     def test_authorize_url_without_pkce_has_no_challenge(self):
         with self.settings(**self.mock_settings):

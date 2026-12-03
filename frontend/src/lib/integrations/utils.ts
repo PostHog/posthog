@@ -57,6 +57,7 @@ import IconYouTubeAnalytics from 'public/services/youtube_analytics.png'
 export interface IntegrationStateMismatchDetails {
     hasToken: boolean
     otherFlowCookiePresent: boolean
+    elapsedSeconds?: number
 }
 
 export interface IntegrationLinkExistingCounts {

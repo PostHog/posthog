@@ -110,6 +110,7 @@ from posthog.models.integration import (
     ANTHROPIC_WORKSPACE_LABEL_MAX_LENGTH,
     ERROR_TOKEN_REFRESH_FAILED,
     GITHUB_REPOSITORY_REFRESH_COOLDOWN_SECONDS,
+    OAUTH_STATE_MAX_AGE_SECONDS,
     POSTHOG_CONNECT_ALLOWED_REGIONS,
     POSTHOG_CONNECT_DEFAULT_SCOPES,
     POSTHOG_CONNECT_GRANTABLE_SCOPES,
@@ -312,7 +313,6 @@ def _verify_stripe_install_signature(state: str, user_id: str, account_id: str, 
         return False
 
 
-OAUTH_STATE_COOKIE_MAX_AGE = 60 * 5
 # pinned: cookie name prefix — integrationsLogic.ts builds the same name to verify the callback.
 OAUTH_STATE_COOKIE_PREFIX = "ph_oauth_state_"
 OAUTH_STATE_COOKIE_KEY_LENGTH = 16
@@ -2113,7 +2113,7 @@ class IntegrationViewSet(
                 # tab, a double click) does not overwrite the first flow's token. The callback in
                 # integrationsLogic.ts reads the cookie whose name ends with the same token prefix.
                 # nosemgrep: python.django.security.audit.secure-cookies.django-secure-set-cookie (OAuth state, short-lived, needed for cross-site redirect)
-                response.set_cookie(oauth_state_cookie_name(token), token, max_age=OAUTH_STATE_COOKIE_MAX_AGE)
+                response.set_cookie(oauth_state_cookie_name(token), token, max_age=OAUTH_STATE_MAX_AGE_SECONDS)
 
                 return response
             except NotImplementedError:
