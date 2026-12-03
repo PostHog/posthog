@@ -82,6 +82,11 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal="invalid")),
                 "Expected a dictionary",
             ),
+            (
+                "goal_events_not_a_list",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": 1}}]})),
+                "Expected a list",
+            ),
         ]
     )
     def test_saving_refuses_a_step_that_could_not_split_people(self, _name: str, graph: dict, error: str | None):

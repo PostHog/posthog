@@ -3103,6 +3103,8 @@ class HogFlowConversionEventFiltersField(serializers.JSONField):
         # An empty value targets nothing, and the conversion compile drops its entry.
         if data and not isinstance(data, dict):
             raise serializers.ValidationError("Expected an object of filters.")
+        if isinstance(data, dict) and not isinstance(data.get("events") or [], list):
+            raise serializers.ValidationError("Expected a list of events.")
         return super().to_internal_value(data)
 
 
