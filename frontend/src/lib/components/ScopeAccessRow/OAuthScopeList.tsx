@@ -10,6 +10,7 @@ import { ScopeAccessGroup } from './ScopeAccessGroup'
 import { ScopeRowsLevelControl } from './ScopeRowsLevelControl'
 
 interface OAuthScopeListProps {
+    title?: string
     groups: OAuthScopeGroup[]
     onChangeRow: (scopeObject: string, level: ScopeAccessLevel) => void
     onChangeGroup: (scopeObjects: string[], level: ScopeAccessLevel) => void
@@ -19,6 +20,7 @@ interface OAuthScopeListProps {
 }
 
 export function OAuthScopeList({
+    title = 'Permissions',
     groups,
     onChangeRow,
     onChangeGroup,
@@ -35,7 +37,7 @@ export function OAuthScopeList({
     return (
         <>
             <div className={clsx('flex items-center justify-between gap-2 flex-wrap', headerClassName)}>
-                <div className="text-sm font-semibold uppercase text-muted">Permissions</div>
+                <div className="text-sm font-semibold uppercase text-muted">{title}</div>
                 {showListControls && (
                     <div className="flex items-center gap-2 flex-wrap">
                         <LemonButton

@@ -689,6 +689,44 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "anyHeavyIf(user_id, id > 1) FILTER (WHERE id > 2)",
             'FILTER (WHERE (("users"."id" > 1)) AND (("users"."id" > 2)))',
         ),
+        ("any(user_id) FILTER (WHERE id > 2)", 'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))'),
+        (
+            "anyLast(user_id) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "stddevPop(id) FILTER (WHERE id)",
+            'stddev_pop("users"."id") FILTER (WHERE ((CAST("users"."id" AS BOOLEAN))))',
+        ),
+        (
+            "anyIf(user_id, id > 1) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "argMax(user_id, created_at) FILTER (WHERE id > 2)",
+            'max_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "argMinIf(user_id, created_at, id > 1) FILTER (WHERE id > 2)",
+            'min_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "quantile(0.9)(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", DOUBLE \'0.9\') FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "uniq(user_id) FILTER (WHERE id > 2)",
+            'count(DISTINCT "users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        ("groupBitOr(id) FILTER (WHERE id > 2)", 'bitwise_or_agg("users"."id") FILTER (WHERE ((("users"."id" > 2))))'),
+        ("groupArray(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        ("COUNTDISTINCT(id) FILTER (WHERE id > 2)", 'count(DISTINCT "users"."id") FILTER (WHERE ("users"."id" > 2))'),
+        ("anyLastIf(user_id, id)", 'arbitrary("users"."user_id") FILTER (WHERE CAST("users"."id" AS BOOLEAN))'),
+        ("array_agg(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        (
+            "median(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", 0.5) FILTER (WHERE ((("users"."id" > 2))))',
+        ),
         (
             "anyHeavy(toNullable(user_id))",
             'SELECT element_at(map_keys(approx_most_frequent(1, "users"."user_id", 10)), 1) FROM',
@@ -710,6 +748,14 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         (
             "if(1 = 1, empty(''), notEmpty('a')) + 1",
             "(CAST(CASE WHEN (1 = 1) THEN ('' IS NULL OR '' = '') ELSE ('a' IS NOT NULL AND 'a' <> '') END AS INTEGER) + 1)",
+        ),
+        (
+            "if(id > 0, 1, user_id = 'a')",
+            'CASE WHEN ("users"."id" > 0) THEN 1 ELSE CAST(("users"."user_id" = \'a\') AS INTEGER) END',
+        ),
+        (
+            "multiIf(id > 0, 1, id < 0, match(user_id, 'a'), 0)",
+            'THEN 1 WHEN ("users"."id" < 0) THEN CAST(regexp_like("users"."user_id", \'a\') AS INTEGER) ELSE 0 END',
         ),
         (
             "coalesce(empty(''), empty('a')) + 1",
@@ -984,6 +1030,12 @@ def _shared_projection_chain(depth: int) -> str:
             6,
         ),
         ("SELECT toDecimal(id, 5) AS share, multiplyDecimal(amount, share) FROM ledger", 5),
+        ("SELECT multiplyDecimal(toDecimal(-1.0, 4), roundBankers(multiplyDecimal(amount, rate), 2)) FROM ledger", 8),
+        ("SELECT multiplyDecimal(round(amount, 1), toDecimal(1, 1)) FROM ledger", 2),
+        ("SELECT multiplyDecimal(rate - coalesce(amount, 0), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(amount + 1, amount) FROM ledger", 2),
+        ("SELECT multiplyDecimal(if(id > 0, amount - rate, least(amount, rate - amount)), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(greatest(amount, toDecimal(1, 4)), amount) FROM ledger", 4),
     ],
 )
 def test_multiply_decimal_takes_the_largest_operand_scale(query: str, scale: int) -> None:
@@ -1029,6 +1081,11 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("avgWeighted(id, user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("toNullableString(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("anyHeavy(DISTINCT user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
+        ("every(id > 1) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("string_agg(user_id, ',') FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("array_agg(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("countIf() FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("topK(1)(user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("to_timestamp(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("lagInFrame(id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
@@ -1231,6 +1288,18 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "TRY_CAST(truncate(",
         ),
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
+        (
+            "SELECT toDecimal(-1.125, 2)",
+            "TRY_CAST(TRY_CAST(truncate(IF(typeof(__hogql_accurate_cast_value) = 'real', "
+            "CAST(__hogql_accurate_cast_value AS REAL) * REAL '1e2', "
+            "CAST(__hogql_accurate_cast_value AS DOUBLE) * DOUBLE '1e2')) AS BIGINT) * DECIMAL '0.01'",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
+        (
+            "SELECT toDecimal(user_id, 2) FROM users",
+            "truncate(TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 18)), 2)",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
         (
             "SELECT toDecimal(1 / 0, 8)",
             "BETWEEN DECIMAL '-92233720368.54775808' AND DECIMAL '92233720368.54775807'",
@@ -1784,15 +1853,20 @@ def test_rejects_excessive_select_alias_expansion() -> None:
         prepare_and_print_ast(parse_select(f"SELECT {', '.join(projections)}"), _context_with_trino_table(), "trino")
 
 
-def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them() -> None:
-    projections = ["id AS a0", *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(1, 18)]]
+@pytest.mark.parametrize("seed_alias", ["a0", "id", "ID"])
+def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them(seed_alias: str) -> None:
+    projections = [
+        f"id + 1 AS {seed_alias}",
+        f"{seed_alias} + {seed_alias} AS a1",
+        *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(2, 18)],
+    ]
     sql, _ = prepare_and_print_ast(
         parse_select(f"WITH s AS (SELECT 1 AS id) SELECT {', '.join(projections)} FROM s"),
         _context_with_trino_table(),
         "trino",
     )
     with duckdb.connect(":memory:") as connection:
-        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(18))]
+        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(1, 19))]
 
 
 _LONG_ALIAS_CHAIN = ", ".join(["id AS a0", *[f"a{i - 1} + 1 AS a{i}" for i in range(1, 60)], "a0 + 1 AS z"])
@@ -1874,6 +1948,16 @@ def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_ali
             "WITH s AS (SELECT properties FROM users) "
             "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
             'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b, "
+            "concat(properties.flag, '!') AS c FROM (SELECT properties, properties AS other FROM users) AS s",
+            'concat(CAST(json_extract_scalar("s"."other", \'$["flag"]\') AS VARCHAR)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b "
+            "FROM (SELECT properties, properties AS other FROM users) AS s WHERE properties.flag = 'x'",
+            'WHERE (json_extract_scalar("s"."other", \'$["flag"]\') = \'x\')',
         ),
     ],
 )
@@ -3677,11 +3761,39 @@ def test_lowers_lag_in_frame_when_the_offset_is_inside_the_frame() -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "SELECT row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY created_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'rank() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT dense_rank() OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT first_value(user_id) OVER w, row_number() OVER w FROM users "
+            "WINDOW w AS (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            'first_value("users"."user_id") OVER "w", row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+    ],
+)
+def test_drops_the_frame_from_ranking_window_functions(query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
     ("expression", "feature_code"),
     [
         ("lag(user_id) OVER ()", "TRINO_WINDOW_ORDER_REQUIRED"),
         (
-            "row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "lag(user_id) OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "TRINO_WINDOW_FRAME_UNSUPPORTED",
         ),
     ],

@@ -21,7 +21,7 @@ from products.tasks.backend.facade.profiles import TaskProfile
 from products.tasks.backend.logic.services.workflow_dispatch import materialize_due_scheduled_task_runs
 from products.tasks.backend.models import TASK_RUN_FINISH_REPORT_STATE_KEY, Task, TaskRun, TaskStatusChange
 from products.tasks.backend.task_done import TaskDoneError, record_pull_request_outcome
-from products.tasks.backend.task_profiles import USER
+from products.tasks.backend.task_profiles import LOOP, USER
 from products.tasks.backend.task_run_sync import sync_task_status, transition
 
 PROFILE = "products.tasks.backend.task_run_sync.find_task_profile"
@@ -153,18 +153,21 @@ class TestTaskDone(TestCase):
 
     @parameterized.expand(
         [
-            ("one_of_two_merged", USER.key, [(PR_ONE, "merged")], "idle", "turn_closed"),
-            ("both_merged", USER.key, [(PR_ONE, "merged"), (PR_TWO, "merged")], "done", "finished"),
-            ("both_closed", USER.key, [(PR_ONE, "closed"), (PR_TWO, "closed")], "done", "closed"),
-            ("merged_and_closed", USER.key, [(PR_ONE, "merged"), (PR_TWO, "closed")], "done", "finished"),
+            ("one_of_two_merged", LOOP.key, [(PR_ONE, "merged")], "idle", "turn_closed"),
+            ("both_merged", LOOP.key, [(PR_ONE, "merged"), (PR_TWO, "merged")], "done", "finished"),
+            ("both_closed", LOOP.key, [(PR_ONE, "closed"), (PR_TWO, "closed")], "done", "closed"),
+            ("merged_and_closed", LOOP.key, [(PR_ONE, "merged"), (PR_TWO, "closed")], "done", "finished"),
             (
                 "reopened_before_the_other_closed",
-                USER.key,
+                LOOP.key,
                 [(PR_ONE, "closed"), (PR_ONE, "open"), (PR_TWO, "closed")],
                 "idle",
                 "turn_closed",
             ),
+            ("user_task_both_merged", USER.key, [(PR_ONE, "merged"), (PR_TWO, "merged")], "idle", "turn_closed"),
+            ("user_task_both_closed", USER.key, [(PR_ONE, "closed"), (PR_TWO, "closed")], "idle", "turn_closed"),
             ("task_with_no_profile", None, [(PR_ONE, "merged"), (PR_TWO, "merged")], "idle", "turn_closed"),
+            ("unregistered_profile", "renamed.profile", [(PR_ONE, "merged"), (PR_TWO, "merged")], "done", "finished"),
         ]
     )
     def test_pull_request_outcomes_finish_the_task_once_every_pr_is_done(

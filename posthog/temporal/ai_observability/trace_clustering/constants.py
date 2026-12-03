@@ -111,7 +111,6 @@ EMIT_ACTIVITY_RETRY_POLICY = RetryPolicy(
 COORDINATOR_CHILD_WORKFLOW_RETRY_POLICY = RetryPolicy(maximum_attempts=1)
 
 # Event properties
-EVENT_NAME = "$ai_trace_clusters"
 EVENT_NAME_GENERATION = "$ai_generation_clusters"  # For generation-level clustering
 
 # Document type for LLM trace summaries (clustering uses detailed mode only)
@@ -140,6 +139,3 @@ DEFAULT_HDBSCAN_MIN_SAMPLES = 5  # Minimum samples in neighborhood for core poin
 DEFAULT_UMAP_N_COMPONENTS = 100  # Dimensionality for clustering (not visualization)
 DEFAULT_UMAP_N_NEIGHBORS = 15  # UMAP neighborhood size
 DEFAULT_UMAP_MIN_DIST = 0.0  # Tighter packing for clustering (vs 0.1 for visualization)
-
-# Noise cluster ID (HDBSCAN convention)
-NOISE_CLUSTER_ID = -1

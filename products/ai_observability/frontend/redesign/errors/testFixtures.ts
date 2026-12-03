@@ -37,6 +37,7 @@ export function makeErrorListPage(keys: string[], overrides: Partial<ErrorListAp
         results: keys.map((key) => makeErrorListItem({ key })),
         counts: NO_COUNTS,
         bucketStarts: [],
+        lastBucketPartial: false,
         nothingCaptured: false,
         order: 'occurrences',
         ...overrides,

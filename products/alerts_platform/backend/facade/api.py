@@ -74,6 +74,7 @@ from products.alerts_platform.backend.logic import (
     destination_sends,
     legacy_history_copy,
     legacy_row_switch_off,
+    managed_clients,
     platform_alert_events,
     platform_lifecycle,
     platform_reads,
@@ -84,10 +85,19 @@ from products.alerts_platform.backend.logic import (
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every check one batch key owes, flattened as a source reads them, or only the named ones."""
-    return platform_lifecycle.due_checks(team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids)
+    return platform_lifecycle.due_checks(
+        team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids, chunk=chunk, chunks=chunks
+    )
 
 
 def due_check_ids(
@@ -500,6 +510,37 @@ def get_configuration(
 def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, PlatformAlertRuntime]:
     """The runtime state of each named alert the platform owns, keyed by its public id."""
     return platform_reads.runtime_by_public_id(team_id=team_id, public_ids=public_ids)
+
+
+def record_managed_request(
+    *,
+    team_id: int,
+    action: str | None,
+    status_code: int,
+    alert_id: str | None,
+    event_source: str,
+    method: str | None,
+    managed_read_header: str | None,
+    token_can_write: bool,
+) -> None:
+    """Stamps the alert that a successful single-alert request from a declarative client, such as
+    Terraform, read or changed. A source alert viewset calls it for every response it finalizes.
+
+    `alert_id` is the `id` of the response body, which is the alert's public id. `event_source` is
+    `posthog.event_usage.get_event_source` of the request, and `managed_read_header` is the value of
+    its `MANAGED_READ_HEADER`. `token_can_write` says whether the request's API token holds the
+    write scope of the alert's API. A failed stamp is captured and never fails the request.
+    """
+    managed_clients.record_managed_request(
+        team_id=team_id,
+        action=action,
+        status_code=status_code,
+        alert_id=alert_id,
+        event_source=event_source,
+        method=method,
+        managed_read_header=managed_read_header,
+        token_can_write=token_can_write,
+    )
 
 
 def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetime) -> bool:
