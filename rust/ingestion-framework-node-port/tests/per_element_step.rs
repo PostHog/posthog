@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use ingestion_framework::{ok, per_element, step, PipelineResult};
+use ingestion_framework_node_port::{ok, per_element, step, PipelineResult};
 
 #[derive(Default)]
 struct Track {

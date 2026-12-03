@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{items, shared, sleep_ms, test_message, MsgCtx};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, dlq, new_chunk_pipeline, ok, step, timeout, MemoryOutputs,
     PipelineConfig, PipelineResultType, PipelineWarning, PromiseScheduler,
     SideEffectHandlingConfig, DLQ_OUTPUT,
 };
 use tokio::time::Instant;
 
-fn failing_on(n: i64) -> ingestion_framework::ProcessingStep<i64, i64> {
+fn failing_on(n: i64) -> ingestion_framework_node_port::ProcessingStep<i64, i64> {
     step("maybeFails", move |v: i64| async move {
         sleep_ms(10 * v as u64).await;
         if v == n {
@@ -38,7 +38,9 @@ async fn concurrent_poison_drains_in_flight_items_in_order_then_fails_for_good()
 async fn concurrent_upstream_failure_poisons_the_stage() {
     let pipeline = new_chunk_pipeline::<i64, ()>()
         .pipe_chunk(chunk_step("explodes", |_v: Vec<i64>| async move {
-            Err::<Vec<ingestion_framework::PipelineResult<i64>>, _>(anyhow::anyhow!("upstream"))
+            Err::<Vec<ingestion_framework_node_port::PipelineResult<i64>>, _>(anyhow::anyhow!(
+                "upstream"
+            ))
         }))
         .concurrently(
             |b| b.pipe(step("id", |v: i64| async move { Ok(ok(v)) })),
@@ -323,7 +325,7 @@ async fn warnings_on_a_timed_out_result_are_dropped_not_emitted() {
         }))
         .team_aware(|b| b)
         .handle_ingestion_warnings(Arc::new(
-            ingestion_framework::warning_handling::OutputsWarningEmitter {
+            ingestion_framework_node_port::warning_handling::OutputsWarningEmitter {
                 outputs: Arc::new(outputs.clone()),
             },
         ))
@@ -369,24 +371,25 @@ async fn fan_out_dlq_sub_result_fails_the_parent_with_an_aggregated_reason() {
 
 #[tokio::test]
 async fn budget_flag_stays_set_after_expiry() {
-    let budget =
-        ingestion_framework::BatchBudget::soft_deadline(Instant::now() - Duration::from_millis(1));
+    let budget = ingestion_framework_node_port::BatchBudget::soft_deadline(
+        Instant::now() - Duration::from_millis(1),
+    );
     assert!(budget.exhausted());
-    assert!(ingestion_framework::BatchBudget::unlimited().is_unlimited());
-    assert!(!ingestion_framework::BatchBudget::unlimited().exhausted());
+    assert!(ingestion_framework_node_port::BatchBudget::unlimited().is_unlimited());
+    assert!(!ingestion_framework_node_port::BatchBudget::unlimited().exhausted());
     assert_eq!(
-        ingestion_framework::budget::budget_deadline(Instant::now(), 0),
+        ingestion_framework_node_port::budget::budget_deadline(Instant::now(), 0),
         None
     );
     assert_eq!(
-        ingestion_framework::budget::budget_deadline(Instant::now(), 1 << 31),
+        ingestion_framework_node_port::budget::budget_deadline(Instant::now(), 1 << 31),
         None
     );
 }
 
 #[test]
 fn compact_offset_ranges_matches_node() {
-    use ingestion_framework::helpers::compact_offset_ranges;
+    use ingestion_framework_node_port::helpers::compact_offset_ranges;
     assert_eq!(compact_offset_ranges(&[1, 2, 3, 7, 10, 9]), "1-3,7,9-10");
     assert_eq!(compact_offset_ranges(&[5, 5, 5]), "5");
     assert_eq!(compact_offset_ranges(&[]), "");
@@ -394,7 +397,7 @@ fn compact_offset_ranges_matches_node() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn batching_with_concurrent_feeds_on_a_multi_thread_runtime_completes_every_batch() {
-    use ingestion_framework::{
+    use ingestion_framework_node_port::{
         before_batch_step, new_batching_pipeline, passthrough_after_batch_step,
         BatchingPipelineOptions, WithBatch,
     };

@@ -5,7 +5,7 @@ The two implementations are kept in step: a change to one lands with the same ch
 
 ## File map
 
-| Node (`nodejs/src/ingestion/framework/`)      | Rust (`rust/ingestion-framework/src/`)                                                     |
+| Node (`nodejs/src/ingestion/framework/`)      | Rust (`rust/ingestion-framework-node-port/src/`)                                           |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `results.ts`                                  | `results.rs`                                                                               |
 | `pipeline.interface.ts`                       | `context.rs` (types), `pipeline.rs` (`Pipeline` trait)                                     |
@@ -99,7 +99,7 @@ These are deliberate. Each one follows from a language difference. Items 1 to 15
 `benches/framework.rs` (criterion) and `nodejs/src/ingestion/framework/benchmarks/framework-bench.ts` run the same six workloads at sizes 1, 100 and 10 000, with trivial steps, so the numbers are framework overhead per element. The Rust benchmark installs a Prometheus recorder, so both sides pay for their metrics.
 
 ```bash
-cd rust && cargo bench -p ingestion-framework --bench framework
+cd rust && cargo bench -p ingestion-framework-node-port --bench framework
 ```
 
 ```bash
