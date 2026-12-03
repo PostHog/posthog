@@ -9,15 +9,15 @@ from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIS
 from posthog.models import Organization
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
-from posthog.session_recordings.models.session_recording_playlist import (
-    SessionRecordingPlaylist,
-    SessionRecordingPlaylistViewed,
-)
 
 from products.error_tracking.backend.facade.api import query_new_error_issues as query_new_error_issues
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
+from products.session_replay.backend.models.session_recording_playlist import (
+    SessionRecordingPlaylist,
+    SessionRecordingPlaylistViewed,
+)
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
