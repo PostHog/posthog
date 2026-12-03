@@ -3,7 +3,7 @@
 The evaluation harness in `products/posthog_ai/eval_harness/` uses Braintrust locally to execute and score cases. It never uploads results or traces to Braintrust.
 Suites under `products/posthog_ai/evals/` and the product-owned `products/*/evals/` trees also publish those results to PostHog's offline experiment API when a publishing credential is configured.
 The Signals pytest suites reuse the same publisher for their completed results.
-The MCP agent evals reuse it too: `grade_mcp_evals` uploads each graded run under a suite key named after its scenario file.
+The MCP agent evals reuse it too: `python -m products.mcp_analytics.evals.offline_upload` uploads a graded run under a suite key named after its scenario file.
 Agent and judge trace capture remains available.
 Reporting does not run the agent or scorers again.
 Use `hogli evals` to run PostHog AI 2.0 suites. See the [eval harness guide](../../products/posthog_ai/eval_harness/README.md) for suite discovery and execution.

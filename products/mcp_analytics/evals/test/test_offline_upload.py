@@ -1,6 +1,8 @@
 import json
 import tempfile
 import dataclasses
+from collections.abc import Callable
+from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from io import StringIO
 from pathlib import Path
@@ -8,18 +10,17 @@ from typing import Any, cast
 
 from unittest.mock import patch
 
-from django.core.management import call_command
 from django.test import SimpleTestCase
 
 import httpx
 from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolCallRecord, TrialUsage
-from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
+from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict, scenarios_digest
 from products.mcp_analytics.backend.agent_evals.model_graders import GRADERS
 from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
-from products.mcp_analytics.evals.offline_upload import SCORERS, UploadFailed, upload_graded_run
+from products.mcp_analytics.evals.offline_upload import SCORERS, UploadFailed, main, upload_graded_run
 from products.posthog_ai.eval_harness.test.offline_api import OfflineServer
 
 SCENARIO = Scenario(
@@ -73,7 +74,7 @@ def _graded(run: AgentRunReport, *verdicts: Verdict) -> GradedReport:
         max_tokens=run.max_tokens,
         started_at=run.started_at,
         tool_names=run.tool_names,
-        scenarios_digest="digest-1",
+        scenarios_digest=scenarios_digest(run.scenarios),
         grader_models={verdict.grader: "grader-model" for verdict in verdicts},
         grades=(
             TrialGrade(scenario_id=trial.scenario_id, trial=trial.trial, outcome=trial.outcome, verdicts=verdicts),
@@ -176,7 +177,7 @@ class TestUploadGradedRun(SimpleTestCase):
             "suite_key": "mcp_analytics/agent_evals::flags",
             "application_version": "http://localhost:8787",
             "model_version": "agent-model",
-            "dataset_revision_identifier": "digest-1",
+            "dataset_revision_identifier": scenarios_digest((SCENARIO,)),
             "started_at": "2026-01-01T00:00:00+00:00",
             "expected_item_count": 1,
             "expected_result_count": 2,
@@ -279,71 +280,68 @@ class TestUploadGradedRun(SimpleTestCase):
         self.assertIsNotNone(url)
 
 
-class TestGradeCommandUpload(SimpleTestCase):
+def _reject(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(403, json={"code": "permission_denied"})
+
+
+class TestUploadEntryPoint(SimpleTestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
-        (self.directory / "run.json").write_text(_run(_trial()).to_json())
+        self.run_report = _run(_trial())
+        (self.directory / "run.json").write_text(self.run_report.to_json())
+        self.graded = _graded(self.run_report, Verdict(grader="tool_errors", passed=True, score=1.0, rationale="ok"))
 
-    def _grade(self, server: OfflineServer, env: dict[str, str], **options: object) -> tuple[str, str]:
+    def _main(
+        self, respond: Callable[[httpx.Request], httpx.Response], env: dict[str, str], graded: GradedReport
+    ) -> tuple[int, str, str]:
+        (self.directory / "graded.json").write_text(json.dumps(graded.to_dict()))
         stdout, stderr = StringIO(), StringIO()
-        with patch.dict("os.environ", env, clear=True), _fake_api(server):
-            call_command(
-                "grade_mcp_evals",
-                report=self.directory / "run.json",
-                out=self.directory / "graded.json",
-                graders="expected_tools,tool_errors",
-                stdout=stdout,
-                stderr=stderr,
-                **options,
-            )
-        return stdout.getvalue(), stderr.getvalue()
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch("httpx.AsyncClient", new=partial(httpx.AsyncClient, transport=httpx.MockTransport(respond))),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            code = main(["--report", str(self.directory / "run.json"), "--graded", str(self.directory / "graded.json")])
+        return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_a_graded_run_is_uploaded_and_linked(self) -> None:
+    def test_a_graded_run_read_from_disk_is_uploaded_and_linked(self) -> None:
         server = OfflineServer()
 
-        stdout, _ = self._grade(server, {KEY_ENV: "test-only-token"})
+        code, stdout, _ = self._main(server.respond, {KEY_ENV: "test-only-token"}, self.graded)
 
-        self.assertEqual("completed", server.status)
-        self.assertEqual({"expected_tools", "tool_errors"}, set(_stored_results(server)))
+        self.assertEqual((0, "completed"), (code, server.status))
+        self.assertEqual({"tool_errors"}, set(_stored_results(server)))
         self.assertIn(f"/project/2/ai-evals/evaluations/offline/experiments/{server.experiment['id']}", stdout)
 
     @parameterized.expand(
         [
-            ("no_key", {}, {}, "POSTHOG_OFFLINE_EVAL_API_KEY is not set"),
-            ("opted_out", {KEY_ENV: "test-only-token"}, {"no_upload": True}, ""),
+            ("no_key", {}, {}, None, "POSTHOG_OFFLINE_EVAL_API_KEY is not set"),
+            ("a_key_the_project_refuses", {KEY_ENV: "test-only-token"}, {}, _reject, "offline_evaluation_ingestion"),
+            (
+                "grades_of_another_run",
+                {KEY_ENV: "test-only-token"},
+                {"started_at": "2026-02-02T00:00:00+00:00"},
+                None,
+                "does not grade",
+            ),
         ]
     )
-    def test_no_upload_still_writes_the_graded_report(
-        self, _name: str, env: dict[str, str], options: dict[str, object], said: str
+    def test_a_run_that_is_not_uploaded_exits_nonzero_and_says_why(
+        self,
+        _name: str,
+        env: dict[str, str],
+        graded_changes: dict[str, Any],
+        respond: Callable[[httpx.Request], httpx.Response] | None,
+        said: str,
     ) -> None:
         server = OfflineServer()
 
-        stdout, _ = self._grade(server, env, **options)
+        code, stdout, stderr = self._main(
+            respond or server.respond, env, dataclasses.replace(self.graded, **graded_changes)
+        )
 
-        self.assertEqual([], server.requests)
-        self.assertIn(said, stdout)
-        self.assertTrue((self.directory / "graded.json").exists())
-
-    def test_a_failed_upload_warns_and_keeps_the_graded_report(self) -> None:
-        def reject(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(403, json={"code": "permission_denied"})
-
-        stdout, stderr = StringIO(), StringIO()
-        with (
-            patch.dict("os.environ", {KEY_ENV: "test-only-token"}, clear=True),
-            patch("httpx.AsyncClient", new=partial(httpx.AsyncClient, transport=httpx.MockTransport(reject))),
-        ):
-            call_command(
-                "grade_mcp_evals",
-                report=self.directory / "run.json",
-                out=self.directory / "graded.json",
-                graders="tool_errors",
-                stdout=stdout,
-                stderr=stderr,
-            )
-
-        self.assertIn("not uploaded", stderr.getvalue())
-        self.assertIn("offline_evaluation_ingestion:write", stderr.getvalue())
-        self.assertTrue((self.directory / "graded.json").exists())
+        self.assertEqual((1, "", []), (code, stdout, server.requests))
+        self.assertIn(said, stderr)

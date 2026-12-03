@@ -4,15 +4,25 @@ One graded run becomes one experiment: an item per trial, and one scorer result 
 Runs of the same scenario file share a suite key, so the scorer history of a suite puts a baseline
 and a candidate server next to each other.
 
+Run it on the two reports of one run, with ``POSTHOG_OFFLINE_EVAL_API_KEY`` set::
+
+    python -m products.mcp_analytics.evals.offline_upload --report run.json --graded graded.json
+
 The upload sends each scenario's request, the agent's answer and its tool call inputs to project 2.
-The answer and the inputs can repeat what the server returned, so grade with ``--no-upload`` when
-the server's data may not go there.
+The answer and the inputs can repeat what the server returned, so leave a run out when the server's
+data may not go there.
 """
 
+import sys
 import asyncio
 import dataclasses
+from argparse import ArgumentParser
+from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
 from uuid import UUID, uuid4
+
+from pydantic import TypeAdapter, ValidationError
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
 from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
@@ -37,12 +47,45 @@ SCORERS: dict[str, OfflineScorer] = {
 }
 
 
+KEY_ENV = "POSTHOG_OFFLINE_EVAL_API_KEY"
+
+
 class UploadFailed(Exception):
     pass
 
 
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = ArgumentParser(prog="python -m products.mcp_analytics.evals.offline_upload", description=__doc__)
+    parser.add_argument("--report", type=Path, required=True, help="JSON report written by run_mcp_evals.")
+    parser.add_argument("--graded", type=Path, required=True, help="What grade_mcp_evals wrote for that report.")
+    options = parser.parse_args(argv)
+    try:
+        url = upload_graded_run(_read(AgentRunReport, options.report), _read(GradedReport, options.graded))
+    except UploadFailed as failed:
+        sys.stderr.write(f"not uploaded: {failed}\n")
+        return 1
+    if url is None:
+        sys.stderr.write(f"not uploaded: {KEY_ENV} is not set\n")
+        return 1
+    sys.stdout.write(f"uploaded: {url}\n")
+    return 0
+
+
+def _read[Report](kind: type[Report], path: Path) -> Report:
+    try:
+        return TypeAdapter(kind).validate_json(path.read_bytes())
+    except OSError as unreadable:
+        raise UploadFailed(f"cannot read {path}: {unreadable.strerror}") from None
+    except ValidationError as invalid:
+        raise UploadFailed(f"{path} is not a {kind.__name__}: {invalid.error_count()} invalid fields") from None
+
+
 def upload_graded_run(run: AgentRunReport, report: GradedReport) -> str | None:
     """Return the experiment's URL, or None when no upload key is configured."""
+    graded = [(grade.scenario_id, grade.trial) for grade in report.grades]
+    ran = [(trial.scenario_id, trial.trial) for trial in run.trials]
+    if (report.started_at, report.server_origin, graded) != (run.started_at, run.server_origin, ran):
+        raise UploadFailed("the graded report does not grade this run")
     try:
         return _upload(run, report)
     except (OfflineUploadError, ValueError) as rejected:
@@ -141,3 +184,7 @@ def _scorer_result(verdict: Verdict) -> ScorerResult:
         reasoning=verdict.rationale,
         metadata={key: value for key, value in details.items() if value is not None},
     )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

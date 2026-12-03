@@ -320,7 +320,6 @@ class TestGradeCommand(SimpleTestCase):
         options: dict[str, object] = {
             "report": self.directory / "run.json",
             "out": self.directory / out,
-            "no_upload": True,
         }
         if graders is not None:
             options["graders"] = graders

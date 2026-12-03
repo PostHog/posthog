@@ -5,10 +5,8 @@ the success criteria and the agent's answer to a System One model. On TypeSafe, 
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
 projects.
 
-With ``POSTHOG_OFFLINE_EVAL_API_KEY`` set, the graded run is also uploaded to PostHog's offline
-experiments in project 2. The upload carries each scenario's request, the agent's answer and its
-tool call inputs, so pass ``--no-upload`` when the server under test holds data that must stay
-out of that project.
+``python -m products.mcp_analytics.evals.offline_upload`` uploads the graded run to PostHog's
+offline experiments.
 """
 
 import json
@@ -41,9 +39,6 @@ from products.mcp_analytics.backend.agent_evals.model_graders import (
 )
 from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
-from products.mcp_analytics.evals.offline_upload import UploadFailed, upload_graded_run
-
-UPLOAD_KEY_ENV = "POSTHOG_OFFLINE_EVAL_API_KEY"
 
 
 class Command(BaseCommand):
@@ -59,7 +54,6 @@ class Command(BaseCommand):
         )
         parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL)
         parser.add_argument("--concurrency", type=int, default=4)
-        parser.add_argument("--no-upload", action="store_true", help="Keep the graded run out of PostHog.")
 
     def handle(self, *args: object, **options: object) -> None:
         concurrency = cast(int, options["concurrency"])
@@ -117,17 +111,6 @@ class Command(BaseCommand):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(report.to_dict(), indent=2))
         self.stdout.write(f"{format_grade_summary(report)}\nwrote {out}")
-        if not options["no_upload"]:
-            self._upload(run, report)
-
-    def _upload(self, run: AgentRunReport, report: GradedReport) -> None:
-        try:
-            url = upload_graded_run(run, report)
-        except UploadFailed as failed:
-            # The graded report is already on disk, and an upload does not change a grade.
-            self.stderr.write(f"not uploaded: {failed}")
-            return
-        self.stdout.write(f"uploaded: {url}" if url else f"not uploaded: {UPLOAD_KEY_ENV} is not set")
 
 
 async def _grade_all(
