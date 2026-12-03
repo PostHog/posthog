@@ -143,8 +143,8 @@ class TestSecondarySignificance(TestCase):
             finding.detail,
             '"Step 3", "Step 4" and "Step 5" show as significant, and the primary metric "Purchase" doesn\'t. Even '
             "when the variants make no difference, each secondary metric has about a 1 in 10 chance of showing as "
-            "significant. With 6 secondary metrics, up to 47% of checks show at least one significant result by "
-            "chance alone.",
+            "significant. With 6 secondary metrics, up to 47% of the time at least one shows as significant by chance "
+            "alone.",
         )
         self.assertEqual(
             finding.evidence,
@@ -179,13 +179,13 @@ class TestSecondarySignificance(TestCase):
                 "two_variants",
                 _context([[0.985, 0.5], [0.5, 0.5]]),
                 "each comparison of a variant with the control has about a 1 in 10 chance of showing as significant. "
-                "With 4 comparisons, up to 34% of checks",
+                "With 4 comparisons, up to 34% of the time",
             ),
             (
                 "frequentist",
                 _context([[0.03], [0.5]], method="frequentist"),
                 "each secondary metric has about a 1 in 20 chance of showing as significant. With 2 secondary "
-                "metrics, up to 10% of checks",
+                "metrics, up to 10% of the time",
             ),
         ]
     )

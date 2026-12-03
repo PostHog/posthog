@@ -145,7 +145,7 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
                 f'"{readout.primary.name}" doesn\'t.',
                 f"Even when the variants make no difference, {each} has about a 1 in {one_in} chance of showing as "
                 "significant.",
-                f"With {counted}, up to {100 * chance:.0f}% of checks show at least one significant result by chance "
+                f"With {counted}, up to {100 * chance:.0f}% of the time at least one shows as significant by chance "
                 "alone.",
             ]
         ),
