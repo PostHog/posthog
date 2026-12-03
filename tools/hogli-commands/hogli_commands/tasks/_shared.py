@@ -20,7 +20,8 @@ GATEWAY_URL = "https://ai-gateway.us.posthog.com"
 GATEWAY_PRODUCT = "posthog_code"
 ALL_PRODUCTS = "*"
 TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
-TOKEN_TTL_SECONDS = 24 * 60 * 60
+TOKEN_CAP_USD = 50.0
+TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 TOKEN_REFRESH_WINDOW = timedelta(hours=2)
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
@@ -117,7 +118,7 @@ def token_step(problem: str) -> str:
 def mint_token(remaining: dict[str, str]) -> str | None:
     echo(click.style("Approve the dev token in your browser", fg="cyan"), err=True)
     try:
-        minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=None, ttl_seconds=TOKEN_TTL_SECONDS)
+        minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=TOKEN_CAP_USD, ttl_seconds=TOKEN_TTL_SECONDS)
     except (posthog_auth.AuthError, click.ClickException) as error:
         remaining["token"] = token_step(error.message)
         return None
