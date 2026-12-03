@@ -299,7 +299,7 @@ export const maxGlobalLogic = kea<maxGlobalLogicType>([
         dismissLiabilityNotice: true,
     }),
 
-    loaders(({ values }) => ({
+    loaders(({ values, isMounted }) => ({
         conversationHistory: [
             [] as ConversationDetail[],
             {
@@ -323,7 +323,15 @@ export const maxGlobalLogic = kea<maxGlobalLogicType>([
 
                 loadConversation: async (conversationId: string, breakpoint) => {
                     const response = await api.conversations.get(conversationId)
-                    breakpoint()
+                    // A bare breakpoint() also drops this load when another conversation is requested meanwhile;
+                    // only an unmount should discard it
+                    try {
+                        breakpoint()
+                    } catch (error) {
+                        if (!isMounted()) {
+                            throw error
+                        }
+                    }
                     if (!response) {
                         // The endpoint can return an empty body; a null in the history crashes consumers
                         return values.conversationHistory

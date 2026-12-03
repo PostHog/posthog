@@ -147,6 +147,26 @@ describe('maxGlobalLogic', () => {
         }
     )
 
+    it('keeps both responses when two conversations load concurrently', async () => {
+        await expectLogic(logic).toDispatchActions(['loadConversationHistorySuccess'])
+
+        const ids = ['conversation-a', 'conversation-b']
+        const finishRequests: Record<string, () => void> = {}
+        jest.spyOn(api.conversations, 'get').mockImplementation(
+            (id: string) =>
+                new Promise((resolve) => {
+                    finishRequests[id] = () => resolve({ ...MOCK_CONVERSATION, id })
+                })
+        )
+
+        ids.forEach((id) => logic.actions.loadConversation(id))
+        for (const id of ids) {
+            await expectLogic(logic, () => finishRequests[id]()).toDispatchActions(['loadConversationSuccess'])
+        }
+
+        expect(logic.values.conversationHistory.map((c) => c.id)).toEqual(expect.arrayContaining(ids))
+    })
+
     // Consent state (accept/dismiss/request-access) now lives in aiConsentLogic (see aiConsentLogic.test.ts)
     // and is only forwarded here via `connect` so the ~15 existing consumers keep reading it off
     // maxGlobalLogic unchanged. This guards the forwarding wiring itself — a mistake here (e.g. connecting
