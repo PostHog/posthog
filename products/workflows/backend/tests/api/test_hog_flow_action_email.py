@@ -356,7 +356,8 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
                 {"from": "trigger_node", "to": "ab_1", "type": "continue"},
                 {"from": "ab_1", "to": "email_1", "type": "branch", "index": 0},
                 {"from": "ab_1", "to": "exit_b", "type": "branch", "index": 1},
-                {"from": "email_1", "to": "action_1", "type": "continue"},
+                # A legacy edge the edge serializer would refuse, so the edit must not reserialize edges.
+                {"from": "email_1", "to": "action_1", "type": "continue", "index": None},
             ],
         }
         flow.save(update_fields=["draft"])

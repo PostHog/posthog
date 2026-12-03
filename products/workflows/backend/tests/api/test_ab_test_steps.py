@@ -91,6 +91,25 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {}}]})),
                 "needs a goal",
             ),
+            (
+                "goal_person_updates_event",
+                _with(
+                    lambda g, c: c.update(
+                        metric="conversion",
+                        goal={
+                            "events": [
+                                {
+                                    "filters": {
+                                        "source": "person-updates",
+                                        "events": [{"id": "signed_up", "name": "signed_up", "type": "events"}],
+                                    }
+                                }
+                            ]
+                        },
+                    )
+                ),
+                "needs a goal",
+            ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]

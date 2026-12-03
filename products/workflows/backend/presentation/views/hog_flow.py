@@ -1498,6 +1498,13 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
+def _refuse_untargeted_ab_test_goal(config: dict[str, Any]) -> None:
+    # Compiling can empty an entry, such as a person-updates one that named events, and the next save would drop it.
+    goal = config["goal"]
+    goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
+    refuse_empty_conversion_goal(config)
+
+
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
     """Compile a conversion goal's filters in place, replacing any bytecode the client sent."""
     filters = conversion.get("filters")
@@ -2525,8 +2532,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
                 _compile_conversion(data["config"]["goal"], self.context, strict)
-                # Compiling drops entries that name no event, which can leave nothing to convert on.
-                refuse_empty_conversion_goal(data["config"])
+                _refuse_untargeted_ab_test_goal(data["config"])
             return data
 
         trigger_is_function = False
@@ -7112,9 +7118,9 @@ class HogFlowViewSet(
             if sender == "sandbox":
                 provision_sandbox_sender(self.team, cast(User, request.user))
             return self._validate_locked_content(
-                state,
-                # The edges come along so a staged draft's steps are checked against the draft's own wiring.
-                {"actions": new_actions, "edges": base_edges},
+                # The draft's edges stand in for the live ones, so its steps are checked against its own wiring.
+                dataclasses.replace(state, edges=base_edges),
+                {"actions": new_actions},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),
             )
