@@ -302,13 +302,27 @@ export const llmAnalyticsPersonalSpendList = async (
     })
 }
 
+export const getAiBlobV1Sha256RetrieveUrl = (projectId: string, hash: string) => {
+    return `/api/projects/${projectId}/ai_blob/v1/sha256/${hash}/`
+}
+
+/**
+ * Returns the bytes of an AI blob stored for this project. Events reference a blob with a pointer in the form `phaiblob://v1/sha256/<hash>`. Replace the pointer with the path `v1/sha256/<hash>` under this endpoint to fetch it. Any query string on the pointer, such as `?mime=...&size=...`, is ignored. A blob never changes, so clients can cache it by hash. The `Range` header is supported for a single byte range.
+ */
+export const aiBlobV1Sha256Retrieve = async (projectId: string, hash: string, options?: RequestInit): Promise<Blob> => {
+    return apiMutator<Blob>(getAiBlobV1Sha256RetrieveUrl(projectId, hash), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getAiObservabilityClusterRunsLatestRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/ai_observability/cluster_runs/latest/`
 }
 
 /**
- * The newest scheduled run of the project's default traces clustering job, with its largest clusters, or
- * why there is none.
+ * The newest scheduled run of the project's preferred enabled traces clustering job, with its largest
+ * clusters, or why there is none.
  */
 export const aiObservabilityClusterRunsLatestRetrieve = async (
     projectId: string,

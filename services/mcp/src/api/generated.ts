@@ -2320,6 +2320,7 @@ export namespace Schemas {
      * * `marketing_analytics` - marketing_analytics
      * * `mcp_analytics` - mcp_analytics
      * * `mcp_registry` - mcp_registry
+     * * `messaging` - messaging
      * * `messaging_preference` - messaging_preference
      * * `metrics` - metrics
      * * `notebook` - notebook
@@ -2448,6 +2449,7 @@ export namespace Schemas {
       MarketingAnalytics: 'marketing_analytics',
       McpAnalytics: 'mcp_analytics',
       McpRegistry: 'mcp_registry',
+      Messaging: 'messaging',
       MessagingPreference: 'messaging_preference',
       Metrics: 'metrics',
       Notebook: 'notebook',
@@ -2576,6 +2578,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -2827,6 +2830,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -3250,6 +3254,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -8175,6 +8180,15 @@ export namespace Schemas {
       Organization: 'organization',
     } as const;
 
+    export type AnnotationsStyle = typeof AnnotationsStyle[keyof typeof AnnotationsStyle];
+
+
+    export const AnnotationsStyle = {
+      Markers: 'markers',
+      Lines: 'lines',
+      Hover: 'hover',
+    } as const;
+
     export type Curve = typeof Curve[keyof typeof Curve];
 
 
@@ -8382,6 +8396,8 @@ export namespace Schemas {
       aggregationAxisPrefix?: string | null;
       /** Render only annotations with this scope. Unset renders every scope. */
       annotationsScope?: AnnotationScope | null;
+      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+      annotationsStyle?: AnnotationsStyle | null;
       breakdown_histogram_bin_count?: number | null;
       /** Chart rendering style overrides (line shape). */
       chartStyle?: ChartStyle | null;
@@ -17633,7 +17649,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count comes from a copy of these insights that scoring refreshes every few hours, so it can lag behind recent views, edits and alerts. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -49460,6 +49476,13 @@ export namespace Schemas {
       ingestion_enabled?: boolean;
       /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
       ai_issue_summaries_enabled?: boolean;
+      /**
+         * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+         * @minimum 1
+         * @maximum 365
+         * @nullable
+         */
+      auto_resolve_after_days?: number | null;
     }
 
     /**
@@ -60190,6 +60213,8 @@ export namespace Schemas {
     export interface FileSystemMoveRequest {
       /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
       new_path: string;
+      /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+      reject_merge?: boolean;
     }
 
     export interface FileSystemRankedSearchItem {
@@ -73629,9 +73654,9 @@ export namespace Schemas {
     } as const;
 
     export interface LatestClusterRun {
-      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
       status: LatestClusterRunStatus;
-      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
       run: ClusterRunSummary | null;
     }
 
@@ -79089,6 +79114,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -97458,6 +97484,13 @@ export namespace Schemas {
       ingestion_enabled?: boolean;
       /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
       ai_issue_summaries_enabled?: boolean;
+      /**
+         * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+         * @minimum 1
+         * @maximum 365
+         * @nullable
+         */
+      auto_resolve_after_days?: number | null;
     }
 
     /**
@@ -128628,7 +128661,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -128678,7 +128711,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
