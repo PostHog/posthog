@@ -94,7 +94,7 @@ def scrub_log_event(
 
 
 def is_credential_name(name: str) -> bool:
-    lowered = name.lower()
+    lowered = unquote(name).lower()
     return lowered in CREDENTIAL_NAMES or CREDENTIAL_NAME_SUFFIX.search(lowered) is not None
 
 

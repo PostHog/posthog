@@ -27,7 +27,11 @@ TEXT_CASES = [
     ["password=b'fake-secret-value' ok", "password=b'[REDACTED]' ok"],
     ['token: B"fake0token0value0x1" ok', 'token: B"[REDACTED]" ok'],
 ]
-FIELD_CASES = [*SHARED_CASES["fields"], *PENDING_RUST_CASES["fields"]]
+FIELD_CASES = [
+    *SHARED_CASES["fields"],
+    *PENDING_RUST_CASES["fields"],
+    [{"api%5Fkey": "fake-opaque-value", "page": "2"}, {"api%5Fkey": "[REDACTED]", "page": "2"}],
+]
 
 
 class _Result(NamedTuple):
