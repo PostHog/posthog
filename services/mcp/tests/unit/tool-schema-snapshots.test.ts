@@ -111,7 +111,6 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'signals-monitor-pr': true,
         'inbox-report-actions-mcp': true,
         'inbox-plan-edits-mcp': true,
-        'workflows-bulk-suppressions-mcp': true,
         'signals-reviewer-exclusions-mcp': true,
         'ai-observability-composite-validation': true,
         'warehouse-suggestions': true,
@@ -120,16 +119,14 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'subscription-source-summaries': true,
         'marketing-analytics-conversion-setup-ai': true,
         'marketing-analytics-recommendations': true,
-        'workflows-sending-tier-requests': true,
         'insight-data-checks': true,
-        'workflows-transactional-email-api': true,
-        'workflows-email-from-code': true,
         'activity-summary': true,
         'warehouse-migration-import': true,
         'activity-summary-search': true,
         'inbox-reports-search': true,
         'personal-inbox-ranking': true,
         'web-analytics-content-autopilot': true,
+        'today-custom-places': true,
         'mcp-session-recording-console-logs': true,
         'anomalies-search': true,
         'warehouse-multi-destination': true,
@@ -143,6 +140,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'release-objects': true,
         'workflows-email-activity': true,
         'data-warehouse-rename-saved-view': true,
+        'inbox-slack-channel-scouts': true,
     }
     return [...(await getToolsFromContext(createMockContext(), { featureFlags }))].sort((a, b) =>
         a.name.localeCompare(b.name)

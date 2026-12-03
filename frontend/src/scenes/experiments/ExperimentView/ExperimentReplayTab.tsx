@@ -28,8 +28,8 @@ import {
     type ExperimentReplayMetricFilterMode,
     isFunnelMode,
 } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
+import { NOT_A_FUNNEL_REASON } from 'products/experiments/frontend/utils'
 
-import { NOT_A_FUNNEL_REASON } from '../utils'
 import { ExperimentBehaviorComparison, ExperimentBehaviorComparisonToggle } from './ExperimentBehaviorComparison'
 import { EXPERIMENT_RECORDING_MODE_OPTIONS, METRIC_UNSELECTABLE_COPY } from './experimentRecordingModes'
 import { ExperimentRecordingsListEmptyState } from './ExperimentRecordingsListEmptyState'

@@ -2099,20 +2099,103 @@ function buildDjangoShards(durations, ranNodeIds = {}, jsonTargets = []) {
     return result
 }
 
-// A workflow edit reaches an open PR before this script does, so an entry a
-// single turbo invocation can express keeps the pre-legs {filters, pytest_args}
-// keys beside its leg. An entry with several legs has no such expression and
-// carries legs alone, by which point the workflow reading it is the new one.
-function matrixEntry(group, legs) {
-    const entry = { group, legs }
-    if (legs.length === 1) {
-        entry.filters = legs[0].filters
-        entry.pytest_args = legs[0].pytest_args
-    }
-    return entry
+// Every product leg runs these from its folder. The target is the whole folder, so
+// products/conftest.py decides which subtrees a product run skips.
+// tools/hogli-commands/hogli_commands/test_runner.py holds the same list for
+// `hogli test products/<x>`, so change both.
+const PRODUCT_PYTEST_ARGV = Object.freeze(['-c', '../../pytest.ini', '--rootdir', '../..', '-v', '--tb=short', '.'])
+
+// The folder comes from where the backend:test task list puts the package, never from the product name.
+function getProductDirectories(testTasks) {
+    return new Map(
+        testTasks.filter((t) => isProductPackage(t.package)).map((t) => [packageToProduct(t.package), t.directory])
+    )
 }
 
-function buildMatrix(products, durations, productsScaled = false) {
+// One pytest run of one product: the CI loop runs `pytest <argv> <shard.argv>` from cwd.
+// The split flags stay out of argv because the quarantine rerun reuses argv unsplit.
+function productLeg(product, productDirs, shard = null) {
+    const cwd = productDirs.get(product)
+    if (!cwd) {
+        throw new Error(`product '${product}' has no directory in the backend:test task list`)
+    }
+    const label = shard ? `${product} [shard ${shard.group}/${shard.splits}]` : product
+    return { product, label, cwd, argv: [...PRODUCT_PYTEST_ARGV], shard }
+}
+
+// optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
+// order-preserving cuts as duration_based_chunks but balances them
+// optimally. The greedy rule in duration_based_chunks lets every shard
+// overrun the per-shard average, which on skewed suites starves trailing
+// shards down to zero tests (pytest exit 5, "no tests collected").
+// File granularity keeps that balance but skips the other shards' test files
+// before pytest imports them, so a shard collects only its own share.
+function productShard(group, splits) {
+    return {
+        group,
+        splits,
+        argv: [
+            '--splits',
+            String(splits),
+            '--group',
+            String(group),
+            '--splitting-algorithm',
+            'optimal_chunks',
+            '--split-granularity',
+            'file',
+        ],
+    }
+}
+
+// The CI loop would run a broken matrix wrong without noticing (a product that never runs, two legs writing one
+// report, a split product missing a shard, a leg with no argv, a cwd outside products/), so discover fails loudly.
+function checkMatrix(matrix, products, fileExists = fs.existsSync) {
+    const legsByProduct = new Map()
+    for (const entry of matrix) {
+        const seen = new Set()
+        for (const leg of entry.legs) {
+            // Two legs of one product in one job write the same products/<dir>/junit-product.xml.
+            if (seen.has(leg.product)) {
+                throw new Error(`matrix entry '${entry.group}' holds product '${leg.product}' twice`)
+            }
+            seen.add(leg.product)
+            if (!/^products\/[a-z0-9_]+$/.test(leg.cwd) || !fileExists(path.join(leg.cwd, 'package.json'))) {
+                throw new Error(`leg of '${leg.product}' runs from '${leg.cwd}', which is not a product folder`)
+            }
+            if (!Array.isArray(leg.argv) || leg.argv.length === 0) {
+                throw new Error(`leg of '${leg.product}' has no pytest arguments`)
+            }
+            // A shard without its split flags runs the whole product, once per shard.
+            if (leg.shard !== null && (!Array.isArray(leg.shard.argv) || leg.shard.argv.length === 0)) {
+                throw new Error(`shard leg of '${leg.product}' has no split flags`)
+            }
+            if (!legsByProduct.has(leg.product)) {
+                legsByProduct.set(leg.product, [])
+            }
+            legsByProduct.get(leg.product).push(leg)
+        }
+    }
+    for (const product of products) {
+        const legs = legsByProduct.get(product) ?? []
+        if (legs.length === 0) {
+            throw new Error(`product '${product}' has no leg in the matrix`)
+        }
+        if (legs.length === 1 && legs[0].shard === null) {
+            continue
+        }
+        const splits = legs[0].shard?.splits
+        const shardError = `split product '${product}' does not run shards 1..${splits} exactly once`
+        if (legs.some((leg) => leg.shard === null || leg.shard.splits !== splits)) {
+            throw new Error(shardError)
+        }
+        const groups = legs.map((leg) => leg.shard.group).sort((a, b) => a - b)
+        if (groups.length !== splits || groups.some((group, i) => group !== i + 1)) {
+            throw new Error(shardError)
+        }
+    }
+}
+
+function buildMatrix(products, durations, productsScaled, productDirs) {
     const matrix = []
     const packable = []
     const fillableJobs = []
@@ -2141,20 +2224,9 @@ function buildMatrix(products, durations, productsScaled = false) {
         const shards = productSplitShards(sizing)
         if (shards > 1) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → split across ${shards} shards`)
-            const filters = `--filter=@posthog/products-${product}`
-            // optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
-            // order-preserving cuts as duration_based_chunks but balances them
-            // optimally. The greedy rule in duration_based_chunks lets every shard
-            // overrun the per-shard average, which on skewed suites starves trailing
-            // shards down to zero tests (pytest exit 5, "no tests collected").
-            // File granularity keeps that balance but skips the other shards' test files
-            // before pytest imports them, so a shard collects only its own share.
             const shardCost = work / shards + maxTest
             for (let i = 1; i <= shards; i++) {
-                const leg = {
-                    filters,
-                    pytest_args: `-- --splits ${shards} --group ${i} --splitting-algorithm optimal_chunks --split-granularity file`,
-                }
+                const leg = productLeg(product, productDirs, productShard(i, shards))
                 // work/shards + maxTest bounds every shard, whichever one
                 // optimal_chunks leaves lightest, so one shard can be offered to the
                 // packer without knowing which. Do not tighten this to work/shards:
@@ -2168,12 +2240,12 @@ function buildMatrix(products, durations, productsScaled = false) {
                         baseOverhead: PRODUCT_JOB_OVERHEAD_SECONDS,
                     })
                 } else {
-                    matrix.push(matrixEntry(`${product} (${i}/${shards})`, [leg]))
+                    matrix.push({ group: `${product} (${i}/${shards})`, legs: [leg] })
                 }
             }
         } else if (DEDICATED_BUCKET_PRODUCTS.has(product)) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → dedicated job (never shared)`)
-            matrix.push(matrixEntry(product, [{ filters: `--filter=@posthog/products-${product}`, pytest_args: '' }]))
+            matrix.push({ group: product, legs: [productLeg(product, productDirs)] })
         } else {
             packable.push(product)
         }
@@ -2182,14 +2254,9 @@ function buildMatrix(products, durations, productsScaled = false) {
     for (const bucket of packProducts(packable, durations, productsScaled, fillableJobs)) {
         const group = [bucket.label, ...bucket.products].filter(Boolean).join(', ')
         console.error(`  job (${(bucket.cost / 60).toFixed(1)} min effective): ${group}`)
-        const legs = [...bucket.legs]
-        if (bucket.products.length > 0) {
-            legs.push({
-                filters: bucket.products.map((p) => `--filter=@posthog/products-${p}`).join(' '),
-                pytest_args: '',
-            })
-        }
-        matrix.push(matrixEntry(group, legs))
+        // One leg per product, so a failing product does not stop the ones after it.
+        const legs = [...bucket.legs, ...bucket.products.map((p) => productLeg(p, productDirs))]
+        matrix.push({ group, legs })
     }
 
     return matrix
@@ -2212,6 +2279,9 @@ module.exports = {
     getProductDuration,
     resolveProductSizing,
     buildMatrix,
+    checkMatrix,
+    getProductDirectories,
+    PRODUCT_PYTEST_ARGV,
     PRODUCT_JOB_OVERHEAD_SECONDS,
     PRODUCT_BUCKET_SAFETY_FACTOR,
     productSplitShards,
@@ -2410,7 +2480,9 @@ if (legacyChanged) {
             console.error('Schema diff unavailable — falling back to all products + Django')
             products = allProducts
         } else {
-            products = [...new Set([...products, ...schemaProducts])].sort()
+            // The schema scan walks every products/ folder, including the ones with no backend:test task.
+            const testedSchemaProducts = schemaProducts.filter((p) => allProductSet.has(p))
+            products = [...new Set([...products, ...testedSchemaProducts])].sort()
         }
         // Core (posthog/, ee/, etc.) imports schema heavily; always run Django on schema changes.
         runLegacy = true
@@ -2558,8 +2630,10 @@ if (jsonTargetFiles !== null) {
 
 const { mode, core_files, poe_files, temporal_files, compat_files, run_poe, run_temporal, segment_shards, ...metrics } =
     selectionDecision
+const matrix = buildMatrix(products, durations, productsScaled, getProductDirectories(allTestTasks))
+checkMatrix(matrix, products)
 const result = {
-    matrix: buildMatrix(products, durations, productsScaled),
+    matrix,
     run_legacy: runLegacy,
     run_legacy_reason: runLegacyReason,
     django_shards: djangoShards,

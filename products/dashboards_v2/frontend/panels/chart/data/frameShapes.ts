@@ -28,12 +28,17 @@ function sum(values: unknown[]): number {
 // Past this, a chart lays out and draws more slices, rows or steps than any tile can show.
 export const MAX_CATEGORIES = 50
 
+/** The series from the largest first value to the smallest, in a new array. */
+export function largestFirst(series: Series[]): Series[] {
+    return [...series].sort((a, b) => b.data[0] - a.data[0])
+}
+
 /** The largest `max` of `series`, kept in their order, since a funnel's order is its steps. */
 function largest(series: Series[], max: number): Series[] {
     if (series.length <= max) {
         return series
     }
-    const kept = new Set([...series].sort((a, b) => b.data[0] - a.data[0]).slice(0, max))
+    const kept = new Set(largestFirst(series).slice(0, max))
     return series.filter((one) => kept.has(one))
 }
 

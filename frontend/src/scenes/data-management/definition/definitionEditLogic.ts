@@ -81,29 +81,6 @@ export interface definitionEditLogicActions {
         editDefinition:
             | {
                   created_at?: string
-                  description?: string
-                  example?: string
-                  hidden?: boolean
-                  id: string
-                  is_action?: boolean
-                  is_numerical?: boolean
-                  is_seen_on_filtered_events?: boolean
-                  last_seen_at?: string
-                  name: string
-                  property_type?: PropertyType
-                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
-                  tags?: string[]
-                  type?: PropertyDefinitionType
-                  updated_at?: string
-                  updated_by?: UserBasicType | null
-                  verified?: boolean
-                  verified_at?: string
-                  verified_by?: string
-                  virtual?: boolean
-                  warehouse_origin?: WarehousePropertyOrigin | null
-              }
-            | {
-                  created_at?: string
                   default_columns?: string[]
                   description?: string
                   enforcement_mode?: SchemaEnforcementMode
@@ -125,35 +102,36 @@ export interface definitionEditLogicActions {
                   verified?: boolean
                   verified_at?: string
                   verified_by?: string
+              }
+            | {
+                  created_at?: string
+                  description?: string
+                  example?: string
+                  example_values?: string[] | null
+                  hidden?: boolean
+                  id: string
+                  is_action?: boolean
+                  is_numerical?: boolean
+                  is_seen_on_filtered_events?: boolean
+                  last_seen_at?: string
+                  name: string
+                  property_type?: PropertyType
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
+                  tags?: string[]
+                  type?: PropertyDefinitionType
+                  updated_at?: string
+                  updated_by?: UserBasicType | null
+                  verified?: boolean
+                  verified_at?: string
+                  verified_by?: string
+                  virtual?: boolean
+                  warehouse_origin?: WarehousePropertyOrigin | null
               },
         payload?: any
     ) => {
         editDefinition:
             | {
                   created_at?: string
-                  description?: string
-                  example?: string
-                  hidden?: boolean
-                  id: string
-                  is_action?: boolean
-                  is_numerical?: boolean
-                  is_seen_on_filtered_events?: boolean
-                  last_seen_at?: string
-                  name: string
-                  property_type?: PropertyType
-                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
-                  tags?: string[]
-                  type?: PropertyDefinitionType
-                  updated_at?: string
-                  updated_by?: UserBasicType | null
-                  verified?: boolean
-                  verified_at?: string
-                  verified_by?: string
-                  virtual?: boolean
-                  warehouse_origin?: WarehousePropertyOrigin | null
-              }
-            | {
-                  created_at?: string
                   default_columns?: string[]
                   description?: string
                   enforcement_mode?: SchemaEnforcementMode
@@ -175,6 +153,30 @@ export interface definitionEditLogicActions {
                   verified?: boolean
                   verified_at?: string
                   verified_by?: string
+              }
+            | {
+                  created_at?: string
+                  description?: string
+                  example?: string
+                  example_values?: string[] | null
+                  hidden?: boolean
+                  id: string
+                  is_action?: boolean
+                  is_numerical?: boolean
+                  is_seen_on_filtered_events?: boolean
+                  last_seen_at?: string
+                  name: string
+                  property_type?: PropertyType
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
+                  tags?: string[]
+                  type?: PropertyDefinitionType
+                  updated_at?: string
+                  updated_by?: UserBasicType | null
+                  verified?: boolean
+                  verified_at?: string
+                  verified_by?: string
+                  virtual?: boolean
+                  warehouse_origin?: WarehousePropertyOrigin | null
               }
         payload?: any
     }
