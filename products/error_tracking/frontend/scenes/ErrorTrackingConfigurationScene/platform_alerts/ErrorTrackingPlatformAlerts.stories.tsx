@@ -59,7 +59,8 @@ export const QueuedDestination: Story = {
     },
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
-        await userEvent.click(await canvas.findByText('New alert'))
+        await canvas.findByText('Checkout issue changes')
+        await userEvent.click(canvas.getByText('New alert'))
         const body = within(canvasElement.ownerDocument.body)
         const dialog = within(await body.findByRole('dialog'))
         await userEvent.click(dialog.getByRole('button', { name: 'Add destination' }))
