@@ -38,6 +38,7 @@ describe('the transactional email wizard without a verified sender', () => {
     let makeTransactionalCalls: number
     let integrationsReply: () => Reply
     let sandboxStatusReply: () => Reply
+    let suspensionStatusReply: () => Reply
     let emailSendingSuspended: boolean
 
     beforeEach(() => {
@@ -46,14 +47,15 @@ describe('the transactional email wizard without a verified sender', () => {
         integrationsReply = () => [200, { results: [UNVERIFIED_SENDER] }]
         sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
         emailSendingSuspended = false
+        suspensionStatusReply = () => [
+            200,
+            { email_sending_suspended: emailSendingSuspended, email_sending_suspension_reason: '' },
+        ]
         useMocks({
             get: {
                 '/api/environments/:team_id/integrations/': () => integrationsReply(),
                 '/api/projects/:team_id/workflow_email_sandbox/status/': () => sandboxStatusReply(),
-                '/api/projects/:team_id/hog_flows/email_sending_suspension/': () => [
-                    200,
-                    { email_sending_suspended: emailSendingSuspended, email_sending_suspension_reason: '' },
-                ],
+                '/api/projects/:team_id/hog_flows/email_sending_suspension/': () => suspensionStatusReply(),
             },
             post: {
                 '/api/projects/:team_id/messaging_templates/': async ({ request }) => {
@@ -142,15 +144,40 @@ describe('the transactional email wizard without a verified sender', () => {
         expect(nextButton()).toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('offers the PostHog test sender after Check again when its status failed to load at first', async () => {
-        sandboxStatusReply = () => [500, { detail: 'Server error' }]
-        await openSenderStep()
-        await expectLogic(logic).toFinishAllListeners()
-        expect(screen.queryByText('Use the PostHog test sender')).not.toBeInTheDocument()
+    it.each([
+        {
+            failed: 'test sender status',
+            fail: () => {
+                sandboxStatusReply = () => [500, { detail: 'Server error' }]
+            },
+            recover: () => {
+                sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
+            },
+        },
+        {
+            failed: 'sending suspension status',
+            fail: () => {
+                suspensionStatusReply = () => [500, { detail: 'Server error' }]
+            },
+            recover: () => {
+                suspensionStatusReply = () => [
+                    200,
+                    { email_sending_suspended: false, email_sending_suspension_reason: '' },
+                ]
+            },
+        },
+    ])(
+        'offers the PostHog test sender after Check again when the $failed failed to load at first',
+        async ({ fail, recover }) => {
+            fail()
+            await openSenderStep()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(screen.queryByText('Use the PostHog test sender')).not.toBeInTheDocument()
 
-        sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
-        fireEvent.click(screen.getByText('Check again'))
+            recover()
+            fireEvent.click(screen.getByText('Check again'))
 
-        expect(await screen.findByText('Use the PostHog test sender')).toBeInTheDocument()
-    })
+            expect(await screen.findByText('Use the PostHog test sender')).toBeInTheDocument()
+        }
+    )
 })
