@@ -7,6 +7,7 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
+from posthog.models.oauth import live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
@@ -19,9 +20,10 @@ LOGIN_URL = f"{BASE_PATH}/login"
 
 class TestDeepLinks(StripeProvisioningTestBase):
     def _cache_deep_link_token(self, token: str) -> None:
+        self._get_bearer_token()
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id},
+            {"application_id": str(self.stripe_app.id), "user_id": self.user.id, "team_id": self.team.id},
             timeout=600,
         )
 
@@ -39,6 +41,17 @@ class TestDeepLinks(StripeProvisioningTestBase):
         assert res.status_code == 302
         assert res["Location"].startswith(f"/project/{self.team.id}")
         assert cache.get(f"{DEEP_LINK_CACHE_PREFIX}stripe_login_token") is None
+
+    def test_link_from_a_disconnected_app_is_refused(self):
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_disconnected_token")
+        revoke_oauth_session(
+            access_token=live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
+        )
+        res = self.client.get(f"{LOGIN_URL}?token=stripe_disconnected_token")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
 
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (

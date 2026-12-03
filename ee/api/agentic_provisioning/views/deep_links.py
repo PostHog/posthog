@@ -21,7 +21,7 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
-from posthog.models.oauth import OAuthAccessToken
+from posthog.models.oauth import OAuthAccessToken, has_live_oauth_connection
 from posthog.models.oauth_provisioning import PartnerTier
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -110,6 +110,7 @@ class DeepLinksView(BearerResourceAPIView):
             cache_key,
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,
@@ -196,6 +197,11 @@ def agentic_login(request: Any) -> HttpResponseBase:
         capture_deep_link_event("user_inactive", user_id=user_id)
         logger.warning("agentic_login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
+
+    if not has_live_oauth_connection(user, link_data.get("application_id")):
+        capture_deep_link_event("application_disconnected", user_id=user_id)
+        logger.warning("agentic_login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     if account_refused(request, user, call_site="agentic_deep_link", impersonated=False):
         capture_deep_link_event("access_blocked", user_id=user_id)

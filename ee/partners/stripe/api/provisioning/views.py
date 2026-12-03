@@ -1034,6 +1034,7 @@ class DeepLinksView(StripeResourceAPIView):
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "user_id": access_token.user_id,
+                "application_id": str(access_token.application_id),
                 "team_id": team_id,
                 "purpose": purpose,
                 "path": path or None,

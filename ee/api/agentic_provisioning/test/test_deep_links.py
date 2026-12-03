@@ -5,6 +5,7 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
+from posthog.models.oauth import live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.constants import DEEP_LINK_CACHE_PREFIX
@@ -139,12 +140,13 @@ class TestAgenticLogin(ProvisioningTestBase):
         # assume a verified user. Unverified scenarios opt in explicitly.
         self.user.is_email_verified = True
         self.user.save(update_fields=["is_email_verified"])
+        self._get_bearer_token()
 
     def _create_deep_link_token(self) -> str:
         token = "test_deep_link_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id},
+            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id},
             timeout=600,
         )
         return token
@@ -155,6 +157,13 @@ class TestAgenticLogin(ProvisioningTestBase):
         res = self.client.get(f"{login_path}?token={token}")
         assert res.status_code == 302
         assert res["Location"] == f"/project/{self.team.id}"
+
+    def test_link_from_a_disconnected_app_is_refused(self):
+        token = self._create_deep_link_token()
+        revoke_oauth_session(access_token=live_oauth_access_tokens(self.user).filter(application=self.partner).first())
+        res = self.client.get(f"/agentic/login?token={token}")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
 
     def test_malformed_token_is_rejected_without_a_cache_read(self):
         with patch("ee.api.agentic_provisioning.views.deep_links.provisioning_cache", UnreachableCache()):
@@ -203,7 +212,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_no_team_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": None},
+            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": None},
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -214,7 +223,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_expired_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id},
+            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id},
             timeout=0,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -225,7 +234,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_deleted_user_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": 999999, "team_id": self.team.id},
+            {"application_id": str(self.partner.id), "user_id": 999999, "team_id": self.team.id},
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -301,7 +310,12 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_fragment_path_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id, "path": f"/project/{self.team.id}/replay#id=abc123"},
+            {
+                "application_id": str(self.partner.id),
+                "user_id": self.user.id,
+                "team_id": self.team.id,
+                "path": f"/project/{self.team.id}/replay#id=abc123",
+            },
             timeout=600,
         )
 
@@ -315,7 +329,7 @@ class TestAgenticLogin(ProvisioningTestBase):
         target = f"/project/{self.team.id}/replay/abc123-DEF"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id, "path": target},
+            {"application_id": str(self.partner.id), "user_id": self.user.id, "team_id": self.team.id, "path": target},
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")
@@ -326,7 +340,12 @@ class TestAgenticLogin(ProvisioningTestBase):
         token = "test_unsafe_path_token"
         cache.set(
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
-            {"user_id": self.user.id, "team_id": self.team.id, "path": "//evil.com"},
+            {
+                "application_id": str(self.partner.id),
+                "user_id": self.user.id,
+                "team_id": self.team.id,
+                "path": "//evil.com",
+            },
             timeout=600,
         )
         res = self.client.get(f"/agentic/login?token={token}")

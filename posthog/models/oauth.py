@@ -945,6 +945,16 @@ def live_oauth_refresh_tokens(user: "User") -> models.QuerySet[OAuthRefreshToken
     return OAuthRefreshToken.objects.filter(user=user, revoked__isnull=True)
 
 
+def has_live_oauth_connection(user: "User", application_id: object) -> bool:
+    try:
+        return (
+            live_oauth_access_tokens(user).filter(application_id=application_id).exists()
+            or live_oauth_refresh_tokens(user).filter(application_id=application_id).exists()
+        )
+    except (ValidationError, ValueError):
+        return False
+
+
 def has_live_third_party_oauth_access(user: "User") -> bool:
     """Whether any non-first-party application can act as `user` right now.
 

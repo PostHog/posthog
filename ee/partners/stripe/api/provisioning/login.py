@@ -26,6 +26,7 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
+from posthog.models.oauth import has_live_oauth_connection
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -163,6 +164,11 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         _capture("user_inactive", user_id=user_id)
         logger.warning("stripe_provisioning.login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
+
+    if not has_live_oauth_connection(user, link_data.get("application_id")):
+        _capture("application_disconnected", user_id=user_id)
+        logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     if account_refused(request, user, call_site="stripe_deep_link", impersonated=False):
         _capture("access_blocked", user_id=user_id)
