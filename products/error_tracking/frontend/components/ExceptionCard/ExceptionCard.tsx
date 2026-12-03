@@ -87,7 +87,7 @@ function ExceptionCardContent({
     label,
 }: ExceptionCardContentProps): JSX.Element {
     const { currentTab, logsEnabled, traceTabEnabled } = useValues(exceptionCardLogic)
-    const { spanId, traceId } = useValues(errorPropertiesLogic)
+    const { spanId, traceId, traceSampled } = useValues(errorPropertiesLogic)
     const { setCurrentTab } = useActions(exceptionCardLogic)
     const openTraceDialog = useOpenTraceDialog()
     const usableTraceId = usableId(traceId)
@@ -231,7 +231,13 @@ function ExceptionCardContent({
                 <SessionTab timestamp={timestamp} eventMarkerColor={eventMarkerColor} />
                 {logsEnabled && <LogsTab timestamp={timestamp} />}
                 {traceTabEnabled && (
-                    <TraceTab eventId={eventId} traceId={usableTraceId} spanId={usableSpanId} timestamp={timestamp} />
+                    <TraceTab
+                        eventId={eventId}
+                        traceId={usableTraceId}
+                        spanId={usableSpanId}
+                        traceSampled={traceSampled}
+                        timestamp={timestamp}
+                    />
                 )}
                 <ExceptionCardFooter eventId={eventId} fingerprint={fingerprint} label={label} timestamp={timestamp} />
             </Tabs>

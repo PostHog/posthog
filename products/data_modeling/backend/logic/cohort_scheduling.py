@@ -138,12 +138,6 @@ def interval_seconds_from_schedule_id(schedule_id: str) -> int | None:
     return None
 
 
-def anchor_minutes_from_schedule_id(schedule_id: str) -> int | None:
-    """The anchored cohort's pinned phase from its schedule id, or None when hash-spread."""
-    parts = schedule_id.split(":")
-    return int(parts[2]) if len(parts) > 2 else None
-
-
 def tier_label(dag_workflow_id: str | None) -> str:
     """The cadence tier in seconds of the DAG run with this workflow id, or `ad_hoc` for any other run."""
     match = _TIER_WORKFLOW_ID.match(dag_workflow_id or "")

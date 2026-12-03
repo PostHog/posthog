@@ -24,8 +24,8 @@ export function SendFromCodeAgentPrompt({
             <HedgehogRobot className="w-16 shrink-0" />
             <div className="flex flex-col gap-2 min-w-0">
                 <p className="m-0 text-sm text-secondary">
-                    Paste the prompt into Claude Code, Cursor or another coding agent. It finds where the email belongs
-                    in your server code, installs the SDK, adds the send, and tells you how to try it.
+                    Paste the prompt into Claude Code, Grok Build or another coding agent. It finds where the email
+                    belongs in your server code, installs the SDK, adds the send, and tells you how to try it.
                 </p>
                 <LemonButton
                     type="primary"

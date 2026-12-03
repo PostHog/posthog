@@ -867,6 +867,11 @@ export namespace Schemas {
         url_matching?: (ActionStepMatchingEnum | NullEnum) | undefined;
     };
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = "human" | "service_account";
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -892,6 +897,13 @@ export namespace Schemas {
         id: number;
         uuid: string;
         distinct_id?: (string | null) | undefined;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -4619,6 +4631,10 @@ export namespace Schemas {
         tags: QueryLogTags | null;
         version: number | null;
     }>;
+    export type AiHandoffReasonEnum =
+        | "reply_ready"
+        | "question_ready"
+        | "needs_answer";
     export type Alias = { label: string; value?: (string | null) | undefined };
     /**
      * * `first_touch` - First Touch
@@ -5521,6 +5537,12 @@ export namespace Schemas {
      */
     export type BucketingIdentifierEnum = "distinct_id" | "device_id";
     /**
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set
+     */
+    export type BulkUpdateTagsActionEnum = "add" | "remove" | "set";
+    /**
      * * `zip` - zip
      */
     export type BundleFormatEnum = "zip";
@@ -6015,6 +6037,7 @@ export namespace Schemas {
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
      * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum =
         | "history_over_limit"
@@ -6024,10 +6047,11 @@ export namespace Schemas {
         | "includes_non_realtime_cohort"
         | "members_over_limit"
         | "test_account_filter"
-        | "unsupported_time_range";
+        | "unsupported_time_range"
+        | "negated_criteria";
     export type CohortRealtimeReadiness = {
         /**
-         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be realtime, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
+         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
          *
          * * `static` - Static
          * * `person_properties` - Person properties
@@ -6048,7 +6072,7 @@ export namespace Schemas {
          */
         build: CohortHistoryBuild | null;
         /**
-         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. `history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
          *
          * * `history_over_limit` - History over limit
          * * `too_large_to_build` - Too large to build
@@ -6058,10 +6082,11 @@ export namespace Schemas {
          * * `members_over_limit` - Members over limit
          * * `test_account_filter` - Test account filter
          * * `unsupported_time_range` - Unsupported time range
+         * * `negated_criteria` - Negated criteria
          */
         reason: CohortRealtimeUnavailableReasonEnum | NullEnum;
         /**
-         * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
+         * The most days real-time cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
          */
         history_limit_days: number | null;
     };
@@ -6099,7 +6124,7 @@ export namespace Schemas {
          */
         condition_type: CohortConditionTypeFlags | null;
         /**
-         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
+         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
          */
         realtime: CohortRealtimeReadiness | null;
         realtime_enabled?: boolean | undefined;
@@ -6124,6 +6149,10 @@ export namespace Schemas {
          * Deep link that opens the mirrored Slack thread.
          */
         url: string;
+        /**
+         * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
+         */
+        can_unlink: boolean;
     };
     export type Comment = {
         id: string;
@@ -7563,6 +7592,7 @@ export namespace Schemas {
         | "s3-compatible"
         | "snowflake"
         | "motherduck"
+        | "notion"
         | "youtube-analytics"
         | "twitter-ads";
     export type ErrorTrackingExternalReferenceIntegration = {
@@ -9559,6 +9589,29 @@ export namespace Schemas {
         source: string;
     };
     /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = "next_occurrence" | "new_release";
+    export type ErrorTrackingIssueReleaseRead = {
+        /**
+         * ID of the release.
+         */
+        id: string;
+        /**
+         * Version of the release, as the build reported it.
+         */
+        version: string;
+        /**
+         * Project the release belongs to.
+         */
+        project: string;
+        /**
+         * When the release was created. Releases are ordered by it.
+         */
+        created_at: string;
+    };
+    /**
      * Read-only serializer for issue contract types returned by the facade.
      */
     export type ErrorTrackingIssueRead = {
@@ -9578,6 +9631,21 @@ export namespace Schemas {
          * Read-only serializer for issue contract types returned by the facade.
          */
         tags?: Array<ErrorTrackingIssueTagRead> | undefined;
+        /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         */
+        resolved_at: string | null;
+        /**
+         * What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+         *
+         * * `next_occurrence` - Next occurrence
+         * * `new_release` - New release
+         */
+        resolved_until: ResolvedUntilEnum | NullEnum;
+        /**
+         * The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release.
+         */
+        latest_release: ErrorTrackingIssueReleaseRead | null;
     };
     export type ErrorTrackingIssueRedirectResponse = {
         /**
@@ -9599,6 +9667,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * * `agent_reported` - agent_reported
@@ -9949,6 +10018,30 @@ export namespace Schemas {
      * * `reject` - Reject
      */
     export type SchemaEnforcementModeEnum = "allow" | "reject";
+    export type QueryUsageDay = {
+        /**
+         * Day in the project's timezone.
+         */
+        date: string;
+        /**
+         * Query executions on this day.
+         */
+        count: number;
+    };
+    export type QueryUsage = {
+        /**
+         * Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today.
+         */
+        total: number;
+        /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         */
+        previous_total: number | null;
+        /**
+         * Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress.
+         */
+        daily: Array<QueryUsageDay>;
+    };
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -9985,6 +10078,10 @@ export namespace Schemas {
          * Serializer mixin that handles tags for objects.
          */
         post_to_slack?: boolean | undefined;
+        /**
+         * How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time.
+         */
+        query_usage: QueryUsage | null;
     };
     /**
      * * `exit_on_conversion` - Conversion
@@ -10602,6 +10699,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum =
         | "open_feature_flag"
@@ -10614,7 +10712,8 @@ export namespace Schemas {
         | "edit_release_conditions"
         | "end_experiment"
         | "freeze_exposure"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     /**
      * * `flag_state` - Flag State
      * * `flag_shared` - Flag Shared
@@ -11830,7 +11929,8 @@ export namespace Schemas {
         | "edit_exposure_criteria"
         | "adjust_distribution"
         | "use_first_seen_variant"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     export type ExperimentExposureHealthFindingCode =
         | "zero_exposures"
         | "srm"
@@ -12588,6 +12688,9 @@ export namespace Schemas {
          * Mixin for serializers to add user access control fields
          */
         created_via?: (ExternalDataSourceCreatedViaEnum | NullEnum) | undefined;
+        /**
+         * Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule.
+         */
         status: string;
         client_secret: string;
         account_id: string;
@@ -12595,6 +12698,9 @@ export namespace Schemas {
          * The source type (e.g. 'Postgres', 'Stripe').
          */
         source_type: string;
+        /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         */
         latest_error: string | null;
         /**
          * Mixin for serializers to add user access control fields
@@ -12992,7 +13098,7 @@ export namespace Schemas {
         | "person-updates"
         | "data-warehouse-table"
         | "data-warehouse-view";
-    export type HogFunctionFilters = Partial<{
+    export type HogFlowFilters = Partial<{
         source: HogFunctionFiltersSourceEnum & unknown;
         actions: Array<Record<string, unknown>>;
         events: Array<Record<string, unknown>>;
@@ -13008,7 +13114,7 @@ export namespace Schemas {
         /**
          * Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side.
          */
-        filters: HogFunctionFilters;
+        filters: HogFlowFilters;
     };
     export type HogFlowConversion = Partial<{
         filters: Array<Record<string, unknown>>;
@@ -13102,7 +13208,7 @@ export namespace Schemas {
         on_error?: (OnErrorEnum | NullEnum) | undefined;
         created_at?: number | undefined;
         updated_at?: number | undefined;
-        filters?: (HogFunctionFilters | null) | undefined;
+        filters?: (HogFlowFilters | null) | undefined;
         /**
          * One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
          *
@@ -13134,7 +13240,7 @@ export namespace Schemas {
                             /**
                              * Property conditions, e.g. {properties: [{key, value, operator, type}]}.
                              */
-                            filters: HogFunctionFilters | null;
+                            filters: HogFlowFilters | null;
                             /**
                              * Optional display name.
                              */
@@ -13150,7 +13256,7 @@ export namespace Schemas {
                                 /**
                                  * Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped).
                                  */
-                                filters: HogFunctionFilters | null;
+                                filters: HogFlowFilters | null;
                                 /**
                                  * Optional display name.
                                  */
@@ -13861,6 +13967,11 @@ export namespace Schemas {
          */
         needs_webhook_reconnect: boolean | null;
     };
+    export type LastMessageFromEnum =
+        | "customer"
+        | "teammate"
+        | "ai"
+        | "workflow";
     /**
      * * `burst` - burst
      * * `sustained` - sustained
@@ -16763,6 +16874,13 @@ export namespace Schemas {
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -16903,6 +17021,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * An evaluation that scores LLM generations, traces, or sessions.
@@ -17614,11 +17733,13 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type PatchedUser = Partial<{
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        type: UserTypeEnum & unknown;
         first_name: string;
         last_name: string;
         email: string;
@@ -17718,18 +17839,18 @@ export namespace Schemas {
     export type RealtimeCohortsAccessEnum = "off" | "serving";
     export type TeamRealtimeCohorts = {
         /**
-         * `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+         * `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
          *
          * * `off` - Off
          * * `serving` - Serving
          */
         access: RealtimeCohortsAccessEnum;
         /**
-         * How many cohorts in this project have realtime on. Null when `access` is `off`.
+         * How many cohorts in this project have real-time on. Null when `access` is `off`.
          */
         cohorts_used: number | null;
         /**
-         * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+         * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
          */
         max_cohorts: number | null;
     };
@@ -18249,7 +18370,7 @@ export namespace Schemas {
         user_access_level: string | null;
         managed_viewsets: Record<string, boolean>;
         /**
-         * Realtime cohorts as the request's user sees them in this project.
+         * Real-time cohorts as the request's user sees them in this project.
          */
         realtime_cohorts: TeamRealtimeCohorts & unknown;
         /**
@@ -19617,6 +19738,22 @@ export namespace Schemas {
         message_count: number;
         last_message_at: string | null;
         last_message_text: string | null;
+        /**
+         * Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages.
+         */
+        last_message_from: LastMessageFromEnum | NullEnum;
+        /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         */
+        last_message_author_id: number | null;
+        /**
+         * What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer.
+         */
+        ai_handoff_reason: AiHandoffReasonEnum | NullEnum;
+        /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         */
+        ai_note_preview: string | null;
         unread_team_count: number;
         unread_customer_count: number;
         session_id: string | null;
@@ -19692,6 +19829,7 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type UserGithubLogin = {
         /**

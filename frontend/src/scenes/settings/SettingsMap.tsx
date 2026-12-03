@@ -94,6 +94,11 @@ import { LogsSamplingSection } from 'products/logs/frontend/components/LogsSampl
 import { OrganizationEventsRetentionSetting } from 'products/product_analytics/frontend/settings/OrganizationEventsRetentionSetting'
 import { ProjectEventsRetentionSetting } from 'products/product_analytics/frontend/settings/ProjectEventsRetentionSetting'
 import { ProjectEventsTableSetting } from 'products/product_analytics/frontend/settings/ProjectEventsTableSetting'
+import { AgentSteeringSection } from 'products/signals/frontend/inbox/components/config/AgentSteeringSection'
+import { SelfDrivingSection } from 'products/signals/frontend/inbox/components/config/SelfDrivingSection'
+import { SlackNotificationsSection } from 'products/signals/frontend/inbox/components/config/SlackNotificationsSection'
+import { SelfDrivingCodeAccessSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingCodeAccessSetting'
+import { SelfDrivingUsageSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingUsageSetting'
 import { SlackAppSettings } from 'products/slack_app/frontend/settings/SlackAppSettings'
 import { TracingRetentionSettingsBlock } from 'products/tracing/frontend/components/TracingRetention/TracingRetentionSettings'
 import { HeatmapCaptureSettings } from 'products/web_analytics/frontend/heatmaps/components/HeatmapCaptureSettings'
@@ -205,6 +210,7 @@ import { OrganizationDesktopBetaTerms } from './organization/OrgDesktopBetaTerms
 import { OrganizationDisplayName } from './organization/OrgDisplayName'
 import { OrgIPAnonymizationDefault } from './organization/OrgIPAnonymizationDefault'
 import { OrganizationVariables } from './organization/OrgVariables'
+import { ServiceAccounts } from './organization/serviceAccounts/ServiceAccounts'
 import { SSFSetting } from './organization/SSFSetting'
 import { EnforceVerifiedDomains } from './organization/VerifiedDomains/EnforceVerifiedDomains'
 import { VerifiedDomains } from './organization/VerifiedDomains/VerifiedDomains'
@@ -691,7 +697,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'posthog-mcp-configure',
                 title: 'Model Context Protocol (MCP) server',
                 description:
-                    'Connect PostHog to AI tools like Claude, Cursor, and Copilot via the MCP protocol for data-driven AI assistance.',
+                    'Connect PostHog to AI tools like Claude, Grok Build, and Copilot via the MCP protocol for data-driven AI assistance.',
                 docsUrl: 'https://posthog.com/docs/model-context-protocol',
                 component: <MCPServerSettings />,
                 keywords: ['ai', 'llm', 'claude', 'cursor', 'copilot'],
@@ -1593,6 +1599,62 @@ export const SETTINGS_MAP: SettingSection[] = [
     },
     {
         level: 'environment',
+        id: 'environment-self-driving',
+        title: 'Self-driving',
+        group: 'Products',
+        flag: 'PRODUCT_AUTONOMY',
+        keywords: ['self-driving', 'signals', 'inbox', 'reports'],
+        settings: [
+            {
+                id: 'self-driving-autonomy',
+                title: 'Autonomy',
+                description:
+                    'How much agents do on their own: opening pull requests, and how many reports arrive each day.',
+                component: <SelfDrivingSection />,
+                keywords: ['autonomy', 'pull requests', 'priority', 'daily limit', 'base branch', 'jira', 'linear'],
+            },
+            {
+                id: 'self-driving-steering',
+                title: 'Steering',
+                description: (
+                    <>
+                        Guide each agent's work in addition to your{' '}
+                        <Link
+                            to={urls.settings('environment-task-agent-instructions', 'task-agent-project-instructions')}
+                            data-attr="signals-steering-project-instructions"
+                        >
+                            project instructions
+                        </Link>
+                        .
+                    </>
+                ),
+                component: <AgentSteeringSection />,
+                keywords: ['steering', 'instructions', 'scouts', 'research', 'implementation', 'image'],
+            },
+            {
+                id: 'self-driving-code-access',
+                title: 'Code access',
+                description: 'Connect GitHub so agents can read repositories and open pull requests.',
+                component: <SelfDrivingCodeAccessSetting />,
+                keywords: ['github', 'repositories', 'repo routing', 'code access'],
+            },
+            {
+                id: 'self-driving-notifications',
+                title: 'Notifications',
+                description: "Post reports to a Slack channel, and get pinged when you're a suggested reviewer.",
+                component: <SlackNotificationsSection />,
+                keywords: ['slack', 'notifications', 'reviewer'],
+            },
+            {
+                id: 'self-driving-usage',
+                title: 'Usage',
+                component: <SelfDrivingUsageSetting />,
+                keywords: ['usage', 'spend', 'credits', 'billing'],
+            },
+        ],
+    },
+    {
+        level: 'environment',
         id: 'environment-replay',
         title: 'Session replay',
         group: 'Products',
@@ -1745,7 +1807,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'When on, PostHog learns reusable answers from public human replies on resolved support tickets.',
                 component: <LearnFromSupportSection />,
-                flag: ['PRODUCT_SUPPORT_AI_SUGGESTION_ORGS', 'PRODUCT_BUSINESS_KNOWLEDGE'],
+                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['learn', 'support', 'ticket', 'resolved', 'business', 'knowledge', 'conversation'],
             },
@@ -1790,7 +1852,6 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-business-knowledge',
         title: 'Business knowledge',
         group: 'Products',
-        flag: 'PRODUCT_BUSINESS_KNOWLEDGE',
         settings: [
             {
                 id: 'business-knowledge-connect-agent',
@@ -1798,7 +1859,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
                 component: <ConnectAgentSetting />,
-                flag: 'BUSINESS_KNOWLEDGE_MCP',
                 keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
             },
             {
@@ -2678,6 +2738,23 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <NotificationGovernanceSetting />,
                 organizationAdminOnly: true,
                 keywords: ['notification', 'email', 'member', 'lock', 'digest', 'pipeline'],
+            },
+        ],
+    },
+    {
+        level: 'organization',
+        id: 'organization-service-accounts',
+        title: 'Service accounts',
+        flag: 'SERVICE_ACCOUNTS',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
+        settings: [
+            {
+                id: 'service-accounts',
+                title: 'Service accounts',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
+                component: <ServiceAccounts />,
+                keywords: ['service account', 'integration', 'automation'],
             },
         ],
     },

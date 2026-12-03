@@ -299,12 +299,19 @@ describe('AgentsRoster', () => {
         }
     )
 
-    it('caps the scanner list, and lets both the filter and Show more reach past the cap', async () => {
+    it('links each scanner to its page, caps the list, and lets both the filter and Show more reach past the cap', async () => {
         render(<AgentsRoster />)
         await userEvent.click(await screen.findByText('Replay vision'))
 
         expect(await screen.findByText('Scanner 7')).toBeInTheDocument()
         expect(screen.queryByText('Scanner 8')).not.toBeInTheDocument()
+        const scannerLink = screen.getByLabelText('Open Scanner 7 in a new tab')
+        expect(scannerLink).toHaveAttribute('href', expect.stringMatching(/\/replay-vision\/scanner-7$/))
+        expect(scannerLink).toHaveAttribute('target', '_blank')
+        expect(screen.getByText('New scanner').closest('a')).toHaveAttribute(
+            'href',
+            expect.stringMatching(/\/replay-vision\/new\/goal$/)
+        )
 
         await userEvent.type(screen.getByPlaceholderText('Filter scanners'), 'Scanner 9')
         expect(await screen.findByText('Scanner 9')).toBeInTheDocument()

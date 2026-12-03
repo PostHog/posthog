@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import time_machine
-from posthog.test.base import BaseTest, ClickhouseTestMixin
+from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import Mock, patch
 
 from django.test import override_settings
@@ -93,7 +93,7 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
         self._campaign_table = campaign_table
         self._stats_table = stats_table
 
-    def _adapter(self) -> GoogleAdsAdapter:
+    def _adapter(self, date_range: QueryDateRange | None = None) -> GoogleAdsAdapter:
         config = GoogleAdsConfig(
             campaign_table=self._campaign_table,
             stats_table=self._stats_table,
@@ -101,7 +101,8 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
             source_id="google_test",
         )
         context = QueryContext(
-            date_range=QueryDateRange(
+            date_range=date_range
+            or QueryDateRange(
                 date_range=DateRange(date_from=WIDE_FROM, date_to=WIDE_TO),
                 team=self.team,
                 interval=None,
@@ -275,6 +276,76 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
         result_rows, result_cols = self._execute(read)
         total_cost = sum(float(r[self._col(result_cols, MarketingSourceAdapter.cost_field)]) for r in result_rows)
         assert total_cost == 150.0, f"expected latest job cost 150 (argMax), got {total_cost} (sum would be 250)"
+
+    @parameterized.expand(
+        [
+            ("utc", "UTC", datetime(2024, 3, 16, 14, 30, tzinfo=UTC)),
+            # 19:00 on the 16th locally but the 17th in UTC, so flooring in UTC would drop the 16th.
+            ("behind_utc", "America/Los_Angeles", datetime(2024, 3, 17, 2, 0, tzinfo=UTC)),
+        ]
+    )
+    def test_all_time_keeps_the_first_day_of_cost_when_the_earliest_event_is_mid_day(
+        self, _name, team_timezone, earliest_event_at
+    ):
+        self.team.timezone = team_timezone
+        self.team.save()
+        sync_execute(
+            f"INSERT INTO {DISTRIBUTED_MARKETING_COSTS_TABLE()} "
+            "(team_id, job_id, source_id, source_name, grain, match_key, campaign_id, campaign_name, "
+            "ad_group_id, ad_group_name, ad_id, ad_name, cost_date, cost, clicks, impressions, "
+            "reported_conversions, reported_conversion_value, computed_at, expires_at) VALUES",
+            [
+                (
+                    self.team.pk,
+                    str(uuid.uuid4()),
+                    "google_test",
+                    "google",
+                    "campaign",
+                    "c1",
+                    "c1",
+                    "Camp 1",
+                    "",
+                    "",
+                    "",
+                    "",
+                    date(2024, 3, 16),
+                    150.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    datetime(2024, 3, 17, 10, 0),
+                    date(2099, 1, 1),
+                )
+            ],
+        )
+        _create_event(team=self.team, event="$pageview", distinct_id="d1", timestamp=earliest_event_at)
+        flush_persons_and_events()
+        with time_machine.travel(datetime(2025, 1, 1, tzinfo=UTC), tick=False):
+            runner = MarketingAnalyticsTableQueryRunner(
+                query=MarketingAnalyticsTableQuery(
+                    dateRange=DateRange(date_from="all"), limit=100, offset=0, properties=[]
+                ),
+                team=self.team,
+            )
+            all_time = runner.query_date_range
+        first_day_onwards = QueryDateRange(
+            date_range=DateRange(date_from="2024-03-16"), team=self.team, interval=None, now=datetime(2025, 1, 1)
+        )
+
+        def live_cost(date_range: QueryDateRange) -> float:
+            query = self._adapter(date_range).build_query()
+            assert query is not None
+            rows, cols = self._execute(query)
+            return sum(float(r[self._col(cols, "cost")]) for r in rows)
+
+        native_rows, native_cols = self._execute(
+            runner._costs_native_read_query(["google_test"], MarketingAnalyticsDrillDownLevel.CAMPAIGN, all_time)
+        )
+
+        assert sum(float(r[self._col(native_cols, MarketingSourceAdapter.cost_field)]) for r in native_rows) == 150.0
+        assert live_cost(first_day_onwards) > 0
+        assert live_cost(all_time) == live_cost(first_day_onwards)
 
     @parameterized.expand(
         [

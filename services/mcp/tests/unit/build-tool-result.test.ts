@@ -11,6 +11,7 @@ import {
 } from '@/lib/build-tool-result'
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
+import { CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
@@ -119,8 +120,9 @@ describe('buildToolResultPayload — query-trends for Claude Code', () => {
             appendTimeSeriesChartData: true,
         })
 
-        const [body, block] = payload.content[0]!.text.split('\n\n')
+        const [body, link, block] = payload.content[0]!.text.split('\n\n')
         expect(body).toBe(expectedBody)
+        expect(link).toBe(`${CHART_LINK_LABEL} ${handlerResult._posthogUrl}`)
         expect(JSON.parse(block!.split('\n')[1]!).series[0]).toMatchObject({
             name: '$pageview',
             data: expect.arrayContaining([['2026-04-16', 25]]),

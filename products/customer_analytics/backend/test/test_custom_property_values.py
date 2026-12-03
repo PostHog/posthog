@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,14 +11,18 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import Team
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, Team, User
 from posthog.models.scoping import team_scope
 from posthog.paging import PageRequest
 
+from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.customer_analytics.backend.facade import (
     api as facade,
     contracts,
 )
+from products.customer_analytics.backend.logic import custom_property_values as values_logic
 from products.customer_analytics.backend.logic.custom_property_values import (
     MIN_INTERVAL_BETWEEN_LAST_SLACK_MESSAGE_WRITES,
     VALUE_SUGGESTIONS_LIMIT,
@@ -473,12 +478,42 @@ class TestRecordLastSlackMessageAt(BaseTest):
     def _row_count(self) -> int:
         return CustomPropertyValue.objects.for_team(self.team.id).count()
 
-    def test_first_message_creates_the_canonical_definition(self):
+    @parameterized.expand(
+        [
+            ("no_existing_properties", None, "last_slack_message_at"),
+            ("lookalike_name_holds_the_key", "last slack message at", "last_slack_message_at_2"),
+        ]
+    )
+    def test_first_message_creates_the_canonical_definition(self, _name, existing_name, expected_key):
+        if existing_name:
+            create_custom_property_definition(team_id=self.team.id, name=existing_name, key="last_slack_message_at")
+
         assert self._record(self.at) is True
 
         definition = CustomPropertyDefinition.objects.for_team(self.team.id).get(name=CANONICAL_LAST_SLACK_MESSAGE_AT)
+        assert definition.key == expected_key
         assert definition.display_type == DisplayType.DATETIME
         assert definition.created_by_id is None
+        assert self._active_values() == [self.at]
+
+    def test_first_message_allocates_another_key_when_a_lookalike_takes_it_first(self):
+        allocate_key = values_logic.get_available_custom_property_key
+        allocations: list[str] = []
+
+        def allocate_then_lose_the_first_key(team_id: int, name: str) -> str:
+            key = allocate_key(team_id, name)
+            if not allocations:
+                create_custom_property_definition(team_id=team_id, name="last slack message at", key=key)
+            allocations.append(key)
+            return key
+
+        with patch.object(
+            values_logic, "get_available_custom_property_key", side_effect=allocate_then_lose_the_first_key
+        ):
+            assert self._record(self.at) is True
+
+        definition = CustomPropertyDefinition.objects.for_team(self.team.id).get(name=CANONICAL_LAST_SLACK_MESSAGE_AT)
+        assert definition.key == "last_slack_message_at_2"
         assert self._active_values() == [self.at]
 
     def test_message_within_the_interval_does_not_write(self):
@@ -566,16 +601,13 @@ class TestCanonicalCustomPropertyDefinition(BaseTest):
 
         with team_scope(self.team.id):
             view = facade.get_custom_property_definition(
-                self.team.id, str(definition.id), user_access_control=self._uac()
+                self.team.id,
+                str(definition.id),
+                access=contracts.CustomPropertyAccess(subject=Subject(user_id=self.user.pk)),
             )
 
         assert view is not None
         assert view.is_canonical is expected
-
-    def _uac(self):
-        uac = MagicMock()
-        uac.check_access_level_for_resource.return_value = True
-        return uac
 
     def test_a_non_canonical_definition_can_be_renamed(self):
         plan = create_custom_property_definition(team_id=self.team.id, name="Plan")
@@ -672,12 +704,20 @@ class TestSetExternalAccountCustomProperties(BaseTest):
 
 
 class TestCustomPropertyDefinitionReferences(BaseTest):
-    def _uac(self, *, can_read_workflows: bool = True) -> MagicMock:
-        uac = MagicMock()
-        uac.filter_queryset_by_access_level.side_effect = lambda queryset: (
-            queryset if can_read_workflows else queryset.none()
+    @cached_property
+    def _limited_workflow_user(self) -> User:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        user = User.objects.create_and_join(self.organization, "limited-workflow@example.com", "testtest")
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
+        AccessControl.objects.create(
+            team=self.team, organization_member=membership, resource="hog_flow", access_level="none"
         )
-        return uac
+        return user
+
+    def _access(self, *, can_read_workflows: bool = True) -> contracts.CustomPropertyAccess:
+        user = self.user if can_read_workflows else self._limited_workflow_user
+        return contracts.CustomPropertyAccess(subject=Subject(user_id=user.pk))
 
     def _create_workflow_setting(self, definition_id: str, *, name: str = "Onboarding", status: str = "active"):
         return create_workflow_for_test(
@@ -702,7 +742,7 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
 
         with team_scope(self.team.id):
             page = facade.list_custom_property_definitions(
-                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac()
+                self.team.id, page=PageRequest(limit=50), access=self._access()
             )
         by_id = {view.id: view for view in page.results}
 
@@ -721,7 +761,7 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
 
         with team_scope(self.team.id):
             page = facade.list_custom_property_definitions(
-                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac()
+                self.team.id, page=PageRequest(limit=50), access=self._access()
             )
 
         assert next(v for v in page.results if v.id == plan.id).references == []
@@ -731,7 +771,7 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
         workflow = self._create_workflow_setting(str(plan.id))
 
         with team_scope(self.team.id):
-            view = facade.get_custom_property_definition(self.team.id, str(plan.id), user_access_control=self._uac())
+            view = facade.get_custom_property_definition(self.team.id, str(plan.id), access=self._access())
 
         assert view is not None
         assert [(r.id, r.name, r.status, r.type) for r in view.references] == [
@@ -751,7 +791,7 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
                 organization_id=self.organization.id,
                 user=self.user,
                 was_impersonated=False,
-                user_access_control=self._uac(),
+                access=self._access(),
             )
 
         assert view is not None
@@ -767,10 +807,10 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
 
         with team_scope(self.team.id):
             page = facade.list_custom_property_definitions(
-                self.team.id, page=PageRequest(limit=50), user_access_control=self._uac(can_read_workflows=False)
+                self.team.id, page=PageRequest(limit=50), access=self._access(can_read_workflows=False)
             )
             view = facade.get_custom_property_definition(
-                self.team.id, str(plan.id), user_access_control=self._uac(can_read_workflows=False)
+                self.team.id, str(plan.id), access=self._access(can_read_workflows=False)
             )
 
         list_view = next(v for v in page.results if v.id == plan.id)
@@ -792,7 +832,7 @@ class TestCustomPropertyDefinitionReferences(BaseTest):
                 organization_id=self.organization.id,
                 user=self.user,
                 was_impersonated=False,
-                user_access_control=self._uac(can_read_workflows=False),
+                access=self._access(can_read_workflows=False),
             )
 
         assert view is not None

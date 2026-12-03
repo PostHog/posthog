@@ -27,7 +27,7 @@ use crate::{
         FLAG_REQUEST_FAULTS_COUNTER,
     },
     team::{request_lists::CallerHost, team_models::Team},
-    utils::forwarded_for,
+    utils::{forwarded_for, token_log::redact_secret_keys},
 };
 use std::collections::HashMap;
 use tracing::{debug, instrument};
@@ -217,7 +217,7 @@ async fn process_request_inner(
 
         tracing::debug!(
             "Authentication completed for distinct_id: {}",
-            distinct_id_for_logging
+            redact_secret_keys(&distinct_id_for_logging)
         );
 
         metrics_data.team_id = Some(team.id);
@@ -269,7 +269,7 @@ async fn process_request_inner(
                     .await?
                 };
 
-                tracing::debug!("Distinct ID resolved: {}", distinct_id);
+                tracing::debug!("Distinct ID resolved: {}", redact_secret_keys(&distinct_id));
 
                 let override_defs = if is_internal {
                     request.override_flags_definitions.as_ref()

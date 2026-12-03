@@ -33,7 +33,9 @@ import {
     EXAMPLE_PROMPT_CITATIONS,
     EXAMPLE_PROMPT_VERSIONS,
     EXAMPLE_PROMPT_STATS,
+    EXAMPLE_TOPIC_BRAND_PROMPTS,
 } from './contentAutopilotStoryFixtures'
+import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 
 const echoedFilters = (url: string): { branded: string; engine: string | null; topic: string | null } => {
     const params = new URL(url).searchParams
@@ -99,6 +101,7 @@ const workspaceHandlers = ({
                 200,
                 { ...EXAMPLE_PROMPT_SET_RANKINGS, ...echoedFilters(request.url) },
             ],
+            '/api/projects/:team_id/aeo_prompts/topic_brand_prompts/': () => [200, EXAMPLE_TOPIC_BRAND_PROMPTS],
             '/api/projects/:team_id/aeo_prompts/movers/': ({ request }) => [
                 200,
                 { ...EXAMPLE_PROMPT_SET_MOVERS, ...echoedFilters(request.url) },
@@ -208,6 +211,44 @@ OverviewTabFiltered.parameters = {
 
 export const RankingsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
 RankingsTab.decorators = [workspaceHandlers()]
+
+// A link that narrows to branded prompts names that segment on the filter, since it lifts visibility close to 100%.
+export const RankingsTabBrandedOnly: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="rankings" />
+RankingsTabBrandedOnly.decorators = RankingsTab.decorators
+RankingsTabBrandedOnly.parameters = { pageUrl: '/web/ai-visibility?branded=branded' }
+
+const TopicBrandStory = (): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { openTopicBrand } = useActions(contentAutopilotTopicBrandModalLogic)
+    useEffect(() => {
+        setWorkspaceTab('rankings')
+        openTopicBrand(
+            {
+                topic: EXAMPLE_TOPIC_BRAND_PROMPTS.topic,
+                domain: EXAMPLE_TOPIC_BRAND_PROMPTS.domain,
+                label: EXAMPLE_TOPIC_BRAND_PROMPTS.domain,
+                dateFrom: EXAMPLE_TOPIC_BRAND_PROMPTS.window_from,
+                dateTo: EXAMPLE_TOPIC_BRAND_PROMPTS.window_to,
+                branded: 'non_branded',
+                engine: null,
+                rankingsTopic: null,
+            },
+            'visibility'
+        )
+    }, [setWorkspaceTab, openTopicBrand])
+    return (
+        <div className="p-6">
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+// A cell of the brands by topic matrix opens that topic's prompts, your brand next to the cell's brand.
+export const RankingsTopicBrandPrompts: StoryFn<typeof ContentAutopilot> = () => <TopicBrandStory />
+RankingsTopicBrandPrompts.decorators = [workspaceHandlers()]
+RankingsTopicBrandPrompts.parameters = {
+    testOptions: { snapshotBrowsers: [], waitForSelector: '[data-attr="content-autopilot-topic-brand-prompt"]' },
+}
 
 export const KeywordsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="keywords" />
 KeywordsTab.decorators = [workspaceHandlers()]

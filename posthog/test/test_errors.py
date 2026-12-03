@@ -34,6 +34,7 @@ from posthog.errors import (
     error_code_from_type,
     internal_ch_error_user_message,
     look_up_clickhouse_error_code_meta,
+    sanitize_clickhouse_query_error,
     wrap_clickhouse_query_error,
 )
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseUDFTimeOut
@@ -782,3 +783,37 @@ class TestWrapClickhouseQueryError:
     def test_http_client_errors_without_a_code_pass_through(self, _name: str, raw: Exception) -> None:
         assert wrap_clickhouse_query_error(raw) is raw
         assert classify_query_error(raw) == QueryErrorCategory.ERROR
+
+    @parameterized.expand(
+        [
+            ("native_server_error", ServerException("Query failed near secret-id", code=62), 62),
+            (
+                "http_database_error",
+                _http_client_error(394, "Query failed near secret-id", "QUERY_WAS_CANCELLED"),
+                394,
+            ),
+            (
+                "http_stream_failure",
+                HttpClientStreamFailureError(
+                    f"Stream failure: Code: 159. DB::Exception: Timeout near secret-id (for url {HTTP_CLIENT_URL})"
+                ),
+                159,
+            ),
+            (
+                "http_without_code",
+                HttpClientDatabaseError(f"HTTP driver failed near secret-id (for url {HTTP_CLIENT_URL})"),
+                None,
+            ),
+            ("generic_exception", RuntimeError("secret-id"), None),
+        ]
+    )
+    def test_sanitize_clickhouse_query_error_strips_details_and_preserves_code(
+        self, _name: str, raw: Exception, expected_code: int | None
+    ) -> None:
+        sanitized = sanitize_clickhouse_query_error(raw)
+
+        assert type(sanitized) is InternalCHQueryError
+        assert sanitized.code == expected_code
+        assert sanitized.message == "ClickHouse query failed. Retry the operation."
+        assert "secret-id" not in str(sanitized)
+        assert HTTP_CLIENT_URL not in str(sanitized)

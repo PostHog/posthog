@@ -1413,7 +1413,7 @@ class RoutingPullRequestSerializer(DataclassSerializer):
             },
             "auto_approved": {
                 "help_text": (
-                    "Whether a standing stamphog approval (posted at the head, or kept there because the diff did "
+                    "Whether a standing auto-approval (posted at the head, or kept there because the diff did "
                     "not change) covers the head this routing run decided on. That is the head routing last "
                     "decided on with latest_per_pr, which is usually but not always the merged head."
                 )

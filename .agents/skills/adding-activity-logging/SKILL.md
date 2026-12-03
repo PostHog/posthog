@@ -105,7 +105,7 @@ Shared scopes and scopes without clear model ownership keep their tuning in `act
 ## Step 8 - Describer (optional)
 
 `defaultDescriber` renders "X created / updated / deleted <name>".
-Write `products/<name>/frontend/activityDescriber.tsx` and register it in `frontend/src/lib/components/ActivityLog/describers.tsx` when the default text does not say what changed in the user's words.
+Write `products/<name>/frontend/activityDescriber.tsx` and register it under `activityDescribers` in `products/<name>/manifest.tsx` when the default text does not say what changed in the user's words.
 Invoke `/writing-user-facing-copy` before you write the strings.
 
 ## Step 9 - Tests

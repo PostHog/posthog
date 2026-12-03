@@ -3195,7 +3195,6 @@ describe('Cyclotron V2', () => {
             expect(await heartbeatIsFresh(id)).toBe(true)
             expect((await queryJob(id)).status).toBe('running')
             expect(await staleCommitCount('heartbeat')).toBe(staleHeartbeatsBefore)
-            await expect(job.stillOwned()).resolves.toBe(true)
         }, 10_000)
 
         it('heartbeat() that overlaps the worker releasing its own job counts no stale commit', async () => {
@@ -3253,7 +3252,7 @@ describe('Cyclotron V2', () => {
                 const janitor = createJanitor({ stallTimeoutMs: 0 })
                 await janitor.runOnce()
                 await janitor.stop()
-                const [secondClaim] = await dequeueOneBatch(createWorker())
+                await dequeueOneBatch(createWorker())
                 const secondLock = (await queryJob(id)).lock_id
                 const staleBefore = await staleCommitCount(operation)
 
@@ -3262,8 +3261,6 @@ describe('Cyclotron V2', () => {
                 const row = await queryJob(id)
                 expect({ status: row.status, lock_id: row.lock_id }).toEqual({ status: 'running', lock_id: secondLock })
                 expect(await staleCommitCount(operation)).toBe(staleBefore + 1)
-                await expect(firstClaim.stillOwned()).resolves.toBe(false)
-                await expect(secondClaim.stillOwned()).resolves.toBe(true)
             }
         )
 

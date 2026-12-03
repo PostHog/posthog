@@ -19,6 +19,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.api.scanners.highlight_feed import HighlightFeedQuerySerializer
 from products.replay_vision.backend.highlight_builds import build_highlight_feed
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -34,7 +35,6 @@ from products.replay_vision.backend.tests.helpers import (
     set_rank,
     snapshot_for as _snapshot_for,
 )
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
 
 class TestHighlightFeedQueryValidation(SimpleTestCase):
@@ -259,6 +259,8 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         self.assertEqual([item["observation"]["session_id"] for item in picks], ["oldest-failure"])
         self.assertEqual(picks[0]["reason"]["similar_count"], 1)
         self.assertEqual(picks[0]["reason"]["affected_people"], 2)
+        self.assertEqual(picks[0]["reason"]["highlight_category"], "failure")
+        self.assertEqual(picks[0]["reason"]["watch_category"], "failure")
 
     def test_a_thin_embedding_feed_pads_by_group_and_never_pads_with_a_copy_of_a_pick(self) -> None:
         scanner = self._create_scanner(name="m")
@@ -307,7 +309,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
 
         with (
             patch("products.replay_vision.backend.highlight_feed_page.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
-            patch("products.replay_vision.backend.watch_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
+            patch("products.replay_vision.backend.highlight_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
         ):
             items = self.client.get(self.feed_url).json()["results"]
         picked = {item["observation"]["session_id"] for item in items if item["reason"]["kind"] == "embedding_pick"}
