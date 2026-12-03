@@ -211,4 +211,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "_workspace_id": "Identifier of the workspace, injected during the fan-out sync.",
         },
     },
+    "page_content": {
+        "description": "A content element (one line of text) on a canvas page of a Coda doc, in plain text.",
+        "docs_url": "https://coda.io/developers/apis/v1#tag/Pages",
+        "columns": {
+            "id": "Identifier for the content element, unique within its page.",
+            "type": "Type of the content element, such as 'line'.",
+            "itemContent": "The element's style (paragraph, heading, list, code), format, plain-text content, and indent level.",
+            "_doc_id": "Identifier of the parent doc, injected during the fan-out sync.",
+            "_page_id": "Identifier of the parent page, injected during the fan-out sync.",
+        },
+    },
+    "pack_formula_analytics": {
+        "description": "Usage metrics for each formula of a Coda Pack, one row per formula.",
+        "docs_url": "https://coda.io/developers/apis/v1#tag/Analytics",
+        "columns": {
+            "formula": "The formula's name and type.",
+            "formula_name": "The formula's name, lifted from `formula`.",
+            "formula_type": "The formula's type: action, formula, sync, or metadata. Lifted from `formula`.",
+            "metrics": "Metrics per date: invocations, errors, median latency and response size, and active docs and workspaces.",
+            "_pack_id": "Identifier of the parent Pack, injected during the fan-out sync.",
+        },
+    },
+    "categories": {
+        "description": "A category that can be applied to a published Coda doc.",
+        "docs_url": "https://coda.io/developers/apis/v1#tag/Publishing",
+        "columns": {
+            "name": "Name of the category.",
+        },
+    },
+    "packs": {
+        "description": "A Coda Pack the token can access, with its listing details.",
+        "docs_url": "https://coda.io/developers/apis/v1#tag/Packs",
+        "columns": {
+            "id": "ID of the Pack.",
+            "name": "The name of the Pack.",
+            "description": "The full description of the Pack.",
+            "shortDescription": "A short version of the description of the Pack.",
+            "workspaceId": "The parent workspace for the Pack.",
+            "categories": "Publishing categories associated with the Pack.",
+            "certified": "Whether the Pack is certified.",
+            "sourceCodeVisibility": "Who can see the Pack's source code.",
+            "verifiedVersion": "The latest released Pack version that passed review.",
+            "logoUrl": "The link to the logo of the Pack.",
+            "coverUrl": "The link to the cover photo of the Pack.",
+            "supportEmail": "A contact email for the Pack.",
+            "termsOfServiceUrl": "A Terms of Service URL for the Pack.",
+            "privacyPolicyUrl": "A Privacy Policy URL for the Pack.",
+        },
+    },
 }

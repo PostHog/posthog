@@ -46,6 +46,7 @@ function ResizableHandle({
 
     return (
         <ResizablePrimitive.Separator
+            data-quill
             data-slot="resizable-handle"
             elementRef={elementRef}
             className={cn('quill-resizable__handle flex items-center justify-center', className)}
@@ -74,6 +75,7 @@ const ResizeGrip = React.forwardRef<
             ref={ref}
             role="separator"
             aria-orientation={orientation}
+            data-quill
             data-slot="resize-grip"
             data-size={size}
             className={cn(
