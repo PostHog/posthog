@@ -18,6 +18,8 @@ use budget::PartitionBudget;
 pub(crate) use group::GroupSettlement;
 use uncommitted::Uncommitted;
 
+use crate::partition_budget::Outstanding;
+
 pub(crate) trait Settlement: Send + Sync {
     fn charge(
         &self,
@@ -37,6 +39,8 @@ pub(crate) trait Settlement: Send + Sync {
     fn take_due(&self, now: Instant) -> Option<Commit>;
 
     fn take_all(&self) -> Option<Commit>;
+
+    fn open(&self, topic_partition: &TopicPartition) -> Charge;
 
     fn on_assigned(&self, assigned: &[TopicPartition]);
 
@@ -58,6 +62,7 @@ pub(crate) trait Accounting: Send + Sync {
     ) -> Result<Option<Offset>, Rejection>;
     fn take_due(&self, now: Instant) -> Option<HashMap<TopicPartition, HandedOut>>;
     fn take_all(&self) -> Option<HashMap<TopicPartition, HandedOut>>;
+    fn open(&self, topic_partition: &TopicPartition) -> Charge;
     fn forget_partitions(&self, topic_partitions: &[TopicPartition]);
 }
 
@@ -68,7 +73,12 @@ pub(crate) struct HandedOut {
 }
 
 pub(crate) trait Admission: Send + Sync {
-    fn charged(&self, topic_partition: &TopicPartition, uncommitted: Charge) -> Option<Pause>;
+    fn charged(
+        &self,
+        topic_partition: &TopicPartition,
+        outstanding: impl Into<Outstanding>,
+    ) -> Option<Pause>;
+    fn completed(&self, topic_partition: &TopicPartition, open: Charge) -> Option<Resume>;
     fn handed_out(&self, handed_out: &HashMap<TopicPartition, HandedOut>) -> Vec<TopicPartition>;
 
     fn forget_partitions(&self, topic_partitions: &[TopicPartition]);
@@ -76,13 +86,21 @@ pub(crate) trait Admission: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunOutcome {
-    Settled,
+    /// `resume` is set when the run brought a paused partition back under its
+    /// limits.
+    Settled {
+        resume: Option<Resume>,
+        open: Charge,
+    },
     /// Charged under a generation that a rebalance has since replaced.
     Stale,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Pause;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Resume;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Charged {

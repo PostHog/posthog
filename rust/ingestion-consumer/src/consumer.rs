@@ -346,7 +346,15 @@ impl IngestionConsumer {
                     None
                 }
                 Woke::Completion(Some(BatcherCompletion::Group(completion))) => {
-                    poller.on_completed(&completion).err()
+                    match poller.on_completed(&completion) {
+                        Ok(resume) => {
+                            if let Some(topic_partition) = resume {
+                                self.resume_partition(&topic_partition);
+                            }
+                            None
+                        }
+                        Err(err) => Some(err),
+                    }
                 }
                 Woke::Completion(Some(BatcherCompletion::Drained(revoke))) => {
                     let drain = self.rebalance().on_drained(revoke);

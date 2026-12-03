@@ -247,12 +247,14 @@ pub struct Config {
     #[envconfig(from = "CONSUMER_REVOKE_DRAIN_TIMEOUT_MS", default = "25000")]
     pub consumer_revoke_drain_timeout_ms: u64,
 
-    /// Uncommitted events at which a partition's fetch pauses. Required.
+    /// Uncommitted events at which a partition's fetch pauses. They bound the
+    /// replay after a restart or a rebalance. Required.
     #[envconfig(from = "CONSUMER_PARTITION_BUDGET_EVENTS", default = "0")]
     pub consumer_partition_budget_events: u64,
 
-    /// Uncommitted key-plus-value-plus-header bytes at which a partition's
-    /// fetch pauses. Required.
+    /// Key-plus-value-plus-header bytes of a partition's open messages
+    /// (delivered and not yet processed) at which its fetch pauses. They bound
+    /// the message bodies the consumer holds. Required.
     #[envconfig(from = "CONSUMER_PARTITION_BUDGET_BYTES", default = "0")]
     pub consumer_partition_budget_bytes: u64,
 
@@ -267,9 +269,10 @@ pub struct Config {
     #[envconfig(from = "CONSUMER_IN_FLIGHT_EVENTS", default = "0")]
     pub consumer_in_flight_events: u64,
 
-    /// Uncommitted key-plus-value-plus-header bytes across all partitions at
-    /// which the consumer stops reading from Kafka. The poll in progress
-    /// still completes, so the total can pass it by one poll. Required.
+    /// Key-plus-value-plus-header bytes of open messages across all
+    /// partitions at which the consumer stops reading from Kafka. The poll in
+    /// progress still completes, so the total can pass it by one poll.
+    /// Required.
     #[envconfig(from = "CONSUMER_IN_FLIGHT_BYTES", default = "0")]
     pub consumer_in_flight_bytes: u64,
 
