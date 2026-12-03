@@ -398,14 +398,17 @@ class EndpointMaterializationService:
         bucket_overrides: dict[str, str] | None,
     ) -> None:
         """Point the saved query at the version's materializable HogQL."""
-        saved_query.query = build_endpoint_hogql(
+        query = build_endpoint_hogql(
             version.query,
             self.team,
             bucket_overrides=bucket_overrides,
             user=self.user,
         )
-        # The refresh runs without the user, so their own property rules would not apply to it.
-        assert_user_can_read_saved_query(saved_query, self.user)
+        starts_a_new_read = not saved_query.is_materialized or saved_query.query != query
+        saved_query.query = query
+        if starts_a_new_read:
+            # The refresh runs without the user, so their own property rules would not apply to it.
+            assert_user_can_read_saved_query(saved_query, self.user)
         saved_query.external_tables = saved_query.s3_tables
         saved_query.is_materialized = True
         saved_query.save()

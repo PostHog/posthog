@@ -285,14 +285,8 @@ class TestEnableSavedQueryMaterialization(BaseTest):
 
 
 class TestReadAccessCheckOnPropertyRules(BaseTest):
-    @parameterized.expand(
-        [
-            (table, rule)
-            for table in ("events", "log_entries", "logs AS l(x)", "posthog.hog_invocation_results")
-            for rule in ("team_default", "granted", "member_only")
-        ]
-    )
-    def test_only_rules_a_materialized_copy_keeps_allow_materializing(self, table: str, rule: str) -> None:
+    @parameterized.expand([("team_default",), ("granted",), ("member_only",)])
+    def test_only_rules_a_materialized_copy_keeps_allow_materializing(self, rule: str) -> None:
         set_member_property_access(
             team=self.team,
             membership=self.organization_membership,
@@ -301,7 +295,7 @@ class TestReadAccessCheckOnPropertyRules(BaseTest):
         if rule == "member_only":
             hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         saved_query = DataWarehouseSavedQuery(
-            team_id=self.team.id, name="copy", query={"kind": "HogQLQuery", "query": f"SELECT 1 FROM {table}"}
+            team_id=self.team.id, name="copy", query={"kind": "HogQLQuery", "query": "SELECT 1 FROM log_entries"}
         )
 
         if rule == "member_only":

@@ -128,15 +128,19 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         ]
         self.assertEqual(view_events, [])
 
-    @parameterized.expand([("team_rule", status.HTTP_200_OK), ("own_rule", status.HTTP_403_FORBIDDEN)])
-    def test_enable_materialization_follows_property_access(self, rule: str, expected: int) -> None:
+    @parameterized.expand(
+        [
+            ("team_rule", "materialize", status.HTTP_200_OK),
+            ("own_rule", "materialize", status.HTTP_403_FORBIDDEN),
+            ("own_rule", "describe_a_materialized_endpoint", status.HTTP_200_OK),
+        ]
+    )
+    def test_enable_materialization_follows_property_access(self, rule: str, change: str, expected: int) -> None:
         set_member_property_access(
             team=self.team,
             membership=self.organization_membership,
             access="restricted" if rule == "team_rule" else "granted",
         )
-        if rule == "own_rule":
-            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         endpoint = create_endpoint_with_version(
             name="property_rules_endpoint",
             team=self.team,
@@ -144,12 +148,14 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             created_by=self.user,
             is_active=True,
         )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        if change == "describe_a_materialized_endpoint":
+            self.client.patch(url, {"is_materialized": True}, format="json")
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
-            {"is_materialized": True},
-            format="json",
-        )
+        body = {"is_materialized": True} if change == "materialize" else {"description": "Weekly numbers"}
+        response = self.client.patch(url, body, format="json")
 
         self.assertEqual(response.status_code, expected, response.json())
         version = endpoint.versions.get()
