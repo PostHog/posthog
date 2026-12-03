@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use common_kafka_consumer::{TopicOffsetLedger, TopicPartition};
 use ingestion_consumer::batcher::packer::PackTargets;
-use ingestion_consumer::batcher::state_machine::RequestBudget;
+use ingestion_consumer::batcher::state_machine::{AdaptiveRunSize, RequestBudget};
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::BatcherObserver;
 use ingestion_consumer::charge_limit::ChargeLimit;
@@ -757,6 +757,7 @@ impl Harness {
             },
             Some(RequestBudget {
                 soft_budget: Duration::from_millis(500),
+                adaptive_run_size: AdaptiveRunSize::Off,
             }),
             COMMIT_INTERVAL,
             BudgetLimits::unset(),

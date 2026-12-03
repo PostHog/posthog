@@ -2,13 +2,15 @@
 //! out, and its later messages wait until that run settles.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common_kafka_consumer::{Offset, Partition};
 
+use super::governor::Direction;
 use super::request::RequestClass;
 use crate::types::{Group, SerializedKafkaMessage};
 
@@ -109,12 +111,24 @@ pub struct UnclaimedSettle {
     pub routing_key: String,
 }
 
+/// The round trip of a run sent with a budget, and that budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub elapsed: Duration,
+    pub soft_budget: Duration,
+}
+
+/// A settle with a `timing` fits the key's run size to it; one without
+/// leaves the size.
 pub enum Settlement {
-    Done,
+    Done {
+        timing: Option<Timing>,
+    },
     Unfinished {
         messages: Vec<SerializedKafkaMessage>,
-        /// `None` resends at once.
+        finished: usize,
         retry_at: Option<Instant>,
+        timing: Option<Timing>,
     },
     Failed {
         messages: Vec<SerializedKafkaMessage>,
@@ -125,6 +139,7 @@ pub enum Settlement {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Settled {
     pub evicted: bool,
+    pub resized: Option<Direction>,
 }
 
 /// Consecutive messages of one class. A claim takes its run off the front.
@@ -267,6 +282,9 @@ struct KeyState {
     segments: VecDeque<Segment>,
     claim: Option<Claim>,
     retry_at: Option<Instant>,
+    /// At most this many messages go in the key's next run. `None` leaves
+    /// only the run cap.
+    run_size: Option<NonZeroUsize>,
 }
 
 impl KeyState {
@@ -279,7 +297,9 @@ impl KeyState {
     }
 
     fn max_run(&self, cap: RunCap) -> usize {
-        cap.messages.map_or(usize::MAX, NonZeroUsize::get)
+        let size = self.run_size.map_or(usize::MAX, NonZeroUsize::get);
+        let cap = cap.messages.map_or(usize::MAX, NonZeroUsize::get);
+        size.min(cap)
     }
 
     fn ready_size(&self, cap: RunCap) -> Option<(RequestClass, ReadySize)> {
@@ -384,6 +404,32 @@ impl ReadySizes {
 
 fn send_order(class: &RequestClass) -> (bool, u64) {
     (!class.replay, class.assignment_epoch)
+}
+
+/// How many messages fit the soft budget when `finished` messages took the
+/// round trip.
+fn fit(finished: usize, timing: Timing) -> usize {
+    // Ahead of the zero check, so a run that finished nothing always drops
+    // to one message.
+    if finished == 0 {
+        return 0;
+    }
+    if timing.elapsed.is_zero() {
+        return usize::MAX;
+    }
+    let fit = finished as u128 * timing.soft_budget.as_nanos() / timing.elapsed.as_nanos();
+    usize::try_from(fit).unwrap_or(usize::MAX)
+}
+
+fn limit(run_size: Option<NonZeroUsize>) -> usize {
+    run_size.map_or(usize::MAX, NonZeroUsize::get)
+}
+
+fn run_size(limit: usize, cap: RunCap) -> Option<NonZeroUsize> {
+    if limit == usize::MAX || cap.messages.is_some_and(|cap| limit >= cap.get()) {
+        return None;
+    }
+    NonZeroUsize::new(limit.max(1))
 }
 
 #[derive(Default)]
@@ -560,12 +606,39 @@ impl KeyQueues {
         };
         self.claimed_keys = self.claimed_keys.saturating_sub(1);
 
+        let before = limit(state.run_size);
         let (mut requeued, retry_at) = match settlement {
-            Settlement::Done => (Vec::new(), None),
-            Settlement::Unfinished { messages, retry_at } => (messages, retry_at),
+            Settlement::Done { timing } => {
+                // Doubles instead of the fit: other keys fill the request, so
+                // it takes about as long whatever this key's size, and the fit
+                // would keep a small size from growing.
+                if timing.is_some_and(|timing| timing.elapsed < timing.soft_budget) {
+                    state.run_size = run_size(before.saturating_mul(2), self.run_cap);
+                }
+                (Vec::new(), None)
+            }
+            Settlement::Unfinished {
+                messages,
+                finished,
+                retry_at,
+                timing,
+            } => {
+                if let Some(timing) = timing {
+                    state.run_size = run_size(before.min(fit(finished, timing)), self.run_cap);
+                }
+                (messages, retry_at)
+            }
             Settlement::Failed { messages, retry_at } => (messages, Some(retry_at)),
         };
-        let mut settled = Settled::default();
+        let after = limit(state.run_size);
+        let mut settled = Settled {
+            resized: match after.cmp(&before) {
+                Ordering::Greater => Some(Direction::Grow),
+                Ordering::Less => Some(Direction::Shrink),
+                Ordering::Equal => None,
+            },
+            ..Settled::default()
+        };
 
         if !claim.revoked.is_empty() {
             requeued.retain(|message| {
@@ -706,7 +779,14 @@ mod tests {
         replay: false,
     };
 
-    const EVICTED: Settled = Settled { evicted: true };
+    const EVICTED: Settled = Settled {
+        evicted: true,
+        resized: None,
+    };
+
+    fn done() -> Settlement {
+        Settlement::Done { timing: None }
+    }
 
     fn failure(messages: Vec<SerializedKafkaMessage>, retry_at: Instant) -> Settlement {
         Settlement::Failed { messages, retry_at }
@@ -755,14 +835,14 @@ mod tests {
         );
 
         assert_eq!(
-            queues.settle(&key("a"), Settlement::Done, now),
+            queues.settle(&key("a"), done(), now),
             Ok(Settled::default())
         );
         assert_eq!(
             claimed(&take_all(&mut queues, now)),
             vec![("a", vec![2, 3], false)]
         );
-        assert_eq!(queues.settle(&key("a"), Settlement::Done, now), Ok(EVICTED));
+        assert_eq!(queues.settle(&key("a"), done(), now), Ok(EVICTED));
         assert_eq!(queues.key_count(), 0);
     }
 
@@ -815,9 +895,7 @@ mod tests {
             claimed(&take_all(&mut queues, retry_at)),
             vec![("a", vec![2], true)]
         );
-        queues
-            .settle(&key("a"), Settlement::Done, retry_at)
-            .expect("claimed");
+        queues.settle(&key("a"), done(), retry_at).expect("claimed");
         assert_eq!(
             claimed(&take_all(&mut queues, retry_at)),
             vec![("a", vec![3], false)]
@@ -997,16 +1075,244 @@ mod tests {
             claimed(&take_all(&mut queues, now)),
             vec![("a", vec![1, 2], true)]
         );
-        queues
-            .settle(&key("a"), Settlement::Done, now)
-            .expect("claimed");
+        queues.settle(&key("a"), done(), now).expect("claimed");
         assert_eq!(
             claimed(&take_all(&mut queues, now)),
             vec![("a", vec![3, 4], false)]
         );
-        assert_eq!(queues.settle(&key("a"), Settlement::Done, now), Ok(EVICTED));
+        assert_eq!(queues.settle(&key("a"), done(), now), Ok(EVICTED));
         assert_eq!(queues.queued_messages(), 0);
         assert_eq!(queues.queued_bytes(), 0);
+    }
+
+    const SOFT_BUDGET: Duration = Duration::from_millis(100);
+    const CAP: usize = 200;
+
+    fn capped_queues() -> KeyQueues {
+        KeyQueues::new(RunCap {
+            messages: NonZeroUsize::new(CAP),
+            bytes: None,
+        })
+    }
+
+    fn took(elapsed: Duration) -> Option<Timing> {
+        Some(Timing {
+            elapsed,
+            soft_budget: SOFT_BUDGET,
+        })
+    }
+
+    enum Outcome {
+        Done,
+        Unfinished { finished: usize },
+        Failed,
+    }
+
+    struct Step {
+        outcome: Outcome,
+        elapsed_ms: u64,
+        size: usize,
+        resized: Option<Direction>,
+    }
+
+    struct AdaptiveCase {
+        timed: bool,
+        steps: &'static [Step],
+    }
+
+    #[rstest]
+    #[case::follows_the_time(AdaptiveCase {
+        timed: true,
+        steps: &[
+            Step { outcome: Outcome::Unfinished { finished: 100 }, elapsed_ms: 100, size: 100, resized: Some(Direction::Shrink) },
+            Step { outcome: Outcome::Unfinished { finished: 90 }, elapsed_ms: 50, size: 100, resized: None },
+            Step { outcome: Outcome::Done, elapsed_ms: 1, size: CAP, resized: Some(Direction::Grow) },
+            Step { outcome: Outcome::Done, elapsed_ms: 1, size: CAP, resized: None },
+            Step { outcome: Outcome::Unfinished { finished: 50 }, elapsed_ms: 125, size: 40, resized: Some(Direction::Shrink) },
+            Step { outcome: Outcome::Done, elapsed_ms: 200, size: 40, resized: None },
+            Step { outcome: Outcome::Done, elapsed_ms: 50, size: 80, resized: Some(Direction::Grow) },
+            Step { outcome: Outcome::Unfinished { finished: 0 }, elapsed_ms: 100, size: 1, resized: Some(Direction::Shrink) },
+            Step { outcome: Outcome::Done, elapsed_ms: 1, size: 2, resized: Some(Direction::Grow) },
+            Step { outcome: Outcome::Done, elapsed_ms: 99, size: 4, resized: Some(Direction::Grow) },
+            Step { outcome: Outcome::Done, elapsed_ms: 100, size: 4, resized: None },
+        ],
+    })]
+    #[case::rounds_down_and_a_failure_leaves_the_size(AdaptiveCase {
+        timed: true,
+        steps: &[
+            Step { outcome: Outcome::Unfinished { finished: 50 }, elapsed_ms: 120, size: 41, resized: Some(Direction::Shrink) },
+            Step { outcome: Outcome::Failed, elapsed_ms: 1, size: 41, resized: None },
+            Step { outcome: Outcome::Unfinished { finished: 0 }, elapsed_ms: 0, size: 1, resized: Some(Direction::Shrink) },
+            Step { outcome: Outcome::Done, elapsed_ms: 0, size: 2, resized: Some(Direction::Grow) },
+        ],
+    })]
+    #[case::without_a_timing(AdaptiveCase {
+        timed: false,
+        steps: &[
+            Step { outcome: Outcome::Unfinished { finished: 100 }, elapsed_ms: 100, size: CAP, resized: None },
+            Step { outcome: Outcome::Unfinished { finished: 0 }, elapsed_ms: 100, size: CAP, resized: None },
+            Step { outcome: Outcome::Done, elapsed_ms: 10, size: CAP, resized: None },
+        ],
+    })]
+    fn the_run_size_fits_the_soft_budget_by_the_time_a_run_took(#[case] case: AdaptiveCase) {
+        let now = Instant::now();
+        let mut queues = capped_queues();
+        let backlog = (0..2000).map(|offset| message("a", 0, offset)).collect();
+        queues.push(key("a"), 0, backlog, now);
+
+        let mut observed = Vec::new();
+        for step in case.steps {
+            let mut taken = take_all(&mut queues, now);
+            let run = taken.pop().expect("one run");
+            let timing = if case.timed {
+                took(Duration::from_millis(step.elapsed_ms))
+            } else {
+                None
+            };
+            let settlement = match step.outcome {
+                Outcome::Done => Settlement::Done { timing },
+                Outcome::Unfinished { finished } => Settlement::Unfinished {
+                    messages: run.run.messages[finished..].to_vec(),
+                    finished,
+                    retry_at: None,
+                    timing,
+                },
+                Outcome::Failed => failure(run.run.messages, now),
+            };
+            let settled = queues.settle(&key("a"), settlement, now).expect("claimed");
+            let size = limit(queues.keys[&key("a")].run_size).min(CAP);
+            observed.push((size, settled.resized));
+        }
+        let expected: Vec<_> = case
+            .steps
+            .iter()
+            .map(|step| (step.size, step.resized))
+            .collect();
+        assert_eq!(observed, expected);
+    }
+
+    #[rstest]
+    #[case::fit_150(150, &[200, 50, 150, 150, 150, 150])]
+    #[case::fit_190(190, &[200, 10, 190, 190, 190, 190])]
+    fn a_backlog_leaves_in_runs_of_the_run_size(#[case] finished: usize, #[case] runs: &[usize]) {
+        let now = Instant::now();
+        let mut queues = capped_queues();
+        let backlog = (0..2000).map(|offset| message("a", 0, offset)).collect();
+        queues.push(key("a"), 0, backlog, now);
+
+        let first = take_all(&mut queues, now).pop().expect("one run");
+        let mut lengths = vec![first.run.messages.len()];
+        let unfinished = Settlement::Unfinished {
+            messages: first.run.messages[finished..].to_vec(),
+            finished,
+            retry_at: None,
+            timing: took(SOFT_BUDGET),
+        };
+        queues.settle(&key("a"), unfinished, now).expect("claimed");
+        while lengths.len() < runs.len() {
+            let run = take_all(&mut queues, now).pop().expect("one run");
+            lengths.push(run.run.messages.len());
+            let at_the_budget = Settlement::Done {
+                timing: took(SOFT_BUDGET),
+            };
+            queues
+                .settle(&key("a"), at_the_budget, now)
+                .expect("claimed");
+        }
+        assert_eq!(lengths, runs);
+    }
+
+    #[test]
+    fn after_a_split_the_ready_bytes_are_those_of_the_next_messages() {
+        let now = Instant::now();
+        let mut queues = capped_queues();
+        let large = SerializedKafkaMessage {
+            value: Some("x".repeat(100)),
+            ..message("a", 0, 2)
+        };
+        let all = vec![message("a", 0, 1), large.clone(), message("a", 0, 3)];
+        queues.push(key("a"), 0, all.clone(), now);
+        take_all(&mut queues, now);
+        let unfinished = Settlement::Unfinished {
+            messages: all,
+            finished: 0,
+            retry_at: None,
+            timing: took(SOFT_BUDGET),
+        };
+        queues.settle(&key("a"), unfinished, now).expect("claimed");
+        assert_eq!(
+            queues.ready_sizes()[0].1.bytes,
+            message("a", 0, 1).payload_bytes()
+        );
+
+        take_all(&mut queues, now);
+        let slow = Settlement::Done {
+            timing: took(SOFT_BUDGET * 2),
+        };
+        queues.settle(&key("a"), slow, now).expect("claimed");
+        assert_eq!(queues.ready_sizes()[0].1.bytes, large.payload_bytes());
+    }
+
+    #[test]
+    fn a_key_that_went_idle_starts_at_the_run_cap() {
+        let now = Instant::now();
+        let mut queues = capped_queues();
+        queues.push(
+            key("a"),
+            0,
+            vec![message("a", 0, 1), message("a", 0, 2)],
+            now,
+        );
+        take_all(&mut queues, now);
+        let unfinished = Settlement::Unfinished {
+            messages: vec![message("a", 0, 2)],
+            finished: 1,
+            retry_at: None,
+            timing: took(SOFT_BUDGET * 2),
+        };
+        queues.settle(&key("a"), unfinished, now).expect("claimed");
+        assert_eq!(
+            claimed(&take_all(&mut queues, now)),
+            vec![("a", vec![2], true)]
+        );
+        let slow = Settlement::Done {
+            timing: took(SOFT_BUDGET * 2),
+        };
+        assert_eq!(queues.settle(&key("a"), slow, now), Ok(EVICTED));
+
+        let backlog = (3..=5).map(|offset| message("a", 0, offset)).collect();
+        queues.push(key("a"), 0, backlog, now);
+        assert_eq!(
+            claimed(&take_all(&mut queues, now)),
+            vec![("a", vec![3, 4, 5], false)]
+        );
+    }
+
+    #[test]
+    fn a_revoke_inside_a_shortened_run_updates_its_ready_bytes() {
+        let now = Instant::now();
+        let mut queues = capped_queues();
+        let large = SerializedKafkaMessage {
+            value: Some("x".repeat(100)),
+            ..message("a", 1, 2)
+        };
+        let all = vec![message("a", 0, 1), large.clone(), message("a", 1, 3)];
+        queues.push(key("a"), 0, all.clone(), now);
+        take_all(&mut queues, now);
+        let unfinished = Settlement::Unfinished {
+            messages: all,
+            finished: 0,
+            retry_at: None,
+            timing: took(SOFT_BUDGET),
+        };
+        queues.settle(&key("a"), unfinished, now).expect("claimed");
+        assert_eq!(
+            queues.ready_sizes()[0].1.bytes,
+            message("a", 0, 1).payload_bytes()
+        );
+
+        queues.purge(&[("events".to_string(), 0)]);
+        assert_eq!(queues.ready_sizes()[0].1.bytes, large.payload_bytes());
     }
 
     #[test]
@@ -1090,9 +1396,7 @@ mod tests {
         queues.take_runs(epoch(1), |_| false);
         assert!(!queues.has_ready(), "a's epoch-2 run waits for its claim");
 
-        queues
-            .settle(&key("a"), Settlement::Done, now)
-            .expect("claimed");
+        queues.settle(&key("a"), done(), now).expect("claimed");
         assert_eq!(queues.ready_sizes(), &[(epoch(2), size(1))]);
     }
 
@@ -1197,9 +1501,7 @@ mod tests {
             assert_eq!(ready, vec![(run.class, run.size())]);
             assert_eq!(run.bytes, payload_bytes(&run.run.messages));
             runs.push(offsets(&run.run.messages));
-            queues
-                .settle(&key("a"), Settlement::Done, now)
-                .expect("claimed");
+            queues.settle(&key("a"), done(), now).expect("claimed");
         }
         let expected: Vec<Vec<i64>> = case.runs.iter().map(|run| run.to_vec()).collect();
         assert_eq!(runs, expected);
@@ -1277,9 +1579,7 @@ mod tests {
             let run = take_all(&mut queues, at(100)).pop().expect("one run");
             runs.push((offsets(&run.run.messages), run.first_arrival));
             push_after(&mut queues, runs.len());
-            queues
-                .settle(&key("a"), Settlement::Done, at(100))
-                .expect("claimed");
+            queues.settle(&key("a"), done(), at(100)).expect("claimed");
         }
         let expected: Vec<_> = case
             .runs
