@@ -124,6 +124,16 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 400
             assert error in str(response.json())
 
+    def test_the_web_builder_saves_a_conversion_test_before_its_goal_is_picked(self):
+        with _flag(True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                {"name": "A/B flow", "status": "draft", **_with(lambda g, c: c.update(metric="conversion"))},
+                format="json",
+            )
+
+        assert response.status_code == 201, response.json()
+
     def test_saving_compiles_the_goal_drops_client_bytecode_and_fills_the_window(self):
         goal = {
             "events": [

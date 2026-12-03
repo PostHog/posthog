@@ -1498,11 +1498,14 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
-def _refuse_untargeted_ab_test_goal(config: dict[str, Any]) -> None:
-    # Compiling can empty an entry, such as a person-updates one that named events, and the next save would drop it.
-    goal = config["goal"]
-    goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
-    refuse_empty_conversion_goal(config)
+def _refuse_untargeted_ab_test_goal(config: dict[str, Any], strict: bool) -> None:
+    goal = config.get("goal")
+    if goal is not None:
+        # Compiling can empty an entry, such as a person-updates one that named events, and the next save would drop it.
+        goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
+    # The web builder autosaves a conversion test before its goal is picked, so only a strict save needs one.
+    if strict:
+        refuse_empty_conversion_goal(config)
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
@@ -2532,7 +2535,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
                 _compile_conversion(data["config"]["goal"], self.context, strict)
-                _refuse_untargeted_ab_test_goal(data["config"])
+            _refuse_untargeted_ab_test_goal(data["config"], strict)
             return data
 
         trigger_is_function = False

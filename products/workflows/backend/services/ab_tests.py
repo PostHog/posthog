@@ -44,10 +44,6 @@ class ABTestConfigSerializer(serializers.Serializer):
     metric = serializers.ChoiceField(choices=HogFlowABTestMetric.choices)
     goal = serializers.DictField(required=False, allow_null=True)
 
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        refuse_empty_conversion_goal(attrs)
-        return attrs
-
     def validate_arms(self, arms: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if len(arms) != AB_TEST_ARM_COUNT:
             raise serializers.ValidationError("An A/B test has exactly two arms: control and one challenger.")
