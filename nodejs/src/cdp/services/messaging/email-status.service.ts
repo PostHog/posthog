@@ -236,8 +236,9 @@ const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
  * a status row that cannot be written is logged and counted, and the send it describes goes on.
  */
 export class EmailStatusService {
-    private queuedMessages: { rows: EmailStatusRow[]; refused: boolean }[] = []
+    private queuedMessages: { rows: EmailStatusRow[]; refusedTeamId?: number }[] = []
     private refusedSendsInFlight = 0
+    private refusedSendsInFlightByTeam = new Map<number, number>()
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
@@ -252,7 +253,7 @@ export class EmailStatusService {
         }
         const row = this.build(update)
         if (row) {
-            this.queuedMessages.push({ rows: [row], refused: false })
+            this.queuedMessages.push({ rows: [row] })
         }
     }
 
@@ -301,7 +302,13 @@ export class EmailStatusService {
         if (!this.config.EMAIL_STATUS_ENABLED) {
             return
         }
-        if (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight) {
+        // One project gets at most half the slots, as `BatchCapacity` shares its admission slots, so a project
+        // refused in bulk during a broker stall cannot drop every other project's refused sends.
+        const teamInFlight = this.refusedSendsInFlightByTeam.get(send.teamId) ?? 0
+        if (
+            this.refusedSendsInFlight >= this.maxRefusedSendsInFlight ||
+            teamInFlight >= Math.max(1, Math.floor(this.maxRefusedSendsInFlight / 2))
+        ) {
             counterEmailStatusWriteFailed.inc({ status: 'failed' })
             counterEmailStatusWriteFailed.inc({ status: 'queued' })
             logger.warn('⚠️', 'dropped the rows of a refused send while too many are in flight', {
@@ -315,8 +322,9 @@ export class EmailStatusService {
         const failed = this.build({ ...update, status: 'failed', reason })
         const queued = failed && this.build({ ...update, status: 'queued' })
         if (failed && queued) {
-            this.queuedMessages.push({ rows: [failed, queued], refused: true })
+            this.queuedMessages.push({ rows: [failed, queued], refusedTeamId: send.teamId })
             this.refusedSendsInFlight++
+            this.refusedSendsInFlightByTeam.set(send.teamId, teamInFlight + 1)
         }
     }
 
@@ -385,18 +393,28 @@ export class EmailStatusService {
         this.queuedMessages = []
         await Promise.race([
             Promise.all(
-                messages.map(async ({ rows, refused }) => {
+                messages.map(async ({ rows, refusedTeamId }) => {
                     try {
                         await this.produce(rows)
                     } finally {
-                        if (refused) {
-                            this.refusedSendsInFlight--
+                        if (refusedTeamId !== undefined) {
+                            this.releaseRefusedSend(refusedTeamId)
                         }
                     }
                 })
             ),
             delay(this.maxFlushWaitMs, undefined, { ref: false }),
         ])
+    }
+
+    private releaseRefusedSend(teamId: number): void {
+        this.refusedSendsInFlight--
+        const teamInFlight = (this.refusedSendsInFlightByTeam.get(teamId) ?? 1) - 1
+        if (teamInFlight > 0) {
+            this.refusedSendsInFlightByTeam.set(teamId, teamInFlight)
+        } else {
+            this.refusedSendsInFlightByTeam.delete(teamId)
+        }
     }
 
     private async produce(rows: EmailStatusRow[]): Promise<void> {
