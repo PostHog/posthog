@@ -78,12 +78,12 @@ if [[ $status -eq 0 ]]; then mv "$cache.tmp" "$cache.out"; cat "$cache.out"; els
 exit $status
 """
 
-# Serves the Hoglint answer of the current case to turbo-discover.js, which runs `uv run ... --out X --map Y`.
+# Serves the Hoglint answer of the current case to turbo-discover.js, which runs `uv run ... --out X` and reads the
+# closure and the product graph from that one format 2 answer.
 UV_SHIM = """#!/bin/bash
 prev=""
 for arg in "$@"; do
   [[ "$prev" == "--out" ]] && cp "$POSTMONO_SIM_HOGLINT/watched.json" "$arg"
-  [[ "$prev" == "--map" ]] && cp "$POSTMONO_SIM_HOGLINT/map.json" "$arg"
   prev="$arg"
 done
 [[ -f "$POSTMONO_SIM_HOGLINT/watched.json" ]]
@@ -375,7 +375,8 @@ class ScratchTree(Checkout):
 
 
 class HoglintAnswers:
-    """Hoglint's watched sets and import map: the base tree's, kept, and a head tree's, run fresh."""
+    """Hoglint's answer (format 2: watched sets, closures and product graph) and its file-level import map, which the
+    selector scenarios read for importers: the base tree's, kept, and a head tree's, run fresh."""
 
     def __init__(self, workdir: Path, base: str) -> None:
         self.base_dir = workdir / f"hoglint-base-{base[:12]}"

@@ -1,4 +1,5 @@
 import json
+import shutil
 import zipfile
 import subprocess
 from pathlib import Path
@@ -604,4 +605,47 @@ def test_trim_links_keeps_every_pair_a_changed_path_reaches() -> None:
             {"link": "products/beta/CLAUDE.md", "target": "products/beta/AGENTS.md"},
             {"link": "products/gamma/seed.json", "target": "shared/data/seed.json"},
         ],
+    }
+
+
+@pytest.mark.parametrize(
+    "graph,complete,imports",
+    [
+        ({"alpha": [], "beta": ["alpha"]}, True, {"beta": ["alpha"]}),
+        (None, False, {}),
+    ],
+    ids=["format-2-answer", "unreadable-graph-widens"],
+)
+def test_graph_evidence_reads_the_answer_with_the_revisions_own_code(
+    tmp_path: Path, graph: dict[str, list[str]] | None, complete: bool, imports: dict[str, list[str]]
+) -> None:
+    checkout = Checkout(tmp_path / "work")
+    scripts = checkout.path / ".github/scripts"
+    scripts.mkdir(parents=True)
+    for script in ("turbo-discover.js", "schema-impact.js", "hoglint-evidence.js"):
+        shutil.copy(record.REPO_ROOT / ".github/scripts" / script, scripts / script)
+    groups = {
+        "alpha": {
+            "passes": True,
+            "watched": {"products/alpha/backend/facade/api.py": "facade"},
+            "closure": ["products/alpha/backend/facade/api.py", "products/alpha/backend/logic.py"],
+        },
+        "beta": {"passes": False, "watched": {}, "closure": ["products/beta/backend/facade/api.py"]},
+    }
+    watched = tmp_path / "watched.json"
+    watched.write_text(json.dumps({"format": 2, "complete": True, "groups": groups, "graph": graph}))
+
+    evidence = EvidenceBuilder(checkout, {}).graph(
+        watched, tmp_path / "map.json", ["products/alpha/backend/logic.py"], {"links": []}
+    )
+
+    assert evidence == {
+        "format": 1,
+        "complete": complete,
+        "covers": ["**/*.py"],
+        "units": {
+            "alpha": {"isolated": True, "watched": ["products/alpha/backend/logic.py"]},
+            "beta": {"isolated": False, "watched": []},
+        },
+        "imports": imports,
     }

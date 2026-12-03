@@ -343,7 +343,7 @@ def lib_tree(tmp_path: Path, core_imports: bool) -> tuple[Path, str]:
     for path, text in files.items():
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         (tree / path).write_text(text)
-    for script in ("turbo-discover.js", "schema-impact.js"):
+    for script in ("turbo-discover.js", "schema-impact.js", "hoglint-evidence.js"):
         (tree / ".github/scripts").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO_ROOT / ".github/scripts" / script, tree / ".github/scripts" / script)
     git(tree, "init", "--quiet")
@@ -354,10 +354,10 @@ def lib_tree(tmp_path: Path, core_imports: bool) -> tuple[Path, str]:
 
 def hoglint_answer(directory: Path, isolated: set[str]) -> Path:
     directory.mkdir()
-    groups = {name: {"passes": name in isolated, "watched": {}} for name in ("alpha", "beta", "gamma")}
-    (directory / "watched.json").write_text(json.dumps({"format": 1, "complete": True, "groups": groups}))
-    imports = {"products/alpha/backend/logic.py": ["products/beta/backend/logic.py"]}
-    (directory / "map.json").write_text(json.dumps(imports))
+    groups = {name: {"passes": name in isolated, "watched": {}, "closure": []} for name in ("alpha", "beta", "gamma")}
+    graph = {"alpha": [], "beta": ["alpha"], "gamma": []}
+    answer = {"format": 2, "complete": True, "groups": groups, "graph": graph}
+    (directory / "watched.json").write_text(json.dumps(answer))
     return directory
 
 

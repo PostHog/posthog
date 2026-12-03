@@ -23,7 +23,7 @@ socket of a running ssh agent. Trusting a revision trusts its code with the oper
 
 The old side of the case is what the run started, job guards included: the product matrix when its jobs ran, and
 each Django variant that had a job. The new side's evidence comes from the same revision: Hoglint's answer as
-turbo-discover.js closed it, the selector artifact in PostMono's selector format, and the schema reach.
+turbo-discover.js reads it, the selector artifact in PostMono's selector format, and the schema reach.
 
 Needs the `depot` and `gh` CLIs, node, uv, and a turbo binary. The checkout is a detached worktree in --workdir.
 Recorded cases are kept outside the repo; replay.py reads them with a second --cases.
@@ -78,7 +78,8 @@ DJANGO_VARIANT_FILES = {
     "compat": "compat_files",
 }
 
-# Runs the real uv, then keeps hoglint's --out and --map answers, which turbo-discover.js deletes with its temp dir.
+# Runs the real uv, then keeps hoglint's --out answer, and the --map answer of a revision that still asks for one,
+# which turbo-discover.js deletes with its temp dir.
 UV_SHIM = """#!/bin/bash
 "{uv}" "$@"
 status=$?
@@ -101,20 +102,29 @@ global.Date = class extends RealDate {
 }
 """
 
-# Closes Hoglint's watched sets and builds the product graph with the revision's own turbo-discover.js code.
+# Reads Hoglint's watched sets and product graph with the revision's own turbo-discover.js code. A revision that reads
+# format 2 takes both from the answer. An older one closes the watched sets and builds the graph from the import map.
+# A graph the revision cannot read widens its cascade, so the evidence is incomplete then.
 GRAPH_SCRIPT = """
 const fs = require('fs')
 const path = require('path')
 const discover = require(path.resolve('.github/scripts/turbo-discover.js'))
 const [watchedFile, mapFile] = process.argv.slice(1)
-const fileMap = JSON.parse(fs.readFileSync(mapFile, 'utf-8'))
-const watched = discover.closeWatchedSets(discover.parseWatchedAnswer(fs.readFileSync(watchedFile, 'utf-8')), fileMap)
-const graph = discover.productGraphFromImportMap(fileMap)
+const text = fs.readFileSync(watchedFile, 'utf-8')
+let graph
+let watched
+if (discover.closeWatchedSets) {
+    const fileMap = JSON.parse(fs.readFileSync(mapFile, 'utf-8'))
+    watched = discover.closeWatchedSets(discover.parseWatchedAnswer(text), fileMap)
+    graph = discover.productGraphFromImportMap(fileMap)
+} else {
+    ({ graph, watched } = discover.parseWatchedAnswer(text))
+}
 process.stdout.write(JSON.stringify({
-    status: watched.status,
+    status: graph === null ? 'unavailable' : watched.status,
     isolated: [...watched.isolated],
     watched: Object.fromEntries([...watched.watched].map(([unit, files]) => [unit, [...files]])),
-    imports: Object.fromEntries(graph),
+    imports: graph === null ? {} : Object.fromEntries(graph),
 }))
 """
 
@@ -521,11 +531,15 @@ class Reproduction:
     def hoglint_answer(self) -> HoglintAnswer:
         """Hoglint's answer from the reproduction, or from a run of its own when turbo-discover.js needed none."""
         watched, imports = self.capture / "watched.json", self.capture / "map.json"
-        if not (watched.exists() and imports.exists()):
-            if not (self.checkout.path / ".github/scripts/hoglint_run.py").exists():
-                raise RecordError("the revision predates hoglint_run.py, so it has no Hoglint answer to record")
-            command = ["uv", "run", "--no-project", ".github/scripts/hoglint_run.py", "watched", "--level", "isolated"]
-            run([*command, "--out", str(watched), "--map", str(imports)], cwd=self.checkout.path, env=checkout_env())
+        # A revision with hoglint-evidence.js reads format 2, which carries the closure and the product graph, so it
+        # asks Hoglint for no import map.
+        reads_format_2 = (self.checkout.path / ".github/scripts/hoglint-evidence.js").exists()
+        if watched.exists() and (imports.exists() or reads_format_2):
+            return HoglintAnswer(watched=watched, imports=imports)
+        if not (self.checkout.path / ".github/scripts/hoglint_run.py").exists():
+            raise RecordError("the revision predates hoglint_run.py, so it has no Hoglint answer to record")
+        command = ["uv", "run", "--no-project", ".github/scripts/hoglint_run.py", "watched", "--level", "isolated"]
+        run([*command, "--out", str(watched), "--map", str(imports)], cwd=self.checkout.path, env=checkout_env())
         return HoglintAnswer(watched=watched, imports=imports)
 
 
