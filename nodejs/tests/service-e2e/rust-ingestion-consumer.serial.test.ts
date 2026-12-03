@@ -647,7 +647,6 @@ function testTopicEnv(): NodeJS.ProcessEnv {
         INGESTION_OUTPUT_INGESTION_WARNINGS_TOPIC: 'clickhouse_ingestion_warnings_test',
         INGESTION_OUTPUT_DLQ_TOPIC: 'events_plugin_ingestion_dlq_test',
         INGESTION_OUTPUT_OVERFLOW_TOPIC: 'events_plugin_ingestion_overflow_test',
-        INGESTION_OUTPUT_ASYNC_TOPIC: 'events_plugin_ingestion_async_test',
         INGESTION_OUTPUT_GROUPS_TOPIC: 'clickhouse_groups_test',
         INGESTION_OUTPUT_APP_METRICS_TOPIC: 'clickhouse_app_metrics2_test',
         INGESTION_OUTPUT_LOG_ENTRIES_TOPIC: 'log_entries_test',

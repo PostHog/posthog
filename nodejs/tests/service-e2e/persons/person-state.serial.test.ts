@@ -10,7 +10,7 @@ import {
     KAFKA_PERSON_DISTINCT_ID,
     KAFKA_PERSON_MERGE_EVENTS,
 } from '~/common/config/kafka-topics'
-import { ASYNC_OUTPUT, INGESTION_WARNINGS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
+import { INGESTION_WARNINGS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
 import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
@@ -21,18 +21,16 @@ import { PersonContext } from '~/ingestion/common/persons/person-context'
 import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
 import {
-    MergeMode,
     PersonMergeCallFailedError,
     PersonMergeLimitExceededError,
     PersonMergeResult,
-    createDefaultSyncMergeMode,
 } from '~/ingestion/common/persons/person-merge-types'
 import { PersonPropertyService } from '~/ingestion/common/persons/person-property-service'
 import { EventOps } from '~/ingestion/common/persons/person-update'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
-import { PipelineResultType, isDlqResult, isOkResult, isRedirectResult } from '~/ingestion/framework/results'
+import { PipelineResultType, isOkResult } from '~/ingestion/framework/results'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { ClickHousePerson, ClickHousePersonDistinctId2, InternalPerson, Team } from '~/types'
 
@@ -48,7 +46,6 @@ jest.setTimeout(300_000)
 interface ContextOptions {
     store?: PersonhogPersonsStore
     team?: Team
-    mergeMode?: MergeMode
     updateIsIdentified?: boolean
 }
 
@@ -128,7 +125,6 @@ describe('PersonState.processEvent()', () => {
             timestamp,
             outputs,
             new BatchBoundPersonsStore(options.store ?? stores.openStore(), 0),
-            options.mergeMode ?? createDefaultSyncMergeMode(),
             false,
             false
         )
@@ -682,8 +678,7 @@ describe('PersonState.processEvent()', () => {
             jest.spyOn(mergeService, 'handleIdentifyOrAlias').mockResolvedValue({
                 success: true,
                 person: personInitial,
-                kafkaAck: Promise.resolve(),
-                needsPersonUpdate: true,
+                warningAck: Promise.resolve(),
             })
 
             const store = stores.openStore()
@@ -806,8 +801,7 @@ describe('PersonState.processEvent()', () => {
             jest.spyOn(mergeService, 'handleIdentifyOrAlias').mockResolvedValue({
                 success: true,
                 person: mergeDeletedPerson,
-                kafkaAck: Promise.resolve(),
-                needsPersonUpdate: true,
+                warningAck: Promise.resolve(),
             })
 
             const store = stores.openStore()
@@ -1353,8 +1347,7 @@ describe('PersonState.processEvent()', () => {
             const mergeSpy = jest.spyOn(state, 'merge').mockResolvedValue({
                 success: true,
                 person: undefined,
-                kafkaAck: Promise.resolve(),
-                needsPersonUpdate: true,
+                warningAck: Promise.resolve(),
             })
 
             await state.handleIdentifyOrAlias()
@@ -1723,19 +1716,15 @@ describe('PersonState.processEvent()', () => {
             })
         })
 
-        it(`hitting the move limit drops the event: no merge, no IDs moved, goes to DLQ`, async () => {
+        it(`hitting the move limit moves no IDs and returns the limit error`, async () => {
             await seed(firstUserDistinctId)
             await seed(secondUserDistinctId, { extraDistinctIds: ['second-2', 'second-3'] })
 
             const { result } = await merge(secondUserDistinctId, firstUserDistinctId, {
-                mergeMode: { type: 'LIMIT', limit: 2 },
+                store: stores.openStore({ PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2 }),
             })
 
-            expect(result.success).toBe(false)
-            if (result.success) {
-                throw new Error('Expected merge to fail due to limit exceeded')
-            }
-            expect(result.error.message).toContain('person_merge_move_limit_hit')
+            expect(result).toEqual({ success: false, error: expect.any(PersonMergeLimitExceededError) })
 
             await waitForPersons({ uuid: firstUserUuid }, { uuid: secondUserUuid })
             await waitForDistinctIds(firstUserUuid, [firstUserDistinctId])
@@ -1748,7 +1737,7 @@ describe('PersonState.processEvent()', () => {
             const warnings = recordWarnings()
 
             const { result } = await merge(secondUserDistinctId, firstUserDistinctId, {
-                mergeMode: { type: 'LIMIT', limit: 2 },
+                store: stores.openStore({ PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 2 }),
             })
             expect(result.success).toBe(true)
 
@@ -1877,183 +1866,6 @@ describe('PersonState.processEvent()', () => {
                 const source = (await latestPersons(feed)).find((p) => p.id === secondUserUuid)
                 expect(source).toMatchObject({ is_deleted: 1, properties: '{}', version: Number(tombstone.version) })
             }, 30_000)
-        })
-
-        describe('Merge Mode Testing', () => {
-            const sourceDistinctIds = (extra: number): string[] =>
-                Array.from({ length: extra }, (_, i) => `second-${i + 2}`)
-
-            async function mergeSourceWithExtraIds(extra: number, mergeMode: MergeMode): Promise<PersonMergeResult> {
-                await seed(firstUserDistinctId)
-                await seed(secondUserDistinctId, { extraDistinctIds: sourceDistinctIds(extra) })
-                const { result } = await merge(secondUserDistinctId, firstUserDistinctId, { mergeMode })
-                return result
-            }
-
-            async function expectAllIdsMoved(extra: number, mergeMode: MergeMode): Promise<void> {
-                const result = await mergeSourceWithExtraIds(extra, mergeMode)
-
-                expect(result.success).toBe(true)
-                await waitForPersons({ uuid: firstUserUuid })
-                await waitForDistinctIds(firstUserUuid, [
-                    firstUserDistinctId,
-                    secondUserDistinctId,
-                    ...sourceDistinctIds(extra),
-                ])
-            }
-
-            async function expectLimitExceeded(extra: number, mergeMode: MergeMode): Promise<void> {
-                const result = await mergeSourceWithExtraIds(extra, mergeMode)
-
-                expect(result.success).toBe(false)
-                if (result.success) {
-                    throw new Error('Expected merge to fail due to limit exceeded')
-                }
-                expect(result.error.message).toContain('person_merge_move_limit_hit')
-
-                await waitForPersons({ uuid: firstUserUuid }, { uuid: secondUserUuid })
-                await waitForDistinctIds(secondUserUuid, [secondUserDistinctId, ...sourceDistinctIds(extra)])
-            }
-
-            describe('LIMIT mode', () => {
-                it('successfully merges when distinct ID count is within limit', async () => {
-                    await expectAllIdsMoved(2, { type: 'LIMIT', limit: 5 })
-                })
-
-                it('fails with PersonMergeLimitExceededError when distinct ID count exceeds limit', async () => {
-                    await expectLimitExceeded(4, { type: 'LIMIT', limit: 3 })
-                })
-
-                it('successfully merges when distinct ID count exactly equals limit', async () => {
-                    await expectAllIdsMoved(2, { type: 'LIMIT', limit: 3 })
-                })
-            })
-
-            describe('SYNC mode', () => {
-                it('moves every distinct ID of a source that holds several', async () => {
-                    await expectAllIdsMoved(9, { type: 'SYNC', batchSize: undefined })
-                })
-            })
-
-            describe('ASYNC mode', () => {
-                it('successfully merges when distinct ID count is within limit', async () => {
-                    await expectAllIdsMoved(1, { type: 'ASYNC', limit: 5 })
-                })
-
-                it('fails with PersonMergeLimitExceededError when distinct ID count exceeds limit', async () => {
-                    await expectLimitExceeded(4, { type: 'ASYNC', limit: 3 })
-                })
-
-                it('successfully merges when distinct ID count exactly equals limit', async () => {
-                    await expectAllIdsMoved(2, { type: 'ASYNC', limit: 3 })
-                })
-            })
-
-            describe('PersonEventProcessor integration with merge modes', () => {
-                const identifyEvent: Partial<PluginEvent> = {
-                    event: '$identify',
-                    distinct_id: firstUserDistinctId,
-                    properties: {
-                        $anon_distinct_id: secondUserDistinctId,
-                    },
-                }
-
-                function processorWithMergeResult(
-                    mergeMode: MergeMode,
-                    event: Partial<PluginEvent>,
-                    mergeResult: PersonMergeResult
-                ): PersonEventProcessor {
-                    const mergeService = personMergeService(event, { mergeMode })
-                    jest.spyOn(mergeService, 'handleIdentifyOrAlias').mockResolvedValue(mergeResult)
-                    return personProcessor(event, { mergeMode, mergeService })
-                }
-
-                const limitExceeded = (): PersonMergeResult => ({
-                    success: false,
-                    error: new PersonMergeLimitExceededError('person_merge_move_limit_hit'),
-                })
-
-                it('SYNC mode routes the event to the DLQ when the saga-side limit is exceeded', async () => {
-                    const processor = processorWithMergeResult(
-                        { type: 'SYNC', batchSize: undefined },
-                        identifyEvent,
-                        limitExceeded()
-                    )
-
-                    // The saga's move limit can refuse a SYNC merge; the event keeps its payload on the DLQ for replay.
-                    const result = await processor.processEvent()
-                    expect(result.type).toBe(PipelineResultType.DLQ)
-                    expect(result.warnings).toEqual([
-                        expect.objectContaining({
-                            type: 'merge_move_limit_exceeded',
-                            details: expect.objectContaining({ eventUuid: expect.any(String) }),
-                        }),
-                    ])
-                })
-
-                it('LIMIT mode returns DLQ result when limit exceeded', async () => {
-                    const processor = processorWithMergeResult(
-                        { type: 'LIMIT', limit: 2 },
-                        identifyEvent,
-                        limitExceeded()
-                    )
-
-                    const result = await processor.processEvent()
-
-                    expect(result.type).toBe(PipelineResultType.DLQ)
-                    if (isDlqResult(result)) {
-                        expect(result.reason).toBe('Merge limit exceeded')
-                        expect((result.error as Error).message).toContain('person_merge_move_limit_hit')
-                    }
-                })
-
-                it('ASYNC mode returns redirect result when limit exceeded', async () => {
-                    const processor = processorWithMergeResult(
-                        { type: 'ASYNC', limit: 2 },
-                        identifyEvent,
-                        limitExceeded()
-                    )
-
-                    const result = await processor.processEvent()
-
-                    expect(result.type).toBe(PipelineResultType.REDIRECT)
-                    if (isRedirectResult(result)) {
-                        expect(result.reason).toBe('Event redirected to async merge topic')
-                        expect(result.output).toBe(ASYNC_OUTPUT)
-                    }
-                })
-
-                it('all modes continue normally when merge succeeds', async () => {
-                    const modes: MergeMode[] = [
-                        { type: 'SYNC', batchSize: undefined },
-                        { type: 'LIMIT', limit: 10 },
-                        { type: 'ASYNC', limit: 10 },
-                    ]
-
-                    for (const mode of modes) {
-                        const distinctId = `test-${mode.type.toLowerCase()}`
-                        const person = await seed(distinctId, { isIdentified: true })
-                        const processor = processorWithMergeResult(
-                            mode,
-                            {
-                                event: '$identify',
-                                distinct_id: distinctId,
-                                properties: {
-                                    $anon_distinct_id: `anon-${mode.type.toLowerCase()}`,
-                                },
-                            },
-                            { success: true, person, kafkaAck: Promise.resolve(), needsPersonUpdate: true }
-                        )
-
-                        const result = await processor.processEvent()
-
-                        expect(result.type).toBe(PipelineResultType.OK)
-                        if (isOkResult(result)) {
-                            expect(result.value).toEqual(person)
-                        }
-                    }
-                })
-            })
         })
     })
 })

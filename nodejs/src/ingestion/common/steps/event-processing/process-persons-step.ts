@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon'
 
-import { AsyncOutput, IngestionWarningsOutput } from '~/common/outputs'
+import { IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PersonhogUnprocessablePersonError } from '~/common/personhog/persons'
 import { logger } from '~/common/utils/logger'
@@ -8,7 +8,6 @@ import { PersonContext } from '~/ingestion/common/persons/person-context'
 import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
 import type { MergeFoldDecision } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
-import { determineMergeMode } from '~/ingestion/common/persons/person-merge-types'
 import { PersonPropertyService } from '~/ingestion/common/persons/person-property-service'
 import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
 import { PipelineResult, drop, isOkResult, ok } from '~/ingestion/framework/results'
@@ -41,16 +40,8 @@ export type ProcessPersonsOutput = {
 export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
     options: EventPipelineRunnerOptions,
     outputs: IngestionOutputs<IngestionWarningsOutput>
-): ProcessingStep<TInput, TInput & ProcessPersonsOutput, AsyncOutput> {
-    const mergeMode = determineMergeMode(
-        options.PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT,
-        options.PERSON_MERGE_ASYNC_ENABLED,
-        options.PERSON_MERGE_SYNC_BATCH_SIZE
-    )
-
-    return async function processPersonsStep(
-        input: TInput
-    ): Promise<PipelineResult<TInput & ProcessPersonsOutput, AsyncOutput>> {
+): ProcessingStep<TInput, TInput & ProcessPersonsOutput> {
+    return async function processPersonsStep(input: TInput): Promise<PipelineResult<TInput & ProcessPersonsOutput>> {
         const { normalizedEvent, team, timestamp, personlessPerson, personsStoreForBatch } = input
 
         if (personlessPerson && !personlessPerson.force_upgrade) {
@@ -66,7 +57,6 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
             timestamp,
             outputs,
             personsStoreForBatch,
-            mergeMode,
             options.PERSON_PROPERTIES_UPDATE_ALL,
             shouldUpdateLastSeenAt,
             input.mergeFold.type === 'planned' ? input.mergeFold.plan : undefined,
@@ -79,7 +69,7 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
             new PersonPropertyService(context),
             new PersonMergeService(context)
         )
-        let result: PipelineResult<Person, AsyncOutput>
+        let result: PipelineResult<Person>
         try {
             result = await processor.processEvent()
         } catch (error) {
