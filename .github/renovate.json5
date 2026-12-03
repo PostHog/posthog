@@ -714,12 +714,14 @@
     },
     // The workflow, image and uv install copies of Go and uv move in one PR.
     // Renovate gets no release dates for the images, so the release age rule does not cover them, and the PR waits for approval.
-    // Approve it once the workflow pins are in it, which happens after their 7-day release age
+    // Approve it once the workflow pins are in it, which happens after their 7-day release age.
+    // It touches Python and Node files, so it needs the label that lets a PR mix merge queue lanes
     {
       matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go', 'astral-sh/uv'],
       groupName: 'toolchain',
       dependencyDashboardApproval: true,
+      addLabels: ['cross-lane-change'],
     },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
     // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release
