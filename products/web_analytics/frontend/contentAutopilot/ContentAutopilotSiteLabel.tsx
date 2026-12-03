@@ -1,10 +1,7 @@
-import { useState } from 'react'
-
 import { Text } from '@posthog/quill'
 
-import { faviconUrl } from 'scenes/web-analytics/common'
-
 import { AiVisibilityTag } from './AiVisibilityTag'
+import { ContentAutopilotFavicon } from './ContentAutopilotFavicon'
 
 /** A cited site: its favicon, its name (the domain unless `children` replaces it) and whose site it is.
  *  A `subtitle`, such as the domain under a brand name, sits under the name, beside the favicon. */
@@ -21,18 +18,7 @@ export const ContentAutopilotSiteLabel = ({
     subtitle?: React.ReactNode
     children?: React.ReactNode
 }): JSX.Element => {
-    const [faviconFailed, setFaviconFailed] = useState(false)
-    const favicon = faviconFailed ? (
-        <span className="size-4 shrink-0 rounded-sm bg-muted" aria-hidden />
-    ) : (
-        <img
-            src={faviconUrl(domain)}
-            alt=""
-            className="size-4 shrink-0 rounded-sm"
-            loading="lazy"
-            onError={() => setFaviconFailed(true)}
-        />
-    )
+    const favicon = <ContentAutopilotFavicon domain={domain} />
     const tag = isTarget ? (
         <AiVisibilityTag type="success" className="shrink-0">
             Your site
