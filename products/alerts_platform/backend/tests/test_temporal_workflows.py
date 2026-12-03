@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.db import OperationalError
+from django.test import override_settings
 
 import pytest_asyncio
 from opentelemetry import trace
@@ -40,6 +41,7 @@ from posthog.models.scoping import team_scope
 from products.alerts_platform.backend.delivery.evaluation import DeliveryOutcome
 from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL
 from products.alerts_platform.backend.delivery.transport import DeliveryError, FailedAtDestinations, RefusedEverywhere
+from products.alerts_platform.backend.facade.api import due_checks
 from products.alerts_platform.backend.facade.contracts import (
     AlertBatchKey,
     AlertDeliveryRequest,
@@ -661,6 +663,7 @@ class TestDemandDiscovery(APIBaseTest):
         name: str = "alert",
         check_status: str = "ok",
         alert_kind: str = "threshold",
+        source_kind: SourceKind = SourceKind.LOGS,
     ):
         with team_scope(self.team.id):
             return PlatformAlertConfiguration.objects.create(
@@ -668,7 +671,7 @@ class TestDemandDiscovery(APIBaseTest):
                 name=name,
                 enabled=enabled,
                 check_status=check_status,
-                source_kind=PlatformAlertConfiguration.SourceKind.LOGS,
+                source_kind=source_kind,
                 alert_kind=alert_kind,
                 source_config={},
                 check_interval_minutes=5,
@@ -726,6 +729,31 @@ class TestDemandDiscovery(APIBaseTest):
                 replace(self._key(1), alert_kind=PlatformAlertKind.APPEARANCE),
             ]
         }
+
+    @override_settings(ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY=2)
+    def test_a_large_metrics_minute_splits_into_keys_that_each_read_only_their_own_checks(self) -> None:
+        metrics_ids = {
+            str(self._configuration(minutes_ago=1, name=f"metrics {i}", source_kind=SourceKind.METRICS).id)
+            for i in range(7)
+        }
+        for i in range(7):
+            self._configuration(minutes_ago=1, name=f"logs {i}")
+
+        discovered = demand.discover_demand(self.tick.isoformat())
+
+        assert discovered.batch_keys_by_source[SourceKind.LOGS] == [self._key(1)]
+        metrics_keys = discovered.batch_keys_by_source[SourceKind.METRICS]
+        assert metrics_keys == [replace(self._key(1), chunk=chunk, chunks=4) for chunk in range(4)]
+        read_by_key = [
+            {
+                str(check.id)
+                for check in due_checks(
+                    self.team.id, SourceKind.METRICS.value, key.slot, self.tick, chunk=key.chunk, chunks=key.chunks
+                )
+            }
+            for key in metrics_keys
+        ]
+        assert sorted(id_ for ids in read_by_key for id_ in ids) == sorted(metrics_ids)
 
     @parameterized.expand(
         [

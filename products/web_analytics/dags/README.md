@@ -18,7 +18,7 @@ compilation is CPU-bound Python, so parallelism comes from shard processes, not
 threads; threads inside a shard overlap the IO-bound parts (ClickHouse reads
 and inserts, cache lookups). Sharding is by `team_id % shards`, which keeps
 every potential duplicate `(team, cache_key)` inside one shard so per-shard
-dedupe needs no coordination. The run pod requests 6 CPUs / 12Gi via the
+dedupe needs no coordination. The run pod requests 6 CPUs / 16Gi via the
 `dagster-k8s/config` tag on the job — the ceiling the 8-core dagster nodes can
 actually schedule (~7.9 allocatable), so the default 8 shards deliberately
 oversubscribe CPU slightly; that's fine because shards idle during their
