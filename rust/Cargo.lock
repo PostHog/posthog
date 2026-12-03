@@ -3141,6 +3141,8 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "futures-timer",
+ "metrics",
+ "metrics-util",
  "redis",
  "serde-pickle",
  "testcontainers",

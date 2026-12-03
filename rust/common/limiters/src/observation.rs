@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common_redis::Client;
+use common_redis::{Client, CustomRedisError};
 use metrics::{counter, gauge, histogram};
 use tokio::task::JoinHandle;
 use tracing::warn;
@@ -50,6 +50,7 @@ pub fn spawn_observation(
                     counter!(
                         format!("{service_name}_billing_limits_observe_errors_total"),
                         "cache_key" => cache_key.clone(),
+                        "error" => read_error_label(&error),
                     )
                     .increment(1);
                 }
@@ -58,12 +59,20 @@ pub fn spawn_observation(
     })
 }
 
+fn read_error_label(error: &CustomRedisError) -> &'static str {
+    match error {
+        CustomRedisError::Timeout => "timeout",
+        CustomRedisError::Redis(error) if error.is_io_error() => "not_connected",
+        _ => "other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use chrono::Utc;
-    use common_redis::MockRedisClient;
+    use common_redis::{MockRedisClient, RedisErrorKind};
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 
     use super::*;
@@ -150,5 +159,72 @@ mod tests {
             metric("last_success_timestamp_seconds", exceptions),
             Some(&DebugValue::Gauge(0.0.into()))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_is_counted_by_error_class_with_no_error_text_in_labels() {
+        for (error, class) in [
+            (CustomRedisError::Timeout, "timeout"),
+            (
+                CustomRedisError::from_redis_kind(
+                    RedisErrorKind::IoError,
+                    "quota Redis not connected; next connect attempt after the cooldown",
+                ),
+                "not_connected",
+            ),
+            (
+                CustomRedisError::from_redis_kind(
+                    RedisErrorKind::AuthenticationFailed,
+                    "invalid password",
+                ),
+                "other",
+            ),
+        ] {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let client: Arc<dyn Client + Send + Sync> =
+                Arc::new(MockRedisClient::new().zrangebyscore_error_from_call(0, error));
+            let runner = spawn_observation(
+                Duration::from_secs(5),
+                client,
+                QUOTA_LIMITER_CACHE_KEY.to_string(),
+                None,
+                QuotaResource::Events,
+                ServiceName::Capture,
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            runner.abort();
+
+            let errors: Vec<(Vec<(String, String)>, DebugValue)> = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .filter(|(key, _, _, _)| {
+                    key.key().name() == "capture_billing_limits_observe_errors_total"
+                })
+                .map(|(key, _, _, value)| {
+                    let mut labels: Vec<(String, String)> = key
+                        .key()
+                        .labels()
+                        .map(|label| (label.key().to_string(), label.value().to_string()))
+                        .collect();
+                    labels.sort();
+                    (labels, value)
+                })
+                .collect();
+            let expected_labels = vec![
+                (
+                    "cache_key".to_string(),
+                    "@posthog/quota-limits/events".to_string(),
+                ),
+                ("error".to_string(), class.to_string()),
+            ];
+            assert_eq!(
+                errors,
+                vec![(expected_labels, DebugValue::Counter(1))],
+                "{class}"
+            );
+        }
     }
 }

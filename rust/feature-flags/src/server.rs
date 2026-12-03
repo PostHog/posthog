@@ -24,7 +24,8 @@ use common_geoip::GeoIpClient;
 use common_hypercache::{HyperCacheConfig, HyperCacheReader, S3Client};
 use common_metrics::gauge;
 use common_redis::{
-    Client, CompressionConfig, LazyRedisClient, ReadWriteClient, ReadWriteClientConfig, RedisClient,
+    Client, CompressionConfig, LazyQuotaRedisClient, ReadWriteClient, ReadWriteClientConfig,
+    RedisClient,
 };
 use governor::clock;
 use lifecycle::{ComponentOptions, Handle, LivenessHandler, Manager, ReadinessHandler};
@@ -967,7 +968,7 @@ fn build_quota_limiting_redis_client(
         );
         return None;
     };
-    match LazyRedisClient::new(url.to_string(), response_timeout, connection_timeout) {
+    match LazyQuotaRedisClient::new(url.to_string(), response_timeout, connection_timeout) {
         Ok(client) => Some(Arc::new(client)),
         Err(error) => {
             tracing::error!(
