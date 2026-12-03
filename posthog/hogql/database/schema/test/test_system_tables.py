@@ -200,6 +200,7 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alerts.team_id",
     ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
+    "metalytics": "app_metrics2.team_id",  # A select over the ClickHouse app_metrics2 table
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
     "_account_resource_notebooks": "system__accounts.team_id",
@@ -293,6 +294,8 @@ class TestSystemTablesTeamScoping(BaseTest):
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed views of objects; another team's rows are covered by TestMetalytics.
+            "metalytics",
         }
 
         untested = all_tables - tested_tables - excluded_tables

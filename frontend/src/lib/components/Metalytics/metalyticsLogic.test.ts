@@ -1,11 +1,14 @@
 import api from 'lib/api'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { userLogic } from 'scenes/userLogic'
 
 import { sidePanelContextLogic } from '~/layout/navigation-3000/sidepanel/sidePanelContextLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 import { initKeaTests } from '~/test/init'
 import { expectLogic } from '~/test/keaTestUtils'
-import { ActivityScope, SidePanelTab } from '~/types'
+import { ActivityScope, AvailableFeature, SidePanelTab } from '~/types'
 
 import { metalyticsLogic } from './metalyticsLogic'
 
@@ -20,6 +23,12 @@ describe('metalyticsLogic', () => {
         jest.spyOn(api, 'queryHogQL').mockResolvedValue({ results: [] })
         jest.spyOn(api, 'create').mockResolvedValue({})
         sceneLayoutLogic.mount()
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.METALYTICS], { [FEATURE_FLAGS.METALYTICS]: true })
+        userLogic.mount()
+        jest.spyOn(userLogic.selectors, 'hasAvailableFeature').mockReturnValue(
+            (feature: AvailableFeature) => feature === AvailableFeature.AUDIT_LOGS
+        )
     })
 
     afterEach(() => jest.restoreAllMocks())
@@ -74,6 +83,22 @@ describe('metalyticsLogic', () => {
             expect(api.queryHogQL).toHaveBeenCalledTimes(4)
         }
     )
+
+    it.each([
+        ['without the flag', false, true],
+        ['without the audit logs plan', true, false],
+    ])('loads no statistics %s', async (_name, flagOn, hasAuditLogs) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METALYTICS]: flagOn })
+        jest.mocked(userLogic.selectors.hasAvailableFeature).mockReturnValue(() => hasAuditLogs)
+        sceneLayoutLogic.actions.setScenePanelOpen(true)
+
+        const logic = metalyticsLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(api.queryHogQL).not.toHaveBeenCalled()
+        expect(api.create).toHaveBeenCalled()
+    })
 
     it('loads statistics when the insight mounts with the sidebar already open', async () => {
         sceneLayoutLogic.actions.setScenePanelOpen(true)

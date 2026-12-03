@@ -3,6 +3,8 @@ from typing import Any
 from rest_framework import request, response, serializers, viewsets
 from rest_framework.serializers import BaseSerializer
 
+from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
+
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.kafka_client.routing import get_producer
 from posthog.kafka_client.topics import KAFKA_APP_METRICS2
@@ -33,7 +35,7 @@ class MetalyticsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             **validated_data,
             "team_id": self.team_id,
             "app_source_id": self.request.user.pk,
-            "app_source": "metalytics",
+            "app_source": METALYTICS_APP_SOURCE,
             "count": 1,
             "timestamp": format_clickhouse_timestamp(cast_timestamp_or_now(None)),
         }

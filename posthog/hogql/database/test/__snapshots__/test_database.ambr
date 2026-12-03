@@ -11810,6 +11810,82 @@
           "row_count": null,
           "type": "system"
       },
+      "system.metalytics": {
+          "certification": null,
+          "description": "Views of objects such as dashboards, insights and feature flags by members of the organization: one or more rows per object, user and hour. Holds only the views of objects you may view. Rows are kept for 90 days.",
+          "fields": {
+              "instance_id": {
+                  "chain": null,
+                  "description": "The viewed object as `<object_type>:<object_id>`, e.g. 'Dashboard:42' or 'Insight:1234'.",
+                  "fields": null,
+                  "hogql_value": "instance_id",
+                  "id": null,
+                  "name": "instance_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "object_type": {
+                  "chain": null,
+                  "description": "Kind of the viewed object, e.g. 'Dashboard', 'Insight', 'FeatureFlag' or 'Notebook'.",
+                  "fields": null,
+                  "hogql_value": "object_type",
+                  "id": null,
+                  "name": "object_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "object_id": {
+                  "chain": null,
+                  "description": "Id of the viewed object as its page URL holds it. A notebook URL holds its short id.",
+                  "fields": null,
+                  "hogql_value": "object_id",
+                  "id": null,
+                  "name": "object_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who viewed the object.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Time the views happened. Rows are merged per hour.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "views": {
+                  "chain": null,
+                  "description": "Number of views this row covers. Add rows up with `sum(views)`: `count()` counts rows.",
+                  "fields": null,
+                  "hogql_value": "views",
+                  "id": null,
+                  "name": "views",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.metalytics",
+          "name": "system.metalytics",
+          "row_count": null,
+          "type": "system"
+      },
       "system.message_recipient_preferences": {
           "certification": null,
           "description": "Messaging preferences per recipient; one row per recipient. The preferences map records opt-outs and opt-ins per message category.",
@@ -29582,6 +29658,82 @@
           },
           "id": "system.message_categories",
           "name": "system.message_categories",
+          "row_count": null,
+          "type": "system"
+      },
+      "system.metalytics": {
+          "certification": null,
+          "description": "Views of objects such as dashboards, insights and feature flags by members of the organization: one or more rows per object, user and hour. Holds only the views of objects you may view. Rows are kept for 90 days.",
+          "fields": {
+              "instance_id": {
+                  "chain": null,
+                  "description": "The viewed object as `<object_type>:<object_id>`, e.g. 'Dashboard:42' or 'Insight:1234'.",
+                  "fields": null,
+                  "hogql_value": "instance_id",
+                  "id": null,
+                  "name": "instance_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "object_type": {
+                  "chain": null,
+                  "description": "Kind of the viewed object, e.g. 'Dashboard', 'Insight', 'FeatureFlag' or 'Notebook'.",
+                  "fields": null,
+                  "hogql_value": "object_type",
+                  "id": null,
+                  "name": "object_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "object_id": {
+                  "chain": null,
+                  "description": "Id of the viewed object as its page URL holds it. A notebook URL holds its short id.",
+                  "fields": null,
+                  "hogql_value": "object_id",
+                  "id": null,
+                  "name": "object_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "user_id": {
+                  "chain": null,
+                  "description": "User who viewed the object.",
+                  "fields": null,
+                  "hogql_value": "user_id",
+                  "id": null,
+                  "name": "user_id",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "timestamp": {
+                  "chain": null,
+                  "description": "Time the views happened. Rows are merged per hour.",
+                  "fields": null,
+                  "hogql_value": "timestamp",
+                  "id": null,
+                  "name": "timestamp",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "views": {
+                  "chain": null,
+                  "description": "Number of views this row covers. Add rows up with `sum(views)`: `count()` counts rows.",
+                  "fields": null,
+                  "hogql_value": "views",
+                  "id": null,
+                  "name": "views",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              }
+          },
+          "id": "system.metalytics",
+          "name": "system.metalytics",
           "row_count": null,
           "type": "system"
       },

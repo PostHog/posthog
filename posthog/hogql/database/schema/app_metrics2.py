@@ -1,3 +1,8 @@
+from typing import Optional
+
+from posthog.hogql import ast
+from posthog.hogql.base import Expr
+from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import (
     DateTimeDatabaseField,
     FieldOrTable,
@@ -5,6 +10,13 @@ from posthog.hogql.database.models import (
     StringDatabaseField,
     Table,
 )
+
+# Metalytics rows record which user viewed which object, so only `system.metalytics` returns them, and it applies
+# the access rules of the viewed object. `posthog/api/metalytics.py` writes the value.
+METALYTICS_APP_SOURCE = "metalytics"
+
+# Sources whose rows `app_metrics` does not return. The query cache keys `app_metrics` results on this list.
+APP_METRICS_HIDDEN_SOURCES: tuple[str, ...] = (METALYTICS_APP_SOURCE,)
 
 APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
     "team_id": IntegerDatabaseField(name="team_id", nullable=False),
@@ -40,9 +52,19 @@ APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
 
 class AppMetrics2Table(Table):
     description: str = (
-        "Aggregated success/failure counts emitted by apps such as hog functions and plugins, bucketed by time."
+        "Aggregated success/failure counts emitted by apps such as hog functions and plugins, bucketed by time. "
+        "Views of objects such as dashboards and insights are not in this table: read `system.metalytics` for those."
     )
     fields: dict[str, FieldOrTable] = APP_METRICS2_FIELDS
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        return [
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.NotIn,
+                left=ast.Field(chain=["app_source"]),
+                right=ast.Tuple(exprs=[ast.Constant(value=source) for source in APP_METRICS_HIDDEN_SOURCES]),
+            )
+        ]
 
     def to_printed_clickhouse(self, context):
         return "app_metrics2"
