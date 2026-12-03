@@ -1,5 +1,6 @@
 import re
 import math
+from collections.abc import Callable
 from random import Random
 from uuid import UUID
 
@@ -120,11 +121,22 @@ class TestTokenGeneration:
             body = token[len(prefix) :]
             assert min_digits <= len(body) <= max_digits, f"Expected {min_digits}-{max_digits} digits, got {len(body)}"
 
-    @parameterized.expand([("US", "us"), ("EU", "eu"), ("DEV", "")])
-    def test_oauth_refresh_token_carries_cloud_region_tag(self, cloud_deployment: str, tag: str) -> None:
+    @parameterized.expand(
+        [
+            (f"{kind}_{cloud_deployment}", generator, prefix, cloud_deployment, tag)
+            for kind, generator, prefix in (
+                ("access", generate_random_oauth_access_token, "pha_"),
+                ("refresh", generate_random_oauth_refresh_token, "phr_"),
+            )
+            for cloud_deployment, tag in (("US", "us"), ("EU", "eu"), ("DEV", ""))
+        ]
+    )
+    def test_oauth_token_carries_cloud_region_tag(
+        self, _name: str, generator: Callable[[object], str], prefix: str, cloud_deployment: str, tag: str
+    ) -> None:
         with override_settings(CLOUD_DEPLOYMENT=cloud_deployment):
-            token = generate_random_oauth_refresh_token(None)
-        assert re.fullmatch(rf"phr_{tag}[{BASE57}]{{44}}", token), token
+            token = generator(None)
+        assert re.fullmatch(rf"{prefix}{tag}[{BASE57}]{{44}}", token), token
 
 
 class TestIntToBase:

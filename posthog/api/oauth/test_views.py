@@ -5625,6 +5625,7 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(data.get("posthog_base_url"), site_url)
         self.assertEqual(_region_tag(code), region)
         self.assertEqual(_region_tag(data["refresh_token"].removeprefix("phr_")), region)
+        self.assertEqual(_region_tag(data["access_token"].removeprefix("pha_")), region)
 
     def _create_first_party_app(self, *, slug: str, is_first_party: bool = True) -> OAuthApplication:
         return OAuthApplication.objects.create(

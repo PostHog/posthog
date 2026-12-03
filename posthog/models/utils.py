@@ -216,8 +216,8 @@ def oauth_region_tag() -> str:
     return (cloud_region() or "").lower()
 
 
-def generate_random_oauth_access_token(_request) -> str:
-    return OAUTH_ACCESS_TOKEN_PREFIX + generate_random_token()
+def generate_random_oauth_access_token(_request: object) -> str:
+    return OAUTH_ACCESS_TOKEN_PREFIX + oauth_region_tag() + generate_random_token()
 
 
 def generate_random_oauth_refresh_token(_request: object) -> str:
