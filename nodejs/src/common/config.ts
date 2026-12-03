@@ -73,7 +73,6 @@ export enum PluginServerMode {
     cdp_rerun_worker = 'cdp-rerun-worker',
     cdp_dlq_replay = 'cdp-dlq-replay',
     recording_api = 'recording-api',
-    ingestion_v2_combined = 'ingestion-v2-combined',
     ingestion_traces = 'ingestion-traces',
     cdp_hogflow_scheduler = 'cdp-hogflow-scheduler',
     ingestion_api = 'ingestion-api',
