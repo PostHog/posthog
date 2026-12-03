@@ -1,11 +1,12 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from time import time
+from time import monotonic, time
 from typing import Any
 from uuid import UUID
 
 import structlog
 
+from posthog.kafka_client.client import ProduceResult
 from posthog.kafka_client.routing import get_producer
 from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.uuidt import UUIDT
@@ -15,14 +16,25 @@ logger = structlog.get_logger(__name__)
 _STATUS_AT_BITS = 48
 _QUEUED_RANK = 0
 _FAILED_RANK = 2
+_DELIVERY_WAIT_SECONDS = 1.0
 
 
 def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[str], reason: str) -> None:
     try:
         producer = get_producer(topic=KAFKA_EMAIL_STATUS)
-        for recipient in recipients:
-            for row in _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000)):
-                producer.produce(topic=KAFKA_EMAIL_STATUS, data=row, key=row["message_id"])
+        sends = [
+            _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000))
+            for recipient in recipients
+        ]
+        failed_rows = [
+            producer.produce(topic=KAFKA_EMAIL_STATUS, data=failed, key=failed["message_id"]) for failed, _ in sends
+        ]
+        deadline = monotonic() + _DELIVERY_WAIT_SECONDS
+        while not all(row.done() for row in failed_rows) and (remaining := deadline - monotonic()) > 0:
+            producer.poll(min(remaining, 0.1))
+        for (_, queued), failed_row in zip(sends, failed_rows):
+            if _delivered(failed_row):
+                producer.produce(topic=KAFKA_EMAIL_STATUS, data=queued, key=queued["message_id"])
     except Exception as e:
         logger.warning(
             "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
@@ -49,6 +61,14 @@ def _refused_send_rows(
         }
         for status, rank, row_reason in (("failed", _FAILED_RANK, reason), ("queued", _QUEUED_RANK, ""))
     ]
+
+
+def _delivered(result: ProduceResult) -> bool:
+    try:
+        result.get(timeout=0)
+    except Exception:
+        return False
+    return True
 
 
 def _clickhouse_time(ms: int) -> str:
