@@ -928,26 +928,28 @@ CACHES["aeo_prompt_suggestions"] = {
     "LOCATION": REDIS_URL,
 }
 
-# A provisioning partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
-# replica reports it as missing, which fails the request or forwards it to the other region, so read from the writer.
-CACHES["provisioning"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-    "OPTIONS": {
-        **CACHES["default"]["OPTIONS"],
-        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
-    },
-}
 
-# The provisioning region proxies read this memo of which bearer tokens exist here before authentication, so the
-# serializer refuses classes. A replica miss only costs a database lookup, so it keeps default's replica reads.
-CACHES["provisioning_memo"] = {
-    **CACHES["default"],
-    "OPTIONS": {
-        **CACHES["default"]["OPTIONS"],
+def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[str, dict[str, Any]]:
+    # Provisioning reads these caches before authentication, so the serializer refuses classes. Other aliases on
+    # the same URL set shorter socket deadlines, so the factory keeps these on pools with their own deadlines.
+    options = {
+        **default.get("OPTIONS", {}),
         "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
-    },
-}
+        "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
+        "SOCKET_CONNECT_TIMEOUT": REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+        "SOCKET_TIMEOUT": REDIS_SOCKET_TIMEOUT_SECONDS,
+    }
+    return {
+        # A partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
+        # replica reports it as missing, which fails the request or forwards it to the other region, so read from
+        # the writer.
+        "provisioning": {**default, "LOCATION": primary_location, "OPTIONS": options},
+        # A replica miss on the bearer memo only costs a database lookup, so it keeps default's replica reads.
+        "provisioning_memo": {**default, "OPTIONS": options},
+    }
+
+
+CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
 
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
