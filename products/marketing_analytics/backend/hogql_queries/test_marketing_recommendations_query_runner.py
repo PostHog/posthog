@@ -894,13 +894,14 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "segments_date": "Date",
                 "metrics_cost_micros": "Int64",
                 "metrics_impressions": "Int64",
+                "metrics_conversions": "Float64",
             },
-            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions\n"
-            "11,2026-01-15,300000000,2000\n"
-            "12,2026-01-15,300000000,2000\n"
-            "13,2026-01-15,300000000,2000\n"
+            "ad_group_id,segments_date,metrics_cost_micros,metrics_impressions,metrics_conversions\n"
+            "11,2026-01-15,300000000,2000,0\n"
+            "12,2026-01-15,300000000,2000,20\n"
+            "13,2026-01-15,300000000,2000,0\n"
             # Spend after the selected dates does not count.
-            "11,2026-02-05,900000000,5000\n",
+            "11,2026-02-05,900000000,5000,30\n",
         )
         keyword_columns = {
             "ad_group_id": "Int64",
@@ -938,6 +939,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             user=self.user,
         ).calculate()
 
+        assert [rec.subject for rec in response.results if rec.rule == "review_ad_group"] == ["Pricing"]
         assert [
             (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[:2])
             for rec in response.results

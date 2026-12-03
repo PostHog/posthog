@@ -65079,6 +65079,7 @@ export namespace Schemas {
       AdCopy: 'ad_copy',
       AutoApply: 'auto_apply',
       AdAssets: 'ad_assets',
+      ReviewAdGroup: 'review_ad_group',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -115087,6 +115088,7 @@ export namespace Schemas {
      * * `ad_copy` - Ad Copy
      * * `auto_apply` - Auto Apply
      * * `ad_assets` - Ad Assets
+     * * `review_ad_group` - Review Ad Group
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -115108,6 +115110,7 @@ export namespace Schemas {
       AdCopy: 'ad_copy',
       AutoApply: 'auto_apply',
       AdAssets: 'ad_assets',
+      ReviewAdGroup: 'review_ad_group',
     } as const;
 
     /**
@@ -115138,7 +115141,8 @@ export namespace Schemas {
        * * `search_settings` - Search Settings
        * * `ad_copy` - Ad Copy
        * * `auto_apply` - Auto Apply
-       * * `ad_assets` - Ad Assets */
+       * * `ad_assets` - Ad Assets
+       * * `review_ad_group` - Review Ad Group */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *

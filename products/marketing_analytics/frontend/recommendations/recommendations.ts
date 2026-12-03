@@ -33,6 +33,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     ad_copy: 'Ad copy',
     auto_apply: 'Auto-applied recommendations',
     ad_assets: 'Sitelinks and callouts',
+    review_ad_group: 'High cost per conversion in an ad group',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -60,6 +61,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     auto_apply: 'Google Ads accounts with spend that apply at least one type of Google recommendation without review.',
     ad_assets:
         'Search campaigns with at least 1% of Search spend that have fewer than 4 sitelinks or 4 callouts at the campaign or account level.',
+    review_ad_group:
+        'Search ad groups with at least 1% of spend whose cost per Google Ads conversion is 2 times or more their target CPA or, without one, the rest of their campaign.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -98,6 +101,7 @@ const RULE_CATEGORIES: Record<
     ad_copy: 'fix',
     auto_apply: 'fix',
     ad_assets: 'fix',
+    review_ad_group: 'waste',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -376,13 +380,13 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
     {
         table: 'ad_group',
-        purpose: 'find Search ad groups with no responsive search ad or a weak ad strength.',
-        rules: ['ad_copy'],
+        purpose: 'find Search ad groups with weak ads or a high cost per conversion.',
+        rules: ['ad_copy', 'review_ad_group'],
     },
     {
         table: 'ad_group_stats',
-        purpose: 'measure the spend of each ad group.',
-        rules: ['ad_copy'],
+        purpose: 'measure the spend and conversions of each ad group.',
+        rules: ['ad_copy', 'review_ad_group'],
     },
     {
         table: 'keyword',

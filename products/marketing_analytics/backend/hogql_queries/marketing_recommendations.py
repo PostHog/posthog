@@ -140,6 +140,8 @@ REVIEW_TERMS_SHOWN = 3
 # A non-brand campaign is up for review when its cost per conversion reaches this multiple of its CPA benchmark.
 # Without conversions, spend alone must reach that multiple: even one conversion would leave its CPA at or above it.
 REVIEW_CPA_MULTIPLE = 3
+# An ad group or a search term is a narrower bet than a campaign, so a smaller multiple of its benchmark flags it.
+NARROW_SPEND_CPA_MULTIPLE = 2
 # Below this share of Search spend, a campaign costs too little for its CPA to be worth reviewing.
 REVIEW_MIN_SPEND_SHARE = 0.05
 # A brand search is worth a pause test once it takes this share of the account's search term spend. A share, unlike
@@ -353,6 +355,10 @@ class AdGroupAds:
     ad_strengths: tuple[str, ...]
     below_average_ctr_keywords: tuple[str, ...] = ()
     below_average_relevance_keywords: tuple[str, ...] = ()
+    # As Google Ads counts them, since PostHog cannot tie a conversion to an ad group.
+    google_conversions: float = 0.0
+    # The ad group's own target, or the campaign's when it has none, on the conversions Google Ads bids on.
+    target_cpa: float | None = None
 
 
 @frozen
@@ -744,11 +750,86 @@ class _Recommender:
 
     def _ad_group_rules(self) -> list[MarketingAnalyticsRecommendation]:
         floor = MINOR_IMPACT_SHARE * sum(campaign.cost for campaign in self.campaigns.values())
-        return [
-            recommendation
-            for ad_group in sorted(self.inputs.ad_groups, key=lambda ad_group: -ad_group.cost)
-            if ad_group.cost >= floor and (recommendation := self._ad_copy(ad_group))
-        ]
+        recommendations: list[MarketingAnalyticsRecommendation] = []
+        for ad_group in sorted(self.inputs.ad_groups, key=lambda ad_group: -ad_group.cost):
+            if ad_group.cost < floor:
+                continue
+            for recommendation in (self._review_ad_group(ad_group), self._ad_copy(ad_group)):
+                if recommendation:
+                    recommendations.append(recommendation)
+        return recommendations
+
+    def _review_ad_group(self, ad_group: AdGroupAds) -> MarketingAnalyticsRecommendation | None:
+        campaign = self.campaigns.get(ad_group.campaign_id)
+        if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+            return None
+        # A campaign already up for review gets one recommendation for the same spend.
+        if (campaign_benchmark := self._campaign_benchmark(campaign)) and self._needs_review(
+            campaign, campaign_benchmark
+        ):
+            return None
+        if ad_group.target_cpa:
+            benchmark, label = ad_group.target_cpa, "its target CPA"
+        # Brand ad groups convert cheaply, so the rest of a campaign that buys brand searches is no benchmark.
+        elif (brand := self.brand_spend.get(campaign.id)) and brand.cost >= BRAND_LEAK_MIN_SPEND_SHARE * campaign.cost:
+            return None
+        else:
+            # The rest of the campaign, so a large ad group is never compared with itself.
+            siblings = [
+                other
+                for other in self.inputs.ad_groups
+                if other.campaign_id == campaign.id and other.ad_group_id != ad_group.ad_group_id
+            ]
+            rest_conversions = sum(other.google_conversions for other in siblings)
+            if rest_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS:
+                return None
+            benchmark = sum(other.cost for other in siblings) / rest_conversions
+            label = "the rest of its campaign"
+        conversions = ad_group.google_conversions
+        cost_per_conversion = ad_group.cost / max(conversions, 1)
+        if not benchmark or cost_per_conversion < NARROW_SPEND_CPA_MULTIPLE * benchmark:
+            return None
+        multiple = cost_per_conversion / benchmark
+        reason = (
+            f"It spent {self._money(ad_group.cost)} with {f'{conversions:.1f}'.removesuffix('.0')} Google Ads "
+            f"conversions, {multiple:.1f}x the cost per conversion of {label} ({self._money(benchmark)})."
+            if conversions < 1
+            else f"Its cost per Google Ads conversion is {self._money(cost_per_conversion)}, {multiple:.1f}x {label} "
+            f"({self._money(benchmark)})."
+        )
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.REVIEW_AD_GROUP,
+            "ad_group",
+            ad_group.name,
+            "Review keywords and bids, or pause",
+            reason,
+            (ad_group.cost - conversions * benchmark) * self.per_month,
+            "save",
+            "estimated",
+            recommendation_identity(
+                MarketingAnalyticsRecommendationRule.REVIEW_AD_GROUP,
+                self.inputs.customer_id,
+                campaign_id=ad_group.campaign_id,
+                subject=ad_group.ad_group_id,
+            ),
+            campaign.name,
+            steps=(
+                Step(
+                    text="Open Search terms in Google Ads and filter by Ad group for this ad group.",
+                    copyValue=ad_group.name,
+                    url=ADS_SEARCH_TERMS_URL,
+                    linkText="Search terms",
+                ),
+                Step(text="Add negatives for searches that do not match what you sell."),
+                Step(
+                    text="Open Keywords, filter by Ad group for this ad group, and lower the bids of keywords that "
+                    "spend without converting.",
+                    url=ADS_KEYWORDS_URL,
+                    linkText="Keywords",
+                ),
+                Step(text="If no keyword in it converts, pause the ad group."),
+            ),
+        )
 
     def _ad_copy(self, ad_group: AdGroupAds) -> MarketingAnalyticsRecommendation | None:
         campaign = self.campaigns.get(ad_group.campaign_id)
@@ -1648,7 +1729,7 @@ class _Recommender:
             if (benchmark := benchmarks.get(term.term))
             and term.term not in self.brand_terms
             and term.conversions == 0
-            and term.serving_cost >= 2 * benchmark.cpa
+            and term.serving_cost >= NARROW_SPEND_CPA_MULTIPLE * benchmark.cpa
             and (term.excluded_everywhere or not _is_keyword(term.status))
             and self._serving(term)
             for advice in (self._no_conversion_advice(term, competitors),)

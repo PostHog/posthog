@@ -2786,6 +2786,7 @@ export interface UtmAuditResponseApi {
  * * `ad_copy` - Ad Copy
  * * `auto_apply` - Auto Apply
  * * `ad_assets` - Ad Assets
+ * * `review_ad_group` - Review Ad Group
  */
 export type RecommendationRuleEnumApi = (typeof RecommendationRuleEnumApi)[keyof typeof RecommendationRuleEnumApi]
 
@@ -2806,6 +2807,7 @@ export const RecommendationRuleEnumApi = {
     AdCopy: 'ad_copy',
     AutoApply: 'auto_apply',
     AdAssets: 'ad_assets',
+    ReviewAdGroup: 'review_ad_group',
 } as const
 
 /**
@@ -2836,7 +2838,8 @@ export interface RecommendationIdentityApi {
      * * `search_settings` - Search Settings
      * * `ad_copy` - Ad Copy
      * * `auto_apply` - Auto Apply
-     * * `ad_assets` - Ad Assets */
+     * * `ad_assets` - Ad Assets
+     * * `review_ad_group` - Review Ad Group */
     rule: RecommendationRuleEnumApi
     /** The ad platform the ids belong to.
      *

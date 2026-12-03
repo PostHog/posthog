@@ -1827,6 +1827,78 @@ class TestMarketingRecommendations(SimpleTestCase):
     @parameterized.expand(
         [
             (
+                "twice_the_rest_of_the_campaign",
+                220.0,
+                1.0,
+                {},
+                "Its cost per Google Ads conversion is $220, 2.2x the rest of its campaign ($100).",
+            ),
+            ("under_twice_the_rest_of_the_campaign", 190.0, 1.0, {}, None),
+            (
+                "under_one_conversion",
+                250.0,
+                0.5,
+                {},
+                "It spent $250 with 0.5 Google Ads conversions, 2.5x the cost per conversion of the rest of its "
+                "campaign ($100).",
+            ),
+            ("rest_of_the_campaign_converts_too_little", 220.0, 1.0, {"rest_conversions": 14.0}, None),
+            (
+                "ad_group_target_cpa",
+                120.0,
+                1.0,
+                {"ad_group_target_cpa": 50.0, "rest_conversions": 0.0},
+                "Its cost per Google Ads conversion is $120, 2.4x its target CPA ($50).",
+            ),
+            ("campaign_buys_brand_searches", 220.0, 1.0, {"brand_cost": 60.0}, None),
+            ("campaign_already_up_for_review", 220.0, 1.0, {"campaign_target_cpa": 10.0}, None),
+            ("under_one_percent_of_spend", 5.0, 0.0, {"ad_group_target_cpa": 1.0}, None),
+            ("paused_campaign", 220.0, 1.0, {"primary_status": "PAUSED"}, None),
+        ]
+    )
+    def test_review_ad_group_flags_twice_the_cost_per_conversion_of_its_campaign(
+        self, _name: str, cost: float, conversions: float, setup: dict[str, float | str], expected: str | None
+    ) -> None:
+        rest_conversions = float(setup.get("rest_conversions", 20.0))
+        target = setup.get("ad_group_target_cpa")
+        ad_groups = (
+            AdGroupAds(
+                campaign_id="c1",
+                ad_group_id="g1",
+                name="Integrations",
+                cost=cost,
+                impressions=0,
+                ad_strengths=("GOOD", "GOOD"),
+                google_conversions=conversions,
+                target_cpa=float(target) if target is not None else None,
+            ),
+            AdGroupAds(
+                campaign_id="c1",
+                ad_group_id="g2",
+                name="Core",
+                cost=rest_conversions * 100,
+                impressions=0,
+                ad_strengths=("GOOD", "GOOD"),
+                google_conversions=rest_conversions,
+            ),
+        )
+        campaign = _campaign(
+            **({"primary_status": setup["primary_status"]} if "primary_status" in setup else {}),
+            **({"target_cpa": setup["campaign_target_cpa"]} if "campaign_target_cpa" in setup else {}),
+        )
+        terms = (_term("example pricing", "c1", float(setup["brand_cost"]), 0),) if "brand_cost" in setup else ()
+        inputs = replace(_inputs((campaign,), terms), ad_groups=ad_groups)
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "review_ad_group" and rec.subject == "Integrations"]
+
+        assert [rec.reason for rec in rows] == ([expected] if expected else [])
+        for rec in rows:
+            assert (rec.identity.campaign_id, rec.identity.subject) == ("c1", "g1")
+            validate_identity(rec.identity)
+
+    @parameterized.expand(
+        [
+            (
                 "lists_the_types",
                 ("CAMPAIGN_BUDGET", "KEYWORD"),
                 1000.0,

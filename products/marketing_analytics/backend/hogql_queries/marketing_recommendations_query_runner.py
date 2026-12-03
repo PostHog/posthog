@@ -1058,11 +1058,11 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
         }
         spend = {
-            row[0]: (float(row[1] or 0), float(row[2] or 0))
+            row[0]: (float(row[1] or 0), float(row[2] or 0), float(row[3] or 0))
             for row in self._select(
                 """
                 SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000,
-                    sum(toFloat(metrics_impressions))
+                    sum(toFloat(metrics_impressions)), sum(toFloat(metrics_conversions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
                 GROUP BY ad_group_id
@@ -1078,18 +1078,21 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 name=row[2] or row[1],
                 cost=spend[row[1]][0],
                 impressions=spend[row[1]][1],
+                google_conversions=spend[row[1]][2],
+                target_cpa=float(row[3]) / 1000000 if row[3] else None,
                 ad_strengths=strengths.get(row[1], ()),
                 below_average_ctr_keywords=ratings.get(row[1], BelowAverageKeywords()).ctr,
                 below_average_relevance_keywords=ratings.get(row[1], BelowAverageKeywords()).relevance,
             )
             for row in self._select(
                 """
-                SELECT toString(campaign_id), toString(ad_group_id), any(ad_group_name)
+                SELECT toString(campaign_id), toString(ad_group_id), any(ad_group_name), any(toFloat({target_cpa}))
                 FROM {table}
                 WHERE ad_group_status = 'ENABLED' AND toString(ad_group_type) = 'SEARCH_STANDARD'
                 GROUP BY campaign_id, ad_group_id
                 """,
                 ad_group_table,
+                target_cpa=self._field(ad_group_table, "ad_group_effective_target_cpa_micros"),
             )
             if row[1] in spend and spend[row[1]][0]
         ]

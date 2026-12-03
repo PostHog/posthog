@@ -9408,6 +9408,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'ad_copy'
     | 'auto_apply'
     | 'ad_assets'
+    | 'review_ad_group'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
