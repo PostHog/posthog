@@ -20,7 +20,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import field
 from datetime import datetime
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 import requests
 import structlog
@@ -540,61 +540,73 @@ class ShadowReadBackend:
         return self._shadow_without_secrets
 
     def _run(self, sample: _Sample) -> None:
-        settings = rollout.shadow_read_settings(sample.team_id)
-        flagged = frozenset(kind for kind in sample.kinds if settings.includes(kind))
-        if not flagged or (sample.every_kind_required and flagged != sample.kinds):
-            return
-        dual_write_off = frozenset(kind for kind in flagged if not rollout.dual_write_enabled(sample.team_id, kind))
-        _count_each(dual_write_off, ShadowOutcome.DUAL_WRITE_OFF)
-        enrolled = flagged - dual_write_off
-        if not enrolled or (sample.every_kind_required and dual_write_off):
-            return
-        if self._rand() * 100 >= settings.sample_percent:
+        enrolled = self._enrolled_kinds(sample)
+        if not enrolled:
             return
         if sample.too_large:
             _count_each(enrolled, ShadowOutcome.SKIPPED_LARGE)
             return
-
         lossy = _lossy_kinds(sample.expected, enrolled)
         if lossy:
             _count_each(lossy, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
             return
+        observed = self._read_shadow(sample, enrolled)
+        if observed is not None:
+            self._compare(sample, enrolled, observed)
 
+    def _enrolled_kinds(self, sample: _Sample) -> frozenset[str]:
+        """The kinds of the sample that both flags hold, after `sample_percent`. Empty stops the job."""
+        settings = rollout.shadow_read_settings(sample.team_id)
+        flagged = frozenset(kind for kind in sample.kinds if settings.includes(kind))
+        if not flagged or (sample.every_kind_required and flagged != sample.kinds):
+            return frozenset()
+        dual_write_off = frozenset(kind for kind in flagged if not rollout.dual_write_enabled(sample.team_id, kind))
+        _count_each(dual_write_off, ShadowOutcome.DUAL_WRITE_OFF)
+        enrolled = flagged - dual_write_off
+        if not enrolled or (sample.every_kind_required and dual_write_off):
+            return frozenset()
+        if self._rand() * 100 >= settings.sample_percent:
+            return frozenset()
+        return enrolled
+
+    def _read_shadow(self, sample: _Sample, enrolled: frozenset[str]) -> ObservedResult | None:
+        """The same read on the shadow backend, or None after a failure that it counted."""
         try:
             with metrics.measure_duration():
                 answer = sample.repeat(self._shadow())
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
-                answer = NOT_FOUND
-            else:
-                outcome = _service_error_outcome(error)
-                _count_each(enrolled, outcome)
-                logger.warning(
-                    "integrations_shadow_read_failed",
-                    team_id=sample.team_id,
-                    kinds=sorted(enrolled),
-                    operation=sample.operation,
-                    outcome=outcome.value,
-                    error_type=type(error).__name__,
-                )
-                return
+                return NOT_FOUND
+            outcome = _service_error_outcome(error)
+            _count_each(enrolled, outcome)
+            logger.warning(
+                "integrations_shadow_read_failed",
+                team_id=sample.team_id,
+                kinds=sorted(enrolled),
+                operation=sample.operation,
+                outcome=outcome.value,
+                error_type=type(error).__name__,
+            )
+            return None
+        return _observed_result(answer)
 
-        observed = _observed_result(answer)
+    @classmethod
+    def _compare(cls, sample: _Sample, enrolled: frozenset[str], observed: ObservedResult) -> None:
         if isinstance(sample.expected, tuple):
-            self._compare_rows(sample, enrolled, sample.expected, observed)
-        elif isinstance(sample.expected, Expected | NotFound):
+            cls._compare_rows(sample, enrolled, sample.expected, observed)
+            return
+        if isinstance(sample.expected, Expected | NotFound):
             if not isinstance(observed, Observed | NotFound):
-                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
+                raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
             comparison = compare_record(sample.expected, observed)
             legacy_ids = [row.id for row in (sample.expected, observed) if not isinstance(row, NotFound)]
-            for kind in sorted(enrolled):
-                _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, legacy_ids)
         else:
             if not isinstance(observed, bool | int):
-                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
+                raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
             comparison = compare_value(sample.expected, observed)
-            for kind in sorted(enrolled):
-                _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, [])
+            legacy_ids = []
+        for kind in sorted(enrolled):
+            _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, legacy_ids)
 
     @staticmethod
     def _compare_rows(
@@ -735,7 +747,7 @@ def _candidate_kinds(scope: RowScope, result: object) -> tuple[frozenset[str], b
     if result is NOT_FOUND or isinstance(result, bool | int):
         # A not-found answer or a value cannot be split by kind, so the read must name its kinds.
         return (named or frozenset()), True
-    return frozenset({result.kind}), True  # type: ignore[attr-defined]
+    return frozenset({cast(IntegrationRecord, result).kind}), True
 
 
 def _admitted_by(settings: rollout.ShadowReadSettings, kinds: frozenset[str], every_kind_required: bool) -> bool:
@@ -760,7 +772,7 @@ def _snapshot(result: object) -> ExpectedResult:
         if len(rows) > MAX_TEAM_ROWS:
             return _TOO_LARGE
         return tuple(_expected(row) for row in rows)
-    return _expected(result)  # type: ignore[arg-type]
+    return _expected(cast(IntegrationRecord, result))
 
 
 def _loaded_row_version(record: IntegrationRecord) -> int | None:
@@ -820,7 +832,7 @@ def _observed_result(answer: object) -> ObservedResult:
         return tuple(_observed(record) for record in answer.values())
     if isinstance(answer, builtins.list):
         return tuple(_observed(record) for record in answer)
-    return _observed(answer)  # type: ignore[arg-type]
+    return _observed(cast(IntegrationRecord, answer))
 
 
 def _lossy_kinds(expected: ExpectedResult, enrolled: frozenset[str]) -> frozenset[str]:
