@@ -2,16 +2,19 @@
 
 Every answered message is classified, and each verdict is captured.
 A ``not_happy`` or ``frustrated`` message gets ``UNHAPPY_REACTION``. A ``frustrated`` message also gets a private
-GIF when ``slack-app-frustration-gif`` is on. The interview invitation reuses the verdict, so the model runs once
-per answer.
+GIF at most once per person every 24 hours when ``slack-app-frustration-gif`` is on. The interview invitation
+reuses the verdict, so the model runs once per answer.
 """
 
 from __future__ import annotations
 
+import hashlib
 import random
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING
+
+from django.core.cache import cache
 
 import structlog
 
@@ -169,6 +172,7 @@ UNHAPPY_REACTION = "bow"
 # Optional Slack calls under the relay's deadline. The client also drops slack_sdk's connection retries.
 SLACK_CALL_TIMEOUT_SECONDS = 5
 GIF_ALT_TEXT = "A calming GIF"
+FRUSTRATION_GIF_COOLDOWN_SECONDS = 24 * 60 * 60
 # Used when the GIF flag is on but its payload names no GIFs.
 DEFAULT_FRUSTRATION_GIF_URLS: tuple[str, ...] = (
     "https://media.giphy.com/media/v1.Y2lkPTc5MGI3NjExemI3NGh0ZnJoMTJsZ3F2dWJ6ZmhuYjM1MGN0bHIzMjRoaXFueWgxdSZlcD12MV9naWZzX3NlYXJjaCZjdD1n/AhblVIiTubL5k7utcx/giphy.gif",
@@ -249,6 +253,16 @@ def _send_gif(request: SentimentResponseRequest, client: WebClient, distinct_id:
     gif_urls = slack_app_frustration_gif_urls(request.integration, distinct_id)
     if gif_urls is None:
         return
+    user_key = distinct_id or f"{request.integration.integration_id}:{request.slack_user_id}"
+    cooldown_key = f"slack_app:frustration_gif:v1:{hashlib.sha256(user_key.encode()).hexdigest()}"
+    try:
+        if not cache.add(cooldown_key, True, timeout=FRUSTRATION_GIF_COOLDOWN_SECONDS):
+            logger.info("slack_app_frustration_gif_suppressed", integration_id=request.integration.id)
+            return
+    except Exception:
+        logger.exception("slack_app_frustration_gif_cooldown_check_failed", integration_id=request.integration.id)
+        return
+
     gif_url = random.choice(gif_urls or DEFAULT_FRUSTRATION_GIF_URLS)
     try:
         post_slack_ephemeral(
@@ -260,6 +274,7 @@ def _send_gif(request: SentimentResponseRequest, client: WebClient, distinct_id:
             blocks=[{"type": "image", "image_url": gif_url, "alt_text": GIF_ALT_TEXT}],
         )
     except Exception:
+        cache.delete(cooldown_key)
         logger.warning("slack_app_frustration_gif_post_failed", exc_info=True)
         return
     capture_slack_event(
