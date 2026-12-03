@@ -383,10 +383,7 @@ def _history_transform(
 
 
 def _consolidated_transform(replay: ReplayFilter) -> Callable[[pa.Table], pa.Table]:
-    """The consolidated lane keeps one row per key, so a change's own position means nothing there.
-
-    The history table keeps it, to tell a redelivered change from a new one.
-    """
+    """The consolidated table keeps one row per key, so it has no use for a change's own position."""
 
     def _apply(table: pa.Table) -> pa.Table:
         table = replay.apply(table)

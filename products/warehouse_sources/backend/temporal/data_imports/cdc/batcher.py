@@ -25,9 +25,7 @@ CDC_SEQ_COLUMN = "_ph_cdc_seq"
 # Marks CDC_SEQ_COLUMN as engine-produced, so readers can tell it from a source column of the same
 # name.
 CDC_SEQ_PROVENANCE = {b"posthog_cdc": b"engine_position"}
-# Each change's own position (Postgres: the LSN of its WAL record), unlike CDC_SEQ_COLUMN, which every change of
-# a commit shares. Written to the change buffer only: the extractor drops it before staging until the history
-# table is written from the load loop.
+# Each change's own position (Postgres: its WAL record's LSN), so a history table can drop exact redeliveries.
 CDC_CHANGE_SEQ_COLUMN = "_ph_cdc_change_seq"
 CDC_CHANGE_SEQ_PROVENANCE = {b"posthog_cdc": b"change_position"}
 
