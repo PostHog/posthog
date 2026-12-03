@@ -102,15 +102,17 @@ describe('renderEmailHtml', () => {
             type: 'emailSocial',
             attrs: { icons, iconStyle: 'circle-white', iconSize: 999 },
         })
-        const html = renderEmailHtml(
-            doc(
-                social([
-                    { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
-                    { network: 'email', url: 'hello@example.com' },
-                    { network: 'x', url: 'javascript:alert(1)' },
-                    { network: 'myspace', url: 'https://example.com/old' },
-                ])
-            )
+        const icons = social([
+            { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+            { network: 'email', url: 'hello@example.com' },
+            { network: 'x', url: 'javascript:alert(1)' },
+            { network: 'myspace', url: 'https://example.com/old' },
+            { network: 'youtube', url: '' },
+        ])
+        const html = renderEmailHtml(doc(icons))
+
+        expect(renderEmailText(doc(icons))).toBe(
+            'GitHub (https://example.com/gh?a=1&b="x")\nEmail (mailto:hello@example.com)'
         )
 
         expect(html).toContain(

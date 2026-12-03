@@ -1229,6 +1229,14 @@ function blockText(node: JSONContent): string {
             }
             return href && label ? `${label}: ${href}` : label
         }
+        case 'emailSocial':
+            return safeSocialAttrs(node.attrs)
+                .icons.map((icon) => {
+                    const href = safeEmailLink(socialIconHref(icon))
+                    return href ? withLinkAddress(socialNetwork(icon.network)?.label ?? icon.network, href) : ''
+                })
+                .filter(Boolean)
+                .join('\n')
         case 'emailColumns':
             return (node.content ?? []).map(visibleText).filter(Boolean).join('\n\n')
         case 'emailColumn':

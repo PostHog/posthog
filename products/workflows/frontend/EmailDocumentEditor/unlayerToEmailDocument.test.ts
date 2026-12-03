@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core'
+
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
 import { renderEmailHtml } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
