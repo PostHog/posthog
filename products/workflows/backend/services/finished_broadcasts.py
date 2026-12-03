@@ -209,6 +209,7 @@ def archive_broadcast_if_finished(*, team_id: int, hog_flow_id: UUID) -> Broadca
     """Archive one broadcast when it finished sending, for a team the flag is on for."""
     team = Team.objects.only("id", "uuid", "organization_id").filter(id=team_id).first()
     if team is None or not _rolled_out(team):
+        BROADCAST_CHECKS.labels(result=BroadcastCheck.NOT_ROLLED_OUT.value).inc()
         return BroadcastCheck.NOT_ROLLED_OUT
     with team_scope(team_id):
         return _check_and_archive(team, hog_flow_id, apply=True)

@@ -119,8 +119,8 @@ def schedule_batch_run_settle(*, team_id: int, batch_job_id: str) -> None:
     settle_batch_run_outcome.apply_async(args=(team_id, batch_job_id), countdown=BATCH_RUN_SETTLE_FIRST_CHECK_SECONDS)
 
 
-# The first check runs once a settled run's own status write is past the quiet period, so a normal send is
-# archived on it. Later checks back off to the maximum interval and give up after about a week.
+# The first check runs 20 minutes after the run settles, past the quiet period of its own status write, so a
+# normal send is archived on it. Later checks back off to the maximum interval and give up after about a week.
 BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS = 20 * 60
 BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS = 30 * 60
 BROADCAST_ARCHIVE_MAX_RETRIES = 7 * 24 * 2

@@ -149,13 +149,15 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             finished=counts.finished,
             errored=counts.errored,
         )
-    written = outcome == HogFlowBatchJobState.COMPLETED or set_batch_job_status(
+    written = True
+    if outcome != HogFlowBatchJobState.COMPLETED:
         # Conditional, so a status that something else wrote since the read above wins.
-        team_id=team_id,
-        batch_job_id=job.id,
-        status=outcome,
-        from_statuses=[HogFlowBatchJobState.COMPLETED],
-    )
+        written = set_batch_job_status(
+            team_id=team_id,
+            batch_job_id=job.id,
+            status=outcome,
+            from_statuses=[HogFlowBatchJobState.COMPLETED],
+        )
     if written and outcome != HogFlowBatchJobState.FAILED:
         _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=job.id)
     return True
