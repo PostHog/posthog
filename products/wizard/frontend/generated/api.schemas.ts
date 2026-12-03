@@ -342,6 +342,7 @@ export interface WizardRunErrorApi {
  * * `dispatching` - dispatching
  * * `provisioning` - provisioning
  * * `preparing_workspace` - preparing_workspace
+ * * `selecting_app` - selecting_app
  * * `executing_wizard` - executing_wizard
  * * `creating_artifacts` - creating_artifacts
  */
@@ -351,6 +352,7 @@ export const WizardRunStageEnumApi = {
     Dispatching: 'dispatching',
     Provisioning: 'provisioning',
     PreparingWorkspace: 'preparing_workspace',
+    SelectingApp: 'selecting_app',
     ExecutingWizard: 'executing_wizard',
     CreatingArtifacts: 'creating_artifacts',
 } as const
@@ -396,6 +398,7 @@ export interface WizardInstallStatusApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -511,6 +514,77 @@ export interface GitRepositoryWorkspaceApi {
 
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
+export interface WizardRunAppOptionApi {
+    /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
+    readonly path: string
+    /**
+     * Framework the setup agent detected, or null.
+     * @nullable
+     */
+    readonly framework: string | null
+    /**
+     * Display name of that framework, or null.
+     * @nullable
+     */
+    readonly framework_name: string | null
+    /** Whether the program can run in this app. */
+    readonly eligible: boolean
+    /** Whether a person can pick this app although the program is not known to run in it. */
+    readonly pickable: boolean
+    /**
+     * Why the app is not eligible, as a code. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_reason: string | null
+    /**
+     * Why the app is not eligible, in words. Null when eligible.
+     * @nullable
+     */
+    readonly exclusion_label: string | null
+    /** Whether the setup agent ranked this app as the main app. */
+    readonly is_main_app: boolean
+    /** Whether the run started in this app. For a cloud run it is the repository root. */
+    readonly is_run_app: boolean
+}
+
+export interface WizardRunAppSelectionApi {
+    /** Program the options were worked out for. */
+    readonly program_id: string
+    /** The options: each app the setup agent found, as this program sees it. At most 25. */
+    readonly apps: readonly WizardRunAppOptionApi[]
+    /**
+     * App the run takes when nobody picks one.
+     * @nullable
+     */
+    readonly default_app: string | null
+    /**
+     * App the run works in. Null until that is settled.
+     * @nullable
+     */
+    readonly selected_app: string | null
+    /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
+     *
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default */
+    readonly picked_by: WizardAppPickedByEnumApi | null
+    /**
+     * When the run stops waiting for a pick. Null when the run is not waiting.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /**
+     * Why the run has nothing to set up, as a code. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_reason: string | null
+    /**
+     * Why the run has nothing to set up, in words. Null when the run has an app.
+     * @nullable
+     */
+    readonly nothing_to_set_up_message: string | null
+}
+
 export interface WizardRunApi {
     /** Unique ID of the Wizard run. */
     readonly id: string
@@ -555,6 +629,7 @@ export interface WizardRunApi {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts */
     readonly stage: WizardRunStageEnumApi | null
@@ -580,6 +655,8 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
+    /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+    readonly app_selection: WizardRunAppSelectionApi | null
 }
 
 export interface PaginatedWizardRunListApi {
@@ -640,6 +717,14 @@ export interface PatchedWizardRunStatusUpdateRequestApi {
      * @nullable
      */
     error_code?: string | null
+}
+
+export interface WizardRunAppPickRequestApi {
+    /**
+     * Path of the app to work in, as one of the selection's options gives it.
+     * @maxLength 512
+     */
+    app_path: string
 }
 
 /**

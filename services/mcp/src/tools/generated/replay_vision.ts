@@ -431,7 +431,7 @@ const VisionObservationsGetSchema = () => {
     const VisionObservationsRetrieveParams = orvalSchemas.VisionObservationsRetrieveParams()
     const VisionObservationsRetrieveQueryParams = orvalSchemas.VisionObservationsRetrieveQueryParams()
     return VisionObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionObservationsRetrieveQueryParams.shape
+        VisionObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
     )
 }
 
@@ -451,6 +451,8 @@ const visionObservationsGet = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -464,8 +466,6 @@ const visionObservationsGet = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(
@@ -1359,7 +1359,7 @@ const VisionScannersObservationsGetSchema = () => {
     const VisionScannersObservationsRetrieveParams = orvalSchemas.VisionScannersObservationsRetrieveParams()
     const VisionScannersObservationsRetrieveQueryParams = orvalSchemas.VisionScannersObservationsRetrieveQueryParams()
     return VisionScannersObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsRetrieveQueryParams.shape
+        VisionScannersObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
     )
 }
 
@@ -1379,6 +1379,8 @@ const visionScannersObservationsGet = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -1392,8 +1394,6 @@ const visionScannersObservationsGet = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(
@@ -1407,7 +1407,7 @@ const VisionScannersObservationsListSchema = () => {
     const VisionScannersObservationsListParams = orvalSchemas.VisionScannersObservationsListParams()
     const VisionScannersObservationsListQueryParams = orvalSchemas.VisionScannersObservationsListQueryParams()
     return VisionScannersObservationsListParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsListQueryParams.shape
+        VisionScannersObservationsListQueryParams.omit({ watch_category: true, watch_group: true }).shape
     )
 }
 
@@ -1428,6 +1428,8 @@ const visionScannersObservationsList = (): ToolBase<
                     date_from: params.date_from,
                     date_to: params.date_to,
                     group: params.group,
+                    highlight_category: params.highlight_category,
+                    highlight_group: params.highlight_group,
                     include_routine: params.include_routine,
                     labeled: params.labeled,
                     limit: params.limit,
@@ -1443,8 +1445,6 @@ const visionScannersObservationsList = (): ToolBase<
                     triggered_by: params.triggered_by,
                     variant: params.variant,
                     verdict: params.verdict,
-                    watch_category: params.watch_category,
-                    watch_group: params.watch_group,
                 },
             })
             return withTextProjection(
@@ -1473,7 +1473,7 @@ const VisionScannersObservationsStatsSchema = () => {
     const VisionScannersObservationsStatsRetrieveQueryParams =
         orvalSchemas.VisionScannersObservationsStatsRetrieveQueryParams()
     return VisionScannersObservationsStatsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsStatsRetrieveQueryParams.shape
+        VisionScannersObservationsStatsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
     )
 }
 
@@ -1493,6 +1493,8 @@ const visionScannersObservationsStats = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 group: params.group,
+                highlight_category: params.highlight_category,
+                highlight_group: params.highlight_group,
                 include_routine: params.include_routine,
                 labeled: params.labeled,
                 max_score: params.max_score,
@@ -1506,8 +1508,6 @@ const visionScannersObservationsStats = (): ToolBase<
                 triggered_by: params.triggered_by,
                 variant: params.variant,
                 verdict: params.verdict,
-                watch_category: params.watch_category,
-                watch_group: params.watch_group,
             },
         })
         return withAgentNote(

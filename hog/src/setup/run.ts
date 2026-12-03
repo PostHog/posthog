@@ -1,7 +1,9 @@
 import { join } from 'node:path'
 
 import type { Context } from '@/core/context'
+import { joinList } from '@/core/text'
 
+import { addProducts } from './add-products'
 import { AGENTS_FILE, blockStage } from './agents-md'
 import { productLabel, type ProductId } from './products'
 import type { DoneStep, EventsContext, SetupInput, SetupResult, SourceInfo } from './result'
@@ -94,10 +96,6 @@ function inSentence(label: string): string {
     return /^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label
 }
 
-function listed(items: string[]): string {
-    return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
-}
-
 function doneMessage(run: SetupRun, events: EventsContext | undefined): string {
     const { context, state } = run
     const chosen = state?.products ?? []
@@ -115,9 +113,17 @@ function doneMessage(run: SetupRun, events: EventsContext | undefined): string {
     const { mcp } = context
 
     const offers = [
-        others.length > 0 ? `Set up ${listed(others.map((product) => inSentence(product.label)))}` : '',
+        others.length > 0
+            ? `Set up ${joinList(
+                  others.map((product) => inSentence(product.label)),
+                  'and'
+              )}`
+            : '',
         withSkills.length > 0
-            ? `Add PostHog skills for ${listed(withSkills.map((id) => inSentence(productLabel(id))))}, so later sessions know how to work with them`
+            ? `Add PostHog skills for ${joinList(
+                  withSkills.map((id) => inSentence(productLabel(id))),
+                  'and'
+              )}, so later sessions know how to work with them`
             : 'Add PostHog skills, so later sessions know how to work with PostHog',
         mcp?.foreign
             ? `Replace the \`posthog\` MCP server in \`${mcp.foreign.path}\`, which points at another server`
@@ -225,7 +231,7 @@ export async function runSetup(ctx: Context, input: SetupInput): Promise<SetupRe
     const run = new SetupRun(ctx, input, scope, await readState(ctx, scope))
 
     if (completed(run, 'connected') || (run.state === undefined && (await cloneIsConnected(run)))) {
-        return connectedResult(run)
+        return (await addProducts(run)) ?? connectedResult(run)
     }
 
     for (const id of STEP_IDS) {
@@ -233,8 +239,7 @@ export async function runSetup(ctx: Context, input: SetupInput): Promise<SetupRe
             run.firstStep ??= id
             const stop = await STEPS[id].advance(run)
             if (stop) {
-                await run.fillLoginContext()
-                return { step: id, status: 'in_progress', ...stop, done: run.done, context: run.context }
+                return run.stopped(id, stop)
             }
         }
 
