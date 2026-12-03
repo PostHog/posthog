@@ -1,7 +1,6 @@
 import {
-  buildArchiveListOrdering,
   buildPriorityFilterParam,
-  buildSignalReportListOrdering,
+  buildSignalReportListSortParams,
   buildSuggestedReviewerFilterParam,
   filterReportsBySearch,
   INBOX_PIPELINE_STATUS_FILTER,
@@ -120,9 +119,9 @@ export function useInboxAllReports(options?: {
       has_implementation_pr:
         options?.hasImplementationPr ?? (pullRequestsOnly ? true : undefined),
       actionability: options?.actionabilityFilter,
-      ordering: groupByStatus
-        ? buildSignalReportListOrdering(sortField, sortDirection)
-        : buildArchiveListOrdering(sortField, sortDirection),
+      ...buildSignalReportListSortParams(sortField, sortDirection, {
+        groupByStatus,
+      }),
       source_product:
         sourceProductFilter.length > 0
           ? sourceProductFilter.join(",")

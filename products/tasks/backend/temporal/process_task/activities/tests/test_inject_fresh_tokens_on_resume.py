@@ -353,8 +353,9 @@ class TestInjectFreshTokensOnResumeActivity:
         assert prepared.environment_variables["GH_TOKEN"] == "ghs_team"
         assert prepared.environment_variables["POSTHOG_PERSONAL_API_KEY"] == "oauth_new"
 
-    def test_build_environment_variables_ignores_other_users_private_sandbox_environment(
-        self, task_context, test_task, test_task_run, sandbox_ai_gateway
+    @pytest.mark.parametrize("case", ["other_users_private_environment", "workflow_picked_shared_environment"])
+    def test_build_environment_variables_ignores_sandbox_environment_secrets_the_run_may_not_use(
+        self, task_context, test_task, test_task_run, settings, sandbox_ai_gateway, case
     ):
         other_user = User.objects.create_user(
             email="victim@example.com",
@@ -369,9 +370,13 @@ class TestInjectFreshTokensOnResumeActivity:
             team=test_task.team,
             created_by=other_user,
             name="Victim's private env",
-            private=True,
+            private=case == "other_users_private_environment",
             environment_variables={"SECRET_KEY": "secret_value"},
         )
+        if case == "workflow_picked_shared_environment":
+            settings.SANDBOX_AI_GATEWAY_PRODUCTS = "workflows"
+            test_task.profile = "workflow"
+            test_task.save(update_fields=["profile"])
         state = {"sandbox_environment_id": str(sandbox_environment.id)}
         test_task_run.state = state
         test_task_run.save(update_fields=["state"])

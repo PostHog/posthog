@@ -77,6 +77,8 @@ rules:
           - team-agent-infrastructure
     - match: '/workflows/cd-llm-analytics-image.yml'
       owners: [team-devex, team-ai-observability]
+    - match: '/workflows/cd-aeo-image.yml'
+      owners: [team-devex, team-analytics]
     - match:
           - '/workflows/build-livestream-tui.yml'
           - '/workflows/ci-livestream-tui.yml'

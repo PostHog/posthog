@@ -132,9 +132,11 @@ from products.cdp.backend.presentation.hog_invocations.results import (
     tag_invocation_results_query,
 )
 from products.cdp.backend.presentation.serializers import (
+    LIQUID_VALIDATION_SAVE_BUDGET_SECONDS,
     HogFunctionFiltersSerializer,
     InputsSchemaSerializer,
     InputsSerializer,
+    liquid_template_errors,
     reject_new_non_email_senders,
     require_viewer_access_to_added_actions,
 )
@@ -142,11 +144,8 @@ from products.cohorts.backend.facade.api import get_cohort_ref
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.presentation.views.serializers import DesignOperationSerializer
 from products.notifications.backend.facade.api import publish_resource_edited, publish_resources_edited
-from products.replay_vision.backend.facade.api import (
-    ObservationRequestRejected,
-    parse_workflow_scan_setup,
-    workflow_scan_editor_error,
-)
+from products.replay_vision.backend.facade.api import parse_workflow_scan_setup, workflow_scan_editor_error
+from products.replay_vision.backend.facade.contracts import ObservationRequestRejected
 from products.tasks.backend.facade.api import list_workflow_last_runs
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.tasks.backend.facade.model_catalogue import (
@@ -157,8 +156,10 @@ from products.tasks.backend.facade.model_catalogue import (
 )
 from products.tasks.backend.facade.workflow_tasks import (
     WorkflowTaskConnectorsInvalid,
+    WorkflowTaskSandboxEnvironmentInvalid,
     WorkflowTaskSkillsInvalid,
     resolve_connectors,
+    validate_sandbox_environment,
     validate_skill_names,
 )
 from products.workflows.backend.facade.activity import (
@@ -768,6 +769,15 @@ def _validate_push_action(inputs: Any) -> None:
     title = value("title")
     if delivery != "silent" and not (isinstance(title, str) and title.strip()):
         raise serializers.ValidationError({"inputs": {"title": "Add a notification title."}})
+
+
+def _strip_client_compiled_filter_keys(filters: Any) -> None:
+    # A lenient draft keeps its raw filters when they fail validation, and a test invocation forwards them to the
+    # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
+    # without them fails closed in the worker.
+    if isinstance(filters, dict):
+        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
+            filters.pop(key, None)
 
 
 def _strip_replay_vision_code(inputs: Any) -> None:
@@ -2115,9 +2125,16 @@ class HogFlowActionSerializer(serializers.Serializer):
                         }
                     )
 
+        sandbox_environment = (inputs.get("sandbox_environment") or {}).get("value")
+        get_team = self.context.get("get_team")
+        if sandbox_environment and get_team is not None:
+            try:
+                validate_sandbox_environment(get_team().id, str(sandbox_environment))
+            except WorkflowTaskSandboxEnvironmentInvalid as e:
+                raise serializers.ValidationError({"inputs": {"sandbox_environment": str(e)}})
+
         skills = (inputs.get("skills") or {}).get("value")
         if skills:
-            get_team = self.context.get("get_team")
             owner_id = self.context.get("workflow_owner_id")
             if get_team is not None and owner_id is not None:
                 try:
@@ -2343,15 +2360,49 @@ class HogFlowActionSerializer(serializers.Serializer):
                 }
             )
 
+    def _should_skip_liquid_validation(self) -> bool:
+        return bool(
+            self.context.get("is_draft")
+            or self.context.get("stages_draft")
+            or self.context.get("utm_defaults_apply")
+            or self.context.get("skip_liquid_validation")
+        )
+
+    def _liquid_validation_context(self, action_id: Any) -> dict[str, Any]:
+        live_inputs, live_schema = (self.context.get("live_action_liquid_state") or {}).get(action_id, ({}, None))
+        return {
+            "get_team": self.context.get("get_team"),
+            "skip_liquid_validation": self._should_skip_liquid_validation(),
+            "_liquid_validation_deadline": self.context.setdefault(
+                "_liquid_validation_deadline", monotonic() + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS
+            ),
+            "unchanged_live_liquid_inputs": live_inputs,
+            "unchanged_live_liquid_schema": live_schema,
+            "workflow_id": str(
+                getattr(self.context.get("instance") or getattr(self.root, "instance", None), "id", "") or ""
+            ),
+            "action_id": str(action_id or ""),
+        }
+
     def _validate_sandbox_email(self, data: dict, *, strict: bool) -> dict:
         stored = self.context.get("stored_sandbox_action_ids") or set()
-        return validate_sandbox_email_action(
+        validated = validate_sandbox_email_action(
             data,
             stored_sandbox_action_ids=stored,
             adoption_enabled=data.get("id") in stored or self._sandbox_adoption_enabled(),
             require_complete=strict,
             is_dwh_source=self.context.get("is_dwh_source", False),
         )
+        email_input = validated.get("config", {}).get("inputs", {}).get("email")
+        if isinstance(email_input, dict) and email_input.get("templating") == "liquid":
+            errors = liquid_template_errors(
+                [{"key": "email", "type": "native_email"}],
+                {"email": email_input},
+                self._liquid_validation_context(data.get("id")),
+            )
+            if errors:
+                raise serializers.ValidationError({"inputs": errors})
+        return validated
 
     def _sandbox_adoption_enabled(self) -> bool:
         get_team = self.context.get("get_team")
@@ -2365,7 +2416,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             )
         return self.context["_sandbox_adoption_enabled"]
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         is_draft = self.context.get("is_draft")
         # Drafts from the web builder stay lenient (incomplete graphs save fine); programmatic callers
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
@@ -2392,6 +2443,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             data["config"]["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         # The builder refuses this; the API and MCP paths did not. Stored without a
@@ -2503,6 +2556,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if is_draft:
                     if serializer.is_valid():
                         data["config"]["filters"] = serializer.validated_data
+                    else:
+                        _strip_client_compiled_filter_keys(filters)
                 else:
                     serializer.is_valid(raise_exception=True)
                     data["config"]["filters"] = serializer.validated_data
@@ -2632,6 +2687,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     # Request-scoped: a drip sequence's steps share senders, and the actions
                     # list validates one action at a time (mirrors _message_template_cache).
                     "email_integration_domain_cache": self.context.setdefault("_email_integration_domain_cache", {}),
+                    **self._liquid_validation_context(data.get("id")),
                 }
                 function_config_serializer = HogFlowConfigFunctionInputsSerializer(
                     data={
@@ -2718,6 +2774,8 @@ class HogFlowActionSerializer(serializers.Serializer):
         if conditions:
             for condition in conditions:
                 filters = condition.get("filters")
+                # Stripped up front: a lenient draft keeps event filters here without validating them.
+                _strip_client_compiled_filter_keys(filters)
                 if filters is None:
                     # A conditional_branch condition without a 'filters' wrapper (e.g. a bare {properties: [...]})
                     # has nothing to compile, so it silently becomes always-false and the branch never matches.
@@ -2798,6 +2856,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if not strict:
                         if serializer.is_valid():
                             event_config["filters"] = serializer.validated_data
+                        else:
+                            _strip_client_compiled_filter_keys(filters)
                     else:
                         serializer.is_valid(raise_exception=True)
                         event_config["filters"] = serializer.validated_data
@@ -4309,6 +4369,43 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             self.context["live_action_email_from"] = _existing_email_from_by_action(instance, include_draft=False)
             # Live "Run scout" notes, so only a new or changed note needs skill editor access.
             self.context["live_run_scout_notes"] = _live_run_scout_notes_by_action(instance)
+            if (
+                instance.status == HogFlowState.ACTIVE
+                and getattr(self.context.get("view"), "action", None) != "publish"
+            ):
+                template_cache = self.context.setdefault("_hogflow_template_cache", {})
+                schema_cache = self.context.setdefault("_liquid_template_schema_cache", {})
+                live_state: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+                for action in instance.actions or []:
+                    if not isinstance(action, dict) or not action.get("id"):
+                        continue
+                    config = action.get("config")
+                    if not isinstance(config, dict):
+                        continue
+                    inputs = config.get("inputs")
+                    if not isinstance(inputs, dict):
+                        continue
+                    action_type = action.get("type") or ""
+                    if action_type == SANDBOX_EMAIL_ACTION_TYPE:
+                        live_schema: list[dict[str, Any]] = [{"key": "email", "type": "native_email"}]
+                    elif "function" in action_type or (
+                        action_type == "trigger" and config.get("type") in ("webhook", "manual", "tracking_pixel")
+                    ):
+                        template_id = config.get("template_id") or STEP_TYPE_TEMPLATE_IDS.get(action_type) or ""
+                        if template_id in template_cache:
+                            cached = template_cache[template_id]
+                            live_schema = list(cached.inputs_schema or []) if cached else []
+                        else:
+                            if template_id not in schema_cache:
+                                schema_cache[template_id] = get_function_template_schema(template_id)
+                            cached_schema = schema_cache[template_id]
+                            live_schema = list(cached_schema.inputs_schema or []) if cached_schema else []
+                    else:
+                        continue
+                    if not live_schema:
+                        continue
+                    live_state[action["id"]] = (inputs, live_schema)
+                self.context["live_action_liquid_state"] = live_state
 
         # Warehouse-table triggers are row-scoped: step inputs may use the `{record.x}` alias for the
         # synced row. Flag it before child action validation so function-input compilation rewrites it.
@@ -4478,7 +4575,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         # When activating a draft, re-validate actions from the instance with full (non-draft) checks
         status = data.get("status", instance.status if instance else "draft")
         if status == "active" and instance and instance.status != "active" and "actions" not in data:
-            action_serializer = HogFlowActionSerializer(data=instance.actions, many=True, context=self.context)
+            action_serializer = HogFlowActionSerializer(
+                data=instance.actions, many=True, context={**self.context, "instance": instance}
+            )
             if not action_serializer.is_valid():
                 # many=True yields a list of per-action errors despite the ReturnDict annotation
                 action_errors = cast(list[Any], action_serializer.errors)
